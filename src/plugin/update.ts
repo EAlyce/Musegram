@@ -5,7 +5,7 @@ import { promisify } from "util";
 import { Api } from "teleproto";
 import { pnpm_install_project_dependencies } from "@utils/pnpm_install";
 import { getGlobalClient } from "@utils/runtimeManager";
-import { readDisplayVersion } from "@utils/teleboxInfoHelper";
+import { readDisplayVersion, userAgent } from "@utils/teleboxInfoHelper";
 import { executeExit, ensureStatusMessage } from "./reload";
 import { updateAllPlugins } from "./tpm";
 import {
@@ -253,7 +253,7 @@ async function fetchText(url: string, timeoutMs = 15000): Promise<string | null>
     const t = setTimeout(() => ctrl.abort(), timeoutMs);
     const res = await fetch(url, {
       signal: ctrl.signal,
-      headers: { "User-Agent": "TeleBox-Version/1.0" },
+      headers: { "User-Agent": userAgent("Version") },
     });
     clearTimeout(t);
     if (!res.ok) return null;

@@ -1,4 +1,5 @@
 import { Plugin } from "@utils/pluginBase";
+import { userAgent } from "@utils/teleboxInfoHelper";
 import { getPrefixes } from "@utils/pluginManager";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { Api } from "teleproto";
@@ -450,7 +451,7 @@ async function httpPing(
         method: "HEAD",
         timeout: 5000,
         headers: {
-          "User-Agent": "TeleBox-Ping/1.0",
+          "User-Agent": userAgent("Ping"),
         },
       },
       (res: http.IncomingMessage) => {

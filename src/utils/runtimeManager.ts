@@ -2,7 +2,7 @@ import { TelegramClient, events } from "teleproto";
 import { UpdateConnectionState } from "teleproto/network";
 import { StringSession } from "teleproto/sessions";
 import { getApiConfig } from "./apiConfig";
-import { readAppName } from "./teleboxInfoHelper";
+import { readDeviceParams } from "./teleboxInfoHelper";
 import { logger } from "./logger";
 import { initializeClientSession } from "./loginManager";
 
@@ -145,7 +145,7 @@ async function createClient(): Promise<TelegramClient> {
       connectionRetries: Infinity,
       reconnectRetries: Infinity,
       autoReconnect: true,
-      deviceModel: readAppName(),
+      ...readDeviceParams(),
       proxy,
     }
   );

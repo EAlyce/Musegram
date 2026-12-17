@@ -1,4 +1,5 @@
 import { Plugin, isValidPlugin } from "@utils/pluginBase";
+import { userAgent } from "@utils/teleboxInfoHelper";
 import {
   createDirectoryInTemp,
   createDirectoryInAssets,
@@ -31,7 +32,7 @@ const REQUEST_TIMEOUT_MS = 20000;
 const MAX_RETRIES = 4;
 const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
 const DEFAULT_HEADERS = {
-  "User-Agent": "TeleBox-TPM/1.0",
+  "User-Agent": userAgent("TPM"),
   Accept: "application/json, text/plain, */*",
 };
 

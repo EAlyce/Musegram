@@ -12,7 +12,7 @@
 import { TelegramClient } from "teleproto";
 import { StringSession } from "teleproto/sessions";
 import { getApiConfig } from "./apiConfig";
-import { readAppName } from "./teleboxInfoHelper";
+import { readDeviceParams } from "./teleboxInfoHelper";
 import {
   loadSwitchState,
   saveSwitchState,
@@ -92,7 +92,7 @@ export async function loginForSwitch(): Promise<void> {
     api.api_hash,
     {
       connectionRetries: 3,
-      deviceModel: readAppName(),
+      ...readDeviceParams(),
       proxy: api.proxy,
     },
   );

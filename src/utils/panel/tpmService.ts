@@ -13,6 +13,7 @@ import {
 } from "@utils/pathHelpers";
 import { loadPlugins } from "@utils/pluginManager";
 import { logger } from "@utils/logger";
+import { userAgent } from "@utils/teleboxInfoHelper";
 import type { TpmInstalledPlugin, TpmRemotePlugin } from "./types";
 import { EventEmitter } from "events";
 
@@ -26,7 +27,7 @@ const REQUEST_TIMEOUT_MS = 20000;
 const MAX_RETRIES = 4;
 const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
 const DEFAULT_HEADERS = {
-  "User-Agent": "TeleBox-Panel-TPM/1.0",
+  "User-Agent": userAgent("Panel-TPM"),
   Accept: "application/json, text/plain, */*",
 };
 

@@ -3,6 +3,13 @@
 Telegram userbot 框架（个人维护版）。插件不在本仓库，见配套插件仓库
 [EAlyce/telebox-plugins](https://github.com/EAlyce/telebox-plugins)。
 
+## 版本标准
+
+版本号唯一来源是 `package.json` 的 `version`（SemVer）。help、update、Telegram
+登录设备显示、User-Agent 全部读它，不硬编码。GitHub Release 标签为
+`v<version>`，由 daily-release workflow 每天凌晨 1 点检查新提交后自动发布。
+登录设备页显示：设备名 `TeleBox`，应用版本与 `package.json` 一致。
+
 ## 技术栈
 
 - **运行时**：Node.js 24.x（engines 锁定 `24.x`）
