@@ -1,7 +1,7 @@
 /**
  * Post-reload / post-blocking-operation message helpers.
  *
- * After reloadRuntime() or long blocking work (npm install), message objects
+ * After reloadRuntime() or long blocking work (pnpm install), message objects
  * hold a stale TelegramClient. Always snapshot peerId+msgId first, then use
  * a fresh client from getGlobalClient().
  *
@@ -331,7 +331,7 @@ export async function deleteStatusMessage(
 }
 
 /**
- * Flush deletes that failed while the client was dead (e.g. after npm install + exit).
+ * Flush deletes that failed while the client was dead (e.g. after pnpm install + exit).
  * Call once after runtime is fully online.
  */
 export async function flushPendingStatusDeletes(): Promise<void> {

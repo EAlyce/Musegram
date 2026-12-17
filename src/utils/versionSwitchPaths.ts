@@ -232,7 +232,7 @@ export function hasUsableNodeModules(repo: string): boolean {
   if (!fs.existsSync(nm)) return false;
   try {
     const entries = fs.readdirSync(nm).filter(
-      (e) => e !== ".gitkeep" && e !== ".package-lock.json" && !e.startsWith("."),
+      (e) => e !== ".gitkeep" && e !== ".package-lock.json" && e !== ".modules.yaml" && !e.startsWith("."),
     );
     // Need at least one real package dir
     return entries.some((e) => {
@@ -264,7 +264,7 @@ function uniqueDirs(dirs: string[]): string[] {
   return out;
 }
 
-/** Current process install root (PM2 --cwd, npm start, etc.). */
+/** Current process install root (PM2 --cwd, pnpm start, etc.). */
 export function findCurrentInstallRoot(): string | null {
   const candidates = [
     process.cwd(),
@@ -392,54 +392,55 @@ function cloneEdition(version: TeleBoxVersion, targetDir: string): void {
   }
 }
 
-function ensureNpmInstall(repo: string, label: string): void {
+function ensurePnpmInstall(repo: string, label: string): void {
   const pkg = path.join(repo, "package.json");
   if (!fs.existsSync(pkg)) {
-    throw new Error(`缺少 package.json: ${repo}`);
+    throw new Error("缺少 package.json: " + repo);
   }
   const nodeModules = path.join(repo, "node_modules");
   // Placeholder node_modules (e.g. only .gitkeep) blocks install — remove it
   if (fs.existsSync(nodeModules) && !hasUsableNodeModules(repo)) {
-    console.log(`[versionSwitch] 清理无效 node_modules (${label})`);
+    console.log("[versionSwitch] 清理无效 node_modules (" + label + ")");
     fs.rmSync(nodeModules, { recursive: true, force: true });
   }
   if (hasUsableNodeModules(repo)) return;
-  console.log(`[versionSwitch] npm install (${label})…`);
-  
-  // Respect mise/node version manager by using project's node via npm exec / npx from repo
+  console.log("[versionSwitch] pnpm install (" + label + ")…");
+
   const nodeBin = process.execPath;
-  const npmCli = path.join(path.dirname(nodeBin), "npm");
-  const install = spawnSync(npmCli, ["install"], {
-    cwd: repo,
-    stdio: "inherit",
-    timeout: 600_000,
-    env: {
-      ...process.env,
-      // Ensure npm uses the same node version as the controller
-      NODE: nodeBin,
+  const besideNode = path.join(path.dirname(nodeBin), "pnpm");
+  let cmd = "pnpm";
+  let prefix: string[] = [];
+  if (fs.existsSync(besideNode)) {
+    cmd = besideNode;
+  } else {
+    const inPath = (process.env.PATH || "")
+      .split(path.delimiter)
+      .some((dir) => dir && fs.existsSync(path.join(dir, "pnpm")));
+    if (!inPath) {
+      const corepack = path.join(path.dirname(nodeBin), "corepack");
+      if (fs.existsSync(corepack)) {
+        cmd = corepack;
+        prefix = ["pnpm"];
+      }
+    }
+  }
+  const frozen = fs.existsSync(path.join(repo, "pnpm-lock.yaml"));
+  const install = spawnSync(
+    cmd,
+    [...prefix, "install", ...(frozen ? ["--frozen-lockfile"] : [])],
+    {
+      cwd: repo,
+      stdio: "inherit",
+      timeout: 600_000,
+      env: { ...process.env, NODE: nodeBin },
     },
-  });
+  );
   if (install.status !== 0) {
-    throw new Error(`npm install 失败: ${repo}`);
+    throw new Error("pnpm install 失败: " + repo);
   }
-  
-  // npm 11+ require approve-scripts for native build packages
-  console.log(`[versionSwitch] npm approve-scripts (${label})…`);
-  const approve = spawnSync(npmCli, ["approve-scripts", "--allow-scripts-pending"], {
-    cwd: repo,
-    stdio: "inherit",
-    timeout: 60_000,
-    env: {
-      ...process.env,
-      NODE: nodeBin,
-    },
-  });
-  if (approve.status !== 0) {
-    console.warn(`[versionSwitch] npm approve-scripts 返回非零码 (${approve.status}): ${repo} — 继续尝试`);
-  }
-  
+  // 原生依赖构建许可由 pnpm-workspace.yaml 的 allowBuilds 控制，无需 approve 步骤。
   if (!hasUsableNodeModules(repo)) {
-    throw new Error(`npm install 后仍无可用依赖: ${repo}`);
+    throw new Error("pnpm install 后仍无可用依赖: " + repo);
   }
 }
 
@@ -746,9 +747,9 @@ export function ensureNestedLayout(
             `[versionSwitch] 准备 ${FLAT_DIR_NAMES[version][0]} → ${flatDest}`,
           );
           cloneEdition(version, flatDest);
-          ensureNpmInstall(flatDest, FLAT_DIR_NAMES[version][0]);
+          ensurePnpmInstall(flatDest, FLAT_DIR_NAMES[version][0]);
         } else if (fs.existsSync(path.join(flatDest, "package.json"))) {
-          ensureNpmInstall(flatDest, FLAT_DIR_NAMES[version][0]);
+          ensurePnpmInstall(flatDest, FLAT_DIR_NAMES[version][0]);
         }
         if (isValidRepo(flatDest, version)) {
           roots[version] = flatDest;
@@ -803,7 +804,7 @@ export function ensureNestedLayout(
     }
 
     if (!prepareMissing) {
-      // Plugin path: never block the bot on git clone / npm install
+      // Plugin path: never block the bot on git clone / pnpm install
       if (isValidRepo(dest, version)) {
         savePathCache({ [version]: dest, runtimeHome: home });
       }
@@ -815,9 +816,9 @@ export function ensureNestedLayout(
         `[versionSwitch] 在运行时目录下准备 ${PEER_DIR_NAME[version]}`,
       );
       cloneEdition(version, dest);
-      ensureNpmInstall(dest, PEER_DIR_NAME[version]);
+      ensurePnpmInstall(dest, PEER_DIR_NAME[version]);
     } else if (fs.existsSync(path.join(dest, "package.json"))) {
-      ensureNpmInstall(dest, PEER_DIR_NAME[version]);
+      ensurePnpmInstall(dest, PEER_DIR_NAME[version]);
     }
 
     if (isValidRepo(dest, version)) {
@@ -855,7 +856,7 @@ export function ensureNestedLayout(
       if (!(pendingNest?.version === version && roots[version] === home)) {
         const dest = path.join(home, PEER_DIR_NAME[version]);
         cloneEdition(version, dest);
-        ensureNpmInstall(dest, PEER_DIR_NAME[version]);
+        ensurePnpmInstall(dest, PEER_DIR_NAME[version]);
         if (isValidRepo(dest, version)) {
           roots[version] = dest;
           savePathCache({ [version]: dest, runtimeHome: home });
@@ -889,7 +890,7 @@ export function resolveRepoRoot(
     if (!isValidRepo(resolved, version)) {
       throw new Error(`${envKey}=${fromEnv} 不是有效的 ${version} 仓库`);
     }
-    if (options.prepare) ensureNpmInstall(resolved, path.basename(resolved));
+    if (options.prepare) ensurePnpmInstall(resolved, path.basename(resolved));
     savePathCache({ [version]: resolved });
     return resolved;
   }
@@ -910,7 +911,7 @@ export function resolveRepoRoot(
 }
 
 /**
- * Clone (if needed) + npm install edition.
+ * Clone (if needed) + pnpm install edition.
  * For flat layout: clones as sibling directory (e.g. /root/telebox-next).
  * For nested layout: clones under home/telebox-xx.
  * Safe to call from controller with progress; never from the live bot hot path.
@@ -938,7 +939,7 @@ export function prepareEdition(version: TeleBoxVersion): string {
   if (isPendingFlat) {
     // Still flat at home until nest after pm2 stop (nested layout only)
     if (isValidRepo(home, version)) {
-      ensureNpmInstall(home, PEER_DIR_NAME[version]);
+      ensurePnpmInstall(home, PEER_DIR_NAME[version]);
       savePathCache({ [version]: home, runtimeHome: home });
       return home;
     }
@@ -956,7 +957,7 @@ export function prepareEdition(version: TeleBoxVersion): string {
   }
 
   if (isValidRepo(dest, version)) {
-    ensureNpmInstall(dest, destLabel);
+    ensurePnpmInstall(dest, destLabel);
     savePathCache({ [version]: dest, runtimeHome: home });
     return dest;
   }
@@ -969,7 +970,7 @@ export function prepareEdition(version: TeleBoxVersion): string {
       console.log(`[versionSwitch] 删除不完整目录 ${dest}`);
       fs.rmSync(dest, { recursive: true, force: true });
     } else if (hasGit && !hasUsableNodeModules(dest)) {
-      ensureNpmInstall(dest, destLabel);
+      ensurePnpmInstall(dest, destLabel);
       if (isRunnableRepo(dest, version)) {
         savePathCache({ [version]: dest, runtimeHome: home });
         return dest;
@@ -979,7 +980,7 @@ export function prepareEdition(version: TeleBoxVersion): string {
 
   console.log(`[versionSwitch] 准备 ${destLabel} → ${dest}`);
   cloneEdition(version, dest);
-  ensureNpmInstall(dest, destLabel);
+  ensurePnpmInstall(dest, destLabel);
   if (!isRunnableRepo(dest, version)) {
     throw new Error(`准备 ${version} 失败: ${dest}`);
   }

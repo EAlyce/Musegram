@@ -272,7 +272,7 @@ async function main(): Promise<void> {
   await progress.init();
   await progress.set("layout", "running", `准备 ${PEER_DIR_NAME[target]}…`);
 
-  // Prepare target edition (clone + npm install) — may take minutes first time
+  // Prepare target edition (clone + pnpm install) — may take minutes first time
   try {
     const targetRoot = prepareEdition(target);
     REPO_ROOTS = { ...REPO_ROOTS, [target]: targetRoot };

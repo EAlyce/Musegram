@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# TeleBox one-click install: Node 24 + clone + npm install + config template + pm2
+# TeleBox one-click install: Node 24 + pnpm + clone + pnpm install + config template + pm2
 set -euo pipefail
 REPO_URL="https://github.com/EAlyce/telebox.git"
 INSTALL_DIR="${TELEBOX_DIR:-$HOME/telebox}"
@@ -52,8 +52,23 @@ else
 fi
 cd "$INSTALL_DIR"
 
-echo "==> npm install"
-npm install
+if ! command -v pnpm >/dev/null 2>&1; then
+  echo "==> Installing pnpm (corepack)"
+  if command -v corepack >/dev/null 2>&1; then
+    corepack enable pnpm 2>/dev/null || corepack enable
+    corepack prepare pnpm@11.8.0 --activate 2>/dev/null || true
+  fi
+  if ! command -v pnpm >/dev/null 2>&1; then
+    npm install -g pnpm@11.8.0
+  fi
+fi
+echo "==> pnpm $(pnpm -v)"
+echo "==> pnpm install"
+if [ -f pnpm-lock.yaml ]; then
+  pnpm install --frozen-lockfile
+else
+  pnpm install
+fi
 
 # --- session import (optional) ---
 if [ -z "$SESSION_FILE" ] && [ -t 0 ]; then
@@ -100,6 +115,6 @@ fi
 [ -f .env ] || cp .env-sample .env 2>/dev/null || true
 mkdir -p plugins assets temp logs
 
-echo "==> Done. Start with: cd $INSTALL_DIR && npm start"
-echo "    Or with pm2:  npm i -g pm2 && pm2 start ecosystem.config.js"
+echo "==> Done. Start with: cd $INSTALL_DIR && pnpm start"
+echo "    Or with pm2:  pnpm add -g pm2 && pm2 start ecosystem.config.js"
 echo "    Plugins: copy .ts files from https://github.com/EAlyce/telebox-plugins into plugins/"

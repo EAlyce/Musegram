@@ -59,7 +59,7 @@ Telegram userbot 框架（个人维护版）。插件不在本仓库，见配套
 开发依赖：`esbuild-register`、`tsx`。
 
 > 注意：sharp / canvas / better-sqlite3 是原生模块，换 Node 大版本时需要
-> `npm rebuild` 或重装依赖（ABI 不跨大版本）。
+> `pnpm rebuild` 或重装依赖（ABI 不跨大版本）。
 
 ## 一键安装
 
@@ -85,8 +85,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/EAlyce/telebox/main/install.
 
 不带参数时脚本会交互提示输入 session 文件路径，直接回车跳过则生成配置模板手动填写。
 
-脚本会：检查/安装 Node 24 → 克隆本仓库（已在仓库内运行时跳过克隆）→
-`npm install` → 生成 `config.json` 模板（需填自己的 api_id / api_hash）→
+脚本会：检查/安装 Node 24 与 pnpm → 克隆本仓库（已在仓库内运行时跳过克隆）→
+`pnpm install` → 生成 `config.json` 模板（需填自己的 api_id / api_hash）→
 可选 pm2 启动。脚本不含任何个人密钥，配置全部自己填。
 
 手动安装：
@@ -94,10 +94,11 @@ bash <(curl -fsSL https://raw.githubusercontent.com/EAlyce/telebox/main/install.
 ```bash
 git clone https://github.com/EAlyce/telebox.git
 cd telebox
-npm install
+corepack enable pnpm   # 没装 pnpm 时
+pnpm install --frozen-lockfile
 cp .env-sample .env   # 按需改命令前缀等
 # 新建 config.json，填入从 https://my.telegram.org 获取的 api_id / api_hash
-npm start              # 首次运行按提示登录 Telegram
+pnpm start             # 首次运行按提示登录 Telegram
 ```
 
 ## 目录
@@ -124,7 +125,7 @@ LGPL-2.1-only，见 [LICENSE](LICENSE)。
 
 1. **发现问题**：在 VPS 上运行 telebox 时出现报错或功能异常，先看日志定位。
 2. **改代码**：由 AI 助手（或维护者）修改源码，改前备份，只做确定安全的修复。
-3. **自检**：改完跑 `npx tsc --noEmit` 类型检查，重启 telebox 查日志确认
+3. **自检**：改完跑 `pnpm exec tsc --noEmit` 类型检查，重启 telebox 查日志确认
    0 ERROR、插件正常加载。
 4. **确认后提交**：自检通过后由维护者确认，才提交推送到本公开仓库。
 5. **提交前脱敏**：逐行检查不含密钥、token、session、个人信息、服务器

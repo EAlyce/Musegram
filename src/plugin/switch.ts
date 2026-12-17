@@ -295,7 +295,7 @@ async function pollSwitchProgress(
   msgId: number,
 ): Promise<void> {
   const started = Date.now();
-  const MAX_MS = 25 * 60 * 1000; // 25 min (clone+npm can be slow)
+  const MAX_MS = 25 * 60 * 1000; // 25 min (clone+pnpm can be slow)
   const INTERVAL_MS = 1500;
   let lastText = "";
   let idleTicks = 0;

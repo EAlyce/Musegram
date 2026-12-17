@@ -2,7 +2,7 @@ module.exports = {
   apps: [
     {
       name: "telebox",
-      script: "npm",
+      script: "pnpm",
       args: "start",
       cwd: __dirname,
       error_file: "./logs/error.log",

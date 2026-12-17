@@ -3,7 +3,7 @@ import { getPrefixes } from "@utils/pluginManager";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import { Api } from "teleproto";
-import { npm_install_project_dependencies } from "@utils/npm_install";
+import { pnpm_install_project_dependencies } from "@utils/pnpm_install";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { readDisplayVersion } from "@utils/teleboxInfoHelper";
 import { executeExit, ensureStatusMessage } from "./reload";
@@ -496,7 +496,7 @@ async function update(force = false, msg: Api.Message) {
 
     console.log("\n📦 安装依赖...");
     await statusMessage.edit({ text: "📦 正在安装依赖..." });
-    await npm_install_project_dependencies();
+    await pnpm_install_project_dependencies();
 
     console.log("\n✅ 更新完成。");
 
@@ -535,7 +535,7 @@ async function update(force = false, msg: Api.Message) {
 }
 
 // ── Pending reaction: apply only AFTER the process fully restarts ───────
-// The main-repo path restarts the process (npm install + exit). Reacting
+// The main-repo path restarts the process (pnpm install + exit). Reacting
 // before exit lands while the OLD code is still (barely) running and the
 // connection is being torn down. Instead we persist the intent and re-apply
 // it once the NEW runtime is fully online — the moment equivalent to seeing
@@ -713,7 +713,7 @@ async function autoUpdateMainRepo(githubMsg: Api.Message): Promise<void> {
     }
 
     // Pull succeeded → update is on disk. But the process is about to restart
-    // (npm install blocks the event loop, then process.exit). Do NOT react now:
+    // (pnpm install blocks the event loop, then process.exit). Do NOT react now:
     // ✅ should mean "已更新并完整重启上线", matching what the user sees after a
     // manual update. Persist the intent; flushPendingReactions() re-applies it
     // once the NEW runtime is fully online (see runtimeManager startup).
@@ -723,7 +723,7 @@ async function autoUpdateMainRepo(githubMsg: Api.Message): Promise<void> {
       queueReaction(chatId, githubMsg.id);
     }
 
-    await npm_install_project_dependencies();
+    await pnpm_install_project_dependencies();
 
     await executeAutoExit();
   } catch (error: any) {

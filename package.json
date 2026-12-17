@@ -24,14 +24,6 @@
   "engines": {
     "node": "24.x"
   },
-  "overrides": {
-    "minimatch": "^11.0.13",
-    "css-what": "^8.1.0",
-    "glob": "^11.0.0",
-    "smartcrop-sharp": {
-      "sharp": "$sharp"
-    }
-  },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/archiver": "^8.0.0",
@@ -46,6 +38,7 @@
     "archiver": "^8.0.0",
     "axios": "^1.22.0",
     "better-sqlite3": "^13.2.0",
+    "big-integer": "^1.6.52",
     "canvas": "^3.2.4",
     "cheerio": "^1.2.0",
     "cron": "^4.4.2",
@@ -53,6 +46,7 @@
     "dotenv": "^18.0.10",
     "emoji-db": "^16.0.1",
     "esbuild": "^0.28.2",
+    "https-proxy-agent": "^5.0.1",
     "jimp": "^2.3.0",
     "js-yaml": "^5.5.1",
     "lodash": "^4.17.21",
@@ -75,5 +69,6 @@
   "devDependencies": {
     "esbuild-register": "^3.6.0",
     "tsx": "^4.23.15"
-  }
+  },
+  "packageManager": "pnpm@11.8.0"
 }

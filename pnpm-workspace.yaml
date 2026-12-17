@@ -1,0 +1,14 @@
+catalog:
+  sharp: ^0.35.6
+overrides:
+  minimatch: ^11.0.13
+  css-what: ^8.1.0
+  glob: ^11.0.0
+  smartcrop-sharp>sharp: "catalog:"
+strictPeerDependencies: false
+allowBuilds:
+  better-sqlite3: true
+  canvas: true
+  cpu-features: true
+  esbuild: true
+  ssh2: true
