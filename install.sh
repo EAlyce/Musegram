@@ -4,6 +4,25 @@ set -euo pipefail
 REPO_URL="https://github.com/EAlyce/telebox.git"
 INSTALL_DIR="${TELEBOX_DIR:-$HOME/telebox}"
 
+SESSION_FILE="${TELEBOX_SESSION_FILE:-}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --session-file)
+      [ $# -ge 2 ] || { echo "--session-file needs a path" >&2; exit 1; }
+      SESSION_FILE="$2"; shift 2 ;;
+    --session-file=*)
+      SESSION_FILE="${1#--session-file=}"; shift ;;
+    -h|--help)
+      echo "Usage: install.sh [--session-file <path>]"
+      echo "  --session-file  Import login session from a file: either a"
+      echo "                  config.json containing api_id/api_hash/session,"
+      echo "                  or a text file containing only the session string."
+      echo "                  Env: TELEBOX_SESSION_FILE, TELEBOX_DIR"
+      exit 0 ;;
+    *) echo "Unknown argument: $1" >&2; exit 1 ;;
+  esac
+done
+
 need_node() {
   if ! command -v node >/dev/null 2>&1; then return 0; fi
   local major
@@ -36,7 +55,38 @@ cd "$INSTALL_DIR"
 echo "==> npm install"
 npm install
 
-if [ ! -f config.json ]; then
+# --- session import (optional) ---
+if [ -z "$SESSION_FILE" ] && [ -t 0 ]; then
+  printf "Import an existing login session? Enter session file path (config.json or session string file), or press Enter to skip: "
+  read -r SESSION_FILE || SESSION_FILE=""
+fi
+if [ -n "$SESSION_FILE" ]; then
+  if [ ! -f "$SESSION_FILE" ]; then
+    echo "Session file not found: $SESSION_FILE" >&2; exit 1
+  fi
+  echo "==> Importing session from $SESSION_FILE"
+  SESSION_FILE="$SESSION_FILE" node <<'NODE'
+const fs = require("fs");
+const src = process.env.SESSION_FILE;
+const raw = fs.readFileSync(src, "utf8").trim();
+if (!raw) { console.error("Session file is empty: " + src); process.exit(1); }
+let cfg = {};
+try { cfg = JSON.parse(raw); } catch { cfg = { session: raw }; }
+if (!cfg.session || typeof cfg.session !== "string" || !cfg.session.trim()) {
+  console.error("No session string found in: " + src); process.exit(1);
+}
+let existing = {};
+try { existing = JSON.parse(fs.readFileSync("config.json", "utf8")); } catch {}
+const out = {
+  api_id: cfg.api_id ?? existing.api_id ?? 12345678,
+  api_hash: cfg.api_hash ?? existing.api_hash ?? "your_api_hash_here",
+  session: cfg.session.trim(),
+};
+fs.writeFileSync("config.json", JSON.stringify(out, null, 2) + "\n", { mode: 0o600 });
+fs.chmodSync("config.json", 0o600);
+console.log("==> config.json written from session file (api_id/api_hash/session imported)");
+NODE
+elif [ ! -f config.json ]; then
   cat > config.json <<'JSON'
 {
   "api_id": 12345678,
@@ -44,6 +94,7 @@ if [ ! -f config.json ]; then
   "session": ""
 }
 JSON
+  chmod 600 config.json
   echo "==> Created config.json template. Fill in api_id/api_hash from https://my.telegram.org"
 fi
 [ -f .env ] || cp .env-sample .env 2>/dev/null || true
