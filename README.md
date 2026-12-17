@@ -63,9 +63,19 @@ Telegram userbot 框架（个人维护版）。插件不在本仓库，见配套
 
 ## 一键安装
 
+在你的服务器上直接运行（远程拉取安装脚本）：
+
 ```bash
-bash install.sh
+bash <(curl -fsSL https://raw.githubusercontent.com/EAlyce/telebox/main/install.sh)
 ```
+
+没有 curl 时用 wget：
+
+```bash
+bash <(wget -qO- https://raw.githubusercontent.com/EAlyce/telebox/main/install.sh)
+```
+
+已经克隆了仓库的话，也可以本地运行 `bash install.sh`。
 
 脚本会：检查/安装 Node 24 → 克隆本仓库（已在仓库内运行时跳过克隆）→
 `npm install` → 生成 `config.json` 模板（需填自己的 api_id / api_hash）→
