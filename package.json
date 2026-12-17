@@ -1,0 +1,77 @@
+{
+  "name": "telebox",
+  "version": "0.2.9",
+  "description": "TeleBox - Telegram userbot framework (personal fork)",
+  "scripts": {
+    "start": "node scripts/run-tsx.cjs ./src/index.ts",
+    "tpm": "node scripts/run-tsx.cjs ./src/plugin/tpm.ts",
+    "dev": "NODE_ENV=development node scripts/run-tsx.cjs ./src/index.ts",
+    "leech:smoke": "node scripts/run-tsx.cjs ./scripts/leech-smoke.ts",
+    "precompile": "node scripts/precompile-plugins.cjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/EAlyce/telebox.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "LGPL-2.1-only",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/EAlyce/telebox/issues"
+  },
+  "homepage": "https://github.com/EAlyce/telebox#readme",
+  "engines": {
+    "node": "24.x"
+  },
+  "overrides": {
+    "glob": "^11.0.0",
+    "smartcrop-sharp": {
+      "sharp": "$sharp"
+    }
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@types/archiver": "^8.0.0",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/cron": "^2.4.3",
+    "@types/js-yaml": "^4.0.9",
+    "@types/lodash": "^4.17.28",
+    "@types/node": "^26.6.11",
+    "@types/opencc-js": "^1.4.2",
+    "@types/qrcode-terminal": "^0.12.2",
+    "@vitalets/google-translate-api": "^9.2.1",
+    "archiver": "^8.0.0",
+    "axios": "^1.22.0",
+    "better-sqlite3": "^13.2.0",
+    "canvas": "^3.2.4",
+    "cheerio": "^1.2.0",
+    "cron": "^4.4.2",
+    "dayjs": "^1.11.23",
+    "dotenv": "^18.0.10",
+    "emoji-db": "^16.0.1",
+    "esbuild": "^0.28.2",
+    "jimp": "^2.3.0",
+    "js-yaml": "^5.5.1",
+    "lodash": "^4.17.21",
+    "lowdb": "^8.0.2",
+    "lru-cache": "^11.5.4",
+    "modern-gif": "^2.0.4",
+    "node-schedule": "^2.1.2",
+    "opencc-js": "^1.4.2",
+    "p-limit": "^7.3.3",
+    "qrcode-terminal": "^0.12.0",
+    "runes": "^0.4.3",
+    "sharp": "^0.35.6",
+    "smartcrop-sharp": "^2.0.8",
+    "ssh2": "^1.15.0",
+    "telegraf": "^4.16.3",
+    "teleproto": "^1.236.0",
+    "tsconfig-paths": "^4.2.0",
+    "typescript": "^7.0.2"
+  },
+  "devDependencies": {
+    "esbuild-register": "^3.6.0",
+    "tsx": "^4.23.15"
+  }
+}
