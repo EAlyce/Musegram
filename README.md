@@ -77,6 +77,14 @@ bash <(wget -qO- https://raw.githubusercontent.com/EAlyce/telebox/main/install.s
 
 已经克隆了仓库的话，也可以本地运行 `bash install.sh`。
 
+已有登录 session 时，可直接导入 session 文件（config.json 或纯 session 字符串文件）免扫码登录：
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/EAlyce/telebox/main/install.sh) --session-file /path/to/config.json
+```
+
+不带参数时脚本会交互提示输入 session 文件路径，直接回车跳过则生成配置模板手动填写。
+
 脚本会：检查/安装 Node 24 → 克隆本仓库（已在仓库内运行时跳过克隆）→
 `npm install` → 生成 `config.json` 模板（需填自己的 api_id / api_hash）→
 可选 pm2 启动。脚本不含任何个人密钥，配置全部自己填。
