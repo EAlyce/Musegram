@@ -95,7 +95,7 @@ function findNestedEdition(home: string, version: TeleBoxVersion): string | null
   return null;
 }
 
-const TELEPROTO_CLONE_URL = "https://github.com/TeleBoxOrg/TeleBox.git";
+const TELEPROTO_CLONE_URL = "https://github.com/EAlyce/telebox.git";
 const MTCUTE_CLONE_URL = "https://github.com/TeleBoxOrg/TeleBox-Next.git";
 
 const PATH_CACHE_FILE = path.join(DEFAULT_SWITCH_HOME, "paths.json");

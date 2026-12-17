@@ -795,9 +795,9 @@ const GITHUB_BOT_USERNAME = "githubbot";
 // GitHubBot: "1 new commit to …" / "2 new commits to …" (singular or plural)
 const COMMIT_NOTICE_PATTERN = /\bnew\s+commits?\b/i;
 const MAIN_REPO_PATTERN =
-  /\bnew\s+commits?\b[\s\S]*?\bto\s+(?:(?:TeleBoxOrg|TeleBoxLabs)\/)?(TeleBox|TeleBox_M)\s*:\s*main\b/i;
+  /\bnew\s+commits?\b[\s\S]*?\bto\s+(?:(?:EAlyce|TeleBoxOrg|TeleBoxLabs)\/)?(telebox|TeleBox|TeleBox_M)\s*:\s*main\b/i;
 const PLUGIN_REPO_PATTERN =
-  /\bnew\s+commits?\b[\s\S]*?\bto\s+(?:(?:TeleBoxOrg|TeleBoxLabs)\/)?(TeleBox-Plugins|TeleBox_Plugins|TeleBox_M_Plugins)\s*:\s*main\b/i;
+  /\bnew\s+commits?\b[\s\S]*?\bto\s+(?:(?:EAlyce|TeleBoxOrg|TeleBoxLabs)\/)?(telebox-plugins|TeleBox-Plugins|TeleBox_Plugins|TeleBox_M_Plugins)\s*:\s*main\b/i;
 
 function normalizeChatId(msg: Api.Message): string {
   if (msg.chatId != null) return String(msg.chatId);
