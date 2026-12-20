@@ -145,6 +145,35 @@ LGPL-2.1-only，见 [LICENSE](LICENSE)。
 5. **提交前脱敏**：逐行检查不含密钥、token、session、个人信息、服务器
    IP/域名；缓存与运行时产物（node_modules、assets、logs、temp 等）不入库。
 
+## Bot 面板（panel，内置）
+
+发一条指令，telebox 自动向官方 @BotFather 申请专属面板机器人，
+不用手动建 bot、不用填 token、不用公网域名。之后在 bot 私聊里
+用按钮管理 telebox（状态、插件、重启、日志、帮助），只认主人，
+其他人发消息一律忽略。
+
+### 命令（在 Telegram 里发，一条一条复制）
+
+```
+.panel
+.panel status
+.panel on
+.panel off
+.panel del
+.panel help
+```
+
+- `.panel`：无 bot 时自动申请（显示名 TeleBox Panel，
+  用户名 `telebox_<随机6位>_bot`，被占自动换名重试），
+  有 bot 时直接回复 bot 链接；点开 bot 发 `/start` 用按钮菜单。
+- `.panel off`：停用面板（停 bot 轮询，保留 bot）。
+- `.panel del`：向 BotFather 注销 bot 并清理本地 token。
+- token 只存本机 `assets/panel/config.json`（权限 600，不入库），
+  日志只显示掩码。自动申请失败时可用 `.panel set <token>` 手动填
+  自己建的 bot。配了公网 HTTPS（`.panel url` / Cloudflare Tunnel）
+  时 bot 菜单还会多一个小程序入口，不配也不影响按钮菜单。
+
+
 ## 掉线看门狗（watchdog 插件）
 
 telebox 掉线（session 失效、网络中断、进程异常）时自动推送告警，恢复后通知一次。走公益通道，零注册、不用自己搭邮箱服务器：

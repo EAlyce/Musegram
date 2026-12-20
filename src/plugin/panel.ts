@@ -1,15 +1,16 @@
 /**
- * TeleBox Panel — system plugin (local-only, git-excluded).
+ * TeleBox Panel — system plugin.
  *
  * Commands:
- *   .panel              状态 / 帮助
- *   .panel on|off       开关
- *   .panel set <token>  设置 Bot Token
- *   .panel url <https>  设置 WebApp 公网地址
- *   .panel port <n>     设置本地端口
- *   .panel bind <host>  设置监听地址
- *   .panel admin add|del|list [userid]
- *   .panel open         发送小程序入口（需已配置 url）
+ *   .panel              申请/打开面板（无 bot 自动向 @BotFather 申请）
+ *   .panel status       面板状态
+ *   .panel on|off       开关（on 无 bot 时先自动申请）
+ *   .panel del          删除面板 bot 并清理本地 token
+ *   .panel help         帮助
+ *   .panel set <token>  手动设置 Bot Token（自动申请失败时的备用路）
+ *   .panel url <https>  设置 WebApp 公网地址（小程序入口，可选）
+ *   .panel tunnel ...   Cloudflare Tunnel（小程序入口，可选）
+ *   .panel port/bind/name/admin/open/restart  其余原有子命令
  */
 
 import { Plugin } from "@utils/pluginBase";
@@ -37,40 +38,35 @@ import { isBotRunning } from "@utils/panel/botService";
 import { isHttpRunning, getHttpMeta } from "@utils/panel/httpServer";
 import { startTunnel, stopTunnel, getTunnelUrl, isTunnelRunning } from "@utils/panel/cloudflareTunnel";
 import { getMenuButtonState } from "@utils/panel/menuButton";
+import { provisionPanelBot, deletePanelBot, isProvisioning } from "@utils/panel/botFather";
+import { stopPanelBot } from "@utils/panel/botService";
 
 const prefixes = getPrefixes();
 const mainPrefix = prefixes[0];
 
 const HELP = `<b>🎛️ TeleBox Panel</b>
-原生 Bot 小程序管理面板（本地模块，不进远端仓库）
+Bot 私聊按钮面板，自动向 @BotFather 申请专属机器人，只认主人。
 
-<b>开关</b>
-• <code>${mainPrefix}panel on</code> / <code>off</code>
-• <code>${mainPrefix}panel status</code>
+<b>命令（扁平，一条一条复制）</b>
+<code>${mainPrefix}panel</code> - 申请/打开面板
+<code>${mainPrefix}panel status</code> - 面板状态
+<code>${mainPrefix}panel on</code> - 开启面板
+<code>${mainPrefix}panel off</code> - 停用面板
+<code>${mainPrefix}panel del</code> - 删除面板 bot 并清理
+<code>${mainPrefix}panel help</code> - 本帮助
 
-<blockquote expandable><b>Bot / 网络</b>
-• <code>${mainPrefix}panel set <bot_token></code>
-• <code>${mainPrefix}panel url https://你的域名</code>  (手动模式)
-• <code>${mainPrefix}panel tunnel cloudflare|manual|off</code>  (隧道模式)
-• <code>${mainPrefix}panel port 8787</code>
-• <code>${mainPrefix}panel bind 0.0.0.0</code>
-• <code>${mainPrefix}panel name 显示名</code></blockquote>
+<blockquote expandable><b>高级（可选）</b>
+• <code>${mainPrefix}panel set <bot_token></code> 手动填 token
+• <code>${mainPrefix}panel url https://你的域名</code> 小程序公网地址
+• <code>${mainPrefix}panel tunnel cloudflare|manual|off</code>
+• <code>${mainPrefix}panel port 8787</code> / <code>bind 0.0.0.0</code> / <code>name 显示名</code>
+• <code>${mainPrefix}panel admin add|del|list [userid]</code> 小程序额外管理员
+• <code>${mainPrefix}panel open</code> 小程序入口说明</blockquote>
 
-<blockquote expandable><b>管理员</b>
-• <code>${mainPrefix}panel admin add <userid></code>
-• <code>${mainPrefix}panel admin del <userid></code>
-• <code>${mainPrefix}panel admin list</code></blockquote>
-
-<b>入口</b>
-• <code>${mainPrefix}panel open</code> — 说明如何打开小程序
-
-<blockquote expandable><b>说明</b>
-1. 用 @BotFather 新建 Bot，拿到 token
-2. <code>${mainPrefix}panel set <token></code>
-3. <code>${mainPrefix}panel tunnel cloudflare</code> 自动起 Cloudflare Tunnel（无需域名）
-   或 <code>${mainPrefix}panel tunnel manual</code> 手动配 url
-4. <code>${mainPrefix}panel on</code>
-5. 在管理 Bot 里点 /start → 打开小程序</blockquote>`;
+<b>用法</b>
+1. 发 <code>${mainPrefix}panel</code>，telebox 自动申请 bot 并回复链接
+2. 点开 bot 发 /start，用按钮看状态/插件/重启/日志
+3. 不用了发 <code>${mainPrefix}panel off</code> 停用，或 <code>${mainPrefix}panel del</code> 注销 bot`;
 
 async function statusText(): Promise<string> {
   const cfg = await readPanelConfig();
@@ -88,6 +84,7 @@ async function statusText(): Promise<string> {
     `<b>🎛️ Panel 状态</b>`,
     `• 开关: ${cfg.enabled ? "✅ 开" : "❌ 关"}`,
     `• Bot: ${cfg.botToken ? maskToken(cfg.botToken) : "未设置"} ${isBotRunning() ? "(运行中)" : "(未运行)"}`,
+    `• Bot 用户名: ${cfg.botUsername ? "@" + htmlEscape(cfg.botUsername) : "未记录"}`,
     `• HTTP: ${isHttpRunning() ? `✅ ${meta?.host}:${meta?.port}` : "❌ 未运行"}`,
     `• Tunnel: ${cfg.tunnelMode === "cloudflare" ? (tunnelRunning ? `✅ ${tunnelUrl}` : "⏳ 启动中") : cfg.tunnelMode === "manual" ? "手动模式" : "关闭"}`,
     `• 公网: ${cfg.publicBaseUrl ? htmlEscape(cfg.publicBaseUrl) : "未设置"}`,
@@ -137,8 +134,53 @@ class PanelPlugin extends Plugin {
         const sub = (parts[1] || "").toLowerCase();
         const rest = parts.slice(2);
 
-        if (!sub || sub === "help" || sub === "h") {
+        if (sub === "help" || sub === "h") {
           await msg.edit({ text: HELP, parseMode: "html" });
+          return;
+        }
+
+        if (!sub) {
+          // 申请/打开面板：无 bot 自动向 @BotFather 申请，有 bot 直接给链接
+          const cfg0 = await readPanelConfig();
+          if (!cfg0.botToken) {
+            if (isProvisioning()) {
+              await msg.edit({ text: "⏳ 面板机器人申请中，请稍候…", parseMode: "html" });
+              return;
+            }
+            await msg.edit({ text: "⏳ 正在向 @BotFather 申请面板机器人…", parseMode: "html" });
+          }
+          const provisioned = await provisionPanelBot();
+          await setPanelEnabled(true);
+          const result = await applyPanelRuntimeFromConfig();
+          const link = provisioned.username ? `https://t.me/${provisioned.username}` : "";
+          await msg.edit({
+            text:
+              `✅ 面板已就绪${provisioned.alreadyExisted ? "" : "（新申请）"}\n` +
+              (link ? `👉 打开面板 Bot：<a href="${link}">@${htmlEscape(provisioned.username)}</a>\n点开后发 /start 用按钮管理。\n` : "Bot 已配置，用户名未记录，去 @BotFather /mybots 查看。\n") +
+              `• Bot 轮询: ${result.bot ? "✅" : "❌"}` +
+              (result.warnings.length ? `\n⚠️ ${result.warnings.map(htmlEscape).join("\n⚠️ ")}` : ""),
+            parseMode: "html",
+          });
+          return;
+        }
+
+        if (sub === "del" || sub === "delete") {
+          const cfg0 = await readPanelConfig();
+          if (!cfg0.botToken) {
+            await msg.edit({ text: "还没有面板 bot，无需删除。发 <code>" + mainPrefix + "panel</code> 申请。", parseMode: "html" });
+            return;
+          }
+          await msg.edit({ text: "⏳ 正在向 @BotFather 注销面板 bot…", parseMode: "html" });
+          await stopPanelBot();
+          try {
+            const { username } = await deletePanelBot();
+            await applyPanelRuntimeFromConfig();
+            await msg.edit({ text: `✅ 已删除面板 bot @${htmlEscape(username)}，本地 token 已清理。`, parseMode: "html" });
+          } catch (e) {
+            // 删除失败：恢复运行状态，保留配置
+            await applyPanelRuntimeFromConfig().catch(() => undefined);
+            throw e;
+          }
           return;
         }
 
@@ -148,6 +190,11 @@ class PanelPlugin extends Plugin {
         }
 
         if (sub === "on" || sub === "enable" || sub === "start") {
+          const cfgOn = await readPanelConfig();
+          if (!cfgOn.botToken) {
+            await msg.edit({ text: "⏳ 正在向 @BotFather 申请面板机器人…", parseMode: "html" });
+            await provisionPanelBot();
+          }
           await setPanelEnabled(true);
           const result = await applyPanelRuntimeFromConfig();
           const warn = result.warnings.length

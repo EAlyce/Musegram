@@ -171,6 +171,7 @@ fi
 if [ "$WATCHDOG_ENABLED" -eq 1 ] && [ -n "$WATCHDOG_EMAIL" ]; then
   TODO+=("Watchdog email: open your mailbox ($WATCHDOG_EMAIL) and click the Activate link in the FormSubmit activation email. Check the spam folder too. Alert emails will NOT be delivered until you activate.")
 fi
+TODO+=("Bot panel: after telebox is logged in, send .panel in any chat. TeleBox will automatically apply to @BotFather for a panel bot and reply with its link - open the bot and send /start to manage telebox with buttons. No manual bot creation or public domain needed.")
 if [ "$WATCHDOG_ENABLED" -eq 1 ] && [ -n "$WATCHDOG_NTFY" ]; then
   TODO+=("Watchdog ntfy: install the ntfy app and subscribe to topic: $WATCHDOG_NTFY")
 fi

@@ -6,7 +6,6 @@
 import { Telegraf, Markup } from "telegraf";
 import { logger } from "@utils/logger";
 import { readPanelConfig } from "./configStore";
-import { isPanelAdminUser } from "./auth";
 import { getOwnerId } from "./owner";
 import { webAppUrl } from "./menuButton";
 
@@ -17,12 +16,6 @@ let launchPromise: Promise<void> | null = null;
 /** 暴露当前运行的 Telegraf 实例（供 menuButton 模块按需调用 Bot API）。 */
 export function getTelegrafInstance(): Telegraf | null {
   return bot;
-}
-
-function buildOpenKeyboard(baseUrl: string) {
-  return Markup.inlineKeyboard([
-    [Markup.button.webApp("打开管理面板", webAppUrl(baseUrl))],
-  ]);
 }
 
 /**
@@ -86,6 +79,253 @@ export function isBotRunning(): boolean {
   return !!bot;
 }
 
+// ---- Bot 私聊菜单（只认主人） ----
+
+export function formatUptime(sec: number): string {
+  const s = Math.floor(sec);
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `${d}天${h}小时${m}分`;
+  if (h > 0) return `${h}小时${m}分`;
+  return `${m}分${s % 60}秒`;
+}
+
+export function tailLines(text: string, maxLines: number, maxChars: number): string {
+  const lines = text.split("\n").filter((l) => l.trim().length > 0);
+  let out = lines.slice(-maxLines).join("\n");
+  if (out.length > maxChars) out = out.slice(out.length - maxChars);
+  return out;
+}
+
+async function isOwner(uid: number | undefined): Promise<boolean> {
+  if (!uid) return false;
+  const ownerId = await getOwnerId();
+  return ownerId != null && uid === ownerId;
+}
+
+function mainKeyboard(baseUrl: string) {
+  const rows: ReturnType<typeof Markup.button.callback>[][] = [
+    [Markup.button.callback("📊 状态", "panel:status"), Markup.button.callback("🧩 插件", "panel:plugins")],
+    [Markup.button.callback("🔄 重启", "panel:restart"), Markup.button.callback("📜 日志", "panel:logs")],
+    [Markup.button.callback("❓ 帮助", "panel:help")],
+  ];
+  if (baseUrl && /^https:\/\//i.test(baseUrl)) {
+    rows.push([Markup.button.webApp("🎛️ 打开小程序", webAppUrl(baseUrl)) as never]);
+  }
+  return Markup.inlineKeyboard(rows as never);
+}
+
+async function statusText(): Promise<string> {
+  const cfg = await readPanelConfig();
+  let version = "未知";
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    version = require("../../../package.json").version || version;
+  } catch {
+    /* ignore */
+  }
+  let pluginCount = 0;
+  let commandCount = 0;
+  try {
+    const pm = require("@utils/pluginManager");
+    pluginCount = pm.listPluginEntries().length;
+    commandCount = pm.listCommands().length;
+  } catch {
+    /* ignore */
+  }
+  let connected = "未知";
+  try {
+    const { getGlobalClient } = require("@utils/runtimeManager");
+    const client = await getGlobalClient();
+    await Promise.race([
+      client.getMe(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 3000)),
+    ]);
+    connected = "✅ 已连接";
+  } catch {
+    connected = "❌ 探活失败";
+  }
+  return [
+    `🎛️ <b>${escapeHtml(cfg.displayName || "TeleBox Panel")}</b>`,
+    `版本：<code>${escapeHtml(version)}</code>`,
+    `运行时长：${formatUptime(process.uptime())}`,
+    `插件：${pluginCount} 个 / 命令 ${commandCount} 条`,
+    `MTProto：${connected}`,
+    cfg.botUsername ? `面板 Bot：@${escapeHtml(cfg.botUsername)}` : "",
+  ].filter(Boolean).join("\n");
+}
+
+function pluginsText(): string {
+  try {
+    const pm = require("@utils/pluginManager");
+    const entries = pm.listPluginEntries() as Array<{
+      plugin: { name?: string; cmdHandlers?: Record<string, unknown> };
+      builtin?: boolean;
+    }>;
+    const lines = entries.map((e) => {
+      const name = e.plugin.name || "(未命名)";
+      const cmds = e.plugin.cmdHandlers ? Object.keys(e.plugin.cmdHandlers).length : 0;
+      return `• ${escapeHtml(name)}（${cmds} 命令${e.builtin ? "，系统" : ""}）`;
+    });
+    const head = `🧩 <b>已加载插件 ${entries.length} 个</b>\n`;
+    let body = lines.join("\n");
+    if (head.length + body.length > 3500) {
+      body = body.slice(0, 3400) + "\n…（已截断）";
+    }
+    return head + body;
+  } catch (e) {
+    return `❌ 读取插件列表失败：${escapeHtml(e instanceof Error ? e.message : String(e))}`;
+  }
+}
+
+function logsText(): string {
+  try {
+    const fs = require("fs");
+    const path = require("path");
+    const dir = path.join(process.cwd(), "logs");
+    const files = (fs.readdirSync(dir) as string[])
+      .filter((f) => f.endsWith(".log"))
+      .map((f) => ({ f, mtime: fs.statSync(path.join(dir, f)).mtimeMs }))
+      .sort((a, b) => b.mtime - a.mtime);
+    const pick = (prefix: string) => files.find((x) => x.f.startsWith(prefix));
+    const parts: string[] = [];
+    for (const prefix of ["out", "error"]) {
+      const hit = pick(prefix);
+      if (!hit) continue;
+      const raw = fs.readFileSync(path.join(dir, hit.f), "utf8") as string;
+      const tail = tailLines(raw, 20, 1500);
+      if (tail) parts.push(`<b>${escapeHtml(hit.f)}</b>\n<pre>${escapeHtml(tail)}</pre>`);
+    }
+    return parts.length ? `📜 <b>日志尾部</b>\n${parts.join("\n")}` : "📜 暂无日志文件";
+  } catch (e) {
+    return `❌ 读取日志失败：${escapeHtml(e instanceof Error ? e.message : String(e))}`;
+  }
+}
+
+const BOT_HELP = [
+  "❓ <b>面板帮助</b>",
+  "按钮或指令都可以：",
+  "/status — 状态（版本/时长/插件/连接）",
+  "/plugins — 插件列表",
+  "/restart — 重载插件（需确认）",
+  "/logs — 日志尾部",
+  "/help — 本帮助",
+  "",
+  "在 telebox 里管理面板本身：",
+  ".panel — 申请/打开面板",
+  ".panel status — 面板状态",
+  ".panel off — 停用面板",
+  ".panel del — 删除面板 bot 并清理",
+].join("\n");
+
+async function notifyOwnerViaBotApi(token: string, chatId: number, text: string): Promise<void> {
+  try {
+    await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: chatId, text, parse_mode: "HTML" }),
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (e) {
+    logger.warn("[panel-bot] notify after reload failed", e);
+  }
+}
+
+function registerMenuHandlers(instance: Telegraf): void {
+  const replyMenu = async (ctx: any, text?: string) => {
+    const cfg = await readPanelConfig();
+    await ctx.reply(text || (await statusText()), {
+      parse_mode: "HTML",
+      ...mainKeyboard(cfg.publicBaseUrl || cfg.tunnelUrl || ""),
+    });
+  };
+
+  instance.start(async (ctx) => {
+    try {
+      if (!(await isOwner(ctx.from?.id))) return; // 非主人静默忽略
+      await replyMenu(ctx);
+    } catch (e) {
+      logger.error("[panel-bot] /start failed", e);
+    }
+  });
+
+  const textCmd = (name: string, fn: (ctx: any) => Promise<void>) => {
+    instance.command(name, async (ctx) => {
+      try {
+        if (!(await isOwner(ctx.from?.id))) return;
+        await fn(ctx);
+      } catch (e) {
+        logger.error(`[panel-bot] /${name} failed`, e);
+      }
+    });
+  };
+
+  textCmd("panel", async (ctx) => replyMenu(ctx));
+  textCmd("status", async (ctx) => replyMenu(ctx, await statusText()));
+  textCmd("plugins", async (ctx) => replyMenu(ctx, pluginsText()));
+  textCmd("logs", async (ctx) => replyMenu(ctx, logsText()));
+  textCmd("help", async (ctx) => replyMenu(ctx, BOT_HELP));
+  textCmd("whoami", async (ctx) => {
+    await ctx.reply(`userId: ${ctx.from?.id}\nowner: yes`);
+  });
+  textCmd("restart", async (ctx) => {
+    await ctx.reply("确认重载 telebox 插件？（不掉登录，约几秒）", {
+      ...Markup.inlineKeyboard([
+        [Markup.button.callback("✅ 确认重载", "panel:restart:confirm"), Markup.button.callback("取消", "panel:restart:cancel")],
+      ]),
+    });
+  });
+
+  instance.action(/^panel:(.+)$/, async (ctx) => {
+    try {
+      if (!(await isOwner(ctx.from?.id))) {
+        await ctx.answerCbQuery().catch(() => undefined);
+        return;
+      }
+      const action = (ctx.match as RegExpMatchArray)[1];
+      await ctx.answerCbQuery().catch(() => undefined);
+      if (action === "status") return replyMenu(ctx, await statusText());
+      if (action === "plugins") return replyMenu(ctx, pluginsText());
+      if (action === "logs") return replyMenu(ctx, logsText());
+      if (action === "help") return replyMenu(ctx, BOT_HELP);
+      if (action === "restart") {
+        await ctx.reply("确认重载 telebox 插件？（不掉登录，约几秒）", {
+          ...Markup.inlineKeyboard([
+            [Markup.button.callback("✅ 确认重载", "panel:restart:confirm"), Markup.button.callback("取消", "panel:restart:cancel")],
+          ]),
+        });
+        return;
+      }
+      if (action === "restart:cancel") {
+        await ctx.reply("已取消");
+        return;
+      }
+      if (action === "restart:confirm") {
+        const cfg = await readPanelConfig();
+        const ownerId = await getOwnerId();
+        await ctx.reply("🔄 正在重载插件…");
+        const start = Date.now();
+        try {
+          const { reloadRuntime } = require("@utils/runtimeManager");
+          await reloadRuntime();
+          if (ownerId && cfg.botToken) {
+            await notifyOwnerViaBotApi(cfg.botToken, ownerId, `✅ 重载完成，耗时 ${Date.now() - start}ms`);
+          }
+        } catch (e) {
+          logger.error("[panel-bot] reload failed", e);
+          if (ownerId && cfg.botToken) {
+            await notifyOwnerViaBotApi(cfg.botToken, ownerId, `❌ 重载失败：${escapeHtml(e instanceof Error ? e.message : String(e))}`);
+          }
+        }
+        return;
+      }
+    } catch (e) {
+      logger.error("[panel-bot] action failed", e);
+    }
+  });
+}
+
 export async function startPanelBot(): Promise<void> {
   const cfg = await readPanelConfig();
   if (!cfg.enabled) {
@@ -112,79 +352,22 @@ export async function startPanelBot(): Promise<void> {
   });
   const token = cfg.botToken;
 
-  instance.start(async (ctx) => {
-    try {
-      const uid = ctx.from?.id;
-      if (!uid) return;
-      const gate = await isPanelAdminUser(uid);
-      const latest = await readPanelConfig();
-      if (!gate.allowed) {
-        await ctx.reply(
-          "⛔ 你没有 TeleBox Panel 管理权限。\n请联系 owner 使用 `.panel admin add <userid>` 授权。",
-        );
-        return;
-      }
-      if (!latest.publicBaseUrl) {
-        await ctx.reply(
-          "⚠️ Panel 已启用，但未设置公网 HTTPS 地址。\n" +
-            "请在 userbot 中执行：\n" +
-            "`.panel url https://你的域名`\n" +
-            "Telegram 小程序要求公网 HTTPS。",
-        );
-        return;
-      }
-      const name = latest.displayName || "TeleBox Panel";
-      await ctx.reply(
-        `🎛️ <b>${escapeHtml(name)}</b>\n` +
-          `你好 ${escapeHtml(ctx.from.first_name || "")}！\n` +
-          `点击下方按钮打开管理面板。`,
-        {
-          parse_mode: "HTML",
-          ...buildOpenKeyboard(latest.publicBaseUrl),
-        },
-      );
-    } catch (e: unknown) {
-      logger.error("[panel-bot] /start failed", e);
-    }
-  });
-
-  instance.command("panel", async (ctx) => {
-    const uid = ctx.from?.id;
-    if (!uid) return;
-    const gate = await isPanelAdminUser(uid);
-    if (!gate.allowed) {
-      await ctx.reply("⛔ 无权限");
-      return;
-    }
-    const latest = await readPanelConfig();
-    if (!latest.publicBaseUrl) {
-      await ctx.reply("⚠️ 未设置 publicBaseUrl，无法打开小程序");
-      return;
-    }
-    await ctx.reply("🎛️ 打开 TeleBox 管理面板：", {
-      ...buildOpenKeyboard(latest.publicBaseUrl),
-    });
-  });
-
-  instance.command("whoami", async (ctx) => {
-    const uid = ctx.from?.id;
-    if (!uid) return;
-    const gate = await isPanelAdminUser(uid);
-    const ownerId = await getOwnerId();
-    await ctx.reply(
-      [
-        `userId: ${uid}`,
-        `username: @${ctx.from.username || "-"}`,
-        `panelAdmin: ${gate.allowed ? "yes" : "no"}`,
-        `isOwner: ${gate.isOwner ? "yes" : "no"}`,
-        `ownerId: ${ownerId ?? "unknown"}`,
-      ].join("\n"),
-    );
-  });
+  registerMenuHandlers(instance);
 
   instance.catch((err) => {
     logger.error("[panel-bot] telegraf error", err);
   });
+
+  instance.telegram
+    .setMyCommands([
+      { command: "start", description: "打开面板菜单" },
+      { command: "status", description: "状态" },
+      { command: "plugins", description: "插件列表" },
+      { command: "restart", description: "重载插件" },
+      { command: "logs", description: "日志尾部" },
+      { command: "help", description: "帮助" },
+    ])
+    .catch((e: unknown) => logger.warn("[panel-bot] setMyCommands failed", e));
 
   // Launch and track the promise — it resolves when bot is stopped
   launchPromise = instance.launch({ dropPendingUpdates: true }).then(
@@ -235,8 +418,8 @@ export async function stopPanelBot(): Promise<void> {
 
 function escapeHtml(s: string): string {
   return s
-    .replace(/&/g, "&")
-    .replace(/</g, "<")
-    .replace(/>/g, ">")
-    .replace(/"/g, '"');
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }

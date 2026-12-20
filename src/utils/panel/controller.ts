@@ -84,7 +84,7 @@ export async function applyPanelRuntimeFromConfig(): Promise<{
 
     // 2) Validate bot token early - clear warning if set
     if (!cfg.botToken) {
-      warnings.push("未设置 bot token（.panel set <token>）");
+      warnings.push("未设置 bot token（发 .panel 自动申请，或 .panel set <token> 手动填）");
     }
 
     // 3) Start HTTP server FIRST (tunnel needs a target to proxy)
@@ -116,14 +116,14 @@ export async function applyPanelRuntimeFromConfig(): Promise<{
         }
       } else if (cfg.tunnelMode === "manual") {
         if (!cfg.publicBaseUrl) {
-          warnings.push("手动模式下未设置公网 HTTPS（.panel url https://...）");
+          warnings.push("手动模式下未设置公网 HTTPS（.panel url https://...），小程序入口不可用，按钮菜单不受影响");
         } else if (!/^https:\/\//i.test(cfg.publicBaseUrl)) {
           warnings.push("publicBaseUrl 必须是 https:// 开头");
         }
       } else {
         // tunnelMode === "off"
         if (!cfg.publicBaseUrl) {
-          warnings.push("未设置公网 HTTPS（.panel url https://...）— 小程序按钮将不可用");
+          warnings.push("未设置公网 HTTPS，小程序入口不可用，按钮菜单不受影响（可选 .panel url https://...）");
         } else if (!/^https:\/\//i.test(cfg.publicBaseUrl)) {
           warnings.push("publicBaseUrl 必须是 https:// 开头");
         }

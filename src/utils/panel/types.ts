@@ -30,6 +30,14 @@ export interface PanelConfig {
   tunnelMode: "manual" | "cloudflare" | "off";
   /** Last known cloudflare tunnel URL (read-only). */
   tunnelUrl: string;
+  /** Auto-provisioned panel bot username (without @). */
+  botUsername: string;
+  /** Auto-provisioned panel bot numeric id. */
+  botId: number;
+  /** When the panel bot was auto-provisioned (ms epoch, 0 = never). */
+  provisionedAt: number;
+  /** Last BotFather provisioning attempt (ms epoch, rate limit). */
+  lastProvisionAttemptAt: number;
 }
 
 export type PanelFieldType =

@@ -22,6 +22,10 @@ const DEFAULT_CONFIG: PanelConfig = {
   updatedAt: 0,
   tunnelMode: "off",
   tunnelUrl: "",
+  botUsername: "",
+  botId: 0,
+  provisionedAt: 0,
+  lastProvisionAttemptAt: 0,
 };
 
 let db: Store<PanelConfig> | null = null;
@@ -29,6 +33,20 @@ let dbPromise: Promise<Store<PanelConfig>> | null = null;
 
 function configPath(): string {
   return path.join(createDirectoryInAssets("panel"), "config.json");
+}
+
+/** Token lives in this file: dir 700, file 600. */
+function tightenConfigPermissions(file: string): void {
+  try {
+    fs.chmodSync(path.dirname(file), 0o700);
+  } catch {
+    /* ignore */
+  }
+  try {
+    if (fs.existsSync(file)) fs.chmodSync(file, 0o600);
+  } catch {
+    /* ignore */
+  }
 }
 
 function ensureSecret(cfg: PanelConfig): boolean {
@@ -60,7 +78,10 @@ async function getDb(): Promise<Store<PanelConfig>> {
         dirty = true;
       }
       if (ensureSecret(instance.data)) dirty = true;
-      if (dirty) await instance.write();
+      if (dirty) {
+        await instance.write();
+        tightenConfigPermissions(file);
+      }
       db = instance;
       return instance;
     })();
@@ -94,6 +115,7 @@ export async function updatePanelConfig(
   }
   instance.data = next;
   await instance.write();
+  tightenConfigPermissions(configPath());
   return { ...next, admins: [...next.admins] };
 }
 
