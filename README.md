@@ -10,8 +10,11 @@ Telegram userbot 框架（个人维护版）。插件不在本仓库，见配套
 `v<version>`，由 daily-release workflow 每天凌晨 1 点检查新提交后自动发布。
 登录设备页显示：设备名 `TeleBox`，应用版本与 `package.json` 一致。
 
-版本号进位规则：前两位最大 9，末位最大 99。例如 0.2.99 的下一版为 0.3.0，
-0.9.99 的下一版为 1.0.0，9.9.99 为上限。
+版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)：每位不设上限
+（1.9.0 的下一 minor 版为 1.10.0）。daily-release 按提交类型自动升位：
+破坏性变更（提交信息含 `BREAKING CHANGE:` 或类型带 `!`，如 `feat!:`）升
+major，新功能（`feat:`）升 minor，其余升 patch；0.x 阶段破坏性变更与
+新功能均升 minor，不自动进入 1.0.0，1.0.0 由人工在 `package.json` 设定。
 
 
 ## 技术栈

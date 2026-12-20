@@ -31,10 +31,12 @@ jobs:
             echo "No new commits since $LATEST, skip release."
             exit 0
           fi
-          # 版本号唯一来源 package.json；标签 v<version>，已存在则按进位规则递增至未占用版本
-          # 进位规则：major/minor 最大 9，patch 最大 99（0.2.99->0.3.0，0.9.99->1.0.0，9.9.99 封顶）
+          # SemVer：每位不设上限，升位由提交类型决定（feat 升 minor，
+          # 破坏性变更升 major，0.x 阶段升 minor，其余升 patch）
+          # package.json 版本高于最新标签时直接采用（人工升版，如进入 1.0.0）
           PKG=$(python3 .github/scripts/bump_version.py --check "$(node -p "require('./package.json').version")")
-          VERSION="$PKG"
+          git log $RANGE --pretty=format:'%an%x1f%B%x1e' > /tmp/commits.txt
+          VERSION=$(python3 .github/scripts/bump_version.py --next "$PKG" "${LATEST#v}" /tmp/commits.txt)
           while git rev-parse "v${VERSION}" >/dev/null 2>&1; do
             VERSION=$(python3 .github/scripts/bump_version.py "$VERSION")
           done
