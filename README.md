@@ -1,3 +1,5 @@
+<p align="center"><img src="telebox.png" width="128" alt="TeleBox" /></p>
+
 # TeleBox
 
 TeleBox 是个人维护的 Telegram userbot 框架。框架与全部官方插件位于同一仓库：
