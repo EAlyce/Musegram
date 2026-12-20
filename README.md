@@ -10,6 +10,21 @@ Telegram userbot 框架（个人维护版）。插件不在本仓库，见配套
 `v<version>`，由 daily-release workflow 每天凌晨 1 点检查新提交后自动发布。
 登录设备页显示：设备名 `TeleBox`，应用版本与 `package.json` 一致。
 
+
+## 帮助命令
+
+```text
+.help
+.help system
+.help plugins
+.help plugins 2
+.help <命令>
+.help search <关键词>
+```
+
+`.help` 总览分系统命令与插件命令两类；`.help <命令>` 可带前缀（如 `.help .aban`），
+没精确命中时自动按关键词搜索；插件命令多时分页显示。
+
 ## 技术栈
 
 - **运行时**：Node.js 24.x（engines 锁定 `24.x`）
