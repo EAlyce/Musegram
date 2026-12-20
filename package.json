@@ -1,6 +1,6 @@
 {
   "name": "telebox",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "TeleBox - Telegram userbot framework (personal fork)",
   "scripts": {
     "start": "node scripts/run-tsx.cjs ./src/index.ts",
