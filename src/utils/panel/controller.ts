@@ -20,9 +20,28 @@ import {
   registerPluginPanelAdapters,
   unregisterPluginPanelAdapters,
 } from "./settingsRegistry";
-import { startTunnel, stopTunnel, getTunnelUrl, isTunnelRunning } from "./cloudflareTunnel";
+import { startTunnel, stopTunnel, getTunnelUrl, isTunnelRunning, setTunnelUrlListener } from "./cloudflareTunnel";
 
 let providersReady = false;
+let tunnelListenerReady = false;
+
+/** 隧道新地址 -> 持久化 publicBaseUrl + 重绑菜单按钮（地址变化自动更新）。 */
+function ensureTunnelUrlListener(): void {
+  if (tunnelListenerReady) return;
+  tunnelListenerReady = true;
+  setTunnelUrlListener((url) => {
+    void (async () => {
+      try {
+        await updatePanelConfig({ tunnelUrl: url, publicBaseUrl: url });
+        const cfg = await readPanelConfig();
+        if (cfg.enabled) await applyMenuButton(getTelegrafInstance(), cfg);
+        logger.info(`[panel] tunnel URL updated, menu button rebound: ${url}`);
+      } catch (e) {
+        logger.warn("[panel] tunnel URL rebind failed", e);
+      }
+    })();
+  });
+}
 let applying: Promise<void> | null = null;
 
 export function ensurePanelProviders(): void {
@@ -59,6 +78,7 @@ export async function applyPanelRuntimeFromConfig(): Promise<{
   });
   try {
     ensurePanelProviders();
+    ensureTunnelUrlListener();
     const cfg = await readPanelConfig();
     const warnings: string[] = [];
 
@@ -90,7 +110,7 @@ export async function applyPanelRuntimeFromConfig(): Promise<{
     // 3) Start HTTP server FIRST (tunnel needs a target to proxy)
     // Uses self-healing port retry (see httpServer.ts)
     try {
-      await startHttpServer(cfg.bindHost || "0.0.0.0", cfg.bindPort || 8787);
+      await startHttpServer(cfg.bindHost || "127.0.0.1", cfg.bindPort || 8787);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       warnings.push(`HTTP 启动失败: ${msg}`);
@@ -102,7 +122,18 @@ export async function applyPanelRuntimeFromConfig(): Promise<{
     if (cfg.botToken) {
       // startTunnelRobust lives in httpServer to keep tunnel helpers together,
       // but the controller already imports httpServer above — no runtime cycle.
-      if (cfg.tunnelMode === "cloudflare") {
+      // auto（默认）：已配自有 HTTPS（域名/证书）则不走隧道；
+      // 否则自动起 cloudflared quick tunnel，免注册生成 https 地址，
+      // 用户发 .panel 后零配置即可用小程序。旧 trycloudflare 地址不算自有 HTTPS。
+      const hasOwnHttps =
+        !!cfg.publicBaseUrl && !cfg.publicBaseUrl.includes("trycloudflare.com");
+      const effectiveTunnel =
+        cfg.tunnelMode === "auto"
+          ? hasOwnHttps
+            ? "manual"
+            : "cloudflare"
+          : cfg.tunnelMode;
+      if (effectiveTunnel === "cloudflare") {
         // Start tunnel robustly with retries
         const tunnelUrl = await startTunnelRobust(cfg.bindPort || 8787);
         if (tunnelUrl) {
@@ -114,7 +145,7 @@ export async function applyPanelRuntimeFromConfig(): Promise<{
         } else {
           warnings.push("❌ Cloudflare Tunnel 启动失败（已重试多次）");
         }
-      } else if (cfg.tunnelMode === "manual") {
+      } else if (effectiveTunnel === "manual") {
         if (!cfg.publicBaseUrl) {
           warnings.push("手动模式下未设置公网 HTTPS（.panel url https://...），小程序入口不可用，按钮菜单不受影响");
         } else if (!/^https:\/\//i.test(cfg.publicBaseUrl)) {

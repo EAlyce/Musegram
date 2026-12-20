@@ -170,8 +170,15 @@ LGPL-2.1-only，见 [LICENSE](LICENSE)。
 - `.panel del`：向 BotFather 注销 bot 并清理本地 token。
 - token 只存本机 `assets/panel/config.json`（权限 600，不入库），
   日志只显示掩码。自动申请失败时可用 `.panel set <token>` 手动填
-  自己建的 bot。配了公网 HTTPS（`.panel url` / Cloudflare Tunnel）
-  时 bot 菜单还会多一个小程序入口，不配也不影响按钮菜单。
+  自己建的 bot。
+- 小程序（WebApp）零配置：默认自动隧道模式，发 `.panel` 后
+  telebox 自动下载 cloudflared（按 amd64/arm64 架构）、免注册起
+  Cloudflare quick tunnel 生成 https 地址、自动绑定 bot 菜单按钮；
+  隧道地址变化时自动更新菜单按钮 URL。所有用户同一路径，
+  不需要域名、证书或端口转发。面板 HTTP 只监听 127.0.0.1，
+  小程序访问经 initData 验签且只认主人（及 `.panel admin` 添加的管理员）。
+  有自有域名的用户可选 `.panel url https://你的域名` +
+  `.panel tunnel manual` 改走自己的 HTTPS；`.panel tunnel off` 关闭隧道。
 
 
 ## 掉线看门狗（watchdog 插件）

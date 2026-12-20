@@ -58,14 +58,14 @@ Bot 私聊按钮面板，自动向 @BotFather 申请专属机器人，只认主�
 <blockquote expandable><b>高级（可选）</b>
 • <code>${mainPrefix}panel set <bot_token></code> 手动填 token
 • <code>${mainPrefix}panel url https://你的域名</code> 小程序公网地址
-• <code>${mainPrefix}panel tunnel cloudflare|manual|off</code>
+• <code>${mainPrefix}panel tunnel auto|cloudflare|manual|off</code>（默认 auto：无自有域名时自动隧道生成小程序地址）
 • <code>${mainPrefix}panel port 8787</code> / <code>bind 0.0.0.0</code> / <code>name 显示名</code>
 • <code>${mainPrefix}panel admin add|del|list [userid]</code> 小程序额外管理员
 • <code>${mainPrefix}panel open</code> 小程序入口说明</blockquote>
 
 <b>用法</b>
 1. 发 <code>${mainPrefix}panel</code>，telebox 自动申请 bot 并回复链接
-2. 点开 bot 发 /start，用按钮看状态/插件/重启/日志
+2. 点开 bot 发 /start，用按钮看状态/插件/重启/日志；小程序入口自动生成（隧道 https 地址），点菜单按钮打开，无需域名配置
 3. 不用了发 <code>${mainPrefix}panel off</code> 停用，或 <code>${mainPrefix}panel del</code> 注销 bot`;
 
 async function statusText(): Promise<string> {
@@ -86,7 +86,7 @@ async function statusText(): Promise<string> {
     `• Bot: ${cfg.botToken ? maskToken(cfg.botToken) : "未设置"} ${isBotRunning() ? "(运行中)" : "(未运行)"}`,
     `• Bot 用户名: ${cfg.botUsername ? "@" + htmlEscape(cfg.botUsername) : "未记录"}`,
     `• HTTP: ${isHttpRunning() ? `✅ ${meta?.host}:${meta?.port}` : "❌ 未运行"}`,
-    `• Tunnel: ${cfg.tunnelMode === "cloudflare" ? (tunnelRunning ? `✅ ${tunnelUrl}` : "⏳ 启动中") : cfg.tunnelMode === "manual" ? "手动模式" : "关闭"}`,
+    `• Tunnel: ${cfg.tunnelMode === "cloudflare" || cfg.tunnelMode === "auto" ? (tunnelRunning ? `✅ ${tunnelUrl}` : "⏳ 启动中/自动") : cfg.tunnelMode === "manual" ? "手动模式" : "关闭"}`,
     `• 公网: ${cfg.publicBaseUrl ? htmlEscape(cfg.publicBaseUrl) : "未设置"}`,
     `• 菜单按钮: ${menuBtnLine}`,
     `• 显示名: ${htmlEscape(cfg.displayName || "TeleBox Panel")}`,
@@ -150,6 +150,11 @@ class PanelPlugin extends Plugin {
             await msg.edit({ text: "⏳ 正在向 @BotFather 申请面板机器人…", parseMode: "html" });
           }
           const provisioned = await provisionPanelBot();
+          // 统一自动隧道：无自有 HTTPS 时切 auto，.panel 后自动起隧道配小程序
+          const cfgA = await readPanelConfig();
+          if (!cfgA.publicBaseUrl || cfgA.publicBaseUrl.includes("trycloudflare.com")) {
+            if (cfgA.tunnelMode !== "auto") await updatePanelConfig({ tunnelMode: "auto" });
+          }
           await setPanelEnabled(true);
           const result = await applyPanelRuntimeFromConfig();
           const link = provisioned.username ? `https://t.me/${provisioned.username}` : "";
@@ -194,6 +199,10 @@ class PanelPlugin extends Plugin {
           if (!cfgOn.botToken) {
             await msg.edit({ text: "⏳ 正在向 @BotFather 申请面板机器人…", parseMode: "html" });
             await provisionPanelBot();
+          }
+          const cfgB = await readPanelConfig();
+          if (!cfgB.publicBaseUrl || cfgB.publicBaseUrl.includes("trycloudflare.com")) {
+            if (cfgB.tunnelMode !== "auto") await updatePanelConfig({ tunnelMode: "auto" });
           }
           await setPanelEnabled(true);
           const result = await applyPanelRuntimeFromConfig();
@@ -264,8 +273,8 @@ class PanelPlugin extends Plugin {
 
         if (sub === "tunnel") {
           const action = (rest[0] || "").toLowerCase();
-          if (action === "on" || action === "cloudflare" || action === "cf") {
-            await updatePanelConfig({ tunnelMode: "cloudflare" });
+          if (action === "on" || action === "cloudflare" || action === "cf" || action === "auto") {
+            await updatePanelConfig({ tunnelMode: action === "auto" ? "auto" : "cloudflare" });
             const cfg = await readPanelConfig();
             if (cfg.enabled) {
               // Trigger async tunnel start (don't await)
@@ -331,6 +340,7 @@ class PanelPlugin extends Plugin {
           await msg.edit({
             text:
               `用法:\n` +
+              `<code>${mainPrefix}panel tunnel auto</code> — 自动隧道（默认，免注册生成小程序地址）\n` +
               `<code>${mainPrefix}panel tunnel on</code> — 启用 Cloudflare 自动隧道\n` +
               `<code>${mainPrefix}panel tunnel off</code> — 关闭隧道\n` +
               `<code>${mainPrefix}panel tunnel manual</code> — 手动模式（自行配 URL）\n` +

@@ -17,6 +17,12 @@ let starting = false;
 let intentionalStop = false;
 let restartAttempts = 0;
 let restartTimeout: NodeJS.Timeout | null = null;
+let urlListener: ((url: string) => void) | null = null;
+
+/** 隧道地址变化（含自动重启后新地址）时回调，controller 据此持久化并重绑菜单按钮。 */
+export function setTunnelUrlListener(fn: ((url: string) => void) | null): void {
+  urlListener = fn;
+}
 const MAX_RESTART_ATTEMPTS = 10;
 const BASE_RESTART_DELAY_MS = 5000;
 const MAX_RESTART_DELAY_MS = 300000; // 5 minutes
@@ -24,7 +30,9 @@ const MAX_RESTART_DELAY_MS = 300000; // 5 minutes
 const ASSETS_DIR = path.join(process.cwd(), "assets", "panel", "cloudflared");
 const BINARY_PATH = path.join(ASSETS_DIR, "cloudflared");
 const VERSION_FILE = path.join(ASSETS_DIR, "version.txt");
-const DOWNLOAD_URL = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64";
+const DOWNLOAD_URL =
+  "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-" +
+  (process.arch === "arm64" ? "arm64" : "amd64");
 
 /**
  * Kill orphaned cloudflared tunnel processes from previous bot instances.
@@ -289,7 +297,11 @@ async function startTunnelOnce(bin: string, port: number): Promise<string> {
             // Clean up table format
             url = url.replace(/^.*\|\s*/, "").replace(/\s*\|.*$/, "");
             if (url.startsWith("https://")) {
+              const changed = capturedUrl !== url;
               capturedUrl = url;
+              if (changed && urlListener) {
+                try { urlListener(url); } catch { /* ignore */ }
+              }
               logger.info(`[panel-tunnel] captured URL from ${source}: ${capturedUrl}`);
               // 无论从 data 事件还是 buffer 轮询捕获，都立即 resolve，
               // 否则 Promise 会一直挂起（要等 30s 超时才继续），

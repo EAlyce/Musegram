@@ -26,8 +26,8 @@ export interface PanelConfig {
   /** Optional display name override shown in the WebApp header. */
   displayName: string;
   updatedAt: number;
-  /** Tunnel mode: "manual" | "cloudflare" | "off" */
-  tunnelMode: "manual" | "cloudflare" | "off";
+  /** Tunnel mode: "auto" (default: custom HTTPS if set, else cloudflared quick tunnel) | "manual" | "cloudflare" | "off" */
+  tunnelMode: "auto" | "manual" | "cloudflare" | "off";
   /** Last known cloudflare tunnel URL (read-only). */
   tunnelUrl: string;
   /** Auto-provisioned panel bot username (without @). */
