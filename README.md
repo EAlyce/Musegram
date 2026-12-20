@@ -156,6 +156,7 @@ Enable telebox drop alerts (watchdog)? [y/N]:
 - 输入 `y` 后填告警邮箱（回车可跳过，之后在 Telegram 里再配）；
 - 直接回车或输入 `n` 跳过，之后随时能开；
 - 无交互安装（管道/脚本）：设置环境变量 `TELEBOX_WATCHDOG_EMAIL=你的邮箱` 即开启，不设置则不开启。
+- 安装完成后脚本会用**红字**列出需要你手动做的事（如点 FormSubmit Activate 激活链接、装 ntfy App 订阅 topic、填 api_id/api_hash），只显示与你所选功能相关的项，照着做完再启动。
 
 ### 命令（在 Telegram 里发，一条一条复制）
 

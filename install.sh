@@ -5,6 +5,10 @@ REPO_URL="https://github.com/EAlyce/telebox.git"
 INSTALL_DIR="${TELEBOX_DIR:-$HOME/telebox}"
 
 SESSION_FILE="${TELEBOX_SESSION_FILE:-}"
+SESSION_IMPORTED=0
+CONFIG_TEMPLATE=0
+WATCHDOG_ENABLED=0
+WATCHDOG_NTFY="${TELEBOX_WATCHDOG_NTFY:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --session-file)
@@ -79,6 +83,7 @@ if [ -n "$SESSION_FILE" ]; then
   if [ ! -f "$SESSION_FILE" ]; then
     echo "Session file not found: $SESSION_FILE" >&2; exit 1
   fi
+  SESSION_IMPORTED=1
   echo "==> Importing session from $SESSION_FILE"
   SESSION_FILE="$SESSION_FILE" node <<'NODE'
 const fs = require("fs");
@@ -110,6 +115,7 @@ elif [ ! -f config.json ]; then
 }
 JSON
   chmod 600 config.json
+  CONFIG_TEMPLATE=1
   echo "==> Created config.json template. Fill in api_id/api_hash from https://my.telegram.org"
 fi
 [ -f .env ] || cp .env-sample .env 2>/dev/null || true
@@ -131,20 +137,51 @@ if [ -z "$WATCHDOG_EMAIL" ] && [ -t 0 ]; then
     *) echo "==> Watchdog alerts skipped. Enable later in Telegram: .watchdog on" ;;
   esac
 fi
-if [ -n "$WATCHDOG_EMAIL" ]; then
+if [ -n "$WATCHDOG_EMAIL" ] || [ -n "$WATCHDOG_NTFY" ]; then
   mkdir -p assets/watchdog
-  WATCHDOG_EMAIL="$WATCHDOG_EMAIL" node <<'NODE'
+  set +e
+  WATCHDOG_EMAIL="$WATCHDOG_EMAIL" WATCHDOG_NTFY="$WATCHDOG_NTFY" node <<'NODE'
 const fs = require("fs");
-const email = process.env.WATCHDOG_EMAIL.trim();
-if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { console.error("Invalid email, watchdog not configured: " + email); process.exit(0); }
+const email = (process.env.WATCHDOG_EMAIL || "").trim();
+const ntfyTopic = (process.env.WATCHDOG_NTFY || "").trim();
+if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { console.error("Invalid email, watchdog not configured: " + email); process.exit(3); }
 fs.mkdirSync("assets/watchdog", { recursive: true });
 fs.writeFileSync("assets/watchdog/watchdog_config.json",
-  JSON.stringify({ enabled: true, email, ntfyTopic: "" }, null, 2) + "\n", { mode: 0o600 });
-console.log("==> Watchdog enabled, alerts to " + email);
+  JSON.stringify({ enabled: true, email, ntfyTopic }, null, 2) + "\n", { mode: 0o600 });
+console.log("==> Watchdog enabled" + (email ? ", alerts to " + email : "") + (ntfyTopic ? ", ntfy topic " + ntfyTopic : ""));
 console.log("    First alert triggers a formsubmit.co activation email - click Activate once.");
 NODE
+  WD_RC=$?
+  set -e
+  if [ "$WD_RC" -eq 0 ]; then WATCHDOG_ENABLED=1; else WATCHDOG_EMAIL=""; WATCHDOG_NTFY=""; fi
 fi
 
 echo "==> Done. Start with: cd $INSTALL_DIR && pnpm start"
 echo "    Or with pm2:  pnpm add -g pm2 && pm2 start ecosystem.config.js"
 echo "    Plugins: copy .ts files from https://github.com/EAlyce/telebox-plugins into plugins/"
+
+# --- manual steps the user must do (red, only for enabled features) ---
+RED=$'\033[31m'; RESET=$'\033[0m'
+TODO=()
+if [ "$CONFIG_TEMPLATE" -eq 1 ]; then
+  TODO+=("Fill in api_id/api_hash in config.json (get them at https://my.telegram.org), then start telebox and log in with your phone number + code.")
+elif [ "$SESSION_IMPORTED" -eq 0 ] && [ ! -s config.json ]; then
+  TODO+=("No login session yet: start telebox and log in, or re-run with --session-file <path>.")
+fi
+if [ "$WATCHDOG_ENABLED" -eq 1 ] && [ -n "$WATCHDOG_EMAIL" ]; then
+  TODO+=("Watchdog email: open your mailbox ($WATCHDOG_EMAIL) and click the Activate link in the FormSubmit activation email. Check the spam folder too. Alert emails will NOT be delivered until you activate.")
+fi
+if [ "$WATCHDOG_ENABLED" -eq 1 ] && [ -n "$WATCHDOG_NTFY" ]; then
+  TODO+=("Watchdog ntfy: install the ntfy app and subscribe to topic: $WATCHDOG_NTFY")
+fi
+if [ "${#TODO[@]}" -gt 0 ]; then
+  echo ""
+  printf '%s============================================================%s\n' "$RED" "$RESET"
+  printf '%s  ACTION REQUIRED - please do these manually:%s\n' "$RED" "$RESET"
+  i=1
+  for item in "${TODO[@]}"; do
+    printf '%s  %d. %s%s\n' "$RED" "$i" "$item" "$RESET"
+    i=$((i + 1))
+  done
+  printf '%s============================================================%s\n' "$RED" "$RESET"
+fi
