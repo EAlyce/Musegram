@@ -93,3 +93,59 @@ export async function editResult(
     setTimeout(() => { msg.delete({ revoke: true }).catch(() => {}); }, opts.autoDeleteSec * 1000);
   }
 }
+
+/** Full user info (common chats, blocked, about) or null. */
+export async function getFullUser(client: TelegramClient, userId: number): Promise<any | null> {
+  try {
+    const res = await client.invoke(new Api.users.GetFullUser({ id: userId as any })) as any;
+    return res?.fullUser ?? null;
+  } catch { return null; }
+}
+
+/** Channel/supergroup participant info, or null if not a participant / error. */
+export async function getParticipant(client: TelegramClient, channel: any, user: any): Promise<any | null> {
+  try {
+    const res = await client.invoke(new Api.channels.GetParticipant({ channel, participant: user })) as any;
+    return res?.participant ?? null;
+  } catch { return null; }
+}
+
+/** Ban (untilDate=0 permanent) / mute via EditBanned; returns success. */
+export async function editBanned(
+  client: TelegramClient, channel: any, user: any,
+  rights: { viewMessages?: boolean; sendMessages?: boolean; untilDate?: number }
+): Promise<boolean> {
+  try {
+    await withFloodRetry(() => client.invoke(new Api.channels.EditBanned({
+      channel,
+      participant: user,
+      bannedRights: new Api.ChatBannedRights({
+        viewMessages: rights.viewMessages ?? false,
+        sendMessages: rights.sendMessages ?? false,
+        untilDate: rights.untilDate ?? 0,
+      }),
+    })));
+    return true;
+  } catch { return false; }
+}
+
+/** Archive/unarchive a chat (folder 1 = archive, 0 = main). */
+export async function setArchived(client: TelegramClient, peer: any, archived: boolean): Promise<boolean> {
+  try {
+    await client.invoke(new Api.folders.EditPeerFolders({
+      folderPeers: [new Api.InputFolderPeer({ peer, folderId: archived ? 1 : 0 })],
+    }));
+    return true;
+  } catch { return false; }
+}
+
+/** Mute/unmute notifications for a peer (muteUntil: unix ts, 0 = unmute). */
+export async function setMuted(client: TelegramClient, peer: any, muteUntil: number): Promise<boolean> {
+  try {
+    await client.invoke(new Api.account.UpdateNotifySettings({
+      peer: new Api.InputNotifyPeer({ peer }),
+      settings: new Api.InputPeerNotifySettings({ muteUntil, showPreviews: muteUntil === 0, silent: muteUntil !== 0 }),
+    }));
+    return true;
+  } catch { return false; }
+}
