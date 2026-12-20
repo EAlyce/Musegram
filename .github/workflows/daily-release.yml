@@ -41,29 +41,6 @@ jobs:
             NEW_TAG="v${PKG}"
           fi
           echo "New version: $NEW_TAG"
-          {
-            echo "## $NEW_TAG 更新日志"
-            echo ""
-            echo "自 $LATEST 以来共 $(echo "$COMMITS" | wc -l) 个提交，详细如下："
-            echo ""
-            for sha in $(git log $RANGE --pretty=format:'%H' --reverse); do
-              subject=$(git log -1 --pretty=format:'%s' "$sha")
-              case "$subject" in *"[skip ci]"*) continue;; esac
-              echo "### $subject"
-              echo ""
-              echo "- 提交：\`$(git log -1 --pretty=format:'%h' "$sha")\`，作者 $(git log -1 --pretty=format:'%an' "$sha")，时间 $(git log -1 --pretty=format:'%ad' --date=format:'%Y-%m-%d %H:%M' "$sha")"
-              body=$(git log -1 --pretty=format:'%b' "$sha")
-              if [ -n "$body" ]; then echo ""; echo "$body"; fi
-              echo ""
-              echo "改动文件："
-              echo ""
-              echo '```'
-              git show --stat --format='' "$sha" | sed '/^$/d'
-              echo '```'
-              echo ""
-            done
-            echo "---"
-            echo "源码包使用 GitHub 自动生成的 Source code (zip / tar.gz)。"
-          } > /tmp/release-notes.md
+          python3 .github/scripts/release_notes.py "$NEW_TAG" "$LATEST" "$RANGE" > /tmp/release-notes.md
           gh release create "$NEW_TAG" --title "$NEW_TAG" --notes-file /tmp/release-notes.md
           echo "Released $NEW_TAG"
