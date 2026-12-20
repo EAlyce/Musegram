@@ -3,6 +3,8 @@
  * Properly handles bot lifecycle to avoid 409 Conflict on restart.
  */
 
+import * as fs from "fs";
+import * as os from "os";
 import { Telegraf, Markup } from "telegraf";
 import { logger } from "@utils/logger";
 import { readPanelConfig } from "./configStore";
@@ -123,14 +125,86 @@ async function isOwner(uid: number | undefined): Promise<boolean> {
 
 function mainKeyboard(baseUrl: string) {
   const rows: ReturnType<typeof Markup.button.callback>[][] = [
-    [Markup.button.callback("📊 状态", "panel:status"), Markup.button.callback("🧩 插件", "panel:plugins")],
-    [Markup.button.callback("🔄 重启", "panel:restart"), Markup.button.callback("📜 日志", "panel:logs")],
-    [Markup.button.callback("❓ 帮助", "panel:help")],
+    [Markup.button.callback("📊 状态", "panel:status"), Markup.button.callback("🔄 重启", "panel:restart")],
+    [Markup.button.callback("📜 日志", "panel:logs"), Markup.button.callback("❓ 帮助", "panel:help")],
   ];
   if (baseUrl && /^https:\/\//i.test(baseUrl)) {
     rows.push([Markup.button.webApp("🎛️ 打开小程序", webAppUrl(baseUrl)) as never]);
   }
   return Markup.inlineKeyboard(rows as never);
+}
+
+
+// ---- 实时资源占用（状态按钮点击时现场采样） ----
+
+function formatGB(bytes: number): string {
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+}
+
+function cpuTimesTotal(): { idle: number; total: number; cores: number } {
+  const cpus = os.cpus();
+  let idle = 0;
+  let total = 0;
+  for (const cpu of cpus) {
+    idle += cpu.times.idle;
+    total += cpu.times.user + cpu.times.nice + cpu.times.sys + cpu.times.idle + cpu.times.irq;
+  }
+  return { idle, total, cores: cpus.length };
+}
+
+/** 全部 CPU 核心总和占用：两次采样差值（0-100%，非单核口径）。 */
+async function cpuUsagePercent(sampleMs = 500): Promise<{ percent: number; cores: number }> {
+  const a = cpuTimesTotal();
+  await new Promise((r) => setTimeout(r, sampleMs));
+  const b = cpuTimesTotal();
+  const totalDelta = b.total - a.total;
+  const idleDelta = b.idle - a.idle;
+  const percent = totalDelta > 0 ? Math.min(100, Math.max(0, (1 - idleDelta / totalDelta) * 100)) : 0;
+  return { percent, cores: b.cores };
+}
+
+function memoryUsage(): { percent: number; used: number; total: number } {
+  // Linux 用 MemAvailable 口径（与 free/htop 一致），os.freemem 不含可回收缓存会虚高。
+  try {
+    const meminfo = fs.readFileSync("/proc/meminfo", "utf8");
+    const totalKb = Number(/MemTotal:\s+(\d+) kB/.exec(meminfo)?.[1]);
+    const availKb = Number(/MemAvailable:\s+(\d+) kB/.exec(meminfo)?.[1]);
+    if (totalKb > 0 && availKb >= 0) {
+      const total = totalKb * 1024;
+      const used = total - availKb * 1024;
+      return { percent: (used / total) * 100, used, total };
+    }
+  } catch { /* 非 Linux 走 os 口径 */ }
+  const total = os.totalmem();
+  const used = total - os.freemem();
+  return { percent: total > 0 ? (used / total) * 100 : 0, used, total };
+}
+
+function diskUsage(): { percent: number; used: number; total: number } | null {
+  try {
+    const st = fs.statfsSync(process.cwd());
+    const total = st.blocks * st.bsize;
+    const used = total - st.bfree * st.bsize;
+    const avail = st.bavail * st.bsize;
+    // 与 df Use% 同口径：used / (used + avail)
+    const percent = used + avail > 0 ? (used / (used + avail)) * 100 : 0;
+    return { percent, used, total };
+  } catch {
+    return null;
+  }
+}
+
+export async function systemResourceLines(): Promise<string[]> {
+  const [cpu, mem, disk] = await Promise.all([
+    cpuUsagePercent().catch(() => null),
+    Promise.resolve().then(memoryUsage).catch(() => null),
+    Promise.resolve().then(diskUsage).catch(() => null),
+  ]);
+  const lines: string[] = [];
+  if (cpu) lines.push(`CPU：${cpu.percent.toFixed(1)}%（${cpu.cores} 核总和）`);
+  if (mem) lines.push(`内存：${mem.percent.toFixed(1)}%（${formatGB(mem.used)} / ${formatGB(mem.total)}）`);
+  if (disk) lines.push(`硬盘：${disk.percent.toFixed(1)}%（${formatGB(disk.used)} / ${formatGB(disk.total)}）`);
+  return lines;
 }
 
 async function statusText(): Promise<string> {
@@ -169,31 +243,9 @@ async function statusText(): Promise<string> {
     `运行时长：${formatUptime(process.uptime())}`,
     `插件：${pluginCount} 个 / 命令 ${commandCount} 条`,
     `MTProto：${connected}`,
+    ...(await systemResourceLines()),
     cfg.botUsername ? `面板 Bot：@${escapeHtml(cfg.botUsername)}` : "",
   ].filter(Boolean).join("\n");
-}
-
-function pluginsText(): string {
-  try {
-    const pm = require("@utils/pluginManager");
-    const entries = pm.listPluginEntries() as Array<{
-      plugin: { name?: string; cmdHandlers?: Record<string, unknown> };
-      builtin?: boolean;
-    }>;
-    const lines = entries.map((e) => {
-      const name = e.plugin.name || "(未命名)";
-      const cmds = e.plugin.cmdHandlers ? Object.keys(e.plugin.cmdHandlers).length : 0;
-      return `• ${escapeHtml(name)}（${cmds} 命令${e.builtin ? "，系统" : ""}）`;
-    });
-    const head = `🧩 <b>已加载插件 ${entries.length} 个</b>\n`;
-    let body = lines.join("\n");
-    if (head.length + body.length > 3500) {
-      body = body.slice(0, 3400) + "\n…（已截断）";
-    }
-    return head + body;
-  } catch (e) {
-    return `❌ 读取插件列表失败：${escapeHtml(e instanceof Error ? e.message : String(e))}`;
-  }
 }
 
 function logsText(): string {
@@ -211,8 +263,7 @@ function logsText(): string {
 const BOT_HELP = [
   "❓ <b>面板帮助</b>",
   "按钮或指令都可以：",
-  "/status — 状态（版本/时长/插件/连接）",
-  "/plugins — 插件列表",
+  "/status — 状态（版本/时长/连接/CPU/内存/硬盘）",
   "/restart — 重载插件（需确认）",
   "/logs — 日志尾部",
   "/help — 本帮助",
@@ -268,7 +319,7 @@ function registerMenuHandlers(instance: Telegraf): void {
 
   textCmd("panel", async (ctx) => replyMenu(ctx));
   textCmd("status", async (ctx) => replyMenu(ctx, await statusText()));
-  textCmd("plugins", async (ctx) => replyMenu(ctx, pluginsText()));
+  textCmd("plugins", async (ctx) => replyMenu(ctx, "🧩 插件管理请打开小程序商城页。"));
   textCmd("logs", async (ctx) => replyMenu(ctx, logsText()));
   textCmd("help", async (ctx) => replyMenu(ctx, BOT_HELP));
   textCmd("whoami", async (ctx) => {
@@ -291,7 +342,7 @@ function registerMenuHandlers(instance: Telegraf): void {
       const action = (ctx.match as RegExpMatchArray)[1];
       await ctx.answerCbQuery().catch(() => undefined);
       if (action === "status") return replyMenu(ctx, await statusText());
-      if (action === "plugins") return replyMenu(ctx, pluginsText());
+      if (action === "plugins") return replyMenu(ctx, "🧩 插件管理请打开小程序商城页。");
       if (action === "logs") return replyMenu(ctx, logsText());
       if (action === "help") return replyMenu(ctx, BOT_HELP);
       if (action === "restart") {
@@ -420,7 +471,6 @@ async function startPanelBotInternal(): Promise<void> {
     .setMyCommands([
       { command: "start", description: "打开面板菜单" },
       { command: "status", description: "状态" },
-      { command: "plugins", description: "插件列表" },
       { command: "restart", description: "重载插件" },
       { command: "logs", description: "日志尾部" },
       { command: "help", description: "帮助" },
