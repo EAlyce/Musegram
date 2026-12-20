@@ -97,6 +97,8 @@ export class GenerationContext {
   private readonly currentTaskStorage = new AsyncLocalStorage<TaskEntry>();
   private lifecycleState: GenerationLifecycleState = "active";
   private abortCause: unknown;
+  private readonly children = new Set<GenerationContext>();
+  private parent: GenerationContext | null = null;
   // FinalizationRegistry unregister token (holder object passed as 3rd arg to register)
   private readonly _frHolder: { ctx: GenerationContext; gen: number };
 
@@ -126,10 +128,28 @@ export class GenerationContext {
   /** Number of in-flight tracked tasks (excludes the current ALS task if any). */
   getTrackedTaskCount(): number {
     const selfEntry = this.currentTaskStorage.getStore();
-    if (selfEntry && this.tasks.has(selfEntry)) {
-      return Math.max(0, this.tasks.size - 1);
+    let count = this.tasks.size;
+    if (selfEntry && this.tasks.has(selfEntry)) count -= 1;
+    for (const child of this.children) count += child.getTrackedTaskCount();
+    return Math.max(0, count);
+  }
+
+  /**
+   * Per-plugin child scope: same generation number, own abort/disposables.
+   * Parent abort cascades to children; disposing a child (single-plugin
+   * unload) removes only that plugin listeners/timers/cron without
+   * touching the generation or other plugins.
+   */
+  createChild(): GenerationContext {
+    const child = new GenerationContext(this.generation);
+    child.parent = this;
+    this.children.add(child);
+    if (this.signal.aborted) {
+      child.abort(this.abortCause);
+    } else {
+      this.signal.addEventListener("abort", () => child.abort(this.abortCause), { once: true });
     }
-    return this.tasks.size;
+    return child;
   }
 
   // ── 生命周期 ──
@@ -348,6 +368,13 @@ export class GenerationContext {
     }
     this.lifecycleState = "draining";
 
+    // 0. 先 dispose 子作用域（单插件 scope），并行执行
+    if (this.children.size > 0) {
+      const kids = [...this.children];
+      this.children.clear();
+      await Promise.all(kids.map((k) => k.dispose(timeoutMs).catch(() => undefined)));
+    }
+
     // 1. 执行所有 disposable
     const errors: unknown[] = [];
     const disposableEntries = [...this.disposables];
@@ -386,6 +413,8 @@ export class GenerationContext {
     const pendingTaskCount = selfEntry && this.tasks.has(selfEntry)
       ? Math.max(0, this.tasks.size - 1)
       : this.tasks.size;
+
+    this.parent?.children.delete(this);
 
     // 从 FinalizationRegistry 注销，避免重复清理
     // Use holder as unregister token (same object passed as 3rd arg to register)

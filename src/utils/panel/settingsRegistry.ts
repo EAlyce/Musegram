@@ -13,6 +13,7 @@ import type { PanelSettingField, PanelSettingsProvider } from "./types";
 import { getPluginPanelAdapters } from "@utils/pluginManager";
 
 const providers = new Map<string, PanelSettingsProvider>();
+const pluginAdapterIds = new Set<string>();
 
 export function registerPanelSettings(provider: PanelSettingsProvider): void {
   if (!provider?.id || typeof provider.id !== "string") {
@@ -116,6 +117,7 @@ export function registerPluginPanelAdapters(): void {
       setValues: adapter.setValues.bind(adapter),
     };
     registerPanelSettings(provider);
+    pluginAdapterIds.add(adapter.id);
   }
 }
 
@@ -123,5 +125,30 @@ export function unregisterPluginPanelAdapters(): void {
   const adapters = getPluginPanelAdapters();
   for (const adapter of adapters) {
     unregisterPanelSettings(adapter.id);
+  }
+}
+
+/** Diff-sync plugin panel adapters after incremental load/unload or reload. */
+export function syncPluginPanelAdapters(): void {
+  const adapters = getPluginPanelAdapters();
+  const current = new Set(adapters.map((a) => a.id));
+  for (const id of [...pluginAdapterIds]) {
+    if (!current.has(id)) {
+      unregisterPanelSettings(id);
+      pluginAdapterIds.delete(id);
+    }
+  }
+  for (const adapter of adapters) {
+    registerPanelSettings({
+      id: adapter.id,
+      title: adapter.title,
+      description: adapter.description,
+      category: adapter.category || "插件配置",
+      icon: adapter.icon || "⚙️",
+      getSchema: adapter.getSchema.bind(adapter),
+      getValues: adapter.getValues.bind(adapter),
+      setValues: adapter.setValues.bind(adapter),
+    });
+    pluginAdapterIds.add(adapter.id);
   }
 }

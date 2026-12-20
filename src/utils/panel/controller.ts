@@ -19,6 +19,7 @@ import {
 import {
   registerPluginPanelAdapters,
   unregisterPluginPanelAdapters,
+  syncPluginPanelAdapters,
 } from "./settingsRegistry";
 import { startTunnel, stopTunnel, getTunnelUrl, isTunnelRunning, setTunnelUrlListener } from "./cloudflareTunnel";
 
@@ -45,11 +46,16 @@ function ensureTunnelUrlListener(): void {
 let applying: Promise<void> | null = null;
 
 export function ensurePanelProviders(): void {
-  if (providersReady) return;
-  registerBuiltinPanelProviders();
-  registerAiPanelProviders();
-  registerPluginPanelAdapters();
-  providersReady = true;
+  if (!providersReady) {
+    registerBuiltinPanelProviders();
+    registerAiPanelProviders();
+    registerPluginPanelAdapters();
+    providersReady = true;
+    return;
+  }
+  // Panel services survive runtime reloads; plugin adapters may have
+  // changed with the new generation / incremental load-unload.
+  syncPluginPanelAdapters();
 }
 
 export function teardownPanelProviders(): void {
@@ -82,10 +88,8 @@ export async function applyPanelRuntimeFromConfig(): Promise<{
     const cfg = await readPanelConfig();
     const warnings: string[] = [];
 
-    // 1) Stop any existing tunnel first
-    stopTunnel();
-
     if (!cfg.enabled) {
+      stopTunnel();
       // Panel 关闭 → 主动清掉 Chat Menu Button，恢复 Telegram 默认。
       // 必须在 stopPanelBot 之前调，clearMenuButton 内部会通过 getTelegrafInstance 拿活实例。
       await clearMenuButton(getTelegrafInstance());
@@ -134,8 +138,11 @@ export async function applyPanelRuntimeFromConfig(): Promise<{
             : "cloudflare"
           : cfg.tunnelMode;
       if (effectiveTunnel === "cloudflare") {
-        // Start tunnel robustly with retries
-        const tunnelUrl = await startTunnelRobust(cfg.bindPort || 8787);
+        // Reuse a live tunnel: restarting it changes the public URL and
+        // kills the open mini-app page. Only start when not running.
+        const tunnelUrl = isTunnelRunning() && getTunnelUrl()
+          ? getTunnelUrl()
+          : await startTunnelRobust(cfg.bindPort || 8787);
         if (tunnelUrl) {
           // URL already persisted by startTunnelRobust
           logger.info(`[panel] Cloudflare Tunnel ready: ${tunnelUrl}`);
@@ -146,12 +153,14 @@ export async function applyPanelRuntimeFromConfig(): Promise<{
           warnings.push("❌ Cloudflare Tunnel 启动失败（已重试多次）");
         }
       } else if (effectiveTunnel === "manual") {
+        stopTunnel();
         if (!cfg.publicBaseUrl) {
           warnings.push("手动模式下未设置公网 HTTPS（.panel url https://...），小程序入口不可用，按钮菜单不受影响");
         } else if (!/^https:\/\//i.test(cfg.publicBaseUrl)) {
           warnings.push("publicBaseUrl 必须是 https:// 开头");
         }
       } else {
+        stopTunnel();
         // tunnelMode === "off"
         if (!cfg.publicBaseUrl) {
           warnings.push("未设置公网 HTTPS，小程序入口不可用，按钮菜单不受影响（可选 .panel url https://...）");

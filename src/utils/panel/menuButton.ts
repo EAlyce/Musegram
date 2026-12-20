@@ -72,6 +72,9 @@ export async function applyMenuButton(
 
   const text = (cfg.displayName || "TeleBox Panel").slice(0, 64);
   const url = webAppUrl(cfg.publicBaseUrl);
+  if (lastBound.bound && lastBound.url === url && lastBound.text === text) {
+    return lastBound; // unchanged: skip Bot API call
+  }
 
   try {
     await instance.telegram.setChatMenuButton({

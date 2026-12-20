@@ -92,12 +92,12 @@
     if (label) btn.textContent = label;
     return () => { btn.disabled = false; btn.classList.remove("loading"); btn.textContent = old; };
   }
-  /* 操作后回拉校验：等热重载完成再刷列表+首页，失败自动重试 */
+  /* 操作后回拉校验：增量加载已同步完成，立即刷新；失败才短重试 */
   async function refreshAfterOp(tab) {
-    for (const wait of [900, 1600, 2600]) {
-      await new Promise((r) => setTimeout(r, wait));
+    for (const wait of [0, 700, 1500]) {
+      if (wait) await new Promise((r) => setTimeout(r, wait));
       try { await loadTpm(tab || tpmTab); await loadHome(); return; }
-      catch { /* 重载中，继续等 */ }
+      catch { /* 短暂不可用，继续等 */ }
     }
   }
 
@@ -317,7 +317,7 @@
   /* ===== TPM ===== */
   let tpmTab = "remote";
 
-  async function loadTpm(tab) {
+  async function loadTpm(tab, isRetry) {
     tpmTab = tab || tpmTab;
     $$("[data-tpm-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tpmTab === tpmTab));
     const list = $("#tpm-list");
@@ -442,7 +442,13 @@
         });
       }
     } catch (e) {
-      list.innerHTML = `<div class="empty">❌ ${escape(e.message)}</div>`;
+      // 保留旧列表，只提示并自动重试一次，不整页空白
+      if (list.querySelector(".list-item") && !isRetry) {
+        toast("⏳ " + e.message + "，自动重试中…");
+        setTimeout(() => { loadTpm(tpmTab, true).catch(() => {}); }, 1500);
+      } else {
+        list.innerHTML = `<div class="empty">❌ ${escape(e.message)}</div>`;
+      }
     }
   }
 

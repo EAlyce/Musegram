@@ -30,7 +30,6 @@ import {
 } from "@utils/panel/configStore";
 import {
   applyPanelRuntimeFromConfig,
-  shutdownPanelRuntime,
   ensurePanelProviders,
 } from "@utils/panel/controller";
 import { getOwnerId } from "@utils/panel/owner";
@@ -120,11 +119,11 @@ class PanelPlugin extends Plugin {
   }
 
   async cleanup(): Promise<void> {
-    try {
-      await shutdownPanelRuntime();
-    } catch (e: unknown) {
-      logger.warn("[panel] cleanup failed", e);
-    }
+    // Panel HTTP/bot/tunnel are process-level services decoupled from the
+    // plugin generation: keep them running across runtime reloads so the
+    // mini-app URL and open page survive. Explicit .panel off/del and
+    // applyPanelRuntimeFromConfig with enabled=false still stop them;
+    // process exit closes everything.
   }
 
   cmdHandlers = {

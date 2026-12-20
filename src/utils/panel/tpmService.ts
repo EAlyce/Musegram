@@ -11,7 +11,8 @@ import {
   createDirectoryInAssets,
   createDirectoryInTemp,
 } from "@utils/pathHelpers";
-import { loadPlugins } from "@utils/pluginManager";
+import { loadPlugins, loadUserPlugin, unloadUserPlugin } from "@utils/pluginManager";
+import { syncPluginPanelAdapters } from "./settingsRegistry";
 import { logger } from "@utils/logger";
 import { userAgent } from "@utils/teleboxInfoHelper";
 import type { TpmInstalledPlugin, TpmRemotePlugin } from "./types";
@@ -77,9 +78,9 @@ function descFromLocalFile(name: string): string {
 }
 
 /**
- * 延迟热重载：loadPlugins() 会 reloadRuntime 并重启 panel HTTP 服务，
- * 若在请求内同步执行会掐断在飞响应，隧道回 HTML 错误页。
- * 先让 API 把 JSON 响应发完，再在后台重载。
+ * 增量热重载：单插件安装/卸载只加载/卸载该插件，不再 reloadRuntime
+ * 全量重载（不重连 Telegram、不重启 panel HTTP/隧道/bot、地址不变）。
+ * 增量失败时才回退到延迟全量重载。
  */
 let reloadTimer: NodeJS.Timeout | null = null;
 export function schedulePluginReload(delayMs = 600): void {
@@ -89,6 +90,27 @@ export function schedulePluginReload(delayMs = 600): void {
     loadPlugins().catch((e) => logger.error("[panel-tpm] deferred reload failed", e));
   }, delayMs);
   reloadTimer.unref?.();
+}
+
+async function incrementalLoad(name: string): Promise<void> {
+  try {
+    await loadUserPlugin(name);
+    syncPluginPanelAdapters();
+  } catch (e) {
+    logger.error(`[panel-tpm] incremental load ${name} failed, fallback full reload`, e);
+    schedulePluginReload();
+    throw e;
+  }
+}
+
+async function incrementalUnload(name: string): Promise<void> {
+  try {
+    await unloadUserPlugin(name);
+    syncPluginPanelAdapters();
+  } catch (e) {
+    logger.error(`[panel-tpm] incremental unload ${name} failed, fallback full reload`, e);
+    schedulePluginReload();
+  }
 }
 
 function withLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -452,6 +474,7 @@ export async function tpmInstall(
           continue;
         }
         await downloadAndWritePlugin(name, info.url, info.desc);
+        await incrementalLoad(name);
         ok.push(name);
       } catch (e: unknown) {
         failed.push({
@@ -460,7 +483,6 @@ export async function tpmInstall(
         });
       }
     }
-    if (ok.length > 0) schedulePluginReload();
     return { ok, failed };
   });
 }
@@ -477,6 +499,7 @@ export async function tpmUninstall(
       const local = listLocalPluginFiles();
       for (const name of local) {
         try {
+          await incrementalUnload(name);
           const fp = path.join(PLUGIN_PATH, `${name}.ts`);
           if (fs.existsSync(fp)) fs.unlinkSync(fp);
           delete db.data[name];
@@ -489,7 +512,6 @@ export async function tpmUninstall(
         }
       }
       await db.write();
-      if (ok.length > 0) schedulePluginReload();
       return { ok, failed };
     }
 
@@ -502,6 +524,7 @@ export async function tpmUninstall(
           failed.push({ name, error: "本地文件不存在" });
           continue;
         }
+        await incrementalUnload(name);
         fs.unlinkSync(fp);
         delete db.data[name];
         ok.push(name);
@@ -513,7 +536,6 @@ export async function tpmUninstall(
       }
     }
     await db.write();
-    if (ok.length > 0) schedulePluginReload();
     return { ok, failed };
   });
 }
@@ -591,7 +613,10 @@ export async function tpmUpdateAll(): Promise<{
       }
     }
     await db.write();
-    if (updated.length > 0) schedulePluginReload(1200);
+    for (const name of updated) {
+      try { await incrementalLoad(name); }
+      catch { /* fallback full reload already scheduled */ }
+    }
     return { updated, unchanged, failed };
   });
 }

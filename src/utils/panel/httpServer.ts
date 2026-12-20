@@ -339,7 +339,7 @@ async function routeApi(
         ? [String(body.name)]
         : [];
     if (!names.length) return { status: 400, body: { error: "缺少 names" } };
-    return { status: 200, body: { ...(await tpm.tpmInstall(names)), reloading: true } };
+    return { status: 200, body: await tpm.tpmInstall(names) };
   }
   if (method === "POST" && p === "/api/tpm/uninstall") {
     const body = await parseJsonBody(req);
@@ -349,7 +349,7 @@ async function routeApi(
         ? [String(body.name)]
         : [];
     if (!names.length) return { status: 400, body: { error: "缺少 names" } };
-    return { status: 200, body: { ...(await tpm.tpmUninstall(names)), reloading: true } };
+    return { status: 200, body: await tpm.tpmUninstall(names) };
   }
   if (method === "POST" && p === "/api/tpm/update") {
     return { status: 200, body: await tpm.tpmUpdateAll() };
@@ -695,6 +695,9 @@ export async function startHttpServer(
   host: string,
   port: number,
 ): Promise<void> {
+  if (server && server.listening && runningMeta?.host === host && runningMeta?.port === port) {
+    return; // already serving on the same bind: keep connections alive
+  }
   if (server) {
     await stopHttpServer();
   }

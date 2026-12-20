@@ -14,7 +14,9 @@ import {
   getCurrentGeneration,
   getGlobalClient,
   reloadRuntime,
+  tryGetCurrentRuntime,
 } from "./runtimeAccess";
+import type { GenerationContext } from "./generationContext";
 
 type ClientEventBuilder = NonNullable<Parameters<TeleBoxRuntime["client"]["removeEventHandler"]>[1]>;
 
@@ -38,6 +40,15 @@ type PluginEntry = {
 const validPlugins: Plugin[] = [];
 const plugins: Map<string, PluginEntry> = new Map();
 const loadedPluginFiles: Set<string> = new Set();
+
+interface PluginRecord {
+  plugin: Plugin;
+  file: string;
+  builtin: boolean;
+  /** Per-plugin child scope: unload disposes only this plugin resources. */
+  context: GenerationContext;
+}
+const pluginRecords = new Map<string, PluginRecord>();
 let pluginLoadDepth = 0;
 
 const USER_PLUGIN_PATH = path.join(process.cwd(), "plugins");
@@ -167,45 +178,55 @@ function dynamicRequireWithDeps(filePath: string) {
   }
 }
 
-async function setPlugins(basePath: string) {
-  const files = fs
-    .readdirSync(basePath)
-    .filter((file) => file.endsWith(".ts"));
+function registerPluginCommands(record: PluginRecord, aliasList: Array<{ original: string; final: string }>): void {
+  const { plugin, builtin } = record;
+  for (const cmd of Object.keys(plugin.cmdHandlers)) {
+    const existing = plugins.get(cmd);
+    // Full-load order is user plugins first, builtin second: builtin wins
+    // command collisions. Incremental user load must not shadow builtin.
+    if (!existing || builtin || !existing.builtin) {
+      plugins.set(cmd, { plugin, builtin });
+    }
+    for (const rec of aliasList.filter(
+      (r) => r.final === cmd || r.final.startsWith(cmd + " ")
+    )) {
+      const ex = plugins.get(rec.original);
+      if (!ex || builtin || !ex.builtin) {
+        plugins.set(rec.original, { plugin, original: cmd, aliasFinal: rec.final, builtin });
+      }
+    }
+  }
+}
 
+function readAliasList(): Array<{ original: string; final: string }> {
   const aliasDB = new AliasDB();
   const aliasList = aliasDB.list();
   aliasDB.close();
+  return aliasList;
+}
 
-  for await (const file of files) {
+async function setPlugins(basePath: string, runtime: TeleBoxRuntime) {
+  const files = fs
+    .readdirSync(basePath)
+    .filter((file) => file.endsWith(".ts"));
+  const aliasList = readAliasList();
+
+  for (const file of files) {
     const pluginPath = path.resolve(basePath, file);
     const mod = dynamicRequireWithDeps(pluginPath);
     if (!mod) continue;
     const plugin = mod.default;
-
-    if (isValidPlugin(plugin)) {
-      if (!plugin.name) {
-        plugin.name = path.basename(file, ".ts");
-      }
-
-      validPlugins.push(plugin);
-      const cmds = Object.keys(plugin.cmdHandlers);
-
-      for (const cmd of cmds) {
-        plugins.set(cmd, { plugin, builtin: basePath === DEFAUTL_PLUGIN_PATH });
-
-        const relatedAliases = aliasList.filter(
-          (rec) => rec.final === cmd || rec.final.startsWith(cmd + " ")
-        );
-
-        for (const rec of relatedAliases) {
-          plugins.set(rec.original, {
-            plugin,
-            original: cmd,
-            aliasFinal: rec.final,
-          });
-        }
-      }
-    }
+    if (!isValidPlugin(plugin)) continue;
+    if (!plugin.name) plugin.name = path.basename(file, ".ts");
+    const record: PluginRecord = {
+      plugin,
+      file: normalizePath(pluginPath),
+      builtin: basePath === DEFAUTL_PLUGIN_PATH,
+      context: runtime.context.createChild(),
+    };
+    pluginRecords.set(record.file, record);
+    validPlugins.push(plugin);
+    registerPluginCommands(record, aliasList);
   }
 }
 
@@ -380,14 +401,15 @@ console.log(
   } (可使用环境变量 TB_LISTENER_HANDLE_EDITED 设置, 多个插件用空格分隔)`
 );
 
-async function runPluginSetup(plugin: Plugin, runtime: TeleBoxRuntime): Promise<void> {
+async function runPluginSetup(record: PluginRecord, runtime: TeleBoxRuntime): Promise<void> {
+  const { plugin } = record;
   if (typeof plugin.setup !== "function") return;
-  await runtime.context.runTask(
+  await record.context.runTask(
     async () => {
       await plugin.setup?.({
         generation: runtime.generation,
-        signal: runtime.signal,
-        lifecycle: runtime.context,
+        signal: record.context.signal,
+        lifecycle: record.context,
       });
     },
     { label: `plugin-setup:${plugin.name || "unknown"}` }
@@ -398,10 +420,11 @@ function trackClientEventHandler<TEvent>(
   runtime: TeleBoxRuntime,
   handler: (event: TEvent) => void | Promise<void>,
   eventBuilder: ClientEventBuilder,
-  label: string
+  label: string,
+  context: GenerationContext = runtime.context
 ): void {
   const { client } = runtime;
-  runtime.context.trackListener<TEvent>(
+  context.trackListener<TEvent>(
     (trackedHandler) => client.addEventHandler(trackedHandler, eventBuilder),
     (trackedHandler) => client.removeEventHandler(trackedHandler, eventBuilder),
     (event) => {
@@ -412,8 +435,10 @@ function trackClientEventHandler<TEvent>(
   );
 }
 
-function dealListenMessagePlugin(runtime: TeleBoxRuntime): void {
-  for (const plugin of validPlugins) {
+function dealListenMessagePlugin(runtime: TeleBoxRuntime, only?: PluginRecord): void {
+  const records = only ? [only] : [...pluginRecords.values()];
+  for (const record of records) {
+    const plugin = record.plugin;
     const messageHandler = plugin.listenMessageHandler;
     if (messageHandler) {
       trackClientEventHandler<NewMessageEvent>(
@@ -426,9 +451,9 @@ function dealListenMessagePlugin(runtime: TeleBoxRuntime): void {
           }
         },
         new NewMessage(),
-        `listener:${plugin.name || "unknown"}:new-message`
+        `listener:${plugin.name || "unknown"}:new-message`,
+        record.context
       );
-
       if (
         !plugin.listenMessageHandlerIgnoreEdited ||
         (plugin.name && listenerHandleEdited.includes(plugin.name))
@@ -443,11 +468,11 @@ function dealListenMessagePlugin(runtime: TeleBoxRuntime): void {
             }
           },
           new EditedMessage({}),
-          `listener:${plugin.name || "unknown"}:edited-message`
+          `listener:${plugin.name || "unknown"}:edited-message`,
+          record.context
         );
       }
     }
-
     const eventHandlers = plugin.eventHandlers;
     if (Array.isArray(eventHandlers) && eventHandlers.length > 0) {
       for (const { event, handler } of eventHandlers) {
@@ -461,25 +486,29 @@ function dealListenMessagePlugin(runtime: TeleBoxRuntime): void {
             }
           },
           event || new NewMessage(),
-          `event:${plugin.name || "unknown"}`
+          `event:${plugin.name || "unknown"}`,
+          record.context
         );
       }
     }
   }
 }
 
-function dealCronPlugin(runtime: TeleBoxRuntime): void {
-  for (const plugin of validPlugins) {
-    const cronTasks = plugin.cronTasks;
-    if (cronTasks) {
-      const keys = Object.keys(cronTasks);
-      for (const key of keys) {
-        const cronTask = cronTasks[key];
+function dealCronPlugin(runtime: TeleBoxRuntime, only?: PluginRecord): void {
+  const records = only ? [only] : [...pluginRecords.values()];
+  for (const record of records) {
+    const cronTasks = record.plugin.cronTasks;
+    if (!cronTasks) continue;
+    for (const key of Object.keys(cronTasks)) {
+      const cronTask = cronTasks[key];
+      try {
         cronManager.set(key, cronTask.cron, async () => {
-          if (runtime.signal.aborted || runtime.generation !== getCurrentGeneration()) return;
+          if (record.context.signal.aborted || runtime.generation !== getCurrentGeneration()) return;
           const client = await getGlobalClient();
           await cronTask.handler(client as never);
-        }, runtime.context);
+        }, record.context);
+      } catch (error) {
+        console.error(`[RELOAD] Cron register failed: ${key} (${record.plugin.name || "unknown"})`, error);
       }
     }
   }
@@ -501,25 +530,26 @@ async function runPluginCleanup(plugin: Plugin, runtime: TeleBoxRuntime): Promis
 }
 
 async function unloadPluginsForRuntime(runtime: TeleBoxRuntime) {
-  const oldPlugins = [...validPlugins];
+  const oldRecords = [...pluginRecords.values()];
   const oldPluginFiles = [...loadedPluginFiles];
 
   if (!runtime.signal.aborted) {
     runtime.context.abort(`Unload generation ${runtime.generation}`);
   }
 
-  for (const plugin of oldPlugins) {
-    await runPluginCleanup(plugin, runtime);
+  for (const record of oldRecords) {
+    await runPluginCleanup(record.plugin, runtime);
   }
-
-  // 兜底：显式清理所有插件注册的事件处理器
-  // 即使插件没有 cleanup()，也通过 generation context 的 trackListener 机制清理
-  console.log(
-    `[RELOAD] Gen${runtime.generation} unloading plugins`
+  // Dispose per-plugin scopes in parallel: removes listeners/cron/timers.
+  await Promise.all(
+    oldRecords.map((r) => r.context.dispose(5_000).catch(() => undefined))
   );
+
+  console.log(`[RELOAD] Gen${runtime.generation} unloading plugins`);
 
   validPlugins.length = 0;
   plugins.clear();
+  pluginRecords.clear();
   loadedPluginFiles.clear();
   purgeModuleCache(oldPluginFiles);
 }
@@ -527,29 +557,25 @@ async function unloadPluginsForRuntime(runtime: TeleBoxRuntime) {
 async function loadPluginsForRuntime(runtime: TeleBoxRuntime) {
   pluginLoadDepth++;
   try {
-    await setPlugins(USER_PLUGIN_PATH);
-    await setPlugins(DEFAUTL_PLUGIN_PATH);
+    await setPlugins(USER_PLUGIN_PATH, runtime);
+    await setPlugins(DEFAUTL_PLUGIN_PATH, runtime);
   } finally {
     pluginLoadDepth--;
   }
 
   // Isolate setup failures: a single plugin setup() throwing must NOT prevent
-  // subsequent plugins from being initialized. Otherwise plugins later in the
-  // load order keep their cmdHandlers registered (setPlugins already populated
-  // the `plugins` map) but never receive their lifecycle, so invoking them
-  // raises "lifecycle is not initialized" until the next reload.
-  for (const plugin of validPlugins) {
+  // subsequent plugins from being initialized.
+  for (const record of pluginRecords.values()) {
     try {
-      await runPluginSetup(plugin, runtime);
+      await runPluginSetup(record, runtime);
     } catch (error) {
       console.error(
-        `[RELOAD] Plugin setup failed: ${plugin.name || "unknown"} (continuing with remaining plugins)`,
+        `[RELOAD] Plugin setup failed: ${record.plugin.name || "unknown"} (continuing with remaining plugins)`,
         error
       );
     }
   }
 
-  const { client } = runtime;
   trackClientEventHandler<NewMessageEvent>(
     runtime,
     dealNewMsgEvent,
@@ -565,6 +591,76 @@ async function loadPluginsForRuntime(runtime: TeleBoxRuntime) {
   dealListenMessagePlugin(runtime);
   dealCronPlugin(runtime);
   console.log(`[RELOAD] Event handlers registered after reload`);
+}
+
+// ── Incremental single-plugin load/unload (panel install/uninstall) ──
+// Avoids reloadRuntime(): no client reconnect, no panel HTTP/tunnel/bot
+// restart, other plugins untouched. Only the target plugin scope is
+// disposed / created.
+
+function currentRuntimeOrThrow(): TeleBoxRuntime {
+  const runtime = tryGetCurrentRuntime() as TeleBoxRuntime | null;
+  if (!runtime || runtime.state !== "running") {
+    throw new Error("runtime not running");
+  }
+  return runtime;
+}
+
+async function unloadPluginRecord(record: PluginRecord, runtime: TeleBoxRuntime): Promise<void> {
+  for (const [cmd, entry] of [...plugins.entries()]) {
+    if (entry.plugin === record.plugin) plugins.delete(cmd);
+  }
+  const idx = validPlugins.indexOf(record.plugin);
+  if (idx >= 0) validPlugins.splice(idx, 1);
+  pluginRecords.delete(record.file);
+  loadedPluginFiles.delete(record.file);
+  record.context.abort(`Plugin unloaded: ${record.plugin.name || record.file}`);
+  await runPluginCleanup(record.plugin, runtime);
+  await record.context.dispose(5_000).catch(() => undefined);
+  try {
+    delete require.cache[require.resolve(record.file)];
+  } catch { /* file may already be deleted */ }
+}
+
+export async function unloadUserPlugin(name: string): Promise<boolean> {
+  const runtime = currentRuntimeOrThrow();
+  const file = normalizePath(path.join(USER_PLUGIN_PATH, `${name}.ts`));
+  const record = pluginRecords.get(file);
+  if (!record) return false;
+  const t0 = Date.now();
+  await unloadPluginRecord(record, runtime);
+  console.log(`[RELOAD] Incremental unload ${name} in ${Date.now() - t0}ms`);
+  return true;
+}
+
+export async function loadUserPlugin(name: string): Promise<void> {
+  const runtime = currentRuntimeOrThrow();
+  const file = normalizePath(path.join(USER_PLUGIN_PATH, `${name}.ts`));
+  const t0 = Date.now();
+  const existing = pluginRecords.get(file);
+  if (existing) await unloadPluginRecord(existing, runtime);
+  const mod = dynamicRequireWithDeps(file);
+  if (!mod) throw new Error(`插件加载失败: ${name}（require 报错，见日志）`);
+  const plugin = mod.default;
+  if (!isValidPlugin(plugin)) throw new Error(`插件不合法: ${name}`);
+  if (!plugin.name) plugin.name = name;
+  const record: PluginRecord = {
+    plugin,
+    file,
+    builtin: false,
+    context: runtime.context.createChild(),
+  };
+  pluginRecords.set(file, record);
+  validPlugins.push(plugin);
+  registerPluginCommands(record, readAliasList());
+  try {
+    await runPluginSetup(record, runtime);
+  } catch (error) {
+    console.error(`[RELOAD] Plugin setup failed: ${plugin.name || name} (continuing)`, error);
+  }
+  dealListenMessagePlugin(runtime, record);
+  dealCronPlugin(runtime, record);
+  console.log(`[RELOAD] Incremental load ${name} in ${Date.now() - t0}ms`);
 }
 
 function getPluginPanelAdapters(): PanelSettingsAdapter[] {
