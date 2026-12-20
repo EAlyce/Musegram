@@ -143,7 +143,7 @@ export async function setArchived(client: TelegramClient, peer: any, archived: b
 export async function setMuted(client: TelegramClient, peer: any, muteUntil: number): Promise<boolean> {
   try {
     await client.invoke(new Api.account.UpdateNotifySettings({
-      peer: new Api.InputNotifyPeer({ peer }),
+      peer: new Api.InputNotifyPeer({ peer }) as any,
       settings: new Api.InputPeerNotifySettings({ muteUntil, showPreviews: muteUntil === 0, silent: muteUntil !== 0 }),
     }));
     return true;
