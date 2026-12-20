@@ -16,7 +16,8 @@ async function findLogFiles(): Promise<{
   errLog: string | null;
 }> {
   const possiblePaths = [
-    // ecosystem.config.cjs 默认输出 (cwd/logs/telebox-*.log) — 必须排在前面
+    // 单流合并日志（ecosystem log_file）优先，旧 out/error 仅作兼容
+    path.join(process.cwd(), "logs/telebox.log"),
     path.join(process.cwd(), "logs/telebox-out.log"),
     path.join(process.cwd(), "logs/telebox-error.log"),
     path.join(process.cwd(), "logs/telebox-combined.log"),
@@ -51,7 +52,10 @@ async function findLogFiles(): Promise<{
       await fs.access(logPath);
       const fileName = path.basename(logPath).toLowerCase();
 
-      if (fileName.includes("out") && !outLog) {
+      if (fileName === "telebox.log" && !outLog) {
+        outLog = logPath; // 合并单文件：发送后不再单独发 error
+        errLog = errLog || logPath;
+      } else if (fileName.includes("out") && !outLog) {
         outLog = logPath;
       } else if (
         (fileName.includes("err") || fileName.includes("error")) &&
@@ -113,7 +117,7 @@ const fn = async (msg: Api.Message) => {
       }
     }
 
-    if (errLog) {
+    if (errLog && errLog !== outLog) {
       try {
         const stats = await fs.stat(errLog);
         const sizeKB = Math.round(stats.size / 1024);
@@ -171,9 +175,9 @@ const fn = async (msg: Api.Message) => {
         } else {
           await msg.client?.sendFile(target, {
             file: outLog,
-            caption: `📄 输出日志 (${sizeKB}KB)\n📁 ${outLog}`,
+            caption: `📄 日志 (${sizeKB}KB)\n📁 ${outLog}`,
           });
-          results.push(`✅ 输出日志已发送 (${sizeKB}KB)`);
+          results.push(`✅ 日志已发送 (${sizeKB}KB)`);
           sentCount++;
         }
       } catch (error: any) {
@@ -186,8 +190,8 @@ const fn = async (msg: Api.Message) => {
       }
     }
 
-    // 发送错误日志
-    if (errLog) {
+    // 发送错误日志（合并单文件时与 outLog 相同，跳过）
+    if (errLog && errLog !== outLog) {
       try {
         const stats = await fs.stat(errLog);
         const sizeKB = Math.round(stats.size / 1024);

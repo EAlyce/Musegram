@@ -20,8 +20,9 @@ module.exports = {
       interpreter: "node",
       interpreter_args: "-r tsconfig-paths/register -r ./scripts/esbuild-register.cjs",
       cwd: __dirname,
-      error_file: "./logs/error.log",
-      out_file: "./logs/out.log",
+      // 单流日志（PagerMaid 式单文件）：stdout+stderr 合并写入一个文件，
+      // 查看时一页看全，不再分 out/error 两页。pm2-logrotate 照常轮转。
+      log_file: "./logs/telebox.log",
       merge_logs: true,
       time: true,
       autorestart: true,

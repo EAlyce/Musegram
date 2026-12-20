@@ -341,3 +341,13 @@ input[type=checkbox]:checked::after{left:22px}
 .help-cmd-row .grow{flex:1;min-width:0;word-break:break-all}
 .help-cmd-row code{font-size:13px}
 .plugin-helptext{white-space:pre-wrap;word-break:break-word;font-size:13px;line-height:1.6;color:var(--text2)}
+
+/* Logs: single merged page, level colors (coloredlogs-style) */
+.log-view{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.55;padding:12px;overflow:auto;max-height:62vh;word-break:break-all}
+.log-line{white-space:pre-wrap;padding:1px 0;border-bottom:1px solid rgba(127,127,127,.08)}
+.log-DEBUG{opacity:.55}
+.log-INFO{color:inherit}
+.log-WARN{color:#b26a00}
+.log-ERROR{color:#c62828;font-weight:600}
+body.tg-dark .log-WARN{color:#ffb74d}
+body.tg-dark .log-ERROR{color:#ef9a9a}

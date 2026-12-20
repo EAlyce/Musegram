@@ -35,6 +35,7 @@ import * as tpm from "./tpmService";
 import * as help from "./helpService";
 import type { PanelSession, PanelStatusSnapshot } from "./types";
 import { getMenuButtonState } from "./menuButton";
+import { readMergedLog } from "@utils/logFile";
 
 const WEBAPP_DIR = path.join(__dirname, "webapp");
 const MIME: Record<string, string> = {
@@ -312,6 +313,19 @@ async function routeApi(
 
   if (method === "GET" && p === "/api/status") {
     return { status: 200, body: await buildStatus() };
+  }
+
+  // ---- Logs: one merged page (level filter + search) ----
+  if (method === "GET" && p === "/api/logs") {
+    const limit = Number(url.searchParams.get("limit") || 300);
+    return {
+      status: 200,
+      body: readMergedLog({
+        limit: Number.isFinite(limit) ? limit : 300,
+        level: url.searchParams.get("level") || "ALL",
+        query: url.searchParams.get("q") || "",
+      }),
+    };
   }
 
   // ---- TPM ----

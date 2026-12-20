@@ -198,23 +198,11 @@ function pluginsText(): string {
 
 function logsText(): string {
   try {
-    const fs = require("fs");
-    const path = require("path");
-    const dir = path.join(process.cwd(), "logs");
-    const files = (fs.readdirSync(dir) as string[])
-      .filter((f) => f.endsWith(".log"))
-      .map((f) => ({ f, mtime: fs.statSync(path.join(dir, f)).mtimeMs }))
-      .sort((a, b) => b.mtime - a.mtime);
-    const pick = (prefix: string) => files.find((x) => x.f.startsWith(prefix));
-    const parts: string[] = [];
-    for (const prefix of ["out", "error"]) {
-      const hit = pick(prefix);
-      if (!hit) continue;
-      const raw = fs.readFileSync(path.join(dir, hit.f), "utf8") as string;
-      const tail = tailLines(raw, 20, 1500);
-      if (tail) parts.push(`<b>${escapeHtml(hit.f)}</b>\n<pre>${escapeHtml(tail)}</pre>`);
-    }
-    return parts.length ? `📜 <b>日志尾部</b>\n${parts.join("\n")}` : "📜 暂无日志文件";
+    const { readMergedLog } = require("@utils/logFile");
+    const { file, lines } = readMergedLog({ limit: 30 });
+    if (!lines.length) return "📜 暂无日志";
+    const tail = tailLines(lines.map((l: { text: string }) => l.text).join("\n"), 30, 3200);
+    return `📜 <b>日志</b>（${escapeHtml(file)}）\n<pre>${escapeHtml(tail)}</pre>`;
   } catch (e) {
     return `❌ 读取日志失败：${escapeHtml(e instanceof Error ? e.message : String(e))}`;
   }

@@ -117,6 +117,26 @@
           <div class="list" id="plugins-list"></div>
         </div>
 
+        <!-- Logs: one merged page -->
+        <div class="page hidden" data-page="logs">
+          <div class="toolbar">
+            <div class="search-field">
+              <span class="material-icons-round">search</span>
+              <input id="logs-q" type="search" placeholder="搜索日志" enterkeyhint="search" />
+            </div>
+            <button class="btn tonal" id="logs-search-btn">搜索</button>
+          </div>
+          <div class="chip-row wrap" id="logs-levels">
+            <button class="chip filled" data-log-level="ALL">全部</button>
+            <button class="chip" data-log-level="INFO">INFO</button>
+            <button class="chip" data-log-level="WARN">WARN</button>
+            <button class="chip" data-log-level="ERROR">ERROR</button>
+            <button class="chip" data-log-level="DEBUG">DEBUG</button>
+          </div>
+          <div class="card elevation-1 stats-inline" id="logs-stats"></div>
+          <div class="card elevation-1 log-view" id="logs-view"></div>
+        </div>
+
         <!-- Settings -->
         <div class="page hidden" data-page="settings">
           <div class="list" id="settings-list"></div>
@@ -163,6 +183,10 @@
         <button class="nav-item" data-go="plugins">
           <span class="material-icons-round">help_outline</span>
           <span>帮助</span>
+        </button>
+        <button class="nav-item" data-go="logs">
+          <span class="material-icons-round">article</span>
+          <span>日志</span>
         </button>
         <button class="nav-item" data-go="settings">
           <span class="material-icons-round">tune</span>

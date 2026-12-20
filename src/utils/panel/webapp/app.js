@@ -250,7 +250,28 @@
       case "home": loadHome(); break;
       case "tpm": loadTpm("remote"); break;
       case "plugins": loadPlugins(); break;
+      case "logs": loadLogs(); break;
       case "settings": loadSettings(); break;
+    }
+  }
+
+  /* ===== Logs: one merged page, level filter + search ===== */
+  let logLevel = "ALL";
+  async function loadLogs(opts) {
+    try {
+      const q = ($("#logs-q")?.value || "").trim();
+      const data = await get("/logs?limit=300&level=" + logLevel + (q ? "&q=" + encodeURIComponent(q) : ""));
+      const c = data.counts || {};
+      $("#logs-stats").textContent =
+        `${data.file || "telebox.log"} · INFO ${c.INFO || 0} · WARN ${c.WARN || 0} · ERROR ${c.ERROR || 0} · DEBUG ${c.DEBUG || 0}`;
+      const view = $("#logs-view");
+      view.innerHTML = (data.lines || []).length
+        ? data.lines.map((l) => `<div class="log-line log-${l.level}">${escape(l.text)}</div>`).join("")
+        : '<div class="muted">暂无匹配日志</div>';
+      view.scrollTop = view.scrollHeight;
+    } catch (e) {
+      if (opts?.rethrow) throw e;
+      toast("❌ " + e.message);
     }
   }
 
@@ -1722,6 +1743,7 @@
         const opts = { rethrow: true };
         if (current === "tpm") await loadTpm(tpmTab, false, opts);
         else if (current === "plugins") await loadPlugins(opts);
+        else if (current === "logs") await loadLogs(opts);
         else if (current === "settings") await loadSettings(opts);
         else if (current === "settings-detail" && currentSettingsId) await loadSettingsDetail(currentSettingsId, opts);
         else if (current === "settings-admin") await loadAdminsTab(opts);
@@ -1742,6 +1764,18 @@
         btn.removeAttribute("aria-busy");
       }
     };
+
+    // Logs level chips + search
+    $$("[data-log-level]").forEach((b) => {
+      b.onclick = () => {
+        haptic();
+        logLevel = b.dataset.logLevel;
+        $$("[data-log-level]").forEach((x) => x.classList.toggle("filled", x === b));
+        loadLogs();
+      };
+    });
+    $("#logs-search-btn").onclick = () => { haptic(); loadLogs(); };
+    $("#logs-q").onkeydown = (e) => { if (e.key === "Enter") loadLogs(); };
 
     // Retry auth
     $("#btn-retry").onclick = doAuth;
