@@ -31,15 +31,14 @@ jobs:
             echo "No new commits since $LATEST, skip release."
             exit 0
           fi
-          # 版本号唯一来源 package.json；标签 v<version>，已存在则在其上 patch+1
-          PKG=$(node -p "require('./package.json').version")
-          if git rev-parse "v${PKG}" >/dev/null 2>&1; then
-            IFS='.' read -r MAJOR MINOR PATCH <<< "$PKG"
-            PATCH=$((PATCH + 1))
-            NEW_TAG="v${MAJOR}.${MINOR}.${PATCH}"
-          else
-            NEW_TAG="v${PKG}"
-          fi
+          # 版本号唯一来源 package.json；标签 v<version>，已存在则按进位规则递增至未占用版本
+          # 进位规则：major/minor 最大 9，patch 最大 99（0.2.99->0.3.0，0.9.99->1.0.0，9.9.99 封顶）
+          PKG=$(python3 .github/scripts/bump_version.py --check "$(node -p "require('./package.json').version")")
+          VERSION="$PKG"
+          while git rev-parse "v${VERSION}" >/dev/null 2>&1; do
+            VERSION=$(python3 .github/scripts/bump_version.py "$VERSION")
+          done
+          NEW_TAG="v${VERSION}"
           echo "New version: $NEW_TAG"
           python3 .github/scripts/release_notes.py "$NEW_TAG" "$LATEST" "$RANGE" > /tmp/release-notes.md
           gh release create "$NEW_TAG" --title "$NEW_TAG" --notes-file /tmp/release-notes.md
