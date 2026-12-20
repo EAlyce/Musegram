@@ -9,13 +9,30 @@ import { readPanelConfig } from "./configStore";
 import { getOwnerId } from "./owner";
 import { webAppUrl } from "./menuButton";
 
-let bot: Telegraf | null = null;
-let botTokenRunning = "";
-let launchPromise: Promise<void> | null = null;
+// 状态放 globalThis：runtime reload 会清 require 缓存重载本模块，
+// 模块级变量会让旧 Telegraf 实例成孤儿继续轮询，与新实例互相
+// 409 踢下线（2026-12-21 实测双轮询环 attempt 成对递增）。
+// 与 lowdbStore 同一手法，进程内永远只有一份 bot 状态。
+interface PanelBotState {
+  bot: Telegraf | null;
+  botTokenRunning: string;
+  launchPromise: Promise<void> | null;
+  lifecycleChain: Promise<void>;
+  botGeneration: number;
+}
+const STATE_KEY = Symbol.for("telebox.panelBot.state");
+const S: PanelBotState = ((globalThis as Record<symbol, unknown>)[STATE_KEY] ??=
+  {
+    bot: null,
+    botTokenRunning: "",
+    launchPromise: null,
+    lifecycleChain: Promise.resolve(),
+    botGeneration: 0,
+  } satisfies PanelBotState) as PanelBotState;
 
 /** 暴露当前运行的 Telegraf 实例（供 menuButton 模块按需调用 Bot API）。 */
 export function getTelegrafInstance(): Telegraf | null {
-  return bot;
+  return S.bot;
 }
 
 /**
@@ -76,7 +93,7 @@ function getProxyAgent(): any {
 }
 
 export function isBotRunning(): boolean {
-  return !!bot;
+  return !!S.bot;
 }
 
 // ---- Bot 私聊菜单（只认主人） ----
@@ -334,12 +351,10 @@ function registerMenuHandlers(instance: Telegraf): void {
 //    409 后面板 bot 一直死到下次重启。
 // 现在启停走同一条串行链，launch 对 409/网络错误指数退避重试，
 // 非重试错误（401 等）清理状态，stop 用代次号取消重试。
-let lifecycleChain: Promise<void> = Promise.resolve();
-let botGeneration = 0;
 
 function enqueueLifecycle<T>(fn: () => Promise<T>): Promise<T> {
-  const run = lifecycleChain.then(fn, fn);
-  lifecycleChain = run.then(
+  const run = S.lifecycleChain.then(fn, fn);
+  S.lifecycleChain = run.then(
     () => undefined,
     () => undefined,
   );
@@ -357,26 +372,36 @@ async function launchWithRetry(instance: Telegraf, generation: number): Promise<
   let delayMs = 2_000;
   for (let attempt = 1; ; attempt++) {
     try {
+      // 启动前清 webhook 残留（webhook 与 getUpdates 互斥会 409）。
+      await instance.telegram
+        .deleteWebhook({ drop_pending_updates: true })
+        .catch(() => undefined);
       await instance.launch({ dropPendingUpdates: true });
       logger.info("[panel-bot] launch promise resolved (bot stopped)");
       return;
     } catch (e: unknown) {
-      if (generation !== botGeneration) return; // 已被 stop/新实例取代
+      if (generation !== S.botGeneration) return; // 已被 stop/新实例取代
       const msg = e instanceof Error ? e.message : String(e);
       if (!isRetryableLaunchError(e)) {
         logger.error(`[panel-bot] launch failed (non-retryable): ${msg}`);
-        if (bot === instance) {
-          bot = null;
-          botTokenRunning = "";
+        if (S.bot === instance) {
+          S.bot = null;
+          S.botTokenRunning = "";
         }
         return;
       }
-      logger.warn(
-        `[panel-bot] launch attempt ${attempt} failed (${msg}); retry in ${Math.round(delayMs / 1000)}s`,
-      );
+      // 先停本实例残留轮询再重试，避免与自己撞 409。
+      try { instance.stop("panel-retry"); } catch { /* 轮询未建立 */ }
+      // 日志降噪：连续失败只记首末与每 10 次；30 次后降级为
+      // 5 分钟一试（仍自愈，不无限刷 error.log）。
+      if (attempt === 1 || attempt % 10 === 0) {
+        logger.warn(
+          `[panel-bot] launch attempt ${attempt} failed (${msg}); retry in ${Math.round(delayMs / 1000)}s`,
+        );
+      }
       await new Promise((r) => setTimeout(r, delayMs));
-      if (generation !== botGeneration) return;
-      delayMs = Math.min(delayMs * 2, 60_000);
+      if (generation !== S.botGeneration) return;
+      delayMs = Math.min(delayMs * 2, attempt >= 30 ? 300_000 : 60_000);
     }
   }
 }
@@ -390,7 +415,7 @@ async function startPanelBotInternal(): Promise<void> {
     await stopPanelBotInternal();
     return;
   }
-  if (bot && botTokenRunning === cfg.botToken) {
+  if (S.bot && S.botTokenRunning === cfg.botToken) {
     return;
   }
   await stopPanelBotInternal();
@@ -416,25 +441,25 @@ async function startPanelBotInternal(): Promise<void> {
       logger.warn(`[panel-bot] setMyCommands failed: ${e instanceof Error ? e.message : String(e)}`),
     );
 
-  const generation = ++botGeneration;
-  bot = instance;
-  botTokenRunning = cfg.botToken;
+  const generation = ++S.botGeneration;
+  S.bot = instance;
+  S.botTokenRunning = cfg.botToken;
   // 后台 launch+重试，不阻塞 panel apply / 插件 setup。
-  launchPromise = launchWithRetry(instance, generation);
+  S.launchPromise = launchWithRetry(instance, generation);
   logger.info("[panel-bot] started");
 }
 
 async function stopPanelBotInternal(): Promise<void> {
-  const instance = bot;
-  bot = null;
-  botTokenRunning = "";
-  botGeneration++; // 取消在飞的 launch 重试
+  const instance = S.bot;
+  S.bot = null;
+  S.botTokenRunning = "";
+  S.botGeneration++; // 取消在飞的 launch 重试
   if (!instance) return;
-  if (launchPromise) {
+  if (S.launchPromise) {
     // launch 可能尚在 getMe 阶段（polling 未建立，stop 抛错）。
     // 反复尝试 stop 直到轮询真正停下，避免僵尸实例与新实例撞 409。
     let settled = false;
-    void launchPromise.then(
+    void S.launchPromise.then(
       () => { settled = true; },
       () => { settled = true; },
     );
@@ -442,12 +467,12 @@ async function stopPanelBotInternal(): Promise<void> {
     while (!settled && Date.now() < deadline) {
       try { instance.stop("panel-stop"); } catch { /* polling 未建立，稍后再试 */ }
       await Promise.race([
-        launchPromise.catch(() => undefined),
+        S.launchPromise.catch(() => undefined),
         new Promise((r) => setTimeout(r, 500)),
       ]);
     }
     if (!settled) logger.warn("[panel-bot] stop timed out after 10s, proceeding");
-    launchPromise = null;
+    S.launchPromise = null;
   } else {
     try { instance.stop("panel-stop"); } catch { /* ignore */ }
   }

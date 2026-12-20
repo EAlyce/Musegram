@@ -116,6 +116,10 @@ function shouldPurgeCache(filePath: string): boolean {
   if (!filePath) return false;
   const normalized = normalizePath(filePath);
   if (!isProjectFile(normalized)) return false;
+  // Panel 服务是进程级单例（bot 长轮询、HTTP、隧道）。reload 清掉
+  // 其模块缓存会让旧实例成孤儿继续运行、新实例再起一份：bot 双
+  // 轮询互踢 409、HTTP 端口漂移（2026-12-21 实测）。整目录排除。
+  if (normalized.startsWith(path.resolve(PROJECT_ROOT, "src/utils/panel") + path.sep)) return false;
   if (CACHE_PURGE_EXCLUDE.has(normalized)) return false;
   if (normalized.includes(`${path.sep}node_modules${path.sep}`)) return false;
   if (!/\.(ts|js|cjs|mjs|cts|mts)$/.test(normalized)) return false;
