@@ -8,8 +8,7 @@ TeleBox 是个人维护的 Telegram userbot 框架。框架与全部官方插件
 <!-- PLUGIN_COUNT -->129<!-- /PLUGIN_COUNT --> 个，清单见文末「插件清单」，
 由脚本自动生成。
 
-原插件仓库 `EAlyce/telebox-plugins` 已停止维护，插件开发与分发统一在本仓库
-进行；旧仓库仅保留弃用说明并指向本仓库。
+原插件仓库 `EAlyce/telebox-plugins` 已删除，插件开发与分发统一在本仓库进行。
 
 ## 版本标准
 
