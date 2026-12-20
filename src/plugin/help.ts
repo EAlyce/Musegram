@@ -1,281 +1,157 @@
-import {
-  listCommands,
-  getPluginEntry,
-  getPrefixes,
-} from "@utils/pluginManager";
+import { listCommands, getPluginEntry, getPrefixes, listPluginEntries } from "@utils/pluginManager";
 import { Plugin } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import { readDisplayVersion } from "@utils/teleboxInfoHelper";
-import { AliasDB } from "@utils/aliasDB";
 import { htmlEscape } from "@utils/htmlEscape";
-
-/* ============================================================
- * Entity Planner: 管理 Telegram 100 个 Entity 的限制
- * ============================================================ */
-
-class EntityPlanner {
-  private readonly LIMIT = 100;          // 更新为 Telegram 当前上限
-  private used = 0;
-
-  consume(count: number) {
-    this.used += count;
-  }
-
-  canFit(count: number): boolean {
-    return this.used + count <= this.LIMIT;
-  }
-}
-
-/* ============================================================
- * Formatter Logic
- * ============================================================ */
-
-function formatCommandsSafely(
-  commands: string[],
-  aliasDB: AliasDB,
-  prefix: string,
-  planner: EntityPlanner
-): { text: string } {
-  const result: string[] = [];
-
-  for (const cmd of commands) {
-    const alias = aliasDB.getOriginal(cmd) || [];
-    const need = 1 + alias.length;
-    let text = "";
-
-    if (planner.canFit(need)) {
-      planner.consume(1);
-      text = `<code>${prefix}${htmlEscape(cmd)}</code>`;
-      if (alias.length) {
-        const aliasText = alias.map(a => {
-          planner.consume(1);
-          return `<code>${htmlEscape(a)}</code>`;
-        }).join(", ");
-        text += ` (${aliasText})`;
-      }
-    } else {
-      text = `${prefix}${cmd}`;
-      if (alias.length) text += ` (${alias.join(", ")})`;
-    }
-    result.push(text);
-  }
-
-  return { text: result.join(" • ") };
-}
-
-function formatBasicCommands(
-  commands: string[],
-  planner: EntityPlanner
-): { text: string } {
-  const aliasDB = new AliasDB();
-  const singles: string[] = [];
-
-  for (const cmd of commands.sort()) {
-    const entry = getPluginEntry(cmd);
-    if (!entry?.plugin?.cmdHandlers) continue;
-    const keys = Object.keys(entry.plugin.cmdHandlers);
-    if (keys.length === 1 && keys[0] === cmd) {
-      singles.push(cmd);
-    }
-  }
-
-  let displayCommands = singles;
-
-  // 回退策略：如果严格意义上的“单命令插件”为空，
-  // 则展示所有非别名、非子命令的顶层命令，避免首页错误显示“暂无基础命令”。
-  if (displayCommands.length === 0) {
-    const fallback = new Set<string>();
-    for (const cmd of commands.sort()) {
-      const entry = getPluginEntry(cmd);
-      if (!entry?.plugin?.cmdHandlers) continue;
-      if (entry.original) continue; // 跳过别名
-      if (cmd.includes(" ")) continue; // 跳过子命令
-      fallback.add(cmd);
-    }
-    displayCommands = [...fallback];
-  }
-
-  planner.consume(1);
-  const { text } = formatCommandsSafely(displayCommands, aliasDB, "", planner);
-  aliasDB.close();
-
-  if (!text) return { text: "暂无基础命令" };
-  return { text: `📋 <b>基础命令:</b> ${text}` };
-}
-
-function formatModuleCommands(
-  commands: string[],
-  planner: EntityPlanner
-): { text: string } {
-  const aliasDB = new AliasDB();
-  const groups = new Map<string, string[]>();
-
-  for (const cmd of commands.sort()) {
-    const entry = getPluginEntry(cmd);
-    if (!entry?.plugin?.cmdHandlers) continue;
-    const keys = Object.keys(entry.plugin.cmdHandlers).sort();
-    if (keys.length > 1) {
-      groups.set(keys[0], keys);
-    }
-  }
-
-  if (!groups.size) {
-    aliasDB.close();
-    return { text: "" };
-  }
-
-  // 优先级预留：1.顶部BOLD 2.blockquote 3.结尾提示CODE
-  planner.consume(3);
-  for (const _ of groups.keys()) {
-    if (planner.canFit(1)) planner.consume(1);
-  }
-
-  const lines: string[] = [];
-  for (const [main, subs] of groups) {
-    const { text } = formatCommandsSafely(subs, aliasDB, "", planner);
-    lines.push(`<b>${htmlEscape(main)}:</b> ${text}`);
-  }
-
-  aliasDB.close();
-  return {
-    text: `🔧 <b>功能模块:</b>\n<blockquote expandable>${lines.join("\n")}\n</blockquote>`,
-  };
-}
 
 const prefixes = getPrefixes();
 const mainPrefix = prefixes[0];
+const MAX_LEN = 3900;
+
+function code(s: string) { return `<code>${htmlEscape(s)}</code>`; }
+function stripPrefix(s: string) {
+  for (const p of prefixes) if (s.startsWith(p)) return s.slice(p.length);
+  return s.replace(/^[.。$!！]/, "");
+}
+async function descOf(entry: any): Promise<string> {
+  const d = entry?.plugin?.description;
+  if (!d) return "暂无描述信息";
+  if (typeof d === "string") return d;
+  try { const r = await d({ plugin: entry }); return typeof r === "string" && r ? r : "暂无描述信息"; }
+  catch { return "生成描述信息出错"; }
+}
+function firstLine(s: string) {
+  const t = s.replace(/<[^>]+>/g, "").split("\n").map(x => x.trim()).filter(Boolean)[0] || "";
+  return t.length > 40 ? t.slice(0, 40) + "…" : t;
+}
+function chunkLines(lines: string[], budget = 3400): string[][] {
+  const pages: string[][] = []; let cur: string[] = []; let len = 0;
+  for (const l of lines) {
+    if (len + l.length + 1 > budget && cur.length) { pages.push(cur); cur = []; len = 0; }
+    cur.push(l); len += l.length + 1;
+  }
+  if (cur.length) pages.push(cur);
+  return pages.length ? pages : [[]];
+}
 
 class HelpPlugin extends Plugin {
+  description = [
+    "查看帮助信息和可用命令列表",
+    "",
+    `${mainPrefix}help`,
+    `${mainPrefix}help system`,
+    `${mainPrefix}help plugins`,
+    `${mainPrefix}help plugins 2`,
+    `${mainPrefix}help <命令>`,
+    `${mainPrefix}help search <关键词>`,
+  ].join("\n");
 
-  description = "查看帮助信息和可用命令列表";
-
-  cmdHandlers = {
-    help: this.handleHelp,
-    h: this.handleHelp,
-  };
+  cmdHandlers = { help: this.handleHelp, h: this.handleHelp };
 
   private async handleHelp(msg: Api.Message) {
     try {
-      const args = msg.text.split(" ").slice(1);
-      const commands = listCommands();
+      const raw = (msg.text || "").trim();
+      const args = raw.split(/\s+/).slice(1);
+      const entries = listPluginEntries(); // deduped by plugin, with builtin flag
+      const system = entries.filter(e => e.builtin);
+      const user = entries.filter(e => !e.builtin);
+      const cmdCount = listCommands().length;
 
-      /* ================= 主帮助信息 (消息1) ================= */
-      if (args.length === 0) {
-        const mainPlanner = new EntityPlanner();
-        // 预扣：header bold(1) + 前缀数量 + prefixLine bold(1) + helpTip codes(2) + links(5)
-        mainPlanner.consume(1 + prefixes.length + 1 + 2 + 5);
+      const pluginLine = (e: any) =>
+        Object.keys(e.plugin.cmdHandlers).sort().map(c => code(mainPrefix + c)).join(" ");
 
-        const header = `🚀 <b>TeleBox v${htmlEscape(readDisplayVersion())}</b> | ${commands.length} 个命令`;
-        const basic = formatBasicCommands(commands, mainPlanner);
-        const prefixLine = `❕ <b>指令前缀：</b> ${prefixes.map(p => `<code>${htmlEscape(p)}</code>`).join(" • ")}`;
-        const helpTip = `💡 <code>${mainPrefix}help [命令]</code> 查看详情 | <code>${mainPrefix}tpm search</code> 显示远程插件列表`;
-        const links = `🔗 <a href='https://github.com/EAlyce/telebox'>📦仓库</a> | <a href='https://github.com/EAlyce/telebox-plugins'>🔌插件</a> | <a href='https://t.me/teleboxdevgroup'>👥群组</a> | <a href='https://t.me/teleboxdev'>📣频道</a> | <a href='https://telegra.ph/TeleBox-插件列表-03-03'>📚插件列表</a>`;
-
-        await msg.edit({
-          text: [header, "", basic.text, "", prefixLine, helpTip, links].join("\n"),
-          parseMode: "html",
-          linkPreview: false,
-        });
-
-        /* ================= 模块列表 (消息2) ================= */
-        const modulePlanner = new EntityPlanner();
-        const modules = formatModuleCommands(commands, modulePlanner);
-
-        if (modules.text) {
-          await msg.reply({
-            message: modules.text + `\n💡 使用 <i><code>${mainPrefix}help [模块名]</code></i> 查看具体模块的使用方法`,
-            parseMode: "html",
-            linkPreview: false,
-          });
-        }
-        return;
-      }
-
-      /* ================= 单个命令/模块详情 ================= */
-      const command = args[0].toLowerCase();
-      const pluginEntry = getPluginEntry(command);
-
-      if (!pluginEntry?.plugin) {
-        await msg.edit({
-          text: `❌ 未找到命令 <code>${htmlEscape(command)}</code>\n\n💡 使用 <code>${mainPrefix}help</code> 查看所有命令`,
-          parseMode: "html",
+      // .help  总览：系统命令一条一条列，插件命令折叠
+      if (!args.length) {
+        const sysLines = system.map(e => pluginLine(e));
+        const userLines = user.map(e => pluginLine(e));
+        const userPages = chunkLines(userLines);
+        const head = [
+          `🚀 <b>TeleBox v${htmlEscape(readDisplayVersion())}</b> | ${cmdCount} 个命令（系统 ${system.length} 个插件 / 用户 ${user.length} 个插件）`,
+          "",
+          `🛠 <b>系统命令</b>`,
+          ...sysLines,
+          "",
+          `❕ <b>指令前缀：</b> ${prefixes.map(p => code(p)).join(" • ")}`,
+          `💡 ${code(mainPrefix + "help <命令>")} 查看详情`,
+          `💡 ${code(mainPrefix + "help search <关键词>")} 搜索命令`,
+          `💡 ${code(mainPrefix + "help plugins")} 插件命令列表`,
+          `🔗 <a href='https://github.com/EAlyce/telebox'>📦仓库</a> | <a href='https://github.com/EAlyce/telebox-plugins'>🔌插件</a>`,
+        ].join("\n");
+        await msg.edit({ text: head.slice(0, MAX_LEN), parseMode: "html", linkPreview: false });
+        await msg.reply({
+          message: `🔌 <b>插件命令</b>（第 1/${userPages.length} 页）\n<blockquote expandable>${userPages[0].join("\n")}</blockquote>` +
+            (userPages.length > 1 ? `\n💡 ${code(mainPrefix + "help plugins 2")} 看下一页` : ""),
+          parseMode: "html", linkPreview: false,
         });
         return;
       }
 
-      const plugin = pluginEntry.plugin;
-      const aliasDB = new AliasDB();
-      const planner = new EntityPlanner();
-      planner.consume(6);
+      const a0 = stripPrefix(args[0].toLowerCase());
 
-      const { text: cmdText } = formatCommandsSafely(
-        Object.keys(plugin.cmdHandlers).sort(),
-        aliasDB,
-        mainPrefix,
-        planner
-      );
-      aliasDB.close();
-
-      let description: string;
-      if (!plugin.description) description = "暂无描述信息";
-      else if (typeof plugin.description === "string") description = plugin.description;
-      else {
-        try {
-          const d = await plugin.description({ plugin: pluginEntry });
-          description = typeof d === "string" ? d : "生成描述信息出错";
-        } catch {
-          description = "生成描述信息出错";
-        }
+      // .help system / plugins [页]
+      if (a0 === "system" || a0 === "系统") {
+        const lines = system.map(e => pluginLine(e));
+        await msg.edit({ text: `🛠 <b>系统命令</b>\n${lines.join("\n")}\n\n💡 ${code(mainPrefix + "help <命令>")} 查看详情`, parseMode: "html", linkPreview: false });
+        return;
+      }
+      if (a0 === "plugins" || a0 === "plugin" || a0 === "插件") {
+        const pages = chunkLines(user.map(e => pluginLine(e)));
+        const page = Math.min(Math.max(parseInt(args[1] || "1", 10) || 1, 1), pages.length);
+        await msg.edit({
+          text: `🔌 <b>插件命令</b>（第 ${page}/${pages.length} 页）\n${pages[page - 1].join("\n")}` +
+            (page < pages.length ? `\n\n💡 ${code(mainPrefix + "help plugins " + (page + 1))} 看下一页` : ""),
+          parseMode: "html", linkPreview: false,
+        });
+        return;
       }
 
+      // .help search <关键词>，或未精确命中时自动搜索
+      const doSearch = async (kw: string) => {
+        const k = kw.toLowerCase();
+        const hits: string[] = [];
+        for (const e of entries) {
+          const cmds = Object.keys(e.plugin.cmdHandlers);
+          const d = await descOf(e);
+          if (cmds.some(c => c.toLowerCase().includes(k)) || (e.plugin.name || "").toLowerCase().includes(k) || d.toLowerCase().includes(k)) {
+            hits.push(`${pluginLine(e)} — ${htmlEscape(firstLine(d))}`);
+          }
+        }
+        const text = hits.length
+          ? `🔍 <b>搜索「${htmlEscape(kw)}」</b>（${hits.length} 个）\n${hits.slice(0, 50).join("\n")}` + (hits.length > 50 ? `\n…还有 ${hits.length - 50} 个，换个更具体的关键词` : "")
+          : `❌ 没找到和「${htmlEscape(kw)}」相关的命令\n\n💡 ${code(mainPrefix + "help")} 查看全部命令`;
+        await msg.edit({ text: text.slice(0, MAX_LEN), parseMode: "html", linkPreview: false });
+      };
+      if (a0 === "search" || a0 === "搜索") {
+        const kw = args.slice(1).join(" ").trim();
+        if (!kw) { await msg.edit({ text: `用法：\n${code(mainPrefix + "help search <关键词>")}`, parseMode: "html" }); return; }
+        await doSearch(kw); return;
+      }
+
+      // 单个命令详情
+      const entry = getPluginEntry(a0);
+      if (!entry?.plugin) { await doSearch(a0); return; }
+      const plugin: any = entry.plugin;
+      let description = await descOf(entry);
+      if (description.length > 3000) description = description.slice(0, 3000) + "\n…（描述过长，已截断）";
       let cronInfo = "";
       if (plugin.cronTasks && Object.keys(plugin.cronTasks).length) {
-        const cronTasks = Object.entries(plugin.cronTasks)
-          .map(([k, v]) => `• <code><b>${htmlEscape(k)}:</b></code> ${v.description} <code>(${htmlEscape(v.cron)})</code>`)
-          .join("\n");
-        cronInfo = `\n📅 <b>定时任务:</b>\n${cronTasks}\n`;
+        cronInfo = "\n📅 <b>定时任务:</b>\n" + Object.entries(plugin.cronTasks)
+          .map(([k, v]: any) => `• ${code(k)} ${htmlEscape(v.description || "")} ${code(v.cron || "")}`).join("\n") + "\n";
       }
-
+      const cmds = Object.keys(plugin.cmdHandlers).sort().map(c => code(mainPrefix + c)).join("\n");
       await msg.edit({
         text: [
-          `🔧 <b>${htmlEscape(command.toUpperCase())}</b>`,
-          "",
-          `📝 <b>功能描述:</b>`,
-          description,
-          "",
-          `🏷️ <b>命令:</b>`,
-          cmdText,
-          "",
-          `⚡ <b>使用方法:</b>`,
-          `<code>${mainPrefix}${command} [参数]</code>`,
-          cronInfo,
-          `💡 <i>提示: 使用</i> <code>${mainPrefix}help</code> <i>查看所有命令</i>`,
-        ].join("\n"),
-        parseMode: "html",
-        linkPreview: false,
+          `🔧 <b>${htmlEscape((plugin.name || a0).toUpperCase())}</b>${entry.builtin ? "（系统命令）" : ""}`,
+          "", description, "",
+          `🏷️ <b>命令:</b>`, cmds, cronInfo,
+          `💡 ${code(mainPrefix + "help")} 查看所有命令`,
+        ].join("\n").slice(0, MAX_LEN),
+        parseMode: "html", linkPreview: false,
       });
     } catch (e: any) {
       console.error("Help plugin error:", e);
-      const errorMsg = e.message?.length > 100 ? e.message.substring(0, 100) + "..." : e.message;
-      await msg.edit({
-        text: [
-          "⚠️ <b>系统错误</b>",
-          "",
-          "📋 <b>错误详情:</b>",
-          `<code>${htmlEscape(errorMsg || "未知系统错误")}</code>`,
-          "",
-          "🔧 <b>解决方案:</b>",
-          "• 稍后重试命令",
-          "• 重启 TeleBox 服务",
-          "• 检查插件配置是否正确",
-          "• 查看控制台获取详细日志",
-          "",
-          "🆘 <a href='https://github.com/EAlyce/telebox/issues'>反馈问题</a>",
-        ].join("\n"),
-        parseMode: "html",
-      });
+      await msg.edit({ text: `⚠️ 帮助生成失败：${code(String(e?.message || e).slice(0, 200))}\n稍后重试，或查看日志。`, parseMode: "html" }).catch(() => {});
     }
   }
 }
-
 export default new HelpPlugin();

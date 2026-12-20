@@ -3,6 +3,8 @@ import { Plugin, type PluginRuntimeContext } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import type { GenerationContext } from "@utils/generationContext";
 import { tryGetCurrentGenerationContext } from "@utils/runtimeManager";
+import { getPrefixes } from "@utils/pluginManager";
+const mainPrefix = getPrefixes()[0];
 
 
 function truncate(text: string, max = 3500) {
@@ -192,7 +194,7 @@ class ExecPlugin extends Plugin {
     throw new Error("Exec plugin lifecycle is not initialized");
   }
 
-  description: string = `运行 shell 命令`;
+  description: string = `运行 shell 命令\n<code>${mainPrefix}exec <命令></code> - 在服务器上执行 shell 命令并返回输出`;
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     exec: async (msg) => {
       const lifecycle = this.resolveLifecycle();

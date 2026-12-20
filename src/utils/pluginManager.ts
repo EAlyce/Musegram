@@ -32,6 +32,7 @@ type PluginEntry = {
   original?: string;
   aliasFinal?: string;
   plugin: Plugin;
+  builtin?: boolean;
 };
 
 const validPlugins: Plugin[] = [];
@@ -190,7 +191,7 @@ async function setPlugins(basePath: string) {
       const cmds = Object.keys(plugin.cmdHandlers);
 
       for (const cmd of cmds) {
-        plugins.set(cmd, { plugin });
+        plugins.set(cmd, { plugin, builtin: basePath === DEFAUTL_PLUGIN_PATH });
 
         const relatedAliases = aliasList.filter(
           (rec) => rec.final === cmd || rec.final.startsWith(cmd + " ")
@@ -214,6 +215,18 @@ function isPluginLoadInProgress(): boolean {
 
 function getPluginEntry(command: string): PluginEntry | undefined {
   return plugins.get(command);
+}
+
+function listPluginEntries(): PluginEntry[] {
+  const seen = new Set<Plugin>();
+  const out: PluginEntry[] = [];
+  for (const e of plugins.values()) {
+    if (e.original) continue;
+    if (seen.has(e.plugin)) continue;
+    seen.add(e.plugin);
+    out.push(e);
+  }
+  return out.sort((a, b) => (a.plugin.name || "").localeCompare(b.plugin.name || ""));
 }
 
 function listCommands(): string[] {
@@ -600,6 +613,7 @@ export {
   unloadPluginsForRuntime,
   listCommands,
   getPluginEntry,
+  listPluginEntries,
   dealCommandPluginWithMessage,
   getCommandFromMessage,
   getPluginPanelAdapters,

@@ -127,7 +127,7 @@ class AliasPlugin extends Plugin {
       const [, ...args] = msg.message.split(" ").filter(Boolean);
 
       if (args.length === 0) {
-        await msg.edit({ text: "不知道你要干什么！" });
+        await msg.edit({ text: this.description, parseMode: "html" });
         return;
       }
 
@@ -136,7 +136,7 @@ class AliasPlugin extends Plugin {
       if (sub === "del") return await delAlias(args, msg);
       if (sub === "ls" || sub === "list") return await listAlias(args, msg);
 
-      await msg.edit({ text: `未知子命令: ${sub}` });
+      await msg.edit({ text: `未知子命令: ${sub}\n\n${this.description}`, parseMode: "html" });
     },
   };
 }

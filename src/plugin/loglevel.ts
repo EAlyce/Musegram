@@ -32,6 +32,10 @@ class LogLevelPlugin extends Plugin {
     const text = (msg.text || "").trim();
     const parts = text.split(/\s+/);
     
+    if (parts[1]?.toLowerCase() === "help") {
+      await msg.edit({ text: this.description, parseMode: "html" });
+      return;
+    }
     // 查看当前等级
     if (parts.length === 1) {
       const currentLevel = logger.getLevel();
