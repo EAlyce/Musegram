@@ -130,7 +130,7 @@ export async function applyPanelRuntimeFromConfig(): Promise<{
       // 否则自动起 cloudflared quick tunnel，免注册生成 https 地址，
       // 用户发 .panel 后零配置即可用小程序。旧 trycloudflare 地址不算自有 HTTPS。
       const hasOwnHttps =
-        !!cfg.publicBaseUrl && !cfg.publicBaseUrl.includes("trycloudflare.com");
+        !!cfg.publicBaseUrl && !cfg.publicBaseUrl.includes("trycloudflare.com") && !cfg.publicBaseUrl.includes("lhr.life");
       const effectiveTunnel =
         cfg.tunnelMode === "auto"
           ? hasOwnHttps
@@ -142,7 +142,7 @@ export async function applyPanelRuntimeFromConfig(): Promise<{
         // kills the open mini-app page. Only start when not running.
         const tunnelUrl = isTunnelRunning() && getTunnelUrl()
           ? getTunnelUrl()
-          : await startTunnelRobust(cfg.bindPort || 8787);
+          : await startTunnelRobust(getHttpMeta()?.port || cfg.bindPort || 8787);
         if (tunnelUrl) {
           // URL already persisted by startTunnelRobust
           logger.info(`[panel] Cloudflare Tunnel ready: ${tunnelUrl}`);
@@ -150,7 +150,7 @@ export async function applyPanelRuntimeFromConfig(): Promise<{
           const idx = warnings.findIndex((w) => w.includes("后台启动中"));
           if (idx >= 0) warnings.splice(idx, 1);
         } else {
-          warnings.push("❌ Cloudflare Tunnel 启动失败（已重试多次）");
+          warnings.push("⏳ 隧道启动中/限流退避中，小程序稍后自动恢复，按钮菜单不受影响");
         }
       } else if (effectiveTunnel === "manual") {
         stopTunnel();

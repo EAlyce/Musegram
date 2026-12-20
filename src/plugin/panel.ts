@@ -342,7 +342,7 @@ class PanelPlugin extends Plugin {
               `<code>${mainPrefix}panel tunnel auto</code> — 自动隧道（默认，免注册生成小程序地址）\n` +
               `<code>${mainPrefix}panel tunnel on</code> — 启用 Cloudflare 自动隧道\n` +
               `<code>${mainPrefix}panel tunnel off</code> — 关闭隧道\n` +
-              `<code>${mainPrefix}panel tunnel manual</code> — 手动模式（自行配 URL）\n` +
+              `<code>${mainPrefix}panel tunnel manual</code> — 手动模式（自有域名：先 .panel url https://你的域名，再切 manual；完整步骤见仓库 README 域名配置说明）\n` +
               `<code>${mainPrefix}panel tunnel status</code> — 查看状态`,
             parseMode: "html",
           });

@@ -175,7 +175,7 @@ if [ "$WATCHDOG_ENABLED" -eq 1 ] && [ -n "$WATCHDOG_EMAIL" ]; then
   TODO+=("Watchdog email: open your mailbox ($WATCHDOG_EMAIL) and click the Activate link in the FormSubmit activation email. Check the spam folder too. Alert emails will NOT be delivered until you activate.")
 fi
 TODO+=("Plugins are NOT enabled by default: all official plugins ship in plugins-available/. Enable the ones you want with .tpm i <name> in Telegram (or the panel store); .tpm update checks remote versions first. Third-party plugins are marked [third-party]; updating over one backs it up to backups/third-party/ and reports the path.")
-TODO+=("Bot panel: after telebox is logged in, send .panel in any chat. TeleBox will automatically apply to @BotFather for a panel bot and reply with its link - open the bot and send /start to manage telebox with buttons. No manual bot creation, public domain or port forwarding needed - the mini-app entry is auto-provisioned via a free Cloudflare quick tunnel and the menu button is bound automatically.")
+TODO+=("Bot panel: after telebox is logged in, send .panel in any chat. TeleBox will automatically apply to @BotFather for a panel bot and reply with its link - open the bot and send /start to manage telebox with buttons. No manual bot creation, public domain or port forwarding needed - the mini-app entry is auto-provisioned via a free Cloudflare quick tunnel and the menu button is bound automatically. Optional fixed domain entry: see README section on custom domain setup (DuckDNS + acme.sh + reverse proxy, then .panel url + .panel tunnel manual).")
 if [ "$WATCHDOG_ENABLED" -eq 1 ] && [ -n "$WATCHDOG_NTFY" ]; then
   TODO+=("Watchdog ntfy: install the ntfy app and subscribe to topic: $WATCHDOG_NTFY")
 fi

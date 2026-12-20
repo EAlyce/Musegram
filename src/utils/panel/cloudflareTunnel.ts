@@ -24,8 +24,16 @@ export function setTunnelUrlListener(fn: ((url: string) => void) | null): void {
   urlListener = fn;
 }
 const MAX_RESTART_ATTEMPTS = 10;
-const BASE_RESTART_DELAY_MS = 5000;
-const MAX_RESTART_DELAY_MS = 300000; // 5 minutes
+// 429 防限流：分钟级指数退避 1/2/4/8/16/30 分钟封顶，状态落盘，
+// 进程重启后不立即重打 Cloudflare。
+const BASE_RESTART_DELAY_MS = 60000;
+const MAX_RESTART_DELAY_MS = 1800000; // 30 minutes
+const STATE_FILE = path.join(process.cwd(), "assets", "panel", "tunnel-state.json");
+let rateLimitedUntil = 0;
+let lastPort = 8787;
+function loadState(): void { try { const j=JSON.parse(fs.readFileSync(STATE_FILE,"utf-8")); rateLimitedUntil=j.rateLimitedUntil||0; restartAttempts=j.attempts||0; } catch {} }
+function saveState(): void { try { fs.mkdirSync(path.dirname(STATE_FILE),{recursive:true}); fs.writeFileSync(STATE_FILE, JSON.stringify({rateLimitedUntil,attempts:restartAttempts})); } catch {} }
+loadState();
 
 const ASSETS_DIR = path.join(process.cwd(), "assets", "panel", "cloudflared");
 const BINARY_PATH = path.join(ASSETS_DIR, "cloudflared");
@@ -193,7 +201,7 @@ function scheduleRestart(port: number): void {
     return;
   }
   restartAttempts++;
-  const delay = Math.min(BASE_RESTART_DELAY_MS * Math.pow(2, restartAttempts - 1), MAX_RESTART_DELAY_MS);
+  const delay = Math.min(BASE_RESTART_DELAY_MS * Math.pow(2, restartAttempts - 1), MAX_RESTART_DELAY_MS) + Math.floor(Math.random()*15000); rateLimitedUntil = Date.now()+delay; saveState();
   logger.info(`[panel-tunnel] Scheduling restart attempt ${restartAttempts}/${MAX_RESTART_ATTEMPTS} in ${delay}ms`);
   restartTimeout = setTimeout(() => {
     restartTimeout = null;
@@ -228,38 +236,26 @@ export async function startTunnel(port: number): Promise<string> {
   }
 
   starting = true;
-  intentionalStop = false; // Allow auto-restart for new tunnel
-  killOrphanedCloudflared(); // Kill leftover cloudflared from previous crashes/OOMs
-  stopTunnel(); // Clean up any old process reference
-
-  const bin = await ensureCloudflared();
-  logger.info(`[panel-tunnel] starting cloudflared on port ${port} via ${bin}`);
-
-  // Try up to 3 times to get a URL
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    if (attempt > 1) {
-      logger.info(`[panel-tunnel] retry attempt ${attempt}/3...`);
-      await new Promise((r) => setTimeout(r, 2000 * attempt));
-    }
-    try {
-      const url = await startTunnelOnce(bin, port);
-      if (url) {
-        starting = false;
-        restartAttempts = 0; // Reset restart attempts on successful start
-        return url;
-      }
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : String(e);
-      logger.warn(`[panel-tunnel] attempt ${attempt} failed: ${msg}`);
-      if (attempt === 3) {
-        starting = false;
-        throw e;
-      }
-    }
+  intentionalStop = false;
+  lastPort = port;
+  killOrphanedCloudflared();
+  if (Date.now() < rateLimitedUntil) {
+    logger.warn(`[panel-tunnel] cloudflare cooling down until ${new Date(rateLimitedUntil).toISOString()}, using fallback tunnel`);
+    try { const u = await startFallbackTunnel(port); starting=false; return u; }
+    catch (e) { starting=false; scheduleRestart(port); throw e; }
   }
-
-  starting = false;
-  throw new Error("Failed to start tunnel after 3 attempts");
+  try {
+    const bin = await ensureCloudflared();
+    logger.info(`[panel-tunnel] starting cloudflared on port ${port} via ${bin}`);
+    const url = await startTunnelOnce(bin, port);
+    starting = false; restartAttempts = 0; rateLimitedUntil = 0; saveState();
+    return url;
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    logger.warn(`[panel-tunnel] cloudflare failed: ${msg}; trying fallback tunnel`);
+    try { const u = await startFallbackTunnel(port); starting=false; return u; }
+    catch (e2) { starting=false; scheduleRestart(port); throw e2; }
+  }
 }
 
 async function startTunnelOnce(bin: string, port: number): Promise<string> {
@@ -332,7 +328,7 @@ async function startTunnelOnce(bin: string, port: number): Promise<string> {
 
       tunnelProc.stderr?.on("data", (chunk) => {
         const text = chunk.toString();
-        stderrBuffer += text;
+        stderrBuffer += text; if (text.includes("429") && urlResolve) { urlResolve=null; try{tunnelProc?.kill("SIGTERM");}catch{} reject(new Error("cloudflare quick tunnel rate limited (429)")); }
         logger.debug(`[panel-tunnel] stderr: ${text.trim()}`);
         if (!urlCaptured && checkAndCapture(text, "stderr")) {
           urlCaptured = true;
@@ -421,6 +417,38 @@ async function startTunnelOnce(bin: string, port: number): Promise<string> {
       starting = false;
       reject(e);
     }
+  });
+}
+
+
+/** 备选免注册隧道 localhost.run（ssh -R），Cloudflare 429 时自动切换。 */
+async function startFallbackTunnel(port: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const proc = spawn("ssh", ["-T","-o","StrictHostKeyChecking=no","-o","UserKnownHostsFile=/dev/null","-o","ServerAliveInterval=30","-o","ExitOnForwardFailure=yes","-R",`80:127.0.0.1:${port}`,"nokey@localhost.run"], { stdio: ["ignore","pipe","pipe"] });
+    tunnelProc = proc;
+    let buf = ""; let done = false;
+    const onData = (chunk: Buffer) => {
+      buf += chunk.toString();
+      const m = buf.match(/https:\/\/[a-z0-9]+\.app\.lhr\.life/);
+      if (m && !done) {
+        done = true;
+        const changed = capturedUrl !== m[0];
+        capturedUrl = m[0];
+        if (changed && urlListener) { try { urlListener(m[0]); } catch {} }
+        logger.info(`[panel-tunnel] fallback tunnel ready: ${m[0]}`);
+        resolve(m[0]);
+      }
+    };
+    proc.stdout?.on("data", onData);
+    proc.stderr?.on("data", onData);
+    proc.on("error", (err) => { if (!done) { done=true; reject(err); } });
+    proc.on("exit", (code) => {
+      logger.warn(`[panel-tunnel] fallback tunnel exited code=${code}`);
+      if (tunnelProc === proc) tunnelProc = null;
+      if (!done) { done=true; reject(new Error(`fallback tunnel exited ${code}`)); }
+      else if (!intentionalStop) scheduleRestart(lastPort);
+    });
+    setTimeout(() => { if (!done) { done=true; try{proc.kill("SIGTERM");}catch{} reject(new Error("fallback tunnel timeout")); } }, 30000);
   });
 }
 

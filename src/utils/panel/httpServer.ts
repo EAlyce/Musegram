@@ -228,24 +228,16 @@ async function persistTunnelUrl(tunnelUrl: string, cfgPort: number): Promise<voi
 }
 
 /** Robust tunnel start with retries and URL persistence */
-export async function startTunnelRobust(port: number, attempt = 1): Promise<string | null> {
+export async function startTunnelRobust(port: number): Promise<string | null> {
+  // 单次尝试：429 退避与备选隧道由 cloudflareTunnel 内部处理，
+  // 不在此秒级重试加重限流。失败返回 null，后台按分钟级退避恢复。
   try {
     const { startTunnel } = require("./cloudflareTunnel");
     const url = await startTunnel(port);
-    if (url) {
-      await persistTunnelUrl(url, port);
-      return url;
-    }
-    throw new Error("Tunnel started but no URL captured");
+    if (url) { await persistTunnelUrl(url, port); return url; }
+    return null;
   } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e);
-    logger.warn(`[panel-tunnel] Attempt ${attempt}/${MAX_TUNNEL_RETRIES} failed: ${msg}`);
-    if (attempt < MAX_TUNNEL_RETRIES) {
-      const delay = TUNNEL_RETRY_BASE_DELAY_MS * attempt;
-      await sleep(delay);
-      return startTunnelRobust(port, attempt + 1);
-    }
-    logger.error("[panel-tunnel] All retry attempts exhausted");
+    logger.warn(`[panel-tunnel] start failed (background backoff scheduled): ${e instanceof Error ? e.message : String(e)}`);
     return null;
   }
 }

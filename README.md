@@ -212,7 +212,71 @@ bot 私聊里用按钮管理 telebox（状态、插件商城、重启、日志�
   不需要域名、证书或端口转发。面板 HTTP 只监听 127.0.0.1，
   小程序访问经 initData 验签且只认主人（及 `.panel admin` 添加的管理员）。
   有自有域名的用户可选 `.panel url https://你的域名` +
-  `.panel tunnel manual` 改走自己的 HTTPS；`.panel tunnel off` 关闭隧道。
+  `.panel tunnel manual` 改走自己的 HTTPS（域名反代到面板本机端口，
+  证书可用 acme.sh 签发）；`.panel tunnel off` 关闭隧道。
+  自动隧道被限流时按分钟级指数退避并自动切换备选免注册隧道，
+  不会秒级连重试。
+
+### 可选：自有域名入口配置说明
+
+默认自动隧道即可使用小程序，无需域名。希望入口地址固定不变的
+用户，可按以下步骤改走自有域名（以免费 DuckDNS 为例）：
+
+1. 领取子域名：打开 duckdns.org，用 GitHub/Google 等账号登录，
+   在输入框填写想要的名字（如 `telebox`），点击 add domain，
+   得到 `telebox.duckdns.org`；页面顶部显示的 token 请妥善保存。
+   免费账户可建 5 个子域名。注意：子域名只能在网页端创建，
+   DuckDNS 更新 API 只能更新已创建子域名的 IP，不能新建。
+2. 指向服务器：执行
+   `curl "https://www.duckdns.org/update?domains=telebox&token=<你的token>&ip=<服务器公网IP>"`，
+   返回 `OK` 即成功；`dig +short telebox.duckdns.org` 应返回服务器 IP。
+   DuckDNS 子域名支持通配解析，`panel.telebox.duckdns.org` 等
+   子子域名同样指向该 IP，可按需使用。
+3. 签发证书（acme.sh + DNS 验证）：
+   ```bash
+   curl https://get.acme.sh | sh
+   export DuckDNS_Token="<你的token>"
+   ~/.acme.sh/acme.sh --issue --dns dns_duckdns -d telebox.duckdns.org --keylength ec-384
+   ```
+   acme.sh 自带定时续期；续期后自动重载反代的命令见下一步。
+4. 反向代理（以 nginx 为例，面板默认监听 127.0.0.1:8787）：
+   ```nginx
+   server {
+       listen 8443 ssl;
+       server_name telebox.duckdns.org;
+       ssl_certificate /root/.acme.sh/telebox.duckdns.org_ecc/fullchain.cer;
+       ssl_certificate_key /root/.acme.sh/telebox.duckdns.org_ecc/telebox.duckdns.org.key;
+       location / {
+           proxy_pass http://127.0.0.1:8787;
+           proxy_set_header Host $host;
+           proxy_set_header X-Forwarded-Proto https;
+       }
+   }
+   ```
+   保存为 `/etc/nginx/sites-available/telebox-panel` 并链接到
+   `sites-enabled/`，执行 `nginx -t && systemctl reload nginx`；
+   再执行 `~/.acme.sh/acme.sh --install-cert -d telebox.duckdns.org --ecc --reloadcmd "systemctl reload nginx"`
+   使证书续期后自动生效。443 端口空闲时可将 `listen 8443 ssl`
+   改为 `listen 443 ssl`，URL 中无需带端口。
+5. 切换面板到域名模式（在 Telegram 中发送，扁平命令逐条执行）：
+   ```text
+   .panel url https://telebox.duckdns.org:8443
+   .panel tunnel manual
+   .panel status
+   ```
+   菜单按钮将自动绑定该域名。切回自动隧道：
+   ```text
+   .panel tunnel auto
+   ```
+   关闭小程序入口（按钮菜单不受影响）：
+   ```text
+   .panel tunnel off
+   ```
+6. 验证：`curl https://telebox.duckdns.org:8443/api/health`
+   应返回 `{"ok":true,...}`；打开面板 bot 点菜单按钮应进入小程序。
+   面板仍只监听本机地址并经 initData 验签，只认主人，
+   域名公开不等于面板公开。
+
 
 ## 掉线看门狗（watchdog 插件）
 
