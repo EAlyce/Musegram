@@ -34,6 +34,7 @@ function stripHtml(input: string): string {
   return input
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<\/?(?:b|i|u|code|pre|a|blockquote)[^>]*>/gi, "")
+    .replace(/<([^>]{1,30})>/g, "$1")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&amp;/g, "&")

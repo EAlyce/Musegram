@@ -43,6 +43,7 @@ out/
 coverage/
 .nyc_output/
 src/**/*.js
+!src/utils/panel/webapp/app.js
 src/**/*.js.map
 
 # backups / editor

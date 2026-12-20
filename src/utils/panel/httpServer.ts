@@ -339,7 +339,7 @@ async function routeApi(
         ? [String(body.name)]
         : [];
     if (!names.length) return { status: 400, body: { error: "缺少 names" } };
-    return { status: 200, body: await tpm.tpmInstall(names) };
+    return { status: 200, body: { ...(await tpm.tpmInstall(names)), reloading: true } };
   }
   if (method === "POST" && p === "/api/tpm/uninstall") {
     const body = await parseJsonBody(req);
@@ -349,7 +349,7 @@ async function routeApi(
         ? [String(body.name)]
         : [];
     if (!names.length) return { status: 400, body: { error: "缺少 names" } };
-    return { status: 200, body: await tpm.tpmUninstall(names) };
+    return { status: 200, body: { ...(await tpm.tpmUninstall(names)), reloading: true } };
   }
   if (method === "POST" && p === "/api/tpm/update") {
     return { status: 200, body: await tpm.tpmUpdateAll() };
@@ -551,9 +551,14 @@ function serveStatic(
 
   const filePath = safeJoin(WEBAPP_DIR, rel.replace(/^\//, ""));
   if (!filePath || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    // API 永不走 SPA 兜底，必须回 JSON
+    if (rel === "/api" || rel.startsWith("/api/")) {
+      sendJson(res, 404, { error: `未知 API: ${rel}` });
+      return;
+    }
     // SPA fallback
     const index = path.join(WEBAPP_DIR, "index.html");
-    if (fs.existsSync(index) && !rel.startsWith("/api")) {
+    if (fs.existsSync(index)) {
       sendText(res, 200, fs.readFileSync(index, "utf-8"), MIME[".html"]);
       return;
     }
@@ -646,7 +651,7 @@ async function handler(
       return;
     }
 
-    if (url.pathname.startsWith("/api/")) {
+    if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
       // SSE endpoint — handles its own response
       if (method === "GET" && url.pathname === "/api/tpm/update/stream") {
         await handleTpmUpdateStream(req, res);

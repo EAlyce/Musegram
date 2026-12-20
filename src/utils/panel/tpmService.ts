@@ -15,6 +15,7 @@ import { loadPlugins } from "@utils/pluginManager";
 import { logger } from "@utils/logger";
 import { userAgent } from "@utils/teleboxInfoHelper";
 import type { TpmInstalledPlugin, TpmRemotePlugin } from "./types";
+import { listLoadedPlugins } from "./helpService";
 import { EventEmitter } from "events";
 
 export const tpmUpdateEmitter = new EventEmitter();
@@ -41,6 +42,54 @@ interface PluginRecord {
 type Database = Record<string, PluginRecord>;
 
 let opLock: Promise<unknown> = Promise.resolve();
+
+/** 描述清洗：剥 HTML 标签、字面量 \n 转换行、压缩空白、截断。 */
+export function cleanDesc(raw?: string | null, max = 120): string {
+  if (!raw) return "";
+  let t = String(raw)
+    .replace(/\\n/g, "\n")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  // 列表只展示首段，避免长 help 撑爆卡片
+  const first = t.split("\n").map((x) => x.trim()).filter(Boolean)[0] || "";
+  t = first;
+  return t.length > max ? t.slice(0, max) + "…" : t;
+}
+
+/** 从本地插件源码提取描述首行（description / help 文本），无则空。 */
+function descFromLocalFile(name: string): string {
+  try {
+    const fp = path.join(PLUGIN_PATH, `${name}.ts`);
+    if (!fs.existsSync(fp)) return "";
+    const src = fs.readFileSync(fp, "utf-8").slice(0, 20000);
+    const m =
+      src.match(/description\s*:\s*`([^`]{2,400})`/) ||
+      src.match(/description\s*:\s*"([^"]{2,400})"/) ||
+      src.match(/description\s*:\s*'([^']{2,400})'/) ||
+      src.match(/helpText\s*=\s*`([^`]{2,400})`/);
+    return m ? cleanDesc(m[1]) : "";
+  } catch { return ""; }
+}
+
+/**
+ * 延迟热重载：loadPlugins() 会 reloadRuntime 并重启 panel HTTP 服务，
+ * 若在请求内同步执行会掐断在飞响应，隧道回 HTML 错误页。
+ * 先让 API 把 JSON 响应发完，再在后台重载。
+ */
+let reloadTimer: NodeJS.Timeout | null = null;
+export function schedulePluginReload(delayMs = 600): void {
+  if (reloadTimer) clearTimeout(reloadTimer);
+  reloadTimer = setTimeout(() => {
+    reloadTimer = null;
+    loadPlugins().catch((e) => logger.error("[panel-tpm] deferred reload failed", e));
+  }, delayMs);
+  reloadTimer.unref?.();
+}
 
 function withLock<T>(fn: () => Promise<T>): Promise<T> {
   const run = opLock.then(fn, fn);
@@ -265,7 +314,7 @@ export async function tpmSearch(keyword = ""): Promise<{
       return {
         name,
         url: info?.url || "",
-        desc: info?.desc || "暂无描述",
+        desc: cleanDesc(info?.desc) || descFromLocalFile(name) || "暂无描述",
         status,
       };
     });
@@ -278,11 +327,21 @@ export async function tpmSearch(keyword = ""): Promise<{
     items.push({
       name,
       url: db.data[name]?.url || "",
-      desc: db.data[name]?.desc || "本地插件",
+      desc: cleanDesc(db.data[name]?.desc) || descFromLocalFile(name) || "本地插件",
       status: "local",
     });
   }
 
+  // 无描述的已装插件用运行时 help 描述补齐
+  try {
+    const loaded = await listLoadedPlugins();
+    const descMap = new Map(loaded.map((x) => [x.name, cleanDesc(x.description)]));
+    for (const it of items) {
+      if ((!it.desc || it.desc === "暂无描述" || it.desc === "本地插件") && descMap.get(it.name)) {
+        it.desc = descMap.get(it.name)!;
+      }
+    }
+  } catch { /* ignore */ }
   const custom = await getCustomSourceConfig();
   return {
     total: items.length,
@@ -317,12 +376,17 @@ export async function tpmListInstalled(verbose = false): Promise<{
       return {
         name,
         url: rec?.url,
-        desc: rec?.desc,
+        desc: cleanDesc(rec?.desc) || descFromLocalFile(name) || undefined,
         updatedAt: rec?._updatedAt,
         hasFile: fs.existsSync(filePath),
         fileSize,
       };
     });
+  try {
+    const loaded = await listLoadedPlugins();
+    const descMap = new Map(loaded.map((x) => [x.name, cleanDesc(x.description)]));
+    for (const it of items) if (!it.desc && descMap.get(it.name)) it.desc = descMap.get(it.name);
+  } catch { /* ignore */ }
   return { count: items.length, items };
 }
 
@@ -396,13 +460,7 @@ export async function tpmInstall(
         });
       }
     }
-    if (ok.length > 0) {
-      try {
-        await loadPlugins();
-      } catch (e: unknown) {
-        logger.error("[panel-tpm] reload after install failed", e);
-      }
-    }
+    if (ok.length > 0) schedulePluginReload();
     return { ok, failed };
   });
 }
@@ -431,11 +489,7 @@ export async function tpmUninstall(
         }
       }
       await db.write();
-      try {
-        await loadPlugins();
-      } catch (e: unknown) {
-        logger.error("[panel-tpm] reload after uninstall-all failed", e);
-      }
+      if (ok.length > 0) schedulePluginReload();
       return { ok, failed };
     }
 
@@ -459,13 +513,7 @@ export async function tpmUninstall(
       }
     }
     await db.write();
-    if (ok.length > 0) {
-      try {
-        await loadPlugins();
-      } catch (e: unknown) {
-        logger.error("[panel-tpm] reload after uninstall failed", e);
-      }
-    }
+    if (ok.length > 0) schedulePluginReload();
     return { ok, failed };
   });
 }
@@ -543,13 +591,7 @@ export async function tpmUpdateAll(): Promise<{
       }
     }
     await db.write();
-    if (updated.length > 0) {
-      try {
-        await loadPlugins();
-      } catch (e: unknown) {
-        logger.error("[panel-tpm] reload after update failed", e);
-      }
-    }
+    if (updated.length > 0) schedulePluginReload(1200);
     return { updated, unchanged, failed };
   });
 }
