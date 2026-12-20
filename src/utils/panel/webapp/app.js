@@ -804,7 +804,7 @@
               <div class="title">${escape(s.title)}</div>
               <div class="desc">${escape(s.description || "")}</div>
             </div>
-            <span class="material-icons-round" style="color:var(--md-sys-color-on-surface-variant)">chevron_right</span>
+            <span class="material-icons-round chevron">chevron_right</span>
           </div>`).join("")}
         </div>`;
       }).join("");
