@@ -204,7 +204,7 @@
   }
 
   /* ===== Home ===== */
-  async function loadHome() {
+  async function loadHome(opts) {
     try {
       const [status, me, config] = await Promise.all([get("/status"), get("/me"), get("/config")]);
       const card = $("#home-status");
@@ -310,12 +310,14 @@
       $("#app-title").textContent = status.displayName || "TeleBox Panel";
       $("#app-sub").textContent = `v${status.version}`;
     } catch (e) {
+      if (opts?.rethrow) throw e;
       toast("加载首页失败: " + e.message);
     }
   }
 
   /* ===== TPM ===== */
   let tpmTab = "remote";
+  let currentSettingsId = "";
 
   function pluginBadges(p) {
     const statusBadge = p.status === "installed"
@@ -439,7 +441,7 @@
     });
   }
 
-  async function loadTpm(tab, isRetry) {
+  async function loadTpm(tab, isRetry, opts) {
     tpmTab = tab || tpmTab;
     $$("[data-tpm-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tpmTab === tpmTab));
     const list = $("#tpm-list");
@@ -492,6 +494,7 @@
         wireTpmButtons("installed");
       }
     } catch (e) {
+      if (opts?.rethrow) throw e;
       if (list.querySelector(".list-item") && !isRetry) {
         toast("⏳ " + e.message + "，自动重试中…");
         setTimeout(() => { loadTpm(tpmTab, true).catch(() => {}); }, 1500);
@@ -636,7 +639,7 @@
   let helpCache = {};
   let modMapGlobal = {};
 
-  async function loadPlugins() {
+  async function loadPlugins(opts) {
     try {
       const [helpData, pluginsResp, tpmData] = await Promise.all([get("/help"), get("/plugins"), get("/tpm/search?q=")]);
       pluginsData = pluginsResp.items || [];
@@ -662,8 +665,9 @@
         </div>
       </div>`;
 
-      renderPluginsList("");
+      renderPluginsList($("#plugins-q")?.value || "");
     } catch (e) {
+      if (opts?.rethrow) throw e;
       $("#plugins-list").innerHTML = `<div class="empty">❌ ${escape(e.message)}</div>`;
     }
   }
@@ -762,7 +766,7 @@
   };
 
   /* ===== Settings ===== */
-  async function loadSettings() {
+  async function loadSettings(opts) {
     try {
       const data = await get("/settings");
       const list = $("#settings-list");
@@ -815,12 +819,14 @@
         };
       });
     } catch (e) {
+      if (opts?.rethrow) throw e;
       $("#settings-list").innerHTML = `<div class="empty">❌ ${escape(e.message)}</div>`;
     }
     // 权限组下方不再内嵌管理员卡片
   }
 
-  async function loadSettingsDetail(id) {
+  async function loadSettingsDetail(id, opts) {
+    currentSettingsId = id;
     page("settings-detail");
     try {
       const data = await get("/settings/" + encodeURIComponent(id));
@@ -903,6 +909,7 @@
         } catch (e) { toast("❌ " + e.message); }
       };
     } catch (e) {
+      if (opts?.rethrow) throw e;
       $("#settings-form").innerHTML = `<div class="empty">❌ ${escape(e.message)}</div>`;
     }
   }
@@ -1162,7 +1169,7 @@
     };
   }
 
-  async function loadAdminsTab() {
+  async function loadAdminsTab(opts) {
       try {
         const data = await get("/admins");
         const list = $("#admins-list");
@@ -1202,6 +1209,7 @@
           };
         });
       } catch (e) {
+        if (opts?.rethrow) throw e;
         $("#admins-list").innerHTML = `<div class="empty">❌ ${escape(e.message)}</div>`;
       }
     }
@@ -1442,10 +1450,42 @@
       }
     };
 
-    // Refresh
-    $("#btn-refresh").onclick = () => {
-      const active = $(".nav-item.active");
-      if (active) navigate(active.dataset.go);
+    // Refresh — immediate spin + disable, reload current page in place, toast result
+    let refreshing = false;
+    $("#btn-refresh").onclick = async () => {
+      if (refreshing) return;
+      refreshing = true;
+      const btn = $("#btn-refresh");
+      btn.disabled = true;
+      btn.classList.add("refreshing");
+      btn.setAttribute("aria-busy", "true");
+      try { tg?.HapticFeedback?.impactOccurred("light"); } catch {}
+      const started = Date.now();
+      try {
+        const visible = $$(".page").find((el) => !el.classList.contains("hidden"));
+        const current = visible?.dataset.page || $(".nav-item.active")?.dataset.go || "home";
+        const opts = { rethrow: true };
+        if (current === "tpm") await loadTpm(tpmTab, false, opts);
+        else if (current === "plugins") await loadPlugins(opts);
+        else if (current === "settings") await loadSettings(opts);
+        else if (current === "settings-detail" && currentSettingsId) await loadSettingsDetail(currentSettingsId, opts);
+        else if (current === "settings-admin") await loadAdminsTab(opts);
+        else await loadHome(opts);
+        // Keep the spin visible briefly even on a fast local response
+        const elapsed = Date.now() - started;
+        if (elapsed < 450) await new Promise((r) => setTimeout(r, 450 - elapsed));
+        const time = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+        toast("✅ 已刷新 · " + time, 2000);
+        try { tg?.HapticFeedback?.notificationOccurred("success"); } catch {}
+      } catch (e) {
+        toast("❌ 刷新失败：" + (e.message || "请稍后重试"), 4000);
+        try { tg?.HapticFeedback?.notificationOccurred("error"); } catch {}
+      } finally {
+        refreshing = false;
+        btn.disabled = false;
+        btn.classList.remove("refreshing");
+        btn.removeAttribute("aria-busy");
+      }
     };
 
     // Retry auth

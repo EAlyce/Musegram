@@ -562,7 +562,7 @@ function serveStatic(
   const buf = fs.readFileSync(filePath);
   res.writeHead(200, {
     "Content-Type": type,
-    "Cache-Control": ext === ".html" ? "no-store" : "public, max-age=300",
+    "Cache-Control": ext === ".html" ? "no-store" : "no-cache",
   });
   res.end(buf);
 }
