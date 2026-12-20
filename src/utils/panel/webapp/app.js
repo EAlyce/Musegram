@@ -33,9 +33,47 @@
   }
 
   function page(name) {
+    const prev = $$(".page").find((p) => !p.classList.contains("hidden"));
     $$(".page").forEach((p) => p.classList.add("hidden"));
     const el = $(`.page[data-page="${name}"]`);
-    if (el) el.classList.remove("hidden");
+    if (el) {
+      el.classList.remove("hidden");
+      if (prev !== el) {
+        el.classList.remove("page-enter");
+        void el.offsetWidth;
+        el.classList.add("page-enter");
+      }
+    }
+    const content = $("#content");
+    if (content) content.scrollTop = 0;
+  }
+
+  function haptic(style) {
+    try { tg?.HapticFeedback?.impactOccurred(style || "light"); } catch {}
+  }
+
+  /* iOS segmented control: sliding thumb follows the active segment */
+  function moveSegmentThumb(btn) {
+    const thumb = $("#tpm-thumb");
+    if (!thumb || !btn) return;
+    thumb.style.width = btn.offsetWidth + "px";
+    thumb.style.transform = `translateX(${btn.offsetLeft - 3}px)`;
+  }
+  function setTpmSegment(tab) {
+    let activeBtn = null;
+    $$("#tpm-segmented .segment").forEach((b) => {
+      const on = b.dataset.tpmTab === tab;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+      if (on) activeBtn = b;
+    });
+    if (activeBtn) requestAnimationFrame(() => moveSegmentThumb(activeBtn));
+  }
+  function animateListIn(list, dir) {
+    if (!list) return;
+    list.classList.remove("list-enter-left", "list-enter-right", "list-enter-fade");
+    void list.offsetWidth;
+    list.classList.add(dir > 0 ? "list-enter-left" : dir < 0 ? "list-enter-right" : "list-enter-fade");
   }
 
   /* ===== HTTP ===== */
@@ -90,7 +128,7 @@
     const old = btn.textContent;
     btn.disabled = true; btn.classList.add("loading");
     if (label) btn.textContent = label;
-    return () => { btn.disabled = false; btn.classList.remove("loading"); btn.textContent = old; };
+    return () => { doneBtn(); btn.classList.remove("loading"); btn.textContent = old; };
   }
   /* 操作后回拉校验：增量加载已同步完成，立即刷新；失败才短重试 */
   async function refreshAfterOp(tab) {
@@ -102,7 +140,15 @@
   }
 
   /* ===== Modal helper ===== */
-  function modal(title, bodyHTML, actions) {
+  let modalOnClose = null;
+  function closeModal() {
+    const m = $("#modal");
+    m.classList.add("closing");
+    setTimeout(() => { if (m.classList.contains("closing")) { hide(m); m.classList.remove("closing"); } }, 160);
+    if (modalOnClose) { const cb = modalOnClose; modalOnClose = null; cb(); }
+  }
+  function modal(title, bodyHTML, actions, onClose) {
+    modalOnClose = onClose || null;
     $("#modal-title").textContent = title;
     $("#modal-body").innerHTML = bodyHTML;
     const $actions = $("#modal-actions");
@@ -113,11 +159,16 @@
       btn.textContent = a.label;
       btn.onclick = () => {
         if (a.action) a.action();
-        hide($("#modal"));
+        closeModal();
       };
       $actions.appendChild(btn);
     });
-    show($("#modal"));
+    const m = $("#modal");
+    m.classList.remove("closing");
+    show(m);
+    m.classList.remove("modal-enter");
+    void m.offsetWidth;
+    m.classList.add("modal-enter");
   }
 
   function escape(s) {
@@ -383,7 +434,7 @@
               btn.className = "btn sm outlined"; btn.textContent = "卸载";
               btn.removeAttribute("data-tpm-install");
               btn.setAttribute("data-tpm-uninstall", name);
-              btn.disabled = false; btn.classList.remove("loading");
+              doneBtn(); btn.classList.remove("loading");
               wireTpmButtons(tab);
             }
             installToast(name, r);
@@ -427,7 +478,7 @@
                     btn.className = "btn sm filled"; btn.textContent = "安装";
                     btn.removeAttribute("data-tpm-uninstall");
                     btn.setAttribute("data-tpm-install", name);
-                    btn.disabled = false; btn.classList.remove("loading");
+                    doneBtn(); btn.classList.remove("loading");
                     wireTpmButtons(tab);
                   }
                 }
@@ -441,11 +492,16 @@
     });
   }
 
+  const TPM_TAB_ORDER = { remote: 0, installed: 1 };
   async function loadTpm(tab, isRetry, opts) {
+    const prevTab = tpmTab;
     tpmTab = tab || tpmTab;
-    $$("[data-tpm-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tpmTab === tpmTab));
+    const dir = (TPM_TAB_ORDER[tpmTab] ?? 0) - (TPM_TAB_ORDER[prevTab] ?? 0);
+    setTpmSegment(tpmTab);
     const list = $("#tpm-list");
     const stats = $("#tpm-stats");
+    list.classList.add("list-loading");
+    list.setAttribute("aria-busy", "true");
     try {
       if (tpmTab === "remote") {
         const q = $("#tpm-q").value.trim();
@@ -501,13 +557,22 @@
       } else {
         list.innerHTML = `<div class="empty">❌ ${escape(e.message)}</div>`;
       }
+    } finally {
+      list.classList.remove("list-loading");
+      list.removeAttribute("aria-busy");
+      animateListIn(list, dir);
+      stats.classList.remove("stats-enter");
+      void stats.offsetWidth;
+      stats.classList.add("stats-enter");
     }
   }
 
   /* ===== SSE-based TPM update all ===== */
   function startTpmUpdateStream() {
     const btn = $("#tpm-update-all");
-    btn.disabled = true;
+    if (btn.disabled) return;
+    haptic();
+    const doneBtn = setBtnLoading(btn, "更新中…");
 
     // Build overlay
     const overlay = document.createElement("div");
@@ -554,7 +619,7 @@
       if (!response.ok) {
         const err = await response.text();
         setProgress("❌ 连接失败: " + err);
-        btn.disabled = false;
+        doneBtn();
         document.getElementById("update-progress-close").onclick = () => overlay.remove();
         overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
         return;
@@ -599,7 +664,7 @@
                   break;
                 case "end":
                   appendProgress("\n✅ 更新完成");
-                  btn.disabled = false;
+                  doneBtn();
                   // Refresh list
                   if (tpmTab === "remote") loadTpm("remote");
                   else loadTpm("installed");
@@ -610,7 +675,7 @@
             } catch { /* ignore parse error */ }
           } else if (eventType === "done") {
             appendProgress("\n✅ 全部更新完成");
-            btn.disabled = false;
+            doneBtn();
             if (tpmTab === "remote") loadTpm("remote");
             else loadTpm("installed");
           } else if (eventType === "error") {
@@ -620,15 +685,15 @@
             } catch {
               appendProgress("❌ 更新出错");
             }
-            btn.disabled = false;
+            doneBtn();
           }
         }
       }
     }).catch((err) => {
       setProgress("❌ 连接失败: " + err.message);
-      btn.disabled = false;
+      doneBtn();
     }).finally(() => {
-      btn.disabled = false;
+      doneBtn();
       document.getElementById("update-progress-close").onclick = () => overlay.remove();
       overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
     });
@@ -1409,7 +1474,15 @@
 
     // Nav
     $$(".nav-item").forEach((n) => {
-      n.onclick = () => navigate(n.dataset.go);
+      n.onclick = () => {
+        if (n.classList.contains("active")) {
+          const content = $("#content");
+          if (content) content.scrollTo({ top: 0, behavior: "smooth" });
+          return;
+        }
+        haptic();
+        navigate(n.dataset.go);
+      };
     });
 
     // Chips
@@ -1417,31 +1490,55 @@
       el.onclick = () => navigate(el.dataset.go);
     });
 
-    // TPM tabs
-    $("#tpm-tab-remote").onclick = () => loadTpm("remote");
-    $("#tpm-tab-installed").onclick = () => loadTpm("installed");
-    $("#tpm-search-btn").onclick = () => loadTpm("remote");
-    $("#tpm-q").onkeydown = (e) => { if (e.key === "Enter") loadTpm("remote"); };
+    // TPM tabs — segmented control with sliding thumb
+    $$("[data-tpm-tab]").forEach((b) => {
+      b.onclick = () => { haptic(); loadTpm(b.dataset.tpmTab); };
+    });
+    window.addEventListener("resize", () => setTpmSegment(tpmTab));
+    setTpmSegment(tpmTab);
+    const doTpmSearch = async () => {
+      haptic();
+      const done = setBtnLoading($("#tpm-search-btn"), "搜索中…");
+      try { await loadTpm("remote"); } finally { done(); }
+    };
+    $("#tpm-search-btn").onclick = doTpmSearch;
+    $("#tpm-q").onkeydown = (e) => { if (e.key === "Enter") doTpmSearch(); };
 
     // TPM update all — SSE streaming
     $("#tpm-update-all").onclick = startTpmUpdateStream;
 
     // TPM source
     $("#tpm-source-btn").onclick = async () => {
+      haptic();
+      const srcBtn = $("#tpm-source-btn");
+      // Slide the thumb to 插件源 while its view is open, restore on close
+      $$("#tpm-segmented .segment").forEach((b) => {
+        const on = b === srcBtn;
+        b.classList.toggle("active", on);
+        b.setAttribute("aria-selected", on ? "true" : "false");
+      });
+      moveSegmentThumb(srcBtn);
+      srcBtn.classList.add("segment-loading");
       try {
         const data = await get("/tpm/source");
         const custom = data.custom || "无";
         modal("插件源", `官方: ${escape(data.official)}\n\n自定义: ${escape(custom)}`, [
           { label: "关闭", primary: false },
           { label: "设置自定义源", primary: true, action: () => { navigate("settings"); loadSettingsDetail("tpm"); } },
-        ]);
-      } catch (e) { toast("❌ " + e.message); }
+        ], () => setTpmSegment(tpmTab));
+      } catch (e) {
+        toast("❌ " + e.message);
+        setTpmSegment(tpmTab);
+      } finally {
+        srcBtn.classList.remove("segment-loading");
+      }
     };
 
     // Plugins search
     $("#plugins-search-btn").onclick = () => {
-      const q = $("#plugins-q").value;
-      renderPluginsList(q);
+      haptic();
+      renderPluginsList($("#plugins-q").value);
+      animateListIn($("#plugins-list"), 0);
     };
     $("#plugins-q").onkeydown = (e) => {
       if (e.key === "Enter") {
@@ -1482,7 +1579,7 @@
         try { tg?.HapticFeedback?.notificationOccurred("error"); } catch {}
       } finally {
         refreshing = false;
-        btn.disabled = false;
+        doneBtn();
         btn.classList.remove("refreshing");
         btn.removeAttribute("aria-busy");
       }

@@ -254,3 +254,61 @@ input[type=checkbox]:checked::after{left:22px}
 .stat-item{min-height:78px;display:flex;flex-direction:column;justify-content:center}
 .chip-row{gap:8px}
 .toolbar .btn{flex:none}
+
+/* ===== Segmented control + transitions (iOS 18) ===== */
+.segmented{position:relative;display:inline-flex;background:var(--fill);border-radius:999px;padding:3px;gap:2px}
+.segmented-thumb{position:absolute;top:3px;left:3px;height:calc(100% - 6px);width:0;border-radius:999px;
+  background:var(--ios-blue);box-shadow:0 2px 8px rgba(0,122,255,.35);
+  transition:transform .32s cubic-bezier(.32,.72,.24,1),width .32s cubic-bezier(.32,.72,.24,1)}
+.segment{position:relative;z-index:1;border:0;background:transparent;cursor:pointer;font:inherit;
+  font-size:14px;font-weight:600;color:var(--text);padding:7px 18px;border-radius:999px;
+  transition:color .25s,opacity .15s;white-space:nowrap}
+.segment.active{color:#fff}
+.segment:active{opacity:.65}
+.segment-loading{opacity:.55;pointer-events:none}
+.chip{transition:opacity .15s,transform .1s,background .2s}
+.chip:active{transform:scale(.96)}
+.chip:disabled{opacity:.5;pointer-events:none}
+.chip.loading{position:relative;color:transparent!important}
+.chip.loading::after{content:"";position:absolute;inset:0;margin:auto;width:15px;height:15px;border-radius:50%;
+  border:2.2px solid rgba(255,255,255,.4);border-top-color:#fff;animation:spin .7s linear infinite}
+/* List switch: direction-aware slide + fade, items stagger in */
+#tpm-list,#plugins-list{transition:opacity .18s}
+.list-loading{opacity:.4;pointer-events:none}
+@keyframes listInLeft{from{opacity:0;transform:translateX(26px)}to{opacity:1;transform:none}}
+@keyframes listInRight{from{opacity:0;transform:translateX(-26px)}to{opacity:1;transform:none}}
+@keyframes listInFade{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.list-enter-left{animation:listInLeft .3s cubic-bezier(.32,.72,.24,1)}
+.list-enter-right{animation:listInRight .3s cubic-bezier(.32,.72,.24,1)}
+.list-enter-fade{animation:listInFade .28s cubic-bezier(.32,.72,.24,1)}
+@keyframes itemIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.list-enter-left>.list-item,.list-enter-right>.list-item,.list-enter-fade>.list-item,
+.list-enter-fade>.plugin-card{animation:itemIn .34s cubic-bezier(.32,.72,.24,1) both}
+.list-enter-left>.list-item:nth-child(2),.list-enter-right>.list-item:nth-child(2),.list-enter-fade>:nth-child(2){animation-delay:.03s}
+.list-enter-left>.list-item:nth-child(3),.list-enter-right>.list-item:nth-child(3),.list-enter-fade>:nth-child(3){animation-delay:.06s}
+.list-enter-left>.list-item:nth-child(4),.list-enter-right>.list-item:nth-child(4),.list-enter-fade>:nth-child(4){animation-delay:.09s}
+.list-enter-left>.list-item:nth-child(5),.list-enter-right>.list-item:nth-child(5),.list-enter-fade>:nth-child(5){animation-delay:.12s}
+.list-enter-left>.list-item:nth-child(n+6),.list-enter-right>.list-item:nth-child(n+6),.list-enter-fade>:nth-child(n+6){animation-delay:.15s}
+@keyframes statsIn{from{opacity:.35}to{opacity:1}}
+.stats-enter{animation:statsIn .3s ease}
+/* Page switch + bottom tab */
+@keyframes pageIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.page-enter{animation:pageIn .28s cubic-bezier(.32,.72,.24,1)}
+.nav-item{transition:color .22s}
+.nav-item .material-icons-round{transition:transform .25s cubic-bezier(.34,1.56,.64,1)}
+.nav-item.active .material-icons-round{transform:scale(1.14) translateY(-1px)}
+.nav-item:active .material-icons-round{transform:scale(.9)}
+/* Modal in/out */
+@keyframes modalBgIn{from{opacity:0}to{opacity:1}}
+@keyframes modalCardIn{from{opacity:0;transform:scale(.92) translateY(14px)}to{opacity:1;transform:none}}
+.modal-enter{animation:modalBgIn .2s ease}
+.modal-enter .modal-card{animation:modalCardIn .3s cubic-bezier(.32,.72,.24,1)}
+.modal.closing{opacity:0;transition:opacity .16s ease}
+.modal.closing .modal-card{transform:scale(.95) translateY(8px);transition:transform .16s ease}
+/* Toast slide */
+.toast:not(.hidden){animation:toastIn .3s cubic-bezier(.32,.72,.24,1)}
+@keyframes toastIn{from{opacity:0;transform:translateX(-50%) translateY(12px)}to{opacity:1;transform:translateX(-50%)}}
+@media (prefers-reduced-motion:reduce){
+  .segmented-thumb,.list-enter-left,.list-enter-right,.list-enter-fade,.page-enter,
+  .modal-enter,.modal-enter .modal-card,.toast:not(.hidden){animation:none!important;transition:none!important}
+}
