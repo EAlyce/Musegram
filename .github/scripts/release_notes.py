@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate human-friendly release notes from git log range."""
+"""Generate release notes from git log range."""
 import subprocess, sys, re
 
 new_tag, latest, rng = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -25,36 +25,36 @@ for sha in shas:
     })
 
 CATS = [
-    ("feat", "✨ 新增功能", "这次新加了这些："),
-    ("fix", "🐛 问题修复", "修好了这些毛病："),
-    ("refactor", "🔧 优化改进", "用起来更顺手的地方："),
-    ("remove", "🗑️ 删除与回退", "拿掉或恢复了这些："),
-    ("docs", "📝 文档更新", "说明文档补齐了："),
-    ("other", "📌 其他更新", "还有这些小调整："),
+    ("feat", "新增功能", ""),
+    ("fix", "问题修复", ""),
+    ("refactor", "优化改进", ""),
+    ("remove", "删除与回退", ""),
+    ("docs", "文档更新", ""),
+    ("other", "其他变更", ""),
 ]
 
-# 常见英文提交描述 → 人话
+# 常见英文提交描述的中文表述
 PHRASES = [
-    ("drop alert plugin via public email/ntfy push", "新增掉线看门狗：掉线自动发邮件/ntfy 推送提醒"),
-    ("reject strangers with no common group (reply, report, block)", "无共同群的陌生人私聊会被回复拒绝，并自动举报拉黑"),
-    ("report spam on ban/sb/kick/mute before acting", "封禁前先举报骚扰广告"),
-    ("only ban/sb report spam, kick/mute do not", "只有 ban/sb 会举报，kick/mute 不举报"),
-    ("show report status in basic-group ban result too", "普通群封禁结果也会写明举报成功还是失败"),
-    ("normalize corrupted list data so listener does not crash", "私聊验证数据损坏不再导致监听崩溃放行广告"),
-    (".cximg help shows help instead of generating", ".cximg help 现在显示帮助，不再误生图"),
-    ("remove paolu plugin (dangerous mass delete/mute)", "删除一键跑路插件（太危险）"),
-    ("use shared tgApi reportSpam", "aban 举报改用底层统一封装，更稳"),
+    ("drop alert plugin via public email/ntfy push", "新增连接状态监测插件，连接中断时通过邮件或 ntfy 发送通知"),
+    ("reject strangers with no common group (reply, report, block)", "无共同群组的陌生用户私聊将被回复拒绝，并自动举报与拉黑"),
+    ("report spam on ban/sb/kick/mute before acting", "封禁操作执行前先行举报骚扰广告"),
+    ("only ban/sb report spam, kick/mute do not", "举报功能仅适用于 ban 与 sb 命令，kick 与 mute 不执行举报"),
+    ("show report status in basic-group ban result too", "普通群组封禁结果中同步注明举报状态"),
+    ("normalize corrupted list data so listener does not crash", "修复私聊验证数据异常导致监听中断的问题"),
+    (".cximg help shows help instead of generating", ".cximg help 改为显示帮助信息，不再触发图像生成"),
+    ("remove paolu plugin (dangerous mass delete/mute)", "移除 paolu 插件"),
+    ("use shared tgApi reportSpam", "插件 aban 的举报功能改用底层统一封装"),
     ("add tgApi shared helpers (flood retry, resolve, report, block, common chats, edit result)",
-     "底层新增统一 API 封装：限流重试、用户解析、举报拉黑、共同群查询"),
+     "新增底层统一 API 封装，涵盖限流重试、用户解析、举报、拉黑与共同群组查询"),
     ("add getFullUser/getParticipant/editBanned/setArchived/setMuted wrappers",
-     "底层补齐常用官方 API 封装（用户信息、成员、封禁、归档、静音）"),
-    ("InputNotifyPeer type cast", "修复静音封装的类型问题"),
-    ("restore original help style, keep other system command optimizations", ".help 恢复原来的样式，其他系统命令优化保留"),
-    ("categorized help with search/pagination, system command help consistency", "系统命令帮助补齐（alias/loglevel/exec 等）"),
-    ("help command usage", "补 .help 使用说明"),
-    ("ask about watchdog drop alerts, document watchdog", "安装时可选择开启掉线推送，填邮箱即可"),
+     "补齐常用官方 API 封装，涵盖用户信息、成员查询、封禁、归档与静音"),
+    ("InputNotifyPeer type cast", "修复静音封装的类型定义"),
+    ("restore original help style, keep other system command optimizations", ".help 恢复原有样式，其余系统命令优化予以保留"),
+    ("categorized help with search/pagination, system command help consistency", "补齐系统命令帮助信息（alias、loglevel、exec 等）"),
+    ("help command usage", "补充 .help 使用说明"),
+    ("ask about watchdog drop alerts, document watchdog", "安装流程新增连接中断通知选项，可填写通知邮箱"),
     ("red ACTION REQUIRED summary after install (watchdog activation, ntfy, login)",
-     "安装完成后红字提醒必做动作（激活邮件、订阅 ntfy、登录）"),
+     "安装完成后以红色文本列明待完成事项（邮件激活、ntfy 订阅、账号登录）"),
 ]
 
 def humanize(subject):
@@ -73,7 +73,6 @@ def humanize(subject):
             text = zh
             break
     else:
-        # 去掉英文动词前缀的僵硬感，保留原意
         text = re.sub(r"^(add|update|improve|optimize)\s+", "", text, flags=re.I)
         if scope and scope not in text:
             text = f"{scope}：{text}"
@@ -86,19 +85,19 @@ for c in commits:
 
 out = [f"## {new_tag} 更新日志", ""]
 if commits:
-    out.append(f"这一版一共 {len(commits)} 处改动，挑重点说人话版在下面，细节折叠在最后。")
+    out.append(f"本版本包含 {len(commits)} 项变更，分类如下。提交明细见文末折叠区。")
 else:
-    out.append("这一版没有新的功能改动。")
+    out.append("本版本无功能变更。")
 out.append("")
 for key, title, intro in CATS:
     items = grouped[key]
     if not items:
         continue
-    out += [f"### {title}", "", intro, ""]
+    out += [f"### {title}", ""]
     for text, c in items:
         out.append(f"- {text}（`{c['short']}`）")
     out.append("")
-out += ["<details>", "<summary>提交细节（哈希、作者、改动文件）</summary>", ""]
+out += ["<details>", "<summary>提交明细</summary>", ""]
 for c in commits:
     out.append(f"#### {c['subject']}")
     out.append("")
@@ -108,5 +107,5 @@ for c in commits:
     if c["stat"]:
         out += ["", "```", c["stat"], "```"]
     out.append("")
-out += ["</details>", "", "---", "源码包使用 GitHub 自动生成的 Source code (zip / tar.gz)，下载解压即可。"]
+out += ["</details>", "", "---", "源码包为 GitHub 自动生成的 Source code（zip / tar.gz）。"]
 print("\n".join(out))
