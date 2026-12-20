@@ -326,38 +326,83 @@ function registerMenuHandlers(instance: Telegraf): void {
   });
 }
 
-export async function startPanelBot(): Promise<void> {
-  const cfg = await readPanelConfig();
-  if (!cfg.enabled) {
-    await stopPanelBot();
-    return;
+// ---- 生命周期串行化 + 409 退避重试 ----
+// 旧实现两个真 bug：
+// 1) start/stop 并发时两个实例同时 launch -> 409 Conflict；
+// 2) launch 失败后 bot 仍标记为运行，startPanelBot 早返回永不重试，
+//    pm2 重启后旧 getUpdates 长轮询（50s）在服务端未过期，新实例
+//    409 后面板 bot 一直死到下次重启。
+// 现在启停走同一条串行链，launch 对 409/网络错误指数退避重试，
+// 非重试错误（401 等）清理状态，stop 用代次号取消重试。
+let lifecycleChain: Promise<void> = Promise.resolve();
+let botGeneration = 0;
+
+function enqueueLifecycle<T>(fn: () => Promise<T>): Promise<T> {
+  const run = lifecycleChain.then(fn, fn);
+  lifecycleChain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+function isRetryableLaunchError(e: unknown): boolean {
+  const code = (e as { code?: number })?.code;
+  if (code === 409 || code === 429 || (typeof code === "number" && code >= 500)) return true;
+  const msg = e instanceof Error ? e.message : String(e);
+  return /ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|fetch failed|network|socket hang up/i.test(msg);
+}
+
+async function launchWithRetry(instance: Telegraf, generation: number): Promise<void> {
+  let delayMs = 2_000;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await instance.launch({ dropPendingUpdates: true });
+      logger.info("[panel-bot] launch promise resolved (bot stopped)");
+      return;
+    } catch (e: unknown) {
+      if (generation !== botGeneration) return; // 已被 stop/新实例取代
+      const msg = e instanceof Error ? e.message : String(e);
+      if (!isRetryableLaunchError(e)) {
+        logger.error(`[panel-bot] launch failed (non-retryable): ${msg}`);
+        if (bot === instance) {
+          bot = null;
+          botTokenRunning = "";
+        }
+        return;
+      }
+      logger.warn(
+        `[panel-bot] launch attempt ${attempt} failed (${msg}); retry in ${Math.round(delayMs / 1000)}s`,
+      );
+      await new Promise((r) => setTimeout(r, delayMs));
+      if (generation !== botGeneration) return;
+      delayMs = Math.min(delayMs * 2, 60_000);
+    }
   }
-  if (!cfg.botToken) {
-    logger.warn("[panel-bot] enabled but botToken empty — skip start");
-    await stopPanelBot();
+}
+
+async function startPanelBotInternal(): Promise<void> {
+  const cfg = await readPanelConfig();
+  if (!cfg.enabled || !cfg.botToken) {
+    if (cfg.enabled && !cfg.botToken) {
+      logger.warn("[panel-bot] enabled but botToken empty — skip start");
+    }
+    await stopPanelBotInternal();
     return;
   }
   if (bot && botTokenRunning === cfg.botToken) {
     return;
   }
-  await stopPanelBot();
+  await stopPanelBotInternal();
 
   const proxyAgent = getProxyAgent();
   const instance = new Telegraf(cfg.botToken, {
-    telegram: proxyAgent
-        ? {
-            agent: proxyAgent,
-          }
-        : undefined,
+    telegram: proxyAgent ? { agent: proxyAgent } : undefined,
   });
-  const token = cfg.botToken;
-
   registerMenuHandlers(instance);
-
   instance.catch((err) => {
     logger.error("[panel-bot] telegraf error", err);
   });
-
   instance.telegram
     .setMyCommands([
       { command: "start", description: "打开面板菜单" },
@@ -367,53 +412,54 @@ export async function startPanelBot(): Promise<void> {
       { command: "logs", description: "日志尾部" },
       { command: "help", description: "帮助" },
     ])
-    .catch((e: unknown) => logger.warn("[panel-bot] setMyCommands failed", e));
+    .catch((e: unknown) =>
+      logger.warn(`[panel-bot] setMyCommands failed: ${e instanceof Error ? e.message : String(e)}`),
+    );
 
-  // Launch and track the promise — it resolves when bot is stopped
-  launchPromise = instance.launch({ dropPendingUpdates: true }).then(
-    () => {
-      logger.info("[panel-bot] launch promise resolved (bot stopped)");
-    },
-    (e: unknown) => {
-      logger.error("[panel-bot] launch failed", e);
-    },
-  );
-
+  const generation = ++botGeneration;
   bot = instance;
-  botTokenRunning = token;
+  botTokenRunning = cfg.botToken;
+  // 后台 launch+重试，不阻塞 panel apply / 插件 setup。
+  launchPromise = launchWithRetry(instance, generation);
   logger.info("[panel-bot] started");
 }
 
-export async function stopPanelBot(): Promise<void> {
+async function stopPanelBotInternal(): Promise<void> {
   const instance = bot;
   bot = null;
   botTokenRunning = "";
+  botGeneration++; // 取消在飞的 launch 重试
   if (!instance) return;
-
-  try {
-    // Signal the polling loop to stop
-    instance.stop("panel-stop");
-  } catch (e: unknown) {
-    logger.warn("[panel-bot] stop error", e);
-  }
-
-  // Wait for the launch promise to resolve (polling actually stopped)
   if (launchPromise) {
-    try {
+    // launch 可能尚在 getMe 阶段（polling 未建立，stop 抛错）。
+    // 反复尝试 stop 直到轮询真正停下，避免僵尸实例与新实例撞 409。
+    let settled = false;
+    void launchPromise.then(
+      () => { settled = true; },
+      () => { settled = true; },
+    );
+    const deadline = Date.now() + 10_000;
+    while (!settled && Date.now() < deadline) {
+      try { instance.stop("panel-stop"); } catch { /* polling 未建立，稍后再试 */ }
       await Promise.race([
-        launchPromise,
-        new Promise((r) => setTimeout(r, 3000)), // fallback timeout
+        launchPromise.catch(() => undefined),
+        new Promise((r) => setTimeout(r, 500)),
       ]);
-    } catch {
-      // ignore timeout
     }
+    if (!settled) logger.warn("[panel-bot] stop timed out after 10s, proceeding");
     launchPromise = null;
+  } else {
+    try { instance.stop("panel-stop"); } catch { /* ignore */ }
   }
-
-  // Small delay to ensure Telegram sees the connection fully closed
-  await new Promise((r) => setTimeout(r, 500));
-
   logger.info("[panel-bot] stopped");
+}
+
+export function startPanelBot(): Promise<void> {
+  return enqueueLifecycle(startPanelBotInternal);
+}
+
+export function stopPanelBot(): Promise<void> {
+  return enqueueLifecycle(stopPanelBotInternal);
 }
 
 function escapeHtml(s: string): string {

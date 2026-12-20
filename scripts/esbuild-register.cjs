@@ -56,24 +56,26 @@ function stripHelpers(code) {
   return code;
 }
 
-function getCachedPluginPath(filename) {
+function cachePathFor(filename) {
   const normalized = path.resolve(filename);
-  for (const pluginDir of PLUGIN_DIRS) {
-    if (normalized.startsWith(pluginDir + path.sep)) {
-      const relPath = path.relative(PROJECT_ROOT, normalized);
-      const cachePath = path.join(CACHE_DIR, relPath.replace(/\.ts$/, '.js'));
-      if (fs.existsSync(cachePath)) {
-        // 源文件比缓存新（如插件热更新后未重跑 precompile）→ 缓存失效，回退到即时编译
-        try {
-          if (fs.statSync(normalized).mtimeMs > fs.statSync(cachePath).mtimeMs) {
-            return null;
-          }
-        } catch { /* stat 失败则继续用缓存 */ }
-        return cachePath;
-      }
+  // 插件与 src 全量磁盘缓存：reload 清 require 缓存后不再逐文件 esbuild 转译。
+  const inScope =
+    PLUGIN_DIRS.some((d) => normalized.startsWith(d + path.sep)) ||
+    normalized.startsWith(path.join(PROJECT_ROOT, 'src') + path.sep);
+  if (!inScope) return null;
+  const relPath = path.relative(PROJECT_ROOT, normalized);
+  return path.join(CACHE_DIR, relPath.replace(/\.tsx?$/, '.js'));
+}
+
+function getCachedPluginPath(filename) {
+  const cachePath = cachePathFor(filename);
+  if (!cachePath || !fs.existsSync(cachePath)) return null;
+  try {
+    if (fs.statSync(path.resolve(filename)).mtimeMs > fs.statSync(cachePath).mtimeMs) {
+      return null; // 源文件比缓存新 -> 即时编译并回写缓存
     }
-  }
-  return null;
+  } catch { /* stat 失败则继续用缓存 */ }
+  return cachePath;
 }
 
 /**
@@ -110,6 +112,14 @@ function compileTS(module, filename) {
     code = helpersRequire + code;
   }
 
+  // 回写磁盘缓存，下次启动/reload 直接读 JS。
+  const cachePath = cachePathFor(filename);
+  if (cachePath) {
+    try {
+      fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+      fs.writeFileSync(cachePath, code, 'utf8');
+    } catch { /* 缓存写失败不影响运行 */ }
+  }
   module._compile(code, filename);
 }
 

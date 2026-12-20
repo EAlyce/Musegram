@@ -258,6 +258,22 @@ export async function startTunnel(port: number): Promise<string> {
   }
 }
 
+
+const TUNNEL_BUFFER_CAP = 64 * 1024;
+function appendCapped(buf: string, text: string): string {
+  const next = buf + text;
+  return next.length > TUNNEL_BUFFER_CAP ? next.slice(next.length - TUNNEL_BUFFER_CAP) : next;
+}
+// cloudflared 已知无害噪音：免责声明、ICMP ping_group_range、请求提示。
+const TUNNEL_NOISE = /Thank you for trying Cloudflare Tunnel|ICMP proxy feature is disabled|ping_group_range|Requesting new quick Tunnel/;
+function logTunnelChunk(source: string, text: string): void {
+  for (const line of text.split("\n")) {
+    const t = line.trim();
+    if (!t || TUNNEL_NOISE.test(t)) continue;
+    logger.debug(`[panel-tunnel] ${source}: ${t.slice(0, 500)}`);
+  }
+}
+
 async function startTunnelOnce(bin: string, port: number): Promise<string> {
   return new Promise((resolve, reject) => {
     // 局部 urlResolve：避免模块级单例被上一次启动的 30s 超时回调误清，
@@ -315,8 +331,8 @@ async function startTunnelOnce(bin: string, port: number): Promise<string> {
 
       tunnelProc.stdout?.on("data", (chunk) => {
         const text = chunk.toString();
-        stdoutBuffer += text;
-        logger.debug(`[panel-tunnel] stdout: ${text.trim()}`);
+        stdoutBuffer = appendCapped(stdoutBuffer, text);
+        logTunnelChunk("stdout", text);
         if (!urlCaptured && checkAndCapture(text, "stdout")) {
           urlCaptured = true;
           if (urlResolve && capturedUrl) {
@@ -328,8 +344,8 @@ async function startTunnelOnce(bin: string, port: number): Promise<string> {
 
       tunnelProc.stderr?.on("data", (chunk) => {
         const text = chunk.toString();
-        stderrBuffer += text; if (text.includes("429") && urlResolve) { urlResolve=null; try{tunnelProc?.kill("SIGTERM");}catch{} reject(new Error("cloudflare quick tunnel rate limited (429)")); }
-        logger.debug(`[panel-tunnel] stderr: ${text.trim()}`);
+        stderrBuffer = appendCapped(stderrBuffer, text); if (text.includes("429") && urlResolve) { urlResolve=null; try{tunnelProc?.kill("SIGTERM");}catch{} reject(new Error("cloudflare quick tunnel rate limited (429)")); }
+        logTunnelChunk("stderr", text);
         if (!urlCaptured && checkAndCapture(text, "stderr")) {
           urlCaptured = true;
           if (urlResolve && capturedUrl) {
@@ -351,11 +367,9 @@ async function startTunnelOnce(bin: string, port: number): Promise<string> {
         logger.warn(`[panel-tunnel] process exited: code=${code} signal=${signal}`);
         // If process exited but we didn't get URL, check buffers one more time
         if (!urlCaptured) {
-          logger.warn(`[panel-tunnel] URL not captured yet, scanning full buffers...`);
-          logger.warn(`[panel-tunnel] === FULL STDOUT ===`);
-          logger.warn(stdoutBuffer);
-          logger.warn(`[panel-tunnel] === FULL STDERR ===`);
-          logger.warn(stderrBuffer);
+          // 全量 buffer 只进 debug 且截断尾部，避免 429 时 WARN 刷屏进 error.log。
+          logger.debug(`[panel-tunnel] stdout tail: ${stdoutBuffer.slice(-2000)}`);
+          logger.debug(`[panel-tunnel] stderr tail: ${stderrBuffer.slice(-2000)}`);
           checkAndCapture(stdoutBuffer, "stdout");
           checkAndCapture(stderrBuffer, "stderr");
         }

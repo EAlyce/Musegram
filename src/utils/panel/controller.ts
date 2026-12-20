@@ -140,17 +140,13 @@ export async function applyPanelRuntimeFromConfig(): Promise<{
       if (effectiveTunnel === "cloudflare") {
         // Reuse a live tunnel: restarting it changes the public URL and
         // kills the open mini-app page. Only start when not running.
-        const tunnelUrl = isTunnelRunning() && getTunnelUrl()
-          ? getTunnelUrl()
-          : await startTunnelRobust(getHttpMeta()?.port || cfg.bindPort || 8787);
-        if (tunnelUrl) {
-          // URL already persisted by startTunnelRobust
-          logger.info(`[panel] Cloudflare Tunnel ready: ${tunnelUrl}`);
-          // Remove the "starting" warning and add success
-          const idx = warnings.findIndex((w) => w.includes("后台启动中"));
-          if (idx >= 0) warnings.splice(idx, 1);
+        if (isTunnelRunning() && getTunnelUrl()) {
+          logger.info(`[panel] Cloudflare Tunnel ready: ${getTunnelUrl()}`);
         } else {
-          warnings.push("⏳ 隧道启动中/限流退避中，小程序稍后自动恢复，按钮菜单不受影响");
+          // 隧道启动放后台：此前 await 隧道重试曾把全量重载拖到 80s+。
+          // URL 就绪后 tunnel listener 自动持久化并重绑菜单按钮。
+          void startTunnelRobust(getHttpMeta()?.port || cfg.bindPort || 8787);
+          warnings.push("⏳ 隧道后台启动中，小程序稍后自动恢复，按钮菜单不受影响");
         }
       } else if (effectiveTunnel === "manual") {
         stopTunnel();

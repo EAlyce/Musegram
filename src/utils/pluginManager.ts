@@ -401,6 +401,23 @@ console.log(
   } (可使用环境变量 TB_LISTENER_HANDLE_EDITED 设置, 多个插件用空格分隔)`
 );
 
+
+/** 有限并发执行：setup/cleanup 多为网络/IO 等待，串行是全量重载主耗时之一。 */
+async function runWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<void>,
+): Promise<void> {
+  let idx = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (idx < items.length) {
+      const item = items[idx++];
+      await fn(item);
+    }
+  });
+  await Promise.all(workers);
+}
+
 async function runPluginSetup(record: PluginRecord, runtime: TeleBoxRuntime): Promise<void> {
   const { plugin } = record;
   if (typeof plugin.setup !== "function") return;
@@ -537,9 +554,9 @@ async function unloadPluginsForRuntime(runtime: TeleBoxRuntime) {
     runtime.context.abort(`Unload generation ${runtime.generation}`);
   }
 
-  for (const record of oldRecords) {
-    await runPluginCleanup(record.plugin, runtime);
-  }
+  await runWithConcurrency(oldRecords, 12, (record) =>
+    runPluginCleanup(record.plugin, runtime),
+  );
   // Dispose per-plugin scopes in parallel: removes listeners/cron/timers.
   await Promise.all(
     oldRecords.map((r) => r.context.dispose(5_000).catch(() => undefined))
@@ -565,7 +582,8 @@ async function loadPluginsForRuntime(runtime: TeleBoxRuntime) {
 
   // Isolate setup failures: a single plugin setup() throwing must NOT prevent
   // subsequent plugins from being initialized.
-  for (const record of pluginRecords.values()) {
+  const setupStart = Date.now();
+  await runWithConcurrency([...pluginRecords.values()], 12, async (record) => {
     try {
       await runPluginSetup(record, runtime);
     } catch (error) {
@@ -574,7 +592,10 @@ async function loadPluginsForRuntime(runtime: TeleBoxRuntime) {
         error
       );
     }
-  }
+  });
+  console.log(
+    `[RELOAD] Plugin setup done: ${pluginRecords.size} plugins in ${Date.now() - setupStart}ms`
+  );
 
   trackClientEventHandler<NewMessageEvent>(
     runtime,

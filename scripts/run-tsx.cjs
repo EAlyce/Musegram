@@ -8,7 +8,7 @@
  * Only applies the flag on Node.js 22+, as it causes errors on earlier versions.
  * Override file path with TB_LOCALSTORAGE_FILE.
  */
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
@@ -73,9 +73,21 @@ if (!fs.existsSync(path.join(cacheDir, 'cjs-helpers.js'))) {
   }
 }
 
-const r = spawnSync(
+// 异步 spawn + 信号转发：spawnSync 时 SIGTERM/SIGINT 到不了子进程，
+// 优雅关机被截断（端口占用残留、bot 409）。
+if (majorVersion >= 22 && !env.NODE_COMPILE_CACHE) {
+  env.NODE_COMPILE_CACHE = path.join(root, '.compile-cache');
+}
+const child = spawn(
   process.execPath,
   ['-r', 'tsconfig-paths/register', '-r', esbuildRegister, ...entryArgs],
   { cwd: root, env, stdio: 'inherit' }
 );
-process.exit(r.status === null ? 1 : r.status);
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => {
+    try { child.kill(sig); } catch { /* ignore */ }
+  });
+}
+child.on('exit', (code, signal) => {
+  process.exit(code === null ? (signal ? 1 : 0) : code);
+});

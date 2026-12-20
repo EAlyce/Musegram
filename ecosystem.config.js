@@ -1,9 +1,24 @@
+const path = require("path");
+const major = Number(process.versions.node.split(".")[0]);
+const nodeOptions = [
+  "--max-old-space-size=512",
+  "--expose-gc",
+  // Node 22+ localStorage 文件（teleproto/store2 加载时触碰）
+  ...(major >= 22
+    ? [`--localstorage-file=${path.join(__dirname, ".node-localstorage")}`]
+    : []),
+].join(" ");
+
 module.exports = {
   apps: [
     {
       name: "telebox",
-      script: "pnpm",
-      args: "start",
+      // 直连 node 入口：去掉 pnpm -> sh -> run-tsx 三层包装。
+      // 旧链路信号转发不可靠、pm2 默认 1.6s SIGKILL 截断优雅关机，
+      // 是端口漂移与 panel bot 409 的来源之一；ELIFECYCLE 噪音也由此来。
+      script: "src/index.ts",
+      interpreter: "node",
+      interpreter_args: "-r tsconfig-paths/register -r ./scripts/esbuild-register.cjs",
       cwd: __dirname,
       error_file: "./logs/error.log",
       out_file: "./logs/out.log",
@@ -12,11 +27,17 @@ module.exports = {
       autorestart: true,
       max_restarts: 10,
       min_uptime: "10s",
-      restart_delay: 4000,
+      restart_delay: 500,
+      kill_timeout: 8000,
       max_memory_restart: "512M",
       env: {
-        NODE_ENV: "production"
-      }
-    }
-  ]
-}
+        NODE_ENV: "production",
+        NODE_OPTIONS: nodeOptions,
+        // V8 编译缓存（Node 22+），加速重启/reload 的模块解析
+        ...(major >= 22
+          ? { NODE_COMPILE_CACHE: path.join(__dirname, ".compile-cache") }
+          : {}),
+      },
+    },
+  ],
+};
