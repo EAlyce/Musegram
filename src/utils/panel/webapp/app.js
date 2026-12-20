@@ -368,6 +368,102 @@
 
   /* ===== TPM ===== */
   let tpmTab = "remote";
+  let tpmSourceId = "official";
+  let tpmSources = [];
+  let tpmItems = [];
+  const PERMISSION_LABELS = {
+    network: "网络",
+    filesystem: "本地文件",
+    exec: "执行命令",
+    "telegram-admin": "群管理",
+    credentials: "需填密钥",
+  };
+  function permissionText(p) {
+    return (p.permissions || [])
+      .map((x) => PERMISSION_LABELS[x] || x)
+      .join(" / ");
+  }
+  function pluginMetaLine(p) {
+    const parts = [];
+    if (p.author) parts.push("作者 " + p.author);
+    const perms = permissionText(p);
+    if (perms) parts.push("权限：" + perms);
+    if (p.conflictWithOfficial) parts.push("与官方源同名，安装将使用本源版本");
+    if (p.minTeleboxVersion) parts.push("需 telebox ≥ v" + p.minTeleboxVersion);
+    return parts.length
+      ? `<div class="plugin-meta">${escape(parts.join(" · "))}</div>`
+      : "";
+  }
+  function renderSourceTabs() {
+    const bar = $("#tpm-source-tabs");
+    if (!bar) return;
+    bar.classList.toggle("hidden", tpmTab !== "remote" || !tpmSources.length);
+    bar.innerHTML = tpmSources.map((src) => `
+      <button class="source-tab ${src.id === tpmSourceId ? "active" : ""}"
+        data-source-tab="${escape(src.id)}" role="tab"
+        aria-selected="${src.id === tpmSourceId ? "true" : "false"}">
+        ${src.official ? "" : '<span class="src-dot" aria-hidden="true"></span>'}
+        ${escape(src.name)}<span class="src-count">${src.pluginCount}</span>
+      </button>`).join("");
+    $$("[data-source-tab]").forEach((b) => {
+      b.onclick = () => {
+        if (b.dataset.sourceTab === tpmSourceId) return;
+        haptic();
+        tpmSourceId = b.dataset.sourceTab;
+        renderSourceTabs();
+        renderSourceInfo();
+        renderTpmRemoteList();
+      };
+    });
+    const active = bar.querySelector(".source-tab.active");
+    if (active) active.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  function renderSourceInfo() {
+    const box = $("#tpm-source-info");
+    if (!box) return;
+    const src = tpmSources.find((x) => x.id === tpmSourceId);
+    if (tpmTab !== "remote" || !src) { box.innerHTML = ""; return; }
+    const badge = src.official
+      ? '<span class="badge ok">官方源</span>'
+      : '<span class="badge err">第三方源 · 非官方</span>';
+    const legacy = src.legacy && !src.official
+      ? ' <span class="badge warn">旧格式源</span>' : "";
+    const home = src.homepage
+      ? ` · <a href="${escape(src.homepage)}" target="_blank" rel="noopener">主页</a>` : "";
+    const desc = src.description ? `<div>${escape(src.description)}</div>` : "";
+    const err = src.error ? `<div>⚠️ 拉取失败：${escape(src.error)}</div>` : "";
+    box.innerHTML = `<div class="source-info ${src.official ? "" : "third-party"}">
+      <div class="src-title">${escape(src.name)} ${badge}${legacy}</div>
+      <div>作者 ${escape(src.author)} · ${src.pluginCount} 个插件${home}</div>
+      ${desc}${err}
+    </div>`;
+  }
+  function renderTpmRemoteList() {
+    const list = $("#tpm-list");
+    const stats = $("#tpm-stats");
+    const src = tpmSources.find((x) => x.id === tpmSourceId);
+    const items = tpmItems.filter((x) => (x.sourceId || "official") === tpmSourceId);
+    const installed = items.filter((x) => x.status === "installed" || x.status === "local").length;
+    stats.innerHTML = `${escape(src ? src.name : "")} · 共 ${items.length} 个插件 | ✅ ${installed} 已装 | ❌ ${items.length - installed} 未装${src && !src.official ? " | ⚠️ 第三方源" : ""}`;
+    if (!items.length) {
+      list.innerHTML = `<div class="empty">${src && src.error ? "❌ 该源拉取失败" : "无结果"}</div>`;
+      return;
+    }
+    list.innerHTML = items.map((p) => `<div class="list-item">
+        <div class="leading">🔌</div>
+        <div class="body">
+          <div class="title">${escape(p.name)} ${pluginBadges(p)}</div>
+          <div class="desc">${escape(cleanDesc(p.desc))}</div>
+          ${pluginVersionLine(p)}
+          ${pluginMetaLine(p)}
+        </div>
+        <div class="trailing">
+          ${pluginActionButtons(p)}
+        </div>
+      </div>`).join("");
+    wireTpmButtons("remote");
+    animateListIn(list, 0);
+  }
   let currentSettingsId = "";
 
   function pluginBadges(p) {
@@ -422,6 +518,24 @@
     $$("[data-tpm-install]").forEach((btn) => {
       btn.onclick = async () => {
         const name = btn.dataset.tpmInstall;
+        const item = tpmItems.find(
+          (x) => x.name === name && (x.sourceId || "official") === tpmSourceId,
+        );
+        if (item && item.thirdParty) {
+          const perms = permissionText(item);
+          const ok = await new Promise((resolve) => {
+            modal("安装第三方插件",
+              `插件 <b>${escape(name)}</b> 来自第三方源 <b>${escape(item.sourceName || "第三方")}</b>${item.author ? `（作者 ${escape(item.author)}）` : ""}。` +
+              (perms ? `<br>声明权限：${escape(perms)}。` : "") +
+              `<br>第三方插件可访问你的 Telegram 账号与服务器，框架不做代码审查。确认安装？`,
+              [
+                { label: "取消", primary: false, action: () => resolve(false) },
+                { label: "确认安装", primary: true, action: () => resolve(true) },
+              ],
+              () => resolve(false));
+          });
+          if (!ok) return;
+        }
         const done = setBtnLoading(btn, "安装中…");
         try {
           const r = await post("/tpm/install", { names: [name] });
@@ -506,24 +620,17 @@
       if (tpmTab === "remote") {
         const q = $("#tpm-q").value.trim();
         const data = await get("/tpm/search?q=" + encodeURIComponent(q));
-        stats.innerHTML = `共 ${data.total} 个插件 | ✅ ${data.installed} 已装 | 🔶 ${data.localOnly} 本地 | ❌ ${data.remoteOnly} 远端 | ⚠️ ${data.thirdParty || 0} 第三方`;
-        if (!data.items.length) {
-          list.innerHTML = '<div class="empty">无结果</div>';
-          return;
+        tpmSources = data.sources || [];
+        tpmItems = data.items || [];
+        if (!tpmSources.some((x) => x.id === tpmSourceId)) {
+          tpmSourceId = tpmSources.length ? tpmSources[0].id : "official";
         }
-        list.innerHTML = data.items.map((p) => `<div class="list-item">
-            <div class="leading">🔌</div>
-            <div class="body">
-              <div class="title">${escape(p.name)} ${pluginBadges(p)}</div>
-              <div class="desc">${escape(cleanDesc(p.desc))}</div>
-              ${pluginVersionLine(p)}
-            </div>
-            <div class="trailing">
-              ${pluginActionButtons(p)}
-            </div>
-          </div>`).join("");
-        wireTpmButtons("remote");
+        renderSourceTabs();
+        renderSourceInfo();
+        renderTpmRemoteList();
       } else {
+        renderSourceTabs();
+        renderSourceInfo();
         const data = await get("/tpm/installed?verbose=1");
         stats.innerHTML = `已安装 ${data.count} 个插件`;
         if (!data.items.length) {
@@ -540,6 +647,7 @@
               <div class="title">${escape(p.name)} ${pluginBadges(view)}</div>
               <div class="desc">${p.desc ? escape(cleanDesc(p.desc)) : ""}${installedAt ? " · 安装于 " + installedAt : ""}</div>
               ${pluginVersionLine(p)}
+              ${pluginMetaLine(p)}
             </div>
             <div class="trailing">
               <span class="badge">${size}</span>
@@ -701,35 +809,26 @@
 
   /* ===== Help & Plugins (merged) ===== */
   let pluginsData = [];
-  let helpCache = {};
-  let modMapGlobal = {};
+  let helpGroups = [];
+  let helpPrefix = ".";
 
   async function loadPlugins(opts) {
     try {
-      const [helpData, pluginsResp, tpmData] = await Promise.all([get("/help"), get("/plugins"), get("/tpm/search?q=")]);
-      pluginsData = pluginsResp.items || [];
-      // 预览只用 plugins.json（TPM）简介；没有就空着。helptext 仅展开后加载
-      const tpmDescMap = {};
-      (tpmData.items || []).forEach((p) => { if (p.desc) tpmDescMap[p.name] = p.desc; });
-      pluginsData.forEach((p) => {
-        p.description = cleanDesc(tpmDescMap[p.name]) || cleanDesc(p.description) || "";
-      });
-      helpCache = helpData;
-      // Build modMap for togglePlugin access
-      const mods = helpCache.modules || [];
-      modMapGlobal = {};
-      mods.forEach((m) => { modMapGlobal[m.name] = m.commands; });
-
+      const [helpData, allData] = await Promise.all([get("/help"), get("/help/all")]);
+      helpGroups = allData.groups || [];
+      helpPrefix = allData.prefix || ".";
+      pluginsData = helpGroups;
       const overview = $("#plugins-overview");
+      const builtinCount = helpGroups.filter((g) => g.isBuiltin).length;
       overview.innerHTML = `<div class="plugins-overview">
         <div class="stat-row">
           <div class="stat-item"><div class="stat-label">版本</div><div class="stat-value">${escape(helpData.version)}</div></div>
           <div class="stat-item"><div class="stat-label">命令数</div><div class="stat-value">${helpData.commandCount}</div></div>
-          <div class="stat-item"><div class="stat-label">插件数</div><div class="stat-value">${helpData.pluginCount}</div></div>
+          <div class="stat-item"><div class="stat-label">插件数</div><div class="stat-value">${helpGroups.length}</div></div>
+          <div class="stat-item"><div class="stat-label">内置</div><div class="stat-value">${builtinCount}</div></div>
           <div class="stat-item"><div class="stat-label">前缀</div><div class="stat-value">${escape(helpData.prefixes.join(" "))}</div></div>
         </div>
       </div>`;
-
       renderPluginsList($("#plugins-q")?.value || "");
     } catch (e) {
       if (opts?.rethrow) throw e;
@@ -737,98 +836,122 @@
     }
   }
 
-  async function renderPluginsList(filter) {
+  function renderPluginsList(filter) {
     const list = $("#plugins-list");
-    const kw = filter.trim().toLowerCase();
-
-    let items = pluginsData;
-
-    // Filter
+    const kw = (filter || "").trim().toLowerCase();
+    let items = helpGroups;
     if (kw) {
-      items = items.filter((p) => {
-        return p.name.toLowerCase().includes(kw) ||
-               (p.description && p.description.toLowerCase().includes(kw)) ||
-               (p.commands || []).some((c) => c.toLowerCase().includes(kw));
-      });
+      items = items.filter((g) =>
+        g.name.toLowerCase().includes(kw) ||
+        (g.label || "").toLowerCase().includes(kw) ||
+        (g.description || "").toLowerCase().includes(kw) ||
+        (g.commands || []).some((c) =>
+          c.name.toLowerCase().includes(kw) ||
+          (c.usage || "").toLowerCase().includes(kw)),
+      );
     }
-
     if (!items.length) {
       list.innerHTML = '<div class="empty">无匹配插件</div>';
       return;
     }
-
-    // Build collapsible blocks
-    list.innerHTML = items.map((p) => {
-      const cmds = p.commands || [];
-      const modCmds = modMapGlobal[p.name] || [];
-      const allCmds = [...new Set([...modCmds, ...cmds])];
-
-      // Build commands list
-      const cmdStr = allCmds.length ? allCmds.map((c) => `<code>${escape(c)}</code>`).join(" ") : "";
-
+    list.innerHTML = items.map((g) => {
       const badges = [];
-      if (p.isSystem) badges.push('<span class="badge">系统</span>');
-      else badges.push('<span class="badge warn">用户</span>');
-      if (p.hasSettings) badges.push('<span class="badge ok">可设置</span>');
-      if (p.hasCron) badges.push('<span class="badge">⏱</span>');
-
-      return `<div class="plugin-card card elevation-1" data-plugin-name="${escape(p.name)}">
-        <div class="plugin-header" onclick="togglePlugin(this)">
+      badges.push(g.isBuiltin
+        ? '<span class="badge ok">内置</span>'
+        : '<span class="badge warn">用户</span>');
+      if (g.hasSettings) badges.push('<span class="badge ok">可设置</span>');
+      if (g.hasCron) badges.push('<span class="badge">⏱ 定时</span>');
+      const cmdRows = (g.commands || []).map((c) => `
+        <div class="help-cmd-row">
+          <div class="grow">
+            <code>${escape(c.usage)}</code>
+            ${c.dangerous ? '<span class="badge err">危险</span>' : ""}
+          </div>
+          <button class="btn sm filled" data-run-cmd="${escape(c.name)}"
+            data-args-hint="${escape(c.argsHint || "")}"
+            data-needs-args="${c.needsArgs ? "1" : ""}"
+            data-dangerous="${c.dangerous ? "1" : ""}">运行</button>
+        </div>`).join("");
+      const firstDesc = cleanDesc(g.description);
+      return `<div class="plugin-card card elevation-1" data-plugin-name="${escape(g.name)}">
+        <div class="plugin-header" data-toggle-plugin>
           <div class="plugin-title-row">
-            <span class="plugin-icon">${p.isSystem ? "⚙️" : "🔌"}</span>
-            <span class="plugin-name">${escape(p.name)}</span>
+            <span class="plugin-icon">${g.isBuiltin ? "⚙️" : "🔌"}</span>
+            <span class="plugin-name">${escape(g.label ? g.label + " · " : "")}${escape(g.name)}</span>
             ${badges.join(" ")}
             <span class="plugin-arrow material-icons-round">expand_more</span>
           </div>
-          <div class="plugin-desc">${escape(cleanDesc(p.description))}</div>
-          <div class="plugin-cmds">${cmdStr}</div>
+          <div class="plugin-desc">${escape(firstDesc)}</div>
+          <div class="plugin-cmds">${(g.commands || []).map((c) => `<code>${escape(helpPrefix + c.name)}</code>`).join(" ")}</div>
         </div>
         <div class="plugin-body hidden">
-          <div class="plugin-helptext mono" id="helptext-${escape(p.name)}">点击展开加载帮助…</div>
+          <div class="plugin-helptext">${escape(g.description || "暂无描述")}</div>
+          <div class="help-cmd-list">${cmdRows || '<div class="empty">无可运行指令</div>'}</div>
         </div>
       </div>`;
     }).join("");
+    $$("[data-toggle-plugin]").forEach((header) => {
+      header.onclick = () => {
+        const card = header.closest(".plugin-card");
+        const body = card.querySelector(".plugin-body");
+        const arrow = card.querySelector(".plugin-arrow");
+        body.classList.toggle("hidden");
+        arrow.textContent = body.classList.contains("hidden") ? "expand_more" : "expand_less";
+      };
+    });
+    $$("[data-run-cmd]").forEach((btn) => {
+      btn.onclick = () => runHelpCommandUi(btn);
+    });
+    animateListIn(list, 0);
   }
 
-  async function loadHelptext(pluginName, cmd) {
-    const el = document.getElementById("helptext-" + escape(pluginName));
-    if (!el) return;
+  async function runHelpCommandUi(btn) {
+    const name = btn.dataset.runCmd;
+    const hint = btn.dataset.argsHint || "";
+    const dangerous = btn.dataset.dangerous === "1";
+    let args = "";
+    if (btn.dataset.needsArgs === "1") {
+      const prefill = /^[<\[(]/.test(hint) ? "" : hint;
+      const filled = await new Promise((resolve) => {
+        modal("运行指令 " + helpPrefix + name,
+          `<div class="plugin-meta">用法：<code>${escape(helpPrefix + name + (hint ? " " + hint : ""))}</code></div>
+           <input type="text" id="run-cmd-args" value="${escape(prefill)}"
+             placeholder="${escape(hint || "参数")}" style="width:100%;margin-top:10px" />` +
+          (dangerous ? '<div class="plugin-meta">⚠️ 危险指令，确认后以主人身份执行。</div>' : ""),
+          [
+            { label: "取消", primary: false, action: () => resolve(null) },
+            { label: dangerous ? "确认运行" : "运行", primary: true,
+              action: () => resolve(($("#run-cmd-args")?.value || "").trim()) },
+          ],
+          () => resolve(null));
+      });
+      if (filled === null) return;
+      args = filled;
+    } else if (dangerous) {
+      const ok = await new Promise((resolve) => {
+        modal("确认运行危险指令",
+          `指令 <b>${escape(helpPrefix + name)}</b> 可能修改状态或难以撤销，确认以主人身份执行？`,
+          [
+            { label: "取消", primary: false, action: () => resolve(false) },
+            { label: "确认运行", primary: true, action: () => resolve(true) },
+          ],
+          () => resolve(false));
+      });
+      if (!ok) return;
+    }
+    const done = setBtnLoading(btn, "运行中…");
     try {
-      const detail = await get("/help/" + encodeURIComponent(cmd));
-      const lines = [];
-      if (detail.description) lines.push(detail.description);
-      if (detail.handlers && detail.handlers.length > 1) {
-        lines.push("命令: " + detail.handlers.map((h) => `.${h}`).join(" "));
-      }
-      if (detail.aliases && detail.aliases.length) {
-        lines.push("别名: " + detail.aliases.join(", "));
-      }
-      el.textContent = lines.join("\n") || "暂无详细帮助";
-    } catch {
-      el.textContent = "暂无帮助信息，请使用 .help 命令查看";
+      const out = await post("/help/run", { command: name, args, confirm: dangerous });
+      modal("指令结果 " + out.text,
+        `<div class="plugin-helptext">${escape(out.result || "已执行")}</div>`,
+        [{ label: "关闭", primary: true }]);
+      toast("✅ 已运行 " + out.text);
+    } catch (e) {
+      toast("❌ " + e.message);
+    } finally {
+      done();
     }
   }
-
-  // Toggle function exposed globally
-  window.togglePlugin = function(header) {
-    const card = header.closest(".plugin-card");
-    const body = card.querySelector(".plugin-body");
-    const arrow = card.querySelector(".plugin-arrow");
-    const isHidden = body.classList.contains("hidden");
-    body.classList.toggle("hidden");
-    arrow.textContent = body.classList.contains("hidden") ? "expand_more" : "expand_less";
-    if (isHidden) {
-      // First expand - load helptext
-      const pluginName = card.dataset.pluginName;
-      const helpEl = document.getElementById("helptext-" + pluginName);
-      if (helpEl && helpEl.textContent.includes("点击展开")) {
-        const cmds = [...new Set([...(pluginsData.find(p => p.name === pluginName)?.commands || []), ...(modMapGlobal[pluginName] || [])])];
-        const firstCmd = cmds[0] || "";
-        if (firstCmd) loadHelptext(pluginName, firstCmd);
-        else helpEl.textContent = "无命令信息";
-      }
-    }
-  };
 
   /* ===== Settings ===== */
   async function loadSettings(opts) {
@@ -1521,11 +1644,46 @@
       srcBtn.classList.add("segment-loading");
       try {
         const data = await get("/tpm/source");
-        const custom = data.custom || "无";
-        modal("插件源", `官方: ${escape(data.official)}\n\n自定义: ${escape(custom)}`, [
-          { label: "关闭", primary: false },
-          { label: "设置自定义源", primary: true, action: () => { navigate("settings"); loadSettingsDetail("tpm"); } },
-        ], () => setTpmSegment(tpmTab));
+        const rows = (data.sources || []).map((src) => `
+          <div class="source-manage-row">
+            <div class="grow">
+              <b>${escape(src.name)}</b>
+              ${src.official ? '<span class="badge ok">官方源</span>' : '<span class="badge err">第三方源</span>'}
+              ${src.legacy && !src.official ? '<span class="badge warn">旧格式</span>' : ""}
+              <div class="plugin-meta">作者 ${escape(src.author)} · ${src.pluginCount} 个插件${src.error ? " · 拉取失败" : ""}</div>
+              <div class="plugin-meta">${escape(src.url)}</div>
+            </div>
+            ${src.official ? "" : `<button class="btn sm outlined" data-remove-source="${escape(src.id)}">移除</button>`}
+          </div>`).join("");
+        modal("插件源",
+          rows +
+          `<div style="margin-top:12px">
+             <input type="text" id="new-source-url" placeholder="添加第三方源：GitHub 仓库或清单 URL" style="width:100%" />
+             <div class="plugin-meta">标准格式见仓库 docs/third-party-plugin-source.md；添加前会校验清单。</div>
+           </div>`,
+          [
+            { label: "关闭", primary: false },
+            { label: "添加第三方源", primary: true, action: async () => {
+                const url = ($("#new-source-url")?.value || "").trim();
+                if (!url) { toast("请先填写第三方源 URL"); return; }
+                try {
+                  await post("/tpm/source", { url });
+                  toast("✅ 第三方源已添加");
+                  loadTpm("remote");
+                } catch (e) { toast("❌ " + e.message); }
+              } },
+          ], () => setTpmSegment(tpmTab));
+        $$("[data-remove-source]").forEach((b) => {
+          b.onclick = async () => {
+            const done = setBtnLoading(b, "移除中…");
+            try {
+              await post("/tpm/source", { action: "remove", id: b.dataset.removeSource });
+              toast("✅ 已移除该第三方源");
+              closeModal();
+              loadTpm("remote");
+            } catch (e) { toast("❌ " + e.message); done(); }
+          };
+        });
       } catch (e) {
         toast("❌ " + e.message);
         setTpmSegment(tpmTab);

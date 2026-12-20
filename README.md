@@ -5,7 +5,7 @@
 TeleBox 是个人维护的 Telegram userbot 框架。框架与全部官方插件位于同一仓库：
 安装时官方插件随仓库一并下载至 `plugins-available/`，默认不启用，用户按需
 通过 `.tpm` 命令或面板商城启用。当前官方插件共
-<!-- PLUGIN_COUNT -->129<!-- /PLUGIN_COUNT --> 个，清单见文末「插件清单」，
+<!-- PLUGIN_COUNT -->127<!-- /PLUGIN_COUNT --> 个，清单见文末「插件清单」，
 由脚本自动生成。
 
 原插件仓库 `EAlyce/telebox-plugins` 已删除，插件开发与分发统一在本仓库进行。
@@ -162,6 +162,7 @@ pnpm start             # 首次运行按提示登录 Telegram
 .tpm rm all
 .tpm upload 插件名
 .tpm source add 仓库URL
+.tpm source remove 源id
 .tpm source remove
 .tpm source
 ```
@@ -173,8 +174,37 @@ pnpm start             # 首次运行按提示登录 Telegram
   （`.help <插件名>`）或源码注释；密钥只填在自己的运行环境，不要提交回仓库。
 - 部分插件依赖原生模块（better-sqlite3 / sharp / canvas），更换 Node
   大版本时需在 telebox 目录重装依赖。
-- 自定义插件源（`.tpm source add`）的插件按第三方标记；同名插件优先
-  使用自定义源版本。
+- 第三方插件源（`.tpm source add`，可添加多个）的插件按第三方标记；
+  同名插件优先使用后添加源版本，第三方源覆盖官方源。
+
+### 第三方插件源
+
+可注册多个第三方插件源，官方源与第三方源共用同一清单 schema（标准格式
+v1，旧式平铺清单兼容）。添加方式：`.tpm source add <仓库URL>`，或面板
+商城「插件源」中添加；添加前框架校验清单结构与条目，非法条目剔除并
+警告，结构错误整源拒绝。移除单个源用 `.tpm source remove <源id>`，
+清除全部第三方源用 `.tpm source remove`，`.tpm source` 查看全部源。
+
+面板商城远程页按源收纳为标签页：官方源固定首位，第三方源各自一个
+标签（红色圆点标识），本地第三方插件单独收纳，列表不混排。点标签
+展开该源插件，列表头显示来源信息卡（源名、作者、主页、描述）；
+第三方源整卡红色边框并标注「第三方源 · 非官方」，源内插件卡片显示
+红色「第三方」徽章、作者与声明权限，与官方源同名时标注冲突。安装
+第三方插件前弹出确认框，列明来源、作者与权限。
+
+安全规则：插件文件仅通过 HTTPS 下载（本地开发源除外），单文件上限
+2 MB；清单声明 SHA-256 时下载后强制校验，不一致拒绝写入；旧格式清单
+无哈希时跳过校验并在结果中注明。第三方条目自称官方一律改判第三方。
+更新覆盖第三方版本前备份并告知路径，卸载移入备份不直接删除。
+
+源作者规范（仓库结构、清单 schema、文件头元数据、README 模板、权限
+声明）见 `docs/third-party-plugin-source.md`，清单 JSON Schema 见
+`docs/plugin-source.schema.json`，README 模板见
+`docs/templates/plugin-source-README.md`。发布前运行校验工具：
+
+```bash
+node scripts/validate-plugin-source.mjs <源仓库目录>
+```
 
 ## Bot 面板（panel，内置）
 
@@ -277,6 +307,21 @@ bot 私聊里用按钮管理 telebox（状态、插件商城、重启、日志�
    域名公开不等于面板公开。
 
 
+## 内置插件与帮助栏
+
+系统级插件随框架内置（`src/plugin/`），默认启用，不出现在商城与
+已安装列表中，第三方源同名条目会被剔除。核心插件 help、panel、tpm、
+prefix、alias、reload、update 始终启用；agent、bf、debug、exec、kitt、
+leech、loglevel、memory、ping、re、sendLog、sudo、sure、switch、
+watchdog 可在面板设置页「内置插件」中逐个开关，保存后重载生效。
+普通功能插件仍在商城按官方源/第三方源标签页收纳安装。
+
+面板帮助页按插件收纳分组展示全部插件（含内置）的完整指令文案，
+可搜索、可折叠。每条指令可点击运行：无参数直接执行，有参数弹出
+输入框填参后执行，危险指令二次确认。执行以主人身份向收藏夹发送
+指令并走本体命令分发，结果回显面板；仅主人（initData 验签）可运行，
+面板管理员不可运行。
+
 ## 掉线看门狗（watchdog 插件）
 
 telebox 掉线（session 失效、网络中断、进程异常）时自动推送告警，恢复后
@@ -287,7 +332,7 @@ telebox 掉线（session 失效、网络中断、进程异常）时自动推送�
 - **ntfy 手机推送**：手机装 ntfy App，订阅一个你自己起的随机 topic
   （长串、别人猜不到），掉线推送到手机。走 ntfy.sh 公共实例。
 
-watchdog 位于 `plugins-available/`，使用前先以 `.tpm i watchdog` 启用。
+watchdog 为内置插件，随框架默认加载，不进商城列表；告警功能默认关闭，以 `.watchdog on` 开启，也可在面板设置页「内置插件」中整体开关。
 
 ### 安装时选择
 
@@ -336,7 +381,7 @@ Enable telebox drop alerts (watchdog)? [y/N]:
 - **告警延迟**：探活间隔 5 分钟、连续 3 次失败才报，最迟约 15 分钟
   收到，这是防误报设计。
 
-## 插件清单（<!-- PLUGIN_COUNT -->129<!-- /PLUGIN_COUNT -->）
+## 插件清单（<!-- PLUGIN_COUNT -->127<!-- /PLUGIN_COUNT -->）
 
 以下清单由 `node scripts/plugin-manifest.mjs generate` 根据
 `plugins-available/` 与 `plugins.json` 自动生成，请勿手工编辑计数与条目。
@@ -389,7 +434,6 @@ Enable telebox drop alerts (watchdog)? [y/N]:
 - `eatgif` v1.0.0 — 生成头像融合动图
 - `encode` v1.0.0 — 编码解码工具插件
 - `epic` v1.0.0 — ⚙️ Epic 限免游戏
-- `exec` v1.0.0 — 运行命令（仅主人本人，sudo/代触发一律拒绝；命令以服务进程权限执行）
 - `fadian` v1.0.0 — 从远程配置随机生成发电语录
 - `fbi` v1.0.0 — FBI 跨群组追踪
 - `getstickers` v1.0.0 — 🧩 贴纸包打包下载
@@ -462,7 +506,6 @@ Enable telebox drop alerts (watchdog)? [y/N]:
 - `tts` v1.0.0 — 微软 Azure TTS 配置：Key、Region、语音、风格、语速
 - `uai` v1.0.0
 - `warp` v1.0.0 — Cloudflare WARP 管理
-- `watchdog` v1.0.0 — 🐕 掉线看门狗
 - `weather` v1.0.0 — 🌡️ 温度: °C
 - `whois` v1.0.0
 - `xmsl` v1.0.0 — 🤢 羡慕死了插件 - 快速赛博乞讨

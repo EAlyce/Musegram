@@ -328,13 +328,6 @@
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/epic.ts"
   },
-  "exec": {
-    "version": "1.0.0",
-    "desc": "运行命令（仅主人本人，sudo/代触发一律拒绝；命令以服务进程权限执行）",
-    "sha256": "dd040343f2449d26c8731c6c0d110f47d6cebe1d893f3a24b58cb21a1cc8e179",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/exec.ts"
-  },
   "fadian": {
     "version": "1.0.0",
     "desc": "从远程配置随机生成发电语录",
@@ -838,13 +831,6 @@
     "sha256": "1673f137f4f13fa0541a01b01cb2a08b9f23913e4c74adbff342227be6d800cb",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/warp.ts"
-  },
-  "watchdog": {
-    "version": "1.0.0",
-    "desc": "🐕 掉线看门狗",
-    "sha256": "e05bc6f8fa7a609e1fec8965e839e7fd829892a59db8b3fdc429f74ba00b2104",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/watchdog.ts"
   },
   "weather": {
     "version": "1.0.0",

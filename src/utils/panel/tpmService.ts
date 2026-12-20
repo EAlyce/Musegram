@@ -9,7 +9,11 @@ import { openStore } from "@utils/lowdbStore";
 import { loadPlugins, loadUserPlugin, unloadUserPlugin } from "@utils/pluginManager";
 import { syncPluginPanelAdapters } from "./settingsRegistry";
 import { logger } from "@utils/logger";
-import type { TpmInstalledPlugin, TpmRemotePlugin } from "./types";
+import type {
+  TpmInstalledPlugin,
+  TpmPluginSource,
+  TpmRemotePlugin,
+} from "./types";
 import { listLoadedPlugins } from "./helpService";
 import { EventEmitter } from "events";
 import {
@@ -20,16 +24,16 @@ import {
   updatePluginByName,
   uninstallPluginByName,
   listEnabledPluginNames,
-  getCustomSourceConfig,
-  setCustomSourceConfig,
-  clearCustomSourceConfig,
-  convertGithubToRawIndexUrl,
-  fetchWithRetry,
+  getRegisteredSources,
+  addRegisteredSource,
+  removeRegisteredSource,
+  fetchAndValidateSource,
   type PluginCatalog,
   type InstallOutcome,
   type UninstallOutcome,
 } from "@utils/pluginCatalog";
 import { createDirectoryInAssets } from "@utils/pathHelpers";
+import { isBuiltinPlugin } from "@utils/builtinPlugins";
 
 export const tpmUpdateEmitter = new EventEmitter();
 export const TPM_UPDATE_EVENT = "progress";
@@ -189,11 +193,11 @@ export async function tpmSearch(keyword = ""): Promise<{
   items: TpmRemotePlugin[];
   customSource: string | null;
   origin: string;
+  /** Source tabs for the store: official first, then third-party, then local. */
+  sources: TpmPluginSource[];
 }> {
-  const [{ catalog, customSource, origin }, db] = await Promise.all([
-    getPluginCatalog(),
-    getDatabase(),
-  ]);
+  const [{ catalog, customSource, origin, sources, bySource }, db] =
+    await Promise.all([getPluginCatalog(), getDatabase()]);
   const local = new Set(listLocalPluginFiles());
   const kw = keyword.trim().toLowerCase();
   const matches = (name: string) => {
@@ -201,43 +205,61 @@ export async function tpmSearch(keyword = ""): Promise<{
     const desc = catalog[name]?.desc || "";
     return name.toLowerCase().includes(kw) || desc.toLowerCase().includes(kw);
   };
-  const names = Object.keys(catalog).filter(matches);
-
+  // Store is grouped by source (tabbed, never mixed): every source lists
+  // its own entries, including same-name entries shadowed by a later
+  // source. Install/update still resolve through the merged catalog.
   let installed = 0;
   let localOnly = 0;
   let remoteOnly = 0;
   let thirdParty = 0;
-  const items: TpmRemotePlugin[] = names
-    .sort((a, b) => a.localeCompare(b))
-    .map((name) => {
-      const info = catalog[name];
+  const items: TpmRemotePlugin[] = [];
+  const seenEnabled = new Set<string>();
+  for (const src of sources) {
+    const group = bySource[src.id] || {};
+    for (const name of Object.keys(group).sort((a, b) => a.localeCompare(b))) {
+      if (!matches(name)) continue;
+      const info = group[name];
+      const winner = catalog[name];
       const state = getPluginState(name, catalog);
-      if (state.thirdParty) thirdParty++;
+      const isWinner =
+        !!winner && winner.sourceId === src.id && winner.url === info.url;
       let status: TpmRemotePlugin["status"] = "remote";
-      if (state.enabled && !state.thirdParty) {
-        status = "installed";
-        installed++;
-      } else if (state.enabled) {
-        status = "local";
-        localOnly++;
-      } else {
+      if (state.enabled && isWinner && !seenEnabled.has(name)) {
+        seenEnabled.add(name);
+        if (state.thirdParty) {
+          status = "local";
+          localOnly++;
+        } else {
+          status = "installed";
+          installed++;
+        }
+      } else if (!state.enabled) {
         remoteOnly++;
       }
-      return {
+      const itemThirdParty = !src.official || state.thirdParty;
+      if (itemThirdParty && isWinner) thirdParty++;
+      items.push({
         name,
         url: info?.url || "",
         desc: cleanDesc(info?.desc) || descFromLocalFile(name) || "暂无描述",
         status,
-        source:
-          info?.source && info.source !== "official" ? "custom" : "official",
+        source: src.official ? "official" : "custom",
+        sourceId: src.id,
+        sourceName: src.name,
+        author: info?.author,
+        permissions: info?.permissions,
+        conflictWithOfficial: !!info?.conflictWithOfficial,
+        minTeleboxVersion: info?.minTeleboxVersion,
         localVersion: state.localVersion,
-        remoteVersion: state.remoteVersion,
-        thirdParty: state.thirdParty,
-        hasUpdate: state.hasUpdate,
-      };
-    });
+        remoteVersion: info?.version || null,
+        thirdParty: itemThirdParty,
+        hasUpdate: isWinner ? state.hasUpdate : false,
+      });
+    }
+  }
 
   for (const name of local) {
+    if (isBuiltinPlugin(name)) continue;
     if (catalog[name]) continue;
     if (!matches(name)) continue;
     const state = getPluginState(name, catalog);
@@ -249,6 +271,8 @@ export async function tpmSearch(keyword = ""): Promise<{
       desc: cleanDesc(db.data[name]?.desc) || descFromLocalFile(name) || "本地插件",
       status: "local",
       source: "custom",
+      sourceId: "local",
+      sourceName: "本地第三方",
       localVersion: state.localVersion,
       remoteVersion: null,
       thirdParty: true,
@@ -265,6 +289,21 @@ export async function tpmSearch(keyword = ""): Promise<{
       }
     }
   } catch { /* ignore */ }
+  const sourceTabs: TpmPluginSource[] = sources.map((x) => ({ ...x }));
+  const localCount = items.filter((x) => x.sourceId === "local").length;
+  if (localCount > 0) {
+    sourceTabs.push({
+      id: "local",
+      name: "本地第三方",
+      author: "本地",
+      url: "",
+      official: false,
+      legacy: false,
+      formatVersion: 0,
+      pluginCount: localCount,
+      warnings: [],
+    });
+  }
   return {
     total: items.length,
     installed,
@@ -274,6 +313,7 @@ export async function tpmSearch(keyword = ""): Promise<{
     items,
     customSource,
     origin,
+    sources: sourceTabs,
   };
 }
 
@@ -283,7 +323,7 @@ export async function tpmListInstalled(verbose = false): Promise<{
 }> {
   const db = await getDatabase();
   const { catalog } = await rebuildPluginDb(db);
-  const local = listLocalPluginFiles();
+  const local = listLocalPluginFiles().filter((n) => !isBuiltinPlugin(n));
   const items: TpmInstalledPlugin[] = local
     .sort((a, b) => a.localeCompare(b))
     .map((name) => {
@@ -309,6 +349,10 @@ export async function tpmListInstalled(verbose = false): Promise<{
         remoteVersion: state.remoteVersion,
         thirdParty: state.thirdParty,
         hasUpdate: state.hasUpdate,
+        sourceId: catalog[name]?.sourceId || "local",
+        sourceName: catalog[name]?.sourceName || "本地第三方",
+        author: catalog[name]?.author,
+        permissions: catalog[name]?.permissions,
       };
     });
   try {
@@ -450,24 +494,42 @@ export async function tpmUpdateAll(): Promise<{
 export async function tpmGetSource(): Promise<{
   official: string;
   custom: string | null;
+  sources: TpmPluginSource[];
 }> {
-  const custom = await getCustomSourceConfig();
-  return { official: OFFICIAL_INDEX_URL, custom: custom?.url || null };
+  const [{ sources }, registered] = await Promise.all([
+    getPluginCatalog(),
+    getRegisteredSources(),
+  ]);
+  return {
+    official: OFFICIAL_INDEX_URL,
+    custom: registered[0]?.url || null,
+    sources: sources.map((x) => ({ ...x })),
+  };
 }
 
+/** Add one third-party source after manifest validation. */
 export async function tpmSetSource(url: string): Promise<void> {
   const raw = url.trim();
   if (!raw) throw new Error("URL 不能为空");
-  const indexUrl = convertGithubToRawIndexUrl(raw);
-  const res = await fetchWithRetry<PluginCatalog>(indexUrl);
-  if (res.status !== 200 || !res.data || typeof res.data !== "object") {
-    throw new Error(`无法验证插件源 (HTTP ${res.status})`);
+  try {
+    new URL(raw);
+  } catch {
+    throw new Error("URL 格式无效");
   }
-  await setCustomSourceConfig(raw);
+  const parsed = await fetchAndValidateSource(raw);
+  await addRegisteredSource(raw, {
+    id: parsed.meta.id,
+    name: parsed.meta.name,
+  });
+}
+
+/** Remove one third-party source by id/URL; no argument clears all. */
+export async function tpmRemoveSource(idOrUrl?: string): Promise<void> {
+  await removeRegisteredSource(idOrUrl);
 }
 
 export async function tpmClearSource(): Promise<void> {
-  await clearCustomSourceConfig();
+  await removeRegisteredSource();
 }
 
 export async function tpmReadPluginSource(

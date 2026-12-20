@@ -17,6 +17,7 @@ import {
   tryGetCurrentRuntime,
 } from "./runtimeAccess";
 import type { GenerationContext } from "./generationContext";
+import { getDisabledBuiltins, isBuiltinPlugin } from "./builtinPlugins";
 
 type ClientEventBuilder = NonNullable<Parameters<TeleBoxRuntime["client"]["removeEventHandler"]>[1]>;
 
@@ -215,7 +216,14 @@ async function setPlugins(basePath: string, runtime: TeleBoxRuntime) {
     .filter((file) => file.endsWith(".ts"));
   const aliasList = readAliasList();
 
+  const disabledBuiltins =
+    basePath === DEFAUTL_PLUGIN_PATH ? getDisabledBuiltins() : new Set<string>();
   for (const file of files) {
+    const pluginName = path.basename(file, ".ts");
+    if (disabledBuiltins.has(pluginName)) {
+      console.log(`[PLUGIN] 内置插件 ${pluginName} 已在设置中关闭，跳过加载`);
+      continue;
+    }
     const pluginPath = path.resolve(basePath, file);
     const mod = dynamicRequireWithDeps(pluginPath);
     if (!mod) continue;
@@ -725,6 +733,50 @@ async function loadPlugins(): Promise<boolean> {
     return false;
   }
 }
+
+/**
+ * Execute one command as the owner from the panel help page: send the
+ * command text to Saved Messages, then run it through the same dispatch
+ * path as a message the owner typed. Returns the result message text
+ * after the handler finishes (handlers edit the command message).
+ * Caller must enforce owner-only access.
+ */
+export async function executeCommandFromPanel(
+  text: string,
+  timeoutMs = 60000,
+): Promise<{ command: string; result: string; messageId?: number }> {
+  const cmd = getCommandFromMessage(text);
+  if (!cmd || !getPluginEntry(cmd)) {
+    throw new Error("未找到该指令");
+  }
+  const client: any = await getGlobalClient();
+  if (!client) throw new Error("Telegram 客户端未连接");
+  const sent: any = await client.sendMessage("me", { message: text });
+  const run = dealCommandPluginWithMessage({ cmd, msg: sent });
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), timeoutMs);
+  });
+  const outcome = await Promise.race([
+    run.then(() => "done" as const),
+    timeout,
+  ]).finally(() => clearTimeout(timer));
+  let result = "";
+  try {
+    const msgs = await client.getMessages("me", { ids: [sent.id] });
+    result = msgs?.[0]?.message || "";
+  } catch { /* message may have been auto-deleted by the handler */ }
+  if (outcome === "timeout") {
+    result = result && result !== text
+      ? result
+      : "指令已发送到收藏夹执行，超时未返回结果，请到收藏夹查看";
+  } else if (!result || result === text) {
+    result = "指令已执行，结果见收藏夹";
+  }
+  return { command: cmd, result, messageId: sent.id };
+}
+
+export { isBuiltinPlugin };
 
 export {
   getPrefixes,

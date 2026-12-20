@@ -19,15 +19,14 @@ import {
   updatePluginByName,
   uninstallPluginByName,
   listEnabledPluginNames,
-  getCustomSourceConfig,
-  setCustomSourceConfig,
-  clearCustomSourceConfig,
-  convertGithubToRawIndexUrl,
-  fetchWithRetry,
+  addRegisteredSource,
+  removeRegisteredSource,
+  fetchAndValidateSource,
   hashContent,
   type PluginCatalog,
   type InstallOutcome,
 } from "@utils/pluginCatalog";
+import { isBuiltinPlugin } from "@utils/builtinPlugins";
 
 const prefixes = getPrefixes();
 const mainPrefix = prefixes[0];
@@ -102,6 +101,15 @@ function formatInstallOutcome(outcome: InstallOutcome): string {
   if (outcome.backupPath) {
     lines.push(`⚠️ 原 [第三方] 版本已备份到: ${outcome.backupPath}`);
   }
+  if (outcome.thirdParty && outcome.sourceName) {
+    const perms = outcome.permissions?.length
+      ? ` · 权限: ${outcome.permissions.join("/")}`
+      : "";
+    lines.push(
+      `[第三方] 来源: ${outcome.sourceName}${outcome.author ? ` · 作者: ${outcome.author}` : ""}${perms}`,
+    );
+  }
+  if (outcome.warning) lines.push(`⚠️ ${outcome.warning}`);
   return lines.join("\n");
 }
 
@@ -338,9 +346,7 @@ async function installRemotePlugin(plugin: string, msg: Api.Message) {
     const offlineNote =
       origin === "local"
         ? "\n（远程清单不可达，已用本地清单/本地副本）"
-        : origin === "legacy"
-          ? "\n（单仓清单不可达，已用旧插件仓清单回退）"
-          : "";
+        : "";
     await reloadAndFinalize(
       statusMsg,
       formatInstallOutcome(outcome) + offlineNote,
@@ -728,7 +734,7 @@ async function search(msg: Api.Message) {
     const dbPlugins = db.data;
 
     const localOnlyNames = [...localPlugins].filter(
-      (name) => !remotePlugins[name],
+      (name) => !remotePlugins[name] && !isBuiltinPlugin(name),
     );
     const allNames = [...pluginNames, ...localOnlyNames];
     const filteredPlugins = keyword
@@ -867,7 +873,7 @@ async function showPluginRecords(msg: Api.Message, verbose?: boolean) {
     const statusMsg = await sendOrEditMessage(msg, "📚 正在读取插件数据...");
     const db = await getDatabase();
     const { catalog } = await rebuildPluginDb(db);
-    const dbNames = Object.keys(db.data);
+    const dbNames = Object.keys(db.data).filter((n) => !isBuiltinPlugin(n));
 
     let filePlugins: string[] = [];
     try {
@@ -881,7 +887,8 @@ async function showPluginRecords(msg: Api.Message, verbose?: boolean) {
               !f.endsWith(".d.ts") &&
               !f.startsWith("_")
           )
-          .map((f) => f.replace(/\.ts$/, ""));
+          .map((f) => f.replace(/\.ts$/, ""))
+          .filter((n) => !isBuiltinPlugin(n));
       }
     } catch (err) {
       console.error("[TPM] 读取本地插件目录失败:", err);
@@ -1131,8 +1138,6 @@ export async function updateAllPlugins(
     }
     if (origin === "local") {
       finalText += "\n\n（远程清单不可达，已用本地清单）";
-    } else if (origin === "legacy") {
-      finalText += "\n\n（单仓清单不可达，已用旧插件仓清单回退）";
     }
 
     if (silent) {
@@ -1167,17 +1172,24 @@ export async function updateAllPlugins(
 
 async function handleSourceCommand(args: string[], msg: Api.Message): Promise<void> {
   const subCmd = args[1];
-  
-  if (!subCmd || subCmd === "show" || subCmd === "info") {
-    const cfg = await getCustomSourceConfig();
-    if (cfg) {
-      await sendOrEditMessage(msg, `🗄️ <b>自定义插件源</b>\n\n${codeTag(cfg.url)}\n\n使用 <code>${mainPrefix}tpm source remove</code> 清除`, { parseMode: "html" });
-    } else {
-      await sendOrEditMessage(msg, `🗄️ <b>自定义插件源</b>\n\n未设置自定义插件源\n\n使用 <code>${mainPrefix}tpm source add &lt;仓库URL&gt;</code> 设置`, { parseMode: "html" });
-    }
+
+  if (!subCmd || subCmd === "show" || subCmd === "info" || subCmd === "list" || subCmd === "ls") {
+    const { sources } = await getPluginCatalog();
+    const lines = sources.map((src) => {
+      const tag = src.official ? "官方源" : "[第三方源]";
+      const state = src.error
+        ? `拉取失败: ${src.error}`
+        : `${src.pluginCount} 个插件${src.legacy && !src.official ? " · 旧格式" : ""}`;
+      return `${tag} <b>${htmlEscape(src.name)}</b> (${codeTag(src.id)})\n作者: ${htmlEscape(src.author)} · ${htmlEscape(state)}\n${codeTag(src.url)}`;
+    });
+    await sendOrEditMessage(
+      msg,
+      `🗄️ <b>插件源</b>\n\n${lines.join("\n\n")}\n\n添加: <code>${mainPrefix}tpm source add &lt;仓库URL&gt;</code>\n移除单个: <code>${mainPrefix}tpm source remove &lt;源id&gt;</code>\n清除全部第三方源: <code>${mainPrefix}tpm source remove</code>`,
+      { parseMode: "html" },
+    );
     return;
   }
-  
+
   if (subCmd === "add") {
     const url = args[2];
     if (!url) {
@@ -1190,44 +1202,53 @@ async function handleSourceCommand(args: string[], msg: Api.Message): Promise<vo
       await sendOrEditMessage(msg, "❌ URL 格式无效");
       return;
     }
-    await setCustomSourceConfig(url);
-    const statusMsg = await sendOrEditMessage(msg, "🔍 正在验证自定义插件源...");
+    const statusMsg = await sendOrEditMessage(msg, "🔍 正在验证第三方插件源...");
     try {
-      const rawUrl = convertGithubToRawIndexUrl(url);
-      const test = await fetchWithRetry(rawUrl, { timeout: 10000 });
-      if (test.status !== 200) {
-        await clearCustomSourceConfig();
-        await sendOrEditMessage(statusMsg, `❌ 自定义插件源验证失败（HTTP ${test.status}）\n请确保仓库包含 plugins.json`);
-        return;
-      }
-      const pluginCount = Object.keys(test.data || {}).length;
-      const repoLink = url.replace(/\/?$/, "");
-      await reloadAndFinalize(statusMsg,
-        `✅ <b>自定义插件源已设置</b>\n\n🔗 ${codeTag(repoLink)}\n📦 包含 ${pluginCount} 个插件\n\n💡 同名插件将优先使用自定义源版本`,
-        { parseMode: "html" }
+      const parsed = await fetchAndValidateSource(url);
+      await addRegisteredSource(url, {
+        id: parsed.meta.id,
+        name: parsed.meta.name,
+      });
+      const count = Object.keys(parsed.plugins).length;
+      const warn = parsed.warnings.length
+        ? `\n⚠️ ${parsed.warnings.slice(0, 5).map(htmlEscape).join("\n⚠️ ")}`
+        : "";
+      await reloadAndFinalize(
+        statusMsg,
+        `✅ <b>第三方插件源已添加</b>\n\n[第三方源] <b>${htmlEscape(parsed.meta.name)}</b> (${codeTag(parsed.meta.id)})\n作者: ${htmlEscape(parsed.meta.author)} · ${count} 个插件${parsed.meta.legacy ? " · 旧格式" : ""}\n🔗 ${codeTag(url)}${warn}\n\n💡 商城按源标签页收纳；同名插件优先使用后添加源版本，第三方插件红色标记`,
+        { parseMode: "html" },
       );
     } catch (error: unknown) {
-      await clearCustomSourceConfig();
-      await sendOrEditMessage(statusMsg, `❌ 自定义插件源验证失败: ${error instanceof Error ? error.message : String(error)}\n请确认仓库可访问且包含 plugins.json`);
+      await sendOrEditMessage(
+        statusMsg,
+        `❌ 第三方插件源验证失败: ${htmlEscape(error instanceof Error ? error.message : String(error))}\n请确认仓库可访问且包含符合标准格式的 plugins.json`,
+        { parseMode: "html" },
+      );
     }
     return;
   }
-  
+
   if (subCmd === "remove" || subCmd === "rm" || subCmd === "del" || subCmd === "delete" || subCmd === "clear") {
-    const cfg = await getCustomSourceConfig();
-    if (!cfg) {
-      await sendOrEditMessage(msg, "当前没有设置自定义插件源");
+    const target = args[2];
+    const { removed, remaining } = await removeRegisteredSource(target);
+    if (!removed.length) {
+      await sendOrEditMessage(
+        msg,
+        target
+          ? `未找到第三方插件源: ${codeTag(target)}`
+          : "当前没有设置第三方插件源",
+        { parseMode: "html" },
+      );
       return;
     }
-    await clearCustomSourceConfig();
     await reloadAndFinalize(
-      await sendOrEditMessage(msg, "🗑️ 正在清除自定义插件源..."),
-      "✅ 自定义插件源已清除"
+      await sendOrEditMessage(msg, "🗑️ 正在移除第三方插件源..."),
+      `✅ 已移除 ${removed.length} 个第三方插件源，剩余 ${remaining.length} 个`,
     );
     return;
   }
-  
-  await sendOrEditMessage(msg, `❌ 未知 source 子命令: ${codeTag(subCmd)}\n\n用法:\n• <code>${mainPrefix}tpm source add &lt;url&gt;</code> - 设置\n• <code>${mainPrefix}tpm source remove</code> - 清除\n• <code>${mainPrefix}tpm source</code> - 查看状态`, { parseMode: "html" });
+
+  await sendOrEditMessage(msg, `❌ 未知 source 子命令: ${codeTag(subCmd)}\n\n用法:\n• <code>${mainPrefix}tpm source add &lt;url&gt;</code> - 添加第三方源\n• <code>${mainPrefix}tpm source remove &lt;源id&gt;</code> - 移除单个\n• <code>${mainPrefix}tpm source remove</code> - 清除全部第三方源\n• <code>${mainPrefix}tpm source</code> - 查看全部插件源`, { parseMode: "html" });
 }
 
 class TpmPlugin extends Plugin {
@@ -1258,10 +1279,11 @@ class TpmPlugin extends Plugin {
 <b>⬆️ 上传插件:</b>
 • <code>${mainPrefix}tpm upload [插件名]</code> (别名: <code>ul</code>) - 上传指定插件文件
 
-<b>🗄️ 自定义源:</b>
-• <code>${mainPrefix}tpm source add &lt;giturl&gt;</code> - 设置自定义插件源（1个）
-• <code>${mainPrefix}tpm source remove</code> - 清除自定义插件源
-• <code>${mainPrefix}tpm source</code> - 查看当前自定义源`;
+<b>🗄️ 插件源:</b>
+• <code>${mainPrefix}tpm source add &lt;giturl&gt;</code> - 添加第三方插件源（可多个）
+• <code>${mainPrefix}tpm source remove &lt;源id&gt;</code> - 移除单个第三方源
+• <code>${mainPrefix}tpm source remove</code> - 清除全部第三方源
+• <code>${mainPrefix}tpm source</code> - 查看全部插件源`;
 
   ignoreEdited: boolean = true;
 

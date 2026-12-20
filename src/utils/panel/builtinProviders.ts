@@ -25,6 +25,7 @@ import {
 import type { PanelSettingField } from "./types";
 
 const BUILTIN_IDS = [
+  "builtin-plugins",
   "panel",
   "prefix",
   "status",
@@ -412,16 +413,16 @@ function registerTpm(): void {
     getSchema: (): PanelSettingField[] => [
       {
         key: "customSourceUrl",
-        label: "自定义插件源 URL",
+        label: "添加第三方插件源 URL",
         type: "string",
         placeholder: "https://raw.githubusercontent.com/.../plugins.json",
-        description: "设置后将从该源合并插件列表",
+        description: "可添加多个第三方源，商城按源标签页收纳；此处填仓库或清单 URL 后保存即添加",
       },
       {
         key: "clearCustomSource",
-        label: "一键清空自定义源",
+        label: "一键清空全部第三方源",
         type: "boolean",
-        description: "开启后保存即清空自定义插件源，恢复仅使用官方源",
+        description: "开启后保存即清空全部第三方插件源，恢复仅使用官方源",
       },
     ],
     getValues: async () => {
@@ -445,7 +446,52 @@ function registerTpm(): void {
   });
 }
 
+
+function registerBuiltinPlugins(): void {
+  const { listBuiltinPlugins, setBuiltinEnabled } =
+    require("@utils/builtinPlugins") as typeof import("@utils/builtinPlugins");
+  registerPanelSettings({
+    id: "builtin-plugins",
+    title: "内置插件",
+    description: "系统级插件随框架内置启用，不进商城；核心插件不可关，其余可开关，保存后重载生效",
+    category: "系统",
+    icon: "⚙️",
+    getSchema: (): PanelSettingField[] =>
+      listBuiltinPlugins().map((x) => ({
+        key: x.name,
+        label: `${x.label} (${x.name})${x.core ? " · 核心" : ""}`,
+        type: "boolean" as const,
+        description: x.core ? "核心插件，始终启用" : "关闭后保存重载即停用",
+      })),
+    getValues: async () => {
+      const out: Record<string, unknown> = {};
+      for (const x of listBuiltinPlugins()) out[x.name] = x.enabled;
+      return out;
+    },
+    setValues: async (patch: Record<string, unknown>) => {
+      let changed = false;
+      for (const x of listBuiltinPlugins()) {
+        if (x.core) continue;
+        const v = patch[x.name];
+        if (typeof v === "boolean" && v !== x.enabled) {
+          setBuiltinEnabled(x.name, v);
+          changed = true;
+        }
+      }
+      if (changed) {
+        // Full reload applies enable/disable of built-in plugins.
+        setTimeout(() => {
+          loadPlugins().catch((e) =>
+            logger.error("[panel] builtin toggle reload failed", e),
+          );
+        }, 600).unref?.();
+      }
+    },
+  });
+}
+
 export function registerBuiltinPanelProviders(): void {
+  registerBuiltinPlugins();
   registerPanelSelf();
   registerPrefix();
   registerStatus();

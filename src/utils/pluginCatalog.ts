@@ -9,9 +9,15 @@
  *                                before an update overwrites them, and on
  *                                uninstall of a third-party plugin
  *
- * Remote manifest: EAlyce/telebox main/plugins.json. The retired
- * EAlyce/telebox-plugins manifest is kept as a one-cycle fallback, and the
- * local plugins.json is the offline fallback.
+ * Remote manifest: EAlyce/telebox main/plugins.json; the local
+ * plugins.json is the offline fallback.
+ *
+ * Third-party sources follow docs/third-party-plugin-source.md (format v1):
+ * an envelope manifest ({ formatVersion, source, plugins }) or the legacy
+ * flat plugin map. Multiple sources may be registered; later sources win
+ * name conflicts, third-party sources win over the official source, and
+ * every third-party entry stays marked third-party. Downloads are
+ * SHA-256 verified whenever the manifest declares a hash.
  */
 import fs from "fs";
 import path from "path";
@@ -19,13 +25,11 @@ import axios from "axios";
 import { createHash } from "crypto";
 import { createDirectoryInAssets } from "@utils/pathHelpers";
 import { userAgent } from "@utils/teleboxInfoHelper";
+import { isBuiltinPlugin } from "@utils/builtinPlugins";
 
 export const OFFICIAL_INDEX_URL =
   process.env.TELEBOX_PLUGINS_INDEX_URL ||
   "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins.json";
-export const LEGACY_INDEX_URL =
-  process.env.TELEBOX_PLUGINS_FALLBACK_URL ||
-  "https://raw.githubusercontent.com/EAlyce/telebox-plugins/main/plugins.json";
 
 export interface CatalogEntry {
   url: string;
@@ -34,14 +38,50 @@ export interface CatalogEntry {
   sha256?: string;
   /** "official" for the single-repo manifest; anything else is third-party. */
   source?: string;
+  /** Owning source id ("official" or a third-party source id). */
+  sourceId?: string;
+  sourceName?: string;
+  author?: string;
+  license?: string;
+  homepage?: string;
+  minTeleboxVersion?: string;
+  permissions?: string[];
+  commands?: string[];
+  dependencies?: string[];
+  /** True when this entry shadows a same-name official plugin. */
+  conflictWithOfficial?: boolean;
 }
 export type PluginCatalog = Record<string, CatalogEntry>;
+
+/** Metadata of one plugin source (official or third-party). */
+export interface PluginSourceInfo {
+  id: string;
+  name: string;
+  author: string;
+  homepage?: string;
+  description?: string;
+  /** Registered URL (repository or manifest); official = index URL. */
+  url: string;
+  official: boolean;
+  /** Legacy flat manifest without the v1 envelope. */
+  legacy: boolean;
+  formatVersion: number;
+  pluginCount: number;
+  /** Set when the source could not be fetched or validated. */
+  error?: string;
+  warnings: string[];
+}
 
 export interface CatalogResult {
   catalog: PluginCatalog;
   /** Where the official part came from. */
-  origin: "official" | "legacy" | "local" | "none";
+  origin: "official" | "local" | "none";
+  /** First registered third-party source URL (legacy field). */
   customSource: string | null;
+  /** Official source first, then third-party sources in register order. */
+  sources: PluginSourceInfo[];
+  /** Entries grouped by owning source id, before conflict resolution. */
+  bySource: Record<string, PluginCatalog>;
 }
 
 export interface PluginState {
@@ -66,6 +106,12 @@ export interface InstallOutcome {
   thirdParty: boolean;
   /** Set when a third-party / locally modified copy was backed up first. */
   backupPath?: string;
+  /** Non-fatal notes, e.g. legacy manifest without a hash to verify. */
+  warning?: string;
+  sourceId?: string;
+  sourceName?: string;
+  author?: string;
+  permissions?: string[];
 }
 
 export interface UninstallOutcome {
@@ -76,6 +122,19 @@ export interface UninstallOutcome {
 }
 
 const VERSION_RE = /^\/\/ @telebox-plugin-version:\s*(\d+\.\d+\.\d+)\s*$/m;
+export const SOURCE_FORMAT_VERSION = 1;
+export const MAX_PLUGINS_PER_SOURCE = 500;
+export const MAX_PLUGIN_FILE_BYTES = 2 * 1024 * 1024;
+export const PLUGIN_PERMISSIONS = [
+  "network",
+  "filesystem",
+  "exec",
+  "telegram-admin",
+  "credentials",
+] as const;
+const SEMVER_RE = /^\d+\.\d+\.\d+$/;
+const SHA256_RE = /^[0-9a-f]{64}$/;
+const SOURCE_ID_RE = /^[a-z0-9][a-z0-9_-]*$/;
 const REQUEST_TIMEOUT_MS = 20000;
 const MAX_RETRIES = 4;
 const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
@@ -266,27 +325,113 @@ export async function fetchWithRetry<T>(
 export function getCustomSourceConfigPath(): string {
   return path.join(createDirectoryInAssets("tpm"), "source.json");
 }
-export async function getCustomSourceConfig(): Promise<{ url: string } | null> {
-  try {
-    const cfgPath = getCustomSourceConfigPath();
-    if (!fs.existsSync(cfgPath)) return null;
-    const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf-8"));
-    return cfg?.url ? cfg : null;
-  } catch {
-    return null;
-  }
-}
-export async function setCustomSourceConfig(url: string): Promise<void> {
-  fs.writeFileSync(getCustomSourceConfigPath(), JSON.stringify({ url }, null, 2));
-}
-export async function clearCustomSourceConfig(): Promise<void> {
-  const cfgPath = getCustomSourceConfigPath();
-  if (fs.existsSync(cfgPath)) fs.unlinkSync(cfgPath);
+export function getSourcesConfigPath(): string {
+  return path.join(createDirectoryInAssets("tpm"), "sources.json");
 }
 
-async function fetchIndex(url: string): Promise<PluginCatalog | null> {
+export interface RegisteredSource {
+  url: string;
+  /** Source id learned at registration; refreshed on each fetch. */
+  id?: string;
+  name?: string;
+  addedAt?: number;
+}
+
+function writeSourcesConfig(list: RegisteredSource[]): void {
+  fs.writeFileSync(
+    getSourcesConfigPath(),
+    JSON.stringify({ sources: list }, null, 2) + "\n",
+    "utf8",
+  );
+  // The legacy single-source file is superseded by sources.json.
   try {
-    const res = await fetchWithRetry<PluginCatalog>(url);
+    const legacy = getCustomSourceConfigPath();
+    if (fs.existsSync(legacy)) fs.unlinkSync(legacy);
+  } catch { /* ignore */ }
+}
+
+/**
+ * Registered third-party sources in register order. The legacy
+ * single-source config (source.json) is migrated to sources.json on read.
+ */
+export async function getRegisteredSources(): Promise<RegisteredSource[]> {
+  try {
+    const cfgPath = getSourcesConfigPath();
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf-8"));
+      const list = Array.isArray(cfg?.sources) ? cfg.sources : [];
+      return list.filter(
+        (x: any) => x && typeof x.url === "string" && x.url.trim(),
+      );
+    }
+    const legacyPath = getCustomSourceConfigPath();
+    if (fs.existsSync(legacyPath)) {
+      const cfg = JSON.parse(fs.readFileSync(legacyPath, "utf-8"));
+      if (cfg?.url) {
+        const list = [{ url: String(cfg.url), addedAt: Date.now() }];
+        writeSourcesConfig(list);
+        return list;
+      }
+    }
+  } catch { /* fall through to empty */ }
+  return [];
+}
+
+export async function addRegisteredSource(
+  url: string,
+  meta?: { id?: string; name?: string },
+): Promise<RegisteredSource[]> {
+  const list = await getRegisteredSources();
+  const indexUrl = convertGithubToRawIndexUrl(url);
+  const existing = list.find(
+    (x) => convertGithubToRawIndexUrl(x.url) === indexUrl,
+  );
+  if (existing) {
+    if (meta?.id) existing.id = meta.id;
+    if (meta?.name) existing.name = meta.name;
+  } else {
+    list.push({ url, id: meta?.id, name: meta?.name, addedAt: Date.now() });
+  }
+  writeSourcesConfig(list);
+  return list;
+}
+
+/** Remove one source by id or URL; without argument clears all. */
+export async function removeRegisteredSource(
+  idOrUrl?: string,
+): Promise<{ removed: RegisteredSource[]; remaining: RegisteredSource[] }> {
+  const list = await getRegisteredSources();
+  if (!idOrUrl) {
+    writeSourcesConfig([]);
+    return { removed: list, remaining: [] };
+  }
+  const key = idOrUrl.trim();
+  const removed = list.filter(
+    (x) =>
+      x.id === key ||
+      x.url === key ||
+      convertGithubToRawIndexUrl(x.url) === convertGithubToRawIndexUrl(key),
+  );
+  const remaining = list.filter((x) => !removed.includes(x));
+  writeSourcesConfig(remaining);
+  return { removed, remaining };
+}
+
+/** Legacy single-source accessors, kept for existing callers. */
+export async function getCustomSourceConfig(): Promise<{ url: string } | null> {
+  const list = await getRegisteredSources();
+  return list.length ? { url: list[0].url } : null;
+}
+export async function setCustomSourceConfig(url: string): Promise<void> {
+  await addRegisteredSource(url);
+}
+export async function clearCustomSourceConfig(): Promise<void> {
+  await removeRegisteredSource();
+}
+
+async function fetchIndex(url: string): Promise<unknown | null> {
+  try {
+    const res = await fetchWithRetry<unknown>(url);
     if (res.status === 200 && res.data && typeof res.data === "object") {
       return res.data;
     }
@@ -296,44 +441,376 @@ async function fetchIndex(url: string): Promise<PluginCatalog | null> {
   return null;
 }
 
+function cleanManifestDesc(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const t = raw
+    .replace(/<[^>]+>/g, "")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\s*\n\s*/g, " ")
+    .trim();
+  return t.length > 120 ? t.slice(0, 120) + "…" : t;
+}
+
+function isHttpsUrl(raw: unknown): raw is string {
+  if (typeof raw !== "string") return false;
+  try {
+    const u = new URL(raw);
+    if (u.username || u.password) return false;
+    if (u.protocol === "https:") return true;
+    // Local development sources only; remote sources must use HTTPS.
+    return (
+      u.protocol === "http:" &&
+      (u.hostname === "localhost" || u.hostname === "127.0.0.1")
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Derive a source id/author from a GitHub repository or manifest URL. */
+export function deriveSourceIdentity(url: string): {
+  id: string;
+  name: string;
+  author: string;
+} {
+  try {
+    const u = new URL(convertGithubToRawIndexUrl(url));
+    const parts = u.pathname.split("/").filter(Boolean);
+    if (
+      (u.hostname === "raw.githubusercontent.com" ||
+        u.hostname === "github.com") &&
+      parts.length >= 2
+    ) {
+      const [owner, repo] = parts;
+      const id = `${owner}-${repo}`
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+      return { id: id || "third-party", name: repo, author: owner };
+    }
+    const host = u.hostname.replace(/[^a-z0-9]+/gi, "-").toLowerCase();
+    return { id: host || "third-party", name: u.hostname, author: u.hostname };
+  } catch {
+    return { id: "third-party", name: "第三方源", author: "未知" };
+  }
+}
+
+export interface ParsedSourceManifest {
+  meta: Omit<PluginSourceInfo, "url" | "pluginCount" | "error">;
+  plugins: PluginCatalog;
+  warnings: string[];
+  errors: string[];
+}
+
 /**
- * Official catalog (single repo, legacy repo fallback, local manifest
- * fallback) merged with the optional custom source. Custom-source entries
- * are tagged source:"third-party" unless they declare their own source.
+ * Validate and normalize one source manifest (format v1 envelope or legacy
+ * flat map). Invalid entries are dropped with a warning; structural
+ * problems are reported as errors and yield no plugins. Third-party
+ * manifests can never claim official status.
+ */
+export function validateSourceManifest(
+  data: unknown,
+  opts: { url: string; official?: boolean },
+): ParsedSourceManifest {
+  const warnings: string[] = [];
+  const errors: string[] = [];
+  const identity = deriveSourceIdentity(opts.url);
+  const fail = (
+    meta: ParsedSourceManifest["meta"],
+  ): ParsedSourceManifest => ({ meta, plugins: {}, warnings, errors });
+
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    errors.push("清单不是 JSON 对象");
+    return fail({
+      id: opts.official ? "official" : identity.id,
+      name: opts.official ? "官方源" : identity.name,
+      author: opts.official ? "EAlyce" : identity.author,
+      official: !!opts.official,
+      legacy: true,
+      formatVersion: 0,
+      warnings,
+    });
+  }
+
+  const root = data as Record<string, any>;
+  const envelope =
+    root.plugins && typeof root.plugins === "object" && !Array.isArray(root.plugins)
+      ? root
+      : null;
+  const legacy = !envelope;
+  const rawPlugins: Record<string, any> = envelope ? envelope.plugins : root;
+
+  let meta: ParsedSourceManifest["meta"];
+  if (opts.official) {
+    meta = {
+      id: "official",
+      name: "官方源",
+      author: "EAlyce",
+      homepage: "https://github.com/EAlyce/telebox",
+      description: "TeleBox 官方插件，随框架单仓分发",
+      official: true,
+      legacy,
+      formatVersion: envelope ? Number(envelope.formatVersion) || 0 : 0,
+      warnings,
+    };
+  } else if (envelope) {
+    const formatVersion = Number(envelope.formatVersion);
+    const src = envelope.source && typeof envelope.source === "object"
+      ? envelope.source
+      : {};
+    const id = typeof src.id === "string" ? src.id.trim().toLowerCase() : "";
+    meta = {
+      id: SOURCE_ID_RE.test(id) && id !== "official" ? id : identity.id,
+      name:
+        typeof src.name === "string" && src.name.trim()
+          ? src.name.trim().slice(0, 40)
+          : identity.name,
+      author:
+        typeof src.author === "string" && src.author.trim()
+          ? src.author.trim().slice(0, 40)
+          : identity.author,
+      homepage: isHttpsUrl(src.homepage) ? src.homepage : undefined,
+      description: cleanManifestDesc(src.description) || undefined,
+      official: false,
+      legacy: false,
+      formatVersion: Number.isFinite(formatVersion) ? formatVersion : 0,
+      warnings,
+    };
+    if (!Number.isFinite(formatVersion) || formatVersion < 1) {
+      errors.push("清单缺少有效的 formatVersion");
+    } else if (formatVersion > SOURCE_FORMAT_VERSION) {
+      errors.push(
+        `清单格式版本 ${formatVersion} 高于框架支持的 ${SOURCE_FORMAT_VERSION}，请升级 telebox`,
+      );
+    }
+    if (id === "official") warnings.push("第三方源不得使用 official 作为源 id，已改判");
+    if (!SOURCE_ID_RE.test(id)) warnings.push("source.id 不合规，已按仓库地址推导");
+    if (typeof src.name !== "string" || !src.name.trim())
+      warnings.push("source.name 缺失，已按仓库名推导");
+    if (typeof src.author !== "string" || !src.author.trim())
+      warnings.push("source.author 缺失，已按仓库作者推导");
+  } else {
+    meta = {
+      id: identity.id,
+      name: identity.name,
+      author: identity.author,
+      official: false,
+      legacy: true,
+      formatVersion: 0,
+      warnings,
+    };
+    warnings.push("旧格式清单（无信封），建议源作者升级到标准格式 v1");
+  }
+  if (errors.length) return fail(meta);
+
+  const names = Object.keys(rawPlugins);
+  if (names.length > MAX_PLUGINS_PER_SOURCE) {
+    errors.push(`插件数 ${names.length} 超过单源上限 ${MAX_PLUGINS_PER_SOURCE}`);
+    return fail(meta);
+  }
+
+  const plugins: PluginCatalog = {};
+  for (const name of names) {
+    const raw = rawPlugins[name];
+    if (!isValidPluginName(name)) {
+      warnings.push(`${name}: 插件名不合规，已剔除`);
+      continue;
+    }
+    if (isBuiltinPlugin(name)) {
+      // Built-in system plugins never enter the store and cannot be
+      // shadowed by a same-name source entry.
+      warnings.push(`${name}: 内置系统插件，不进商城，已剔除`);
+      continue;
+    }
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      warnings.push(`${name}: 条目不是对象，已剔除`);
+      continue;
+    }
+    const url = normalizeGithubUrl(String(raw.url || ""));
+    if (!isHttpsUrl(url)) {
+      warnings.push(`${name}: url 不是合法 HTTPS 直链，已剔除`);
+      continue;
+    }
+    const version =
+      typeof raw.version === "string" && SEMVER_RE.test(raw.version)
+        ? raw.version
+        : undefined;
+    if (!version && !legacy) {
+      warnings.push(`${name}: version 不是 SemVer，已剔除`);
+      continue;
+    }
+    if (!version) warnings.push(`${name}: 缺少 version，按旧格式兼容`);
+    const sha256 =
+      typeof raw.sha256 === "string" && SHA256_RE.test(raw.sha256.toLowerCase())
+        ? raw.sha256.toLowerCase()
+        : undefined;
+    if (!sha256 && !legacy) {
+      warnings.push(`${name}: sha256 缺失或不合规，已剔除`);
+      continue;
+    }
+    if (!sha256) warnings.push(`${name}: 缺少 sha256，下载时无法校验哈希`);
+    if (raw.source === "official" && !opts.official) {
+      warnings.push(`${name}: 第三方条目自称 official，已改判第三方`);
+    }
+    const permissions = Array.isArray(raw.permissions)
+      ? raw.permissions.filter((x: any) =>
+          (PLUGIN_PERMISSIONS as readonly string[]).includes(x),
+        )
+      : undefined;
+    plugins[name] = {
+      url,
+      desc: cleanManifestDesc(raw.desc),
+      version,
+      sha256,
+      source: opts.official ? "official" : "third-party",
+      sourceId: meta.id,
+      sourceName: meta.name,
+      author:
+        typeof raw.author === "string" && raw.author.trim()
+          ? raw.author.trim().slice(0, 40)
+          : meta.author,
+      license:
+        typeof raw.license === "string" ? raw.license.slice(0, 40) : undefined,
+      homepage: isHttpsUrl(raw.homepage) ? raw.homepage : meta.homepage,
+      minTeleboxVersion:
+        typeof raw.minTeleboxVersion === "string" &&
+        SEMVER_RE.test(raw.minTeleboxVersion)
+          ? raw.minTeleboxVersion
+          : undefined,
+      permissions: permissions?.length ? permissions : undefined,
+      commands: Array.isArray(raw.commands)
+        ? raw.commands.filter((x: any) => typeof x === "string").slice(0, 20)
+        : undefined,
+      dependencies: Array.isArray(raw.dependencies)
+        ? raw.dependencies
+            .filter((x: any) => typeof x === "string")
+            .slice(0, 20)
+        : undefined,
+    };
+  }
+  return { meta, plugins, warnings, errors };
+}
+
+/** Fetch, validate and register one third-party source. Throws on failure. */
+export async function fetchAndValidateSource(
+  url: string,
+): Promise<ParsedSourceManifest & { indexUrl: string }> {
+  const indexUrl = convertGithubToRawIndexUrl(url);
+  const res = await fetchWithRetry<unknown>(indexUrl, { timeout: 15000 });
+  if (res.status !== 200 || !res.data || typeof res.data !== "object") {
+    throw new Error(`无法验证插件源 (HTTP ${res.status})，请确保仓库包含 plugins.json`);
+  }
+  const parsed = validateSourceManifest(res.data, { url });
+  if (parsed.errors.length) {
+    throw new Error(`插件源清单不合规: ${parsed.errors.join("；")}`);
+  }
+  if (!Object.keys(parsed.plugins).length) {
+    throw new Error("插件源清单中没有可用插件条目");
+  }
+  return { ...parsed, indexUrl };
+}
+
+/**
+ * Official catalog (single repo, local manifest fallback) merged with all
+ * registered third-party sources. Later sources win name conflicts and
+ * third-party sources win over the official source; shadowed official
+ * entries are flagged conflictWithOfficial on the winning entry. A source
+ * that fails to fetch is reported in `sources` and does not affect others.
  */
 export async function getPluginCatalog(): Promise<CatalogResult> {
-  let catalog = await fetchIndex(OFFICIAL_INDEX_URL);
+  const sources: PluginSourceInfo[] = [];
+  const bySource: Record<string, PluginCatalog> = {};
+  const merged: PluginCatalog = {};
+
+  let officialData = await fetchIndex(OFFICIAL_INDEX_URL);
   let origin: CatalogResult["origin"] = "official";
-  if (!catalog) {
-    catalog = await fetchIndex(LEGACY_INDEX_URL);
-    origin = "legacy";
-  }
-  if (!catalog) {
+  if (!officialData) {
     const local = readLocalManifest();
     if (Object.keys(local).length > 0) {
-      catalog = local;
+      officialData = local;
       origin = "local";
     }
   }
-  const merged: PluginCatalog = {};
-  if (catalog) {
-    for (const [name, entry] of Object.entries(catalog)) {
-      merged[name] = { ...entry, source: entry.source || "official" };
+  if (officialData) {
+    const parsed = validateSourceManifest(officialData, {
+      url: OFFICIAL_INDEX_URL,
+      official: true,
+    });
+    bySource["official"] = parsed.plugins;
+    for (const [name, entry] of Object.entries(parsed.plugins)) {
+      merged[name] = entry;
     }
+    sources.push({
+      ...parsed.meta,
+      url: OFFICIAL_INDEX_URL,
+      pluginCount: Object.keys(parsed.plugins).length,
+      error: parsed.errors.length ? parsed.errors.join("；") : undefined,
+    });
   } else {
     origin = "none";
+    bySource["official"] = {};
+    sources.push({
+      id: "official",
+      name: "官方源",
+      author: "EAlyce",
+      url: OFFICIAL_INDEX_URL,
+      official: true,
+      legacy: true,
+      formatVersion: 0,
+      pluginCount: 0,
+      error: "官方清单拉取失败且无本地清单",
+      warnings: [],
+    });
+  }
+  const officialNames = new Set(Object.keys(bySource["official"]));
+
+  const registered = await getRegisteredSources();
+  for (const reg of registered) {
+    const indexUrl = convertGithubToRawIndexUrl(reg.url);
+    const data = await fetchIndex(indexUrl);
+    if (!data) {
+      const identity = deriveSourceIdentity(reg.url);
+      const id = reg.id || identity.id;
+      bySource[id] = bySource[id] || {};
+      sources.push({
+        id,
+        name: reg.name || identity.name,
+        author: identity.author,
+        url: reg.url,
+        official: false,
+        legacy: true,
+        formatVersion: 0,
+        pluginCount: 0,
+        error: "清单拉取失败",
+        warnings: [],
+      });
+      continue;
+    }
+    const parsed = validateSourceManifest(data, { url: reg.url });
+    const id = parsed.meta.id;
+    // Two registered sources resolving to the same id: keep both listed,
+    // entries merge under that id with the later source winning.
+    bySource[id] = { ...(bySource[id] || {}), ...parsed.plugins };
+    for (const [name, entry] of Object.entries(parsed.plugins)) {
+      merged[name] = officialNames.has(name)
+        ? { ...entry, conflictWithOfficial: true }
+        : entry;
+    }
+    sources.push({
+      ...parsed.meta,
+      url: reg.url,
+      pluginCount: Object.keys(parsed.plugins).length,
+      error: parsed.errors.length ? parsed.errors.join("；") : undefined,
+    });
   }
 
-  const custom = await getCustomSourceConfig();
-  if (custom) {
-    const customCatalog = await fetchIndex(convertGithubToRawIndexUrl(custom.url));
-    if (customCatalog) {
-      for (const [name, entry] of Object.entries(customCatalog)) {
-        merged[name] = { ...entry, source: entry.source || "third-party" };
-      }
-    }
-  }
-  return { catalog: merged, origin, customSource: custom?.url || null };
+  return {
+    catalog: merged,
+    origin,
+    customSource: registered[0]?.url || null,
+    sources,
+    bySource,
+  };
 }
 
 function readFileOrNull(filePath: string): string | null {
@@ -474,6 +951,36 @@ function ensureDirs(): void {
 }
 
 /**
+ * Download one plugin file with trust checks: HTTPS only, size cap, and
+ * SHA-256 verification whenever the manifest declares a hash. A hash
+ * mismatch is rejected before anything is written. Legacy entries without
+ * a hash download with a warning instead.
+ */
+export async function downloadVerifiedPlugin(
+  name: string,
+  entry: CatalogEntry,
+): Promise<{ content: string; warning?: string }> {
+  if (!entry?.url) throw new Error(`未找到插件 ${name} 的远程资源`);
+  if (!isHttpsUrl(normalizeGithubUrl(entry.url))) {
+    throw new Error(`插件 ${name} 的下载地址不是合法 HTTPS 直链，已拒绝`);
+  }
+  const res = await fetchWithRetry<string>(entry.url, { responseType: "text" });
+  if (res.status !== 200 || typeof res.data !== "string") {
+    throw new Error(`无法下载插件 ${name} (HTTP ${res.status})`);
+  }
+  if (Buffer.byteLength(res.data, "utf8") > MAX_PLUGIN_FILE_BYTES) {
+    throw new Error(`插件 ${name} 文件超过 ${MAX_PLUGIN_FILE_BYTES / 1024 / 1024} MB 上限，已拒绝`);
+  }
+  if (entry.sha256) {
+    if (hashContent(res.data) !== entry.sha256.toLowerCase()) {
+      throw new Error(`插件 ${name} 哈希校验失败，下载内容与清单不一致，已拒绝写入`);
+    }
+    return { content: res.data };
+  }
+  return { content: res.data, warning: "清单未声明 sha256，未校验哈希" };
+}
+
+/**
  * Install / enable one plugin with version comparison:
  * - remote newer than local: download, enable, refresh plugins-available/
  *   and the local manifest; a third-party enabled copy is backed up first.
@@ -487,6 +994,9 @@ export async function installPluginByName(
   catalog: PluginCatalog,
 ): Promise<InstallOutcome> {
   if (!isValidPluginName(name)) throw new Error(`非法插件名: ${name}`);
+  if (isBuiltinPlugin(name)) {
+    throw new Error(`插件 ${name} 已内置随框架启用，无需安装（设置页「内置插件」可开关）`);
+  }
   ensureDirs();
   const entry = catalog[name];
   const state = getPluginState(name, catalog);
@@ -495,10 +1005,8 @@ export async function installPluginByName(
 
   const download = async (): Promise<InstallOutcome> => {
     if (!entry?.url) throw new Error(`未找到插件 ${name} 的远程资源`);
-    const res = await fetchWithRetry<string>(entry.url, { responseType: "text" });
-    if (res.status !== 200 || typeof res.data !== "string") {
-      throw new Error(`无法下载插件 ${name} (HTTP ${res.status})`);
-    }
+    const { content: downloaded, warning } = await downloadVerifiedPlugin(name, entry);
+    const res = { data: downloaded };
     let backupPath: string | undefined;
     if (state.enabled && state.thirdParty) {
       backupPath = backupThirdPartyPlugin(name);
@@ -520,6 +1028,11 @@ export async function installPluginByName(
       remoteVersion: entry.version || null,
       thirdParty: !!entry.source && entry.source !== "official",
       backupPath,
+      warning,
+      sourceId: entry.sourceId,
+      sourceName: entry.sourceName,
+      author: entry.author,
+      permissions: entry.permissions,
     };
   };
 
@@ -650,10 +1163,8 @@ export async function updatePluginByName(
   }
 
   // Legacy / custom catalog without versions: content comparison.
-  const res = await fetchWithRetry<string>(entry.url, { responseType: "text" });
-  if (res.status !== 200 || typeof res.data !== "string") {
-    throw new Error(`无法下载插件 ${name} (HTTP ${res.status})`);
-  }
+  const { content: downloaded, warning } = await downloadVerifiedPlugin(name, entry);
+  const res = { data: downloaded };
   const current = readFileOrNull(enabledPluginPath(name)) || "";
   if (hashContent(current) === hashContent(res.data)) return null;
   if (state.thirdParty && !opts?.force) return null;
@@ -676,6 +1187,11 @@ export async function updatePluginByName(
     remoteVersion: entry.version || null,
     thirdParty: !!entry.source && entry.source !== "official",
     backupPath,
+    warning,
+    sourceId: entry.sourceId,
+    sourceName: entry.sourceName,
+    author: entry.author,
+    permissions: entry.permissions,
   };
 }
 

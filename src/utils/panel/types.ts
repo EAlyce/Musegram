@@ -128,10 +128,32 @@ export interface TpmRemotePlugin {
   desc: string;
   status: "installed" | "local" | "remote";
   source?: "official" | "custom";
+  /** Owning source id; "local" for plugins in no source manifest. */
+  sourceId?: string;
+  sourceName?: string;
+  author?: string;
+  permissions?: string[];
+  conflictWithOfficial?: boolean;
+  minTeleboxVersion?: string;
   localVersion?: string | null;
   remoteVersion?: string | null;
   thirdParty?: boolean;
   hasUpdate?: boolean;
+}
+
+export interface TpmPluginSource {
+  id: string;
+  name: string;
+  author: string;
+  homepage?: string;
+  description?: string;
+  url: string;
+  official: boolean;
+  legacy: boolean;
+  formatVersion: number;
+  pluginCount: number;
+  error?: string;
+  warnings: string[];
 }
 
 export interface TpmInstalledPlugin {
@@ -145,6 +167,10 @@ export interface TpmInstalledPlugin {
   remoteVersion?: string | null;
   thirdParty?: boolean;
   hasUpdate?: boolean;
+  sourceId?: string;
+  sourceName?: string;
+  author?: string;
+  permissions?: string[];
 }
 
 export interface HelpCommandInfo {

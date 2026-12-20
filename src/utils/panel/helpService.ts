@@ -13,6 +13,7 @@ import { AliasDB } from "@utils/aliasDB";
 import { readDisplayVersion } from "@utils/teleboxInfoHelper";
 import { getPanelSettingsProvider } from "./settingsRegistry";
 import type { HelpCommandInfo, LoadedPluginInfo } from "./types";
+import { builtinPluginInfo, isBuiltinPlugin } from "@utils/builtinPlugins";
 
 const SYSTEM_PLUGIN_DIR = path.join(process.cwd(), "src", "plugin");
 const USER_PLUGIN_DIR = path.join(process.cwd(), "plugins");
@@ -148,7 +149,7 @@ export async function helpCommandDetail(
         entry.plugin.cronTasks && Object.keys(entry.plugin.cronTasks).length
       ),
       pluginName,
-      isSystem: systemNames.has(pluginName),
+      isSystem: isBuiltinPlugin(pluginName) || systemNames.has(pluginName),
     };
   } finally {
     aliasDB.close();
@@ -196,7 +197,7 @@ export async function listLoadedPlugins(): Promise<LoadedPluginInfo[]> {
       name,
       commands: Array.from(bucket.commands).sort(),
       description,
-      isSystem: systemNames.has(name),
+      isSystem: isBuiltinPlugin(name) || systemNames.has(name),
       hasSettings: !!getPanelSettingsProvider(name),
       hasCron: !!(
         bucket.plugin.cronTasks && Object.keys(bucket.plugin.cronTasks).length
@@ -207,4 +208,124 @@ export async function listLoadedPlugins(): Promise<LoadedPluginInfo[]> {
     if (a.isSystem !== b.isSystem) return a.isSystem ? -1 : 1;
     return a.name.localeCompare(b.name);
   });
+}
+
+/** Commands that mutate state or are hard to undo: confirm before running. */
+const DANGEROUS_COMMANDS = new Set([
+  "exec", "reload", "update", "switch", "tpm", "ban", "sb", "kick", "mute",
+  "clean", "clean_member", "bulk_delete", "sunremove", "autodel",
+  "restore_pin", "tmp_admin", "sudo", "sure", "panel", "prefix", "alias",
+  "sendlog", "bf", "debug", "loglevel", "watchdog",
+]);
+const DANGEROUS_WORDS =
+  /(删除|卸载|封禁|踢出|禁言|清空|清除|重置|重启|重载|更新|覆盖|执行|shell|rm\b|del\b|delete|remove|ban|kick|mute|clean|purge)/i;
+
+export interface HelpRunnableCommand {
+  /** Handler name without prefix, e.g. "watchdog". */
+  name: string;
+  /** Full usage line from the plugin description, e.g. ".watchdog on". */
+  usage: string;
+  /** Argument hint after the command name, empty when none. */
+  argsHint: string;
+  needsArgs: boolean;
+  dangerous: boolean;
+}
+
+export interface HelpPluginGroup {
+  name: string;
+  isBuiltin: boolean;
+  label?: string;
+  description: string;
+  commands: HelpRunnableCommand[];
+  hasCron: boolean;
+  hasSettings: boolean;
+}
+
+export function parseRunnableCommands(
+  handlers: string[],
+  description: string,
+  prefix: string,
+): HelpRunnableCommand[] {
+  const lines = description.split("\n").map((x) => x.trim()).filter(Boolean);
+  return handlers.map((name) => {
+    // Find the first usage line mentioning this command.
+    const usageLine = lines.find((line) => {
+      const m = line.match(new RegExp(`^[^\\w]*\\${prefix}${name}(\\s|$)`, "i"));
+      return !!m || line.toLowerCase().includes(`${prefix}${name} `) ||
+        line.toLowerCase().endsWith(`${prefix}${name}`);
+    });
+    let usage = `${prefix}${name}`;
+    let argsHint = "";
+    if (usageLine) {
+      const idx = usageLine.toLowerCase().indexOf(`${prefix}${name}`);
+      const tail = usageLine.slice(idx).split(/\s+-\s+/)[0].trim();
+      usage = tail;
+      argsHint = tail.slice(prefix.length + name.length).trim();
+      // Optional-only hints like "[参数]" still prompt, prefilled empty.
+    }
+    const needsArgs = argsHint.length > 0;
+    return {
+      name,
+      usage,
+      argsHint,
+      needsArgs,
+      dangerous:
+        DANGEROUS_COMMANDS.has(name) ||
+        DANGEROUS_WORDS.test(usageLine || ""),
+    };
+  });
+}
+
+/**
+ * Full help inventory for the panel help page: every loaded plugin
+ * (built-in first, then user plugins) with its complete description
+ * text and runnable command list.
+ */
+export async function helpAll(): Promise<{
+  version: string;
+  prefix: string;
+  groups: HelpPluginGroup[];
+}> {
+  const prefix = getPrefixes()[0] || ".";
+  const loaded = await listLoadedPlugins();
+  const groups: HelpPluginGroup[] = loaded.map((p) => ({
+    name: p.name,
+    isBuiltin: p.isSystem,
+    label: builtinPluginInfo(p.name)?.label,
+    description: p.description,
+    commands: parseRunnableCommands(p.commands, p.description, prefix),
+    hasCron: p.hasCron,
+    hasSettings: p.hasSettings,
+  }));
+  return { version: readDisplayVersion(), prefix, groups };
+}
+
+/**
+ * Run one command from the panel help page. Owner-only is enforced by
+ * the HTTP layer; here we validate the command exists, cap argument
+ * length, and require explicit confirmation for dangerous commands.
+ */
+export async function runHelpCommand(input: {
+  command: string;
+  args?: string;
+  confirm?: boolean;
+}): Promise<{ command: string; text: string; result: string }> {
+  const prefix = getPrefixes()[0] || ".";
+  const name = String(input.command || "").trim().toLowerCase();
+  if (!/^[a-z0-9_]+$/i.test(name) || !getPluginEntry(name)) {
+    throw new Error("未找到该指令");
+  }
+  const args = String(input.args || "").trim();
+  if (args.length > 500) throw new Error("参数过长");
+  if (/[\r\n]/.test(args)) throw new Error("参数不能包含换行");
+  const entry = getPluginEntry(name)!;
+  const description = await resolveDescription(entry.plugin);
+  const [parsed] = parseRunnableCommands([name], description, prefix);
+  if (parsed?.dangerous && !input.confirm) {
+    throw new Error("危险指令需要二次确认");
+  }
+  const text = `${prefix}${name}${args ? " " + args : ""}`;
+  const { executeCommandFromPanel } = await import("@utils/pluginManager");
+  const out = await executeCommandFromPanel(text);
+  return { command: name, text, result: out.result };
 }

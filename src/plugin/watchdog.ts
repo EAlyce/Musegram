@@ -1,4 +1,3 @@
-// @telebox-plugin-version: 1.0.0
 import { Plugin } from "@utils/pluginBase";
 import { getPrefixes } from "@utils/pluginManager";
 import { Api } from "teleproto";

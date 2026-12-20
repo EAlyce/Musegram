@@ -351,7 +351,13 @@ async function routeApi(
   }
   if (method === "POST" && p === "/api/tpm/source") {
     const body = await parseJsonBody(req);
-    if (body.action === "remove" || body.url === null || body.url === "") {
+    if (body.action === "remove") {
+      await tpm.tpmRemoveSource(
+        body.id ? String(body.id) : body.url ? String(body.url) : undefined,
+      );
+      return { status: 200, body: await tpm.tpmGetSource() };
+    }
+    if (body.url === null || body.url === "") {
       await tpm.tpmClearSource();
       return { status: 200, body: await tpm.tpmGetSource() };
     }
@@ -366,6 +372,31 @@ async function routeApi(
   // ---- Help / plugins ----
   if (method === "GET" && p === "/api/help") {
     return { status: 200, body: await help.helpOverview() };
+  }
+  if (method === "GET" && p === "/api/help/all") {
+    return { status: 200, body: await help.helpAll() };
+  }
+  if (method === "POST" && p === "/api/help/run") {
+    // Running commands acts as the owner account: owner only, panel
+    // admins are not enough. Session itself comes from initData sign-in.
+    const gate = await isPanelAdminUser(session.userId);
+    if (!gate.isOwner) {
+      return { status: 403, body: { error: "仅主人可从面板运行指令" } };
+    }
+    const body = await parseJsonBody(req);
+    try {
+      const out = await help.runHelpCommand({
+        command: String(body.command || ""),
+        args: body.args != null ? String(body.args) : "",
+        confirm: body.confirm === true,
+      });
+      return { status: 200, body: out };
+    } catch (e) {
+      return {
+        status: 400,
+        body: { error: e instanceof Error ? e.message : String(e) },
+      };
+    }
   }
   if (method === "GET" && p.startsWith("/api/help/")) {
     const command = decodeURIComponent(p.slice("/api/help/".length));
