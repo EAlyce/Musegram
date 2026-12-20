@@ -137,3 +137,46 @@ LGPL-2.1-only，见 [LICENSE](LICENSE)。
 4. **确认后提交**：自检通过后由维护者确认，才提交推送到本公开仓库。
 5. **提交前脱敏**：逐行检查不含密钥、token、session、个人信息、服务器
    IP/域名；缓存与运行时产物（node_modules、assets、logs、temp 等）不入库。
+
+## 掉线看门狗（watchdog 插件）
+
+telebox 掉线（session 失效、网络中断、进程异常）时自动推送告警，恢复后通知一次。走公益通道，零注册、不用自己搭邮箱服务器：
+
+- **邮件**：填你的邮箱即可（Gmail、QQ 邮箱都行）。经 formsubmit.co 公益转发，首次会收到一封激活确认邮件，点一次 Activate，之后告警直达收件箱。
+- **ntfy 手机推送**：手机装 ntfy App，订阅一个你自己起的随机 topic（长串、别人猜不到），掉线推送到手机。走 ntfy.sh 公共实例。
+
+### 安装时选择
+
+一键安装脚本会问：
+
+```
+Enable telebox drop alerts (watchdog)? [y/N]:
+```
+
+- 输入 `y` 后填告警邮箱（回车可跳过，之后在 Telegram 里再配）；
+- 直接回车或输入 `n` 跳过，之后随时能开；
+- 无交互安装（管道/脚本）：设置环境变量 `TELEBOX_WATCHDOG_EMAIL=你的邮箱` 即开启，不设置则不开启。
+
+### 命令（在 Telegram 里发，一条一条复制）
+
+```
+.watchdog
+.watchdog on
+.watchdog off
+.watchdog email 你的邮箱
+.watchdog ntfy 随机topic串
+.watchdog test
+```
+
+### 通知长什么样
+
+- 掉线：主题「⚠️ telebox 掉线告警」，正文写明探活连续失败次数和时间。每 5 分钟探活一次，连续 3 次失败（约 15 分钟）才告警，同一故障只发一次，不刷屏。
+- 恢复：主题「✅ telebox 已恢复在线」，写明掉线时长。
+- 测试：`.watchdog test` 发一条「🐕 telebox 看门狗测试通知」，收到说明通道正常。
+
+### 常见问题
+
+- **没收到邮件**：先查垃圾箱；首次使用必须点 formsubmit.co 的激活邮件，没激活前告警发不出来。激活后用 `.watchdog test` 验证。
+- **ntfy 收不到**：确认 App 里订阅的 topic 和 `.watchdog ntfy` 设置的一字不差；topic 是公开频道，务必用随机长串，不要用 `telebox` 这种好猜的。
+- **不想用了**：`.watchdog off` 关闭，不影响其他插件。
+- **告警延迟**：探活间隔 5 分钟、连续 3 次失败才报，最迟约 15 分钟收到，这是防误报设计。

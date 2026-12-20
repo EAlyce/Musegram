@@ -115,6 +115,36 @@ fi
 [ -f .env ] || cp .env-sample .env 2>/dev/null || true
 mkdir -p plugins assets temp logs
 
+
+# --- watchdog drop alert (optional) ---
+# Ask whether to enable drop alerts. Interactive only; Enter/no skips.
+# Non-interactive: set TELEBOX_WATCHDOG_EMAIL to enable with that email.
+WATCHDOG_EMAIL="${TELEBOX_WATCHDOG_EMAIL:-}"
+if [ -z "$WATCHDOG_EMAIL" ] && [ -t 0 ]; then
+  printf "Enable telebox drop alerts (watchdog)? [y/N]: "
+  read -r WD_ANSWER || WD_ANSWER=""
+  case "$WD_ANSWER" in
+    y|Y|yes|YES)
+      printf "Alert email (press Enter to skip email, configure later with .watchdog): "
+      read -r WATCHDOG_EMAIL || WATCHDOG_EMAIL=""
+      ;;
+    *) echo "==> Watchdog alerts skipped. Enable later in Telegram: .watchdog on" ;;
+  esac
+fi
+if [ -n "$WATCHDOG_EMAIL" ]; then
+  mkdir -p assets/watchdog
+  WATCHDOG_EMAIL="$WATCHDOG_EMAIL" node <<'NODE'
+const fs = require("fs");
+const email = process.env.WATCHDOG_EMAIL.trim();
+if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { console.error("Invalid email, watchdog not configured: " + email); process.exit(0); }
+fs.mkdirSync("assets/watchdog", { recursive: true });
+fs.writeFileSync("assets/watchdog/watchdog_config.json",
+  JSON.stringify({ enabled: true, email, ntfyTopic: "" }, null, 2) + "\n", { mode: 0o600 });
+console.log("==> Watchdog enabled, alerts to " + email);
+console.log("    First alert triggers a formsubmit.co activation email - click Activate once.");
+NODE
+fi
+
 echo "==> Done. Start with: cd $INSTALL_DIR && pnpm start"
 echo "    Or with pm2:  pnpm add -g pm2 && pm2 start ecosystem.config.js"
 echo "    Plugins: copy .ts files from https://github.com/EAlyce/telebox-plugins into plugins/"
