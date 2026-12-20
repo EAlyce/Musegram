@@ -9,13 +9,14 @@ import type { Telegraf } from "telegraf";
 
 import { logger } from "@utils/logger";
 import type { PanelConfig } from "./types";
+import { getOwnerId } from "./owner";
 
 export interface MenuButtonState {
   /** 最近一次 setChatMenuButton 是否成功 */
   bound: boolean;
   /** 已绑定的 https URL；未绑定时为空字符串 */
   url: string;
-  /** 绑定的按钮文本（displayName 或 fallback） */
+  /** 绑定的按钮文本（固定短图标，不显示长名称） */
   text?: string;
   /** 成功绑定的 ms 时间戳 */
   at?: number;
@@ -70,7 +71,8 @@ export async function applyMenuButton(
     return lastBound;
   }
 
-  const text = (cfg.displayName || "TeleBox Panel").slice(0, 64);
+  // 菜单按钮只留短图标，不显示长名称，避免占用输入框空间。
+  const text = "🎛️";
   const url = webAppUrl(cfg.publicBaseUrl);
   if (lastBound.bound && lastBound.url === url && lastBound.text === text) {
     return lastBound; // unchanged: skip Bot API call
@@ -80,6 +82,14 @@ export async function applyMenuButton(
     await instance.telegram.setChatMenuButton({
       menuButton: { type: "web_app", text, web_app: { url } },
     });
+    // 主人私聊单独设短按钮，避免 BotFather 主小程序长名称覆盖默认按钮。
+    const ownerId = await getOwnerId().catch(() => null);
+    if (ownerId) {
+      await instance.telegram.setChatMenuButton({
+        chatId: ownerId,
+        menuButton: { type: "web_app", text, web_app: { url } },
+      }).catch(() => undefined);
+    }
     lastBound = { bound: true, url, text, at: Date.now() };
     logger.info(`[panel-menubtn] set ok: ${url}`);
     return lastBound;

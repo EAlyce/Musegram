@@ -263,6 +263,7 @@ function logsText(): string {
 const BOT_HELP = [
   "❓ <b>面板帮助</b>",
   "按钮或指令都可以：",
+  "/start — 打开面板菜单",
   "/status — 状态（版本/时长/连接/CPU/内存/硬盘）",
   "/restart — 重载插件（需确认）",
   "/logs — 日志尾部",
@@ -445,6 +446,34 @@ async function launchWithRetry(instance: Telegraf, generation: number): Promise<
   }
 }
 
+// 输入框输入 / 时弹出的预设命令菜单。默认、中文、私聊范围都注册：
+// 只注册默认范围时，部分中文客户端会取到空的语言/私聊范围而不显示。
+const PRESET_COMMANDS = [
+  { command: "start", description: "打开面板菜单" },
+  { command: "status", description: "查看状态（CPU/内存/硬盘）" },
+  { command: "restart", description: "重载插件（需确认）" },
+  { command: "logs", description: "查看日志尾部" },
+  { command: "help", description: "查看帮助" },
+] as const;
+
+async function registerPresetCommands(instance: Telegraf): Promise<void> {
+  const variants: Array<{ scope?: { type: "all_private_chats" }; language_code?: string }> = [
+    {},
+    { language_code: "zh" },
+    { scope: { type: "all_private_chats" } },
+    { scope: { type: "all_private_chats" }, language_code: "zh" },
+  ];
+  const results = await Promise.allSettled(
+    variants.map((extra) => instance.telegram.setMyCommands([...PRESET_COMMANDS], extra)),
+  );
+  const failed = results.filter((r) => r.status === "rejected");
+  if (failed.length) {
+    logger.warn(`[panel-bot] setMyCommands failed for ${failed.length}/${variants.length} scopes`);
+  } else {
+    logger.info("[panel-bot] preset / commands registered");
+  }
+}
+
 async function startPanelBotInternal(): Promise<void> {
   const cfg = await readPanelConfig();
   if (!cfg.enabled || !cfg.botToken) {
@@ -455,6 +484,7 @@ async function startPanelBotInternal(): Promise<void> {
     return;
   }
   if (S.bot && S.botTokenRunning === cfg.botToken) {
+    void registerPresetCommands(S.bot);
     return;
   }
   await stopPanelBotInternal();
@@ -467,17 +497,7 @@ async function startPanelBotInternal(): Promise<void> {
   instance.catch((err) => {
     logger.error("[panel-bot] telegraf error", err);
   });
-  instance.telegram
-    .setMyCommands([
-      { command: "start", description: "打开面板菜单" },
-      { command: "status", description: "状态" },
-      { command: "restart", description: "重载插件" },
-      { command: "logs", description: "日志尾部" },
-      { command: "help", description: "帮助" },
-    ])
-    .catch((e: unknown) =>
-      logger.warn(`[panel-bot] setMyCommands failed: ${e instanceof Error ? e.message : String(e)}`),
-    );
+  void registerPresetCommands(instance);
 
   const generation = ++S.botGeneration;
   S.bot = instance;
