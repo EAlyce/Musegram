@@ -59,3 +59,8 @@ src/**/*.js.map
 
 # pm2
 .pm2/
+
+# enabled user plugins / third-party backups (official copies live in plugins-available/)
+plugins/*.ts
+!plugins/.gitkeep
+backups/

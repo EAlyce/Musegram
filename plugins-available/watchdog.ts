@@ -1,0 +1,179 @@
+// @telebox-plugin-version: 1.0.0
+import { Plugin } from "@utils/pluginBase";
+import { getPrefixes } from "@utils/pluginManager";
+import { Api } from "teleproto";
+import { getGlobalClient } from "@utils/runtimeManager";
+import { openStore } from "@utils/lowdbStore";
+import { createDirectoryInAssets } from "@utils/pathHelpers";
+import { htmlEscape } from "@utils/htmlEscape";
+import path from "path";
+import fs from "fs";
+
+const prefixes = getPrefixes();
+const mainPrefix = prefixes[0] || ".";
+
+interface WatchdogConfig {
+  enabled: boolean;
+  email: string;
+  ntfyTopic: string;
+}
+
+const DEFAULT_CONFIG: WatchdogConfig = { enabled: false, email: "", ntfyTopic: "" };
+const dir = createDirectoryInAssets("watchdog");
+if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+const configPath = path.join(dir, "watchdog_config.json");
+
+let db: { data: WatchdogConfig; write(): Promise<void> } | null = null;
+let dbReady: Promise<void> | null = null;
+function ensureDb(): Promise<void> {
+  if (!dbReady) {
+    dbReady = (async () => {
+      db = (await openStore(configPath, { ...DEFAULT_CONFIG })) as any;
+      db!.data = { ...DEFAULT_CONFIG, ...db!.data };
+      console.log("[watchdog] config ready", JSON.stringify({ enabled: db!.data.enabled, email: db!.data.email ? "***" : "", ntfy: !!db!.data.ntfyTopic }));
+    })();
+  }
+  return dbReady;
+}
+void ensureDb();
+
+async function save() { await ensureDb(); await db!.write(); }
+function cfg(): WatchdogConfig { return db?.data ?? { ...DEFAULT_CONFIG }; }
+
+// ---- 公益推送通道 ----
+// 邮件: FormSubmit (formsubmit.co) 零注册公益转发。首次使用该邮箱会收到一封激活确认邮件，点确认后后续告警直达收件箱。
+// ntfy: ntfy.sh 公共实例，topic 即频道，装 ntfy App 订阅同一 topic 即可收推送。
+async function sendEmail(email: string, subject: string, body: string): Promise<boolean> {
+  try {
+    const res = await fetch(`https://formsubmit.co/ajax/${encodeURIComponent(email)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json", Origin: "https://github.com", Referer: "https://github.com/EAlyce/telebox" },
+      body: JSON.stringify({ _subject: subject, _template: "box", message: body, _captcha: "false" }),
+      signal: AbortSignal.timeout(20000),
+    });
+    const text = await res.text();
+    console.log(`[watchdog] email -> ${res.status} ${text.slice(0, 200)}`);
+    return res.ok;
+  } catch (e) {
+    console.error("[watchdog] email failed", e);
+    return false;
+  }
+}
+
+async function sendNtfy(topic: string, title: string, body: string): Promise<boolean> {
+  try {
+    const res = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, {
+      method: "POST",
+      headers: { Title: title, Priority: "high", Tags: "warning" },
+      body,
+      signal: AbortSignal.timeout(20000),
+    });
+    console.log(`[watchdog] ntfy -> ${res.status}`);
+    return res.ok;
+  } catch (e) {
+    console.error("[watchdog] ntfy failed", e);
+    return false;
+  }
+}
+
+async function notify(subject: string, body: string): Promise<string[]> {
+  const c = cfg();
+  const results: string[] = [];
+  if (c.email) results.push(`邮件${(await sendEmail(c.email, subject, body)) ? "✅" : "❌"}`);
+  if (c.ntfyTopic) results.push(`ntfy${(await sendNtfy(c.ntfyTopic, subject, body)) ? "✅" : "❌"}`);
+  return results;
+}
+
+// ---- 探活状态机 ----
+let failStreak = 0;
+let downSince: number | null = null;
+let lastCheck = 0;
+let lastOk = 0;
+const FAIL_THRESHOLD = 3; // 5 分钟一次，连续 3 次失败（约 15 分钟）判定掉线
+
+async function probe() {
+  await ensureDb();
+  const c = cfg();
+  if (!c.enabled) return;
+  lastCheck = Date.now();
+  try {
+    const client = await getGlobalClient();
+    await client.getMe();
+    lastOk = Date.now();
+    if (downSince !== null) {
+      const mins = Math.round((Date.now() - downSince) / 60000);
+      downSince = null;
+      failStreak = 0;
+      console.log("[watchdog] recovered");
+      await notify("✅ telebox 已恢复在线", `telebox 已恢复在线。\n掉线时长约 ${mins} 分钟。\n恢复时间：${new Date().toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}`);
+    } else {
+      failStreak = 0;
+    }
+  } catch (e) {
+    failStreak++;
+    console.warn(`[watchdog] probe failed ${failStreak}/${FAIL_THRESHOLD}`, e);
+    if (failStreak >= FAIL_THRESHOLD && downSince === null) {
+      downSince = Date.now();
+      await notify("⚠️ telebox 掉线告警", `telebox 探活连续失败 ${failStreak} 次，可能已掉线（session 失效/网络中断/进程异常）。\n时间：${new Date().toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}\n请检查服务器上 telebox 进程与登录状态。`);
+    }
+  }
+}
+
+const help_text = `<b>🐕 掉线看门狗</b>
+
+每 5 分钟探活一次，连续 3 次失败判定掉线，通过公益推送通道告警（邮件 + ntfy），恢复后通知一次，同一故障不重复刷。
+
+<b>命令（扁平，一条一条复制）：</b>
+<code>${mainPrefix}watchdog</code> - 查看状态
+<code>${mainPrefix}watchdog on</code> - 开启看门狗
+<code>${mainPrefix}watchdog off</code> - 关闭看门狗
+<code>${mainPrefix}watchdog email 你的邮箱</code> - 设置告警邮箱
+<code>${mainPrefix}watchdog ntfy 随机topic串</code> - 设置 ntfy 推送频道
+<code>${mainPrefix}watchdog test</code> - 发一条测试通知
+
+<b>邮件怎么收：</b>填邮箱即可，零注册。首次会收到 formsubmit.co 的激活确认邮件，点确认后告警邮件直达收件箱（转发 QQ 邮箱也行）。
+<b>ntfy 怎么收：</b>手机装 ntfy App，订阅你设置的 topic（用随机长串，别人猜不到），掉线推送到手机。`;
+
+class WatchdogPlugin extends Plugin {
+  description = help_text;
+  cronTasks = {
+    watchdog: {
+      cron: "0 */5 * * * *",
+      description: help_text,
+      handler: async () => { await probe(); },
+    },
+  };
+  cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
+    watchdog: async (msg) => {
+      await ensureDb();
+      const parts = (msg.text || "").trim().split(/\s+/).slice(1);
+      const sub = (parts[0] || "").toLowerCase();
+      const arg = parts[1] || "";
+      const edit = async (text: string) => { await msg.edit({ text, parseMode: "html" }); };
+      const c = cfg();
+      if (sub === "on") { c.enabled = true; await save(); await edit("✅ 看门狗已开启（每 5 分钟探活）"); return; }
+      if (sub === "off") { c.enabled = false; await save(); await edit("❌ 看门狗已关闭"); return; }
+      if (sub === "email") {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(arg)) { await edit(`用法：<code>${mainPrefix}watchdog email 你的邮箱</code>`); return; }
+        c.email = arg; c.enabled = true; await save();
+        await edit(`✅ 告警邮箱已设置：${htmlEscape(arg)}\n首次会收到 formsubmit.co 激活确认邮件，点确认后生效。发 <code>${mainPrefix}watchdog test</code> 验证。`);
+        return;
+      }
+      if (sub === "ntfy") {
+        if (!/^[A-Za-z0-9_-]{6,64}$/.test(arg)) { await edit(`用法：<code>${mainPrefix}watchdog ntfy 随机topic串</code>（6-64 位字母数字，用随机长串）`); return; }
+        c.ntfyTopic = arg; c.enabled = true; await save();
+        await edit(`✅ ntfy topic 已设置：<code>${htmlEscape(arg)}</code>\n手机装 ntfy App 订阅此 topic 即可收推送。`);
+        return;
+      }
+      if (sub === "test") {
+        if (!c.email && !c.ntfyTopic) { await edit("还没设置邮箱或 ntfy topic，先设置再测试。"); return; }
+        const r = await notify("🐕 telebox 看门狗测试通知", `这是一条测试通知，收到说明推送通道正常。\n时间：${new Date().toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}`);
+        await edit(`测试通知已发：${r.join("、")}`);
+        return;
+      }
+      await edit(`<b>🐕 看门狗状态</b>\n开关：${c.enabled ? "✅ 开" : "❌ 关"}\n邮箱：${c.email ? htmlEscape(c.email) : "未设置"}\nntfy：${c.ntfyTopic ? htmlEscape(c.ntfyTopic) : "未设置"}\n状态：${downSince ? "⚠️ 掉线中" : "✅ 在线"}\n上次探活：${lastCheck ? new Date(lastCheck).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" }) : "暂无"}\n\n${help_text}`);
+    },
+  };
+}
+
+export default new WatchdogPlugin();

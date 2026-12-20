@@ -5,42 +5,45 @@
 
 import fs from "fs";
 import path from "path";
-import axios from "axios";
-import { openStore, type Store } from "@utils/lowdbStore";
-import {
-  createDirectoryInAssets,
-  createDirectoryInTemp,
-} from "@utils/pathHelpers";
+import { openStore } from "@utils/lowdbStore";
 import { loadPlugins, loadUserPlugin, unloadUserPlugin } from "@utils/pluginManager";
 import { syncPluginPanelAdapters } from "./settingsRegistry";
 import { logger } from "@utils/logger";
-import { userAgent } from "@utils/teleboxInfoHelper";
 import type { TpmInstalledPlugin, TpmRemotePlugin } from "./types";
 import { listLoadedPlugins } from "./helpService";
 import { EventEmitter } from "events";
+import {
+  OFFICIAL_INDEX_URL,
+  getPluginCatalog,
+  getPluginState,
+  installPluginByName,
+  updatePluginByName,
+  uninstallPluginByName,
+  listEnabledPluginNames,
+  getCustomSourceConfig,
+  setCustomSourceConfig,
+  clearCustomSourceConfig,
+  convertGithubToRawIndexUrl,
+  fetchWithRetry,
+  type PluginCatalog,
+  type InstallOutcome,
+  type UninstallOutcome,
+} from "@utils/pluginCatalog";
+import { createDirectoryInAssets } from "@utils/pathHelpers";
 
 export const tpmUpdateEmitter = new EventEmitter();
 export const TPM_UPDATE_EVENT = "progress";
 
-const PLUGINS_INDEX_URL =
-  "https://raw.githubusercontent.com/EAlyce/telebox-plugins/main/plugins.json";
 const PLUGIN_PATH = path.join(process.cwd(), "plugins");
-const REQUEST_TIMEOUT_MS = 20000;
-const MAX_RETRIES = 4;
-const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
-const DEFAULT_HEADERS = {
-  "User-Agent": userAgent("Panel-TPM"),
-  Accept: "application/json, text/plain, */*",
-};
 
-type RemotePluginInfo = { url: string; desc?: string; name?: string };
-type RemotePluginsIndex = Record<string, RemotePluginInfo>;
 interface PluginRecord {
   url: string;
   desc?: string;
   _updatedAt: number;
+  _contentHash?: string;
 }
 type Database = Record<string, PluginRecord>;
+export type { InstallOutcome, UninstallOutcome };
 
 let opLock: Promise<unknown> = Promise.resolve();
 
@@ -65,7 +68,10 @@ export function cleanDesc(raw?: string | null, max = 120): string {
 /** 从本地插件源码提取描述首行（description / help 文本），无则空。 */
 function descFromLocalFile(name: string): string {
   try {
-    const fp = path.join(PLUGIN_PATH, `${name}.ts`);
+    let fp = path.join(PLUGIN_PATH, `${name}.ts`);
+    if (!fs.existsSync(fp)) {
+      fp = path.join(process.cwd(), "plugins-available", `${name}.ts`);
+    }
     if (!fs.existsSync(fp)) return "";
     const src = fs.readFileSync(fp, "utf-8").slice(0, 20000);
     const m =
@@ -122,157 +128,20 @@ function withLock<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
-function getCustomSourceConfigPath(): string {
-  return path.join(createDirectoryInAssets("tpm"), "source.json");
-}
-
-async function getCustomSourceConfig(): Promise<{ url: string } | null> {
-  try {
-    const cfgPath = getCustomSourceConfigPath();
-    if (!fs.existsSync(cfgPath)) return null;
-    return JSON.parse(fs.readFileSync(cfgPath, "utf-8"));
-  } catch {
-    return null;
-  }
-}
-
-function convertGithubToRawPluginUrl(url: string): string {
-  try {
-    const parsed = new URL(url);
-    if (parsed.hostname === "github.com") {
-      const parts = parsed.pathname.split("/").filter(Boolean);
-      if (parts.length >= 2) {
-        const [owner, repo, ...rest] = parts;
-        const branch =
-          rest.length >= 1 && rest[0] !== "blob" && rest[0] !== "tree"
-            ? rest[0]
-            : "main";
-        return `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/plugins.json`;
-      }
-    }
-    return url;
-  } catch {
-    return url;
-  }
-}
-
-function normalizeGithubUrl(url: string): string {
-  try {
-    const u = new URL(url);
-    if (u.hostname === "github.com") {
-      const parts = u.pathname.split("/").filter(Boolean);
-      // owner/repo/blob/branch/path -> raw
-      if (parts.length >= 5 && parts[2] === "blob") {
-        const [owner, repo, , branch, ...rest] = parts;
-        return `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${rest.join("/")}`;
-      }
-    }
-    return url;
-  } catch {
-    return url;
-  }
-}
-
-async function fetchWithRetry<T>(
-  url: string,
-  options?: { responseType?: "json" | "text" },
-): Promise<{ status: number; data: T }> {
-  let lastErr: unknown;
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    try {
-      const res = await axios.get(url, {
-        timeout: REQUEST_TIMEOUT_MS,
-        headers: DEFAULT_HEADERS,
-        responseType: options?.responseType === "text" ? "text" : "json",
-        validateStatus: () => true,
-      });
-      if (RETRYABLE_STATUS.has(res.status) && attempt < MAX_RETRIES) {
-        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
-        continue;
-      }
-      return { status: res.status, data: res.data as T };
-    } catch (e: unknown) {
-      lastErr = e;
-      if (attempt < MAX_RETRIES) {
-        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
-        continue;
-      }
-    }
-  }
-  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
-}
-
-async function getMergedRemotePluginsIndex(): Promise<RemotePluginsIndex> {
-  const merged: RemotePluginsIndex = {};
-  try {
-    const officialRes = await fetchWithRetry<RemotePluginsIndex>(PLUGINS_INDEX_URL);
-    if (
-      officialRes.status === 200 &&
-      officialRes.data &&
-      typeof officialRes.data === "object"
-    ) {
-      Object.assign(merged, officialRes.data);
-    }
-  } catch (error: unknown) {
-    logger.info(
-      `[panel-tpm] 官方源失败: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
-
-  const customSource = await getCustomSourceConfig();
-  if (customSource) {
-    const rawUrl = convertGithubToRawPluginUrl(customSource.url);
-    try {
-      const customRes = await fetchWithRetry<RemotePluginsIndex>(rawUrl);
-      if (
-        customRes.status === 200 &&
-        customRes.data &&
-        typeof customRes.data === "object"
-      ) {
-        Object.assign(merged, customRes.data);
-      }
-    } catch (error: unknown) {
-      logger.info(
-        `[panel-tpm] 自定义源失败: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-  }
-  return merged;
-}
-
 async function getDatabase() {
   const dbPath = path.join(createDirectoryInAssets("tpm"), "plugins.json");
   return openStore<Database>(dbPath, {});
 }
 
 function listLocalPluginFiles(): string[] {
-  try {
-    if (!fs.existsSync(PLUGIN_PATH)) return [];
-    return fs
-      .readdirSync(PLUGIN_PATH)
-      .filter(
-        (f) =>
-          f.endsWith(".ts") &&
-          !f.includes("backup") &&
-          !f.endsWith(".d.ts") &&
-          !f.endsWith(".deployed"),
-      )
-      .map((f) => f.replace(/\.ts$/, ""));
-  } catch {
-    return [];
-  }
+  return listEnabledPluginNames();
 }
 
 async function rebuildPluginDb(
   db: Awaited<ReturnType<typeof getDatabase>>,
-): Promise<number> {
+): Promise<{ count: number; catalog: PluginCatalog }> {
   const local = new Set(listLocalPluginFiles());
-  let catalog: RemotePluginsIndex = {};
-  try {
-    catalog = await getMergedRemotePluginsIndex();
-  } catch {
-    /* keep old */
-  }
+  const { catalog } = await getPluginCatalog();
   const next: Database = {};
   for (const name of local) {
     const remote = catalog[name];
@@ -282,6 +151,7 @@ async function rebuildPluginDb(
         url: remote.url,
         desc: remote.desc,
         _updatedAt: old?._updatedAt || Date.now(),
+        ...(old?._contentHash ? { _contentHash: old._contentHash } : {}),
       };
     } else if (old) {
       next[name] = old;
@@ -289,7 +159,25 @@ async function rebuildPluginDb(
   }
   db.data = next;
   await db.write();
-  return Object.keys(next).length;
+  return { count: Object.keys(next).length, catalog };
+}
+
+async function recordInstalled(
+  name: string,
+  catalog: PluginCatalog,
+): Promise<void> {
+  try {
+    const db = await getDatabase();
+    const entry = catalog[name];
+    db.data[name] = {
+      url: entry?.url || db.data[name]?.url || "",
+      desc: entry?.desc || db.data[name]?.desc,
+      _updatedAt: Date.now(),
+    };
+    await db.write();
+  } catch (e) {
+    logger.error(`[panel-tpm] record ${name} failed`, e);
+  }
 }
 
 export async function tpmSearch(keyword = ""): Promise<{
@@ -297,37 +185,39 @@ export async function tpmSearch(keyword = ""): Promise<{
   installed: number;
   localOnly: number;
   remoteOnly: number;
+  thirdParty: number;
   items: TpmRemotePlugin[];
   customSource: string | null;
+  origin: string;
 }> {
-  const [catalog, db] = await Promise.all([
-    getMergedRemotePluginsIndex(),
+  const [{ catalog, customSource, origin }, db] = await Promise.all([
+    getPluginCatalog(),
     getDatabase(),
   ]);
   const local = new Set(listLocalPluginFiles());
   const kw = keyword.trim().toLowerCase();
-  const names = Object.keys(catalog).filter((name) => {
+  const matches = (name: string) => {
     if (!kw) return true;
     const desc = catalog[name]?.desc || "";
-    return (
-      name.toLowerCase().includes(kw) || desc.toLowerCase().includes(kw)
-    );
-  });
+    return name.toLowerCase().includes(kw) || desc.toLowerCase().includes(kw);
+  };
+  const names = Object.keys(catalog).filter(matches);
 
   let installed = 0;
   let localOnly = 0;
   let remoteOnly = 0;
+  let thirdParty = 0;
   const items: TpmRemotePlugin[] = names
     .sort((a, b) => a.localeCompare(b))
     .map((name) => {
       const info = catalog[name];
-      const hasLocal = local.has(name);
-      const hasDb = !!db.data[name];
+      const state = getPluginState(name, catalog);
+      if (state.thirdParty) thirdParty++;
       let status: TpmRemotePlugin["status"] = "remote";
-      if (hasLocal && (hasDb || info)) {
+      if (state.enabled && !state.thirdParty) {
         status = "installed";
         installed++;
-      } else if (hasLocal) {
+      } else if (state.enabled) {
         status = "local";
         localOnly++;
       } else {
@@ -338,23 +228,34 @@ export async function tpmSearch(keyword = ""): Promise<{
         url: info?.url || "",
         desc: cleanDesc(info?.desc) || descFromLocalFile(name) || "暂无描述",
         status,
+        source:
+          info?.source && info.source !== "official" ? "custom" : "official",
+        localVersion: state.localVersion,
+        remoteVersion: state.remoteVersion,
+        thirdParty: state.thirdParty,
+        hasUpdate: state.hasUpdate,
       };
     });
 
-  // Include local-only plugins not in catalog
   for (const name of local) {
     if (catalog[name]) continue;
-    if (kw && !name.toLowerCase().includes(kw)) continue;
+    if (!matches(name)) continue;
+    const state = getPluginState(name, catalog);
     localOnly++;
+    thirdParty++;
     items.push({
       name,
       url: db.data[name]?.url || "",
       desc: cleanDesc(db.data[name]?.desc) || descFromLocalFile(name) || "本地插件",
       status: "local",
+      source: "custom",
+      localVersion: state.localVersion,
+      remoteVersion: null,
+      thirdParty: true,
+      hasUpdate: false,
     });
   }
 
-  // 无描述的已装插件用运行时 help 描述补齐
   try {
     const loaded = await listLoadedPlugins();
     const descMap = new Map(loaded.map((x) => [x.name, cleanDesc(x.description)]));
@@ -364,14 +265,15 @@ export async function tpmSearch(keyword = ""): Promise<{
       }
     }
   } catch { /* ignore */ }
-  const custom = await getCustomSourceConfig();
   return {
     total: items.length,
     installed,
     localOnly,
     remoteOnly,
+    thirdParty,
     items,
-    customSource: custom?.url || null,
+    customSource,
+    origin,
   };
 }
 
@@ -380,13 +282,14 @@ export async function tpmListInstalled(verbose = false): Promise<{
   items: TpmInstalledPlugin[];
 }> {
   const db = await getDatabase();
-  await rebuildPluginDb(db);
+  const { catalog } = await rebuildPluginDb(db);
   const local = listLocalPluginFiles();
   const items: TpmInstalledPlugin[] = local
     .sort((a, b) => a.localeCompare(b))
     .map((name) => {
       const rec = db.data[name];
       const filePath = path.join(PLUGIN_PATH, `${name}.ts`);
+      const state = getPluginState(name, catalog);
       let fileSize: number | undefined;
       if (verbose && fs.existsSync(filePath)) {
         try {
@@ -397,11 +300,15 @@ export async function tpmListInstalled(verbose = false): Promise<{
       }
       return {
         name,
-        url: rec?.url,
-        desc: cleanDesc(rec?.desc) || descFromLocalFile(name) || undefined,
+        url: rec?.url || catalog[name]?.url,
+        desc: cleanDesc(rec?.desc || catalog[name]?.desc) || descFromLocalFile(name) || undefined,
         updatedAt: rec?._updatedAt,
         hasFile: fs.existsSync(filePath),
         fileSize,
+        localVersion: state.localVersion,
+        remoteVersion: state.remoteVersion,
+        thirdParty: state.thirdParty,
+        hasUpdate: state.hasUpdate,
       };
     });
   try {
@@ -412,53 +319,18 @@ export async function tpmListInstalled(verbose = false): Promise<{
   return { count: items.length, items };
 }
 
-async function downloadAndWritePlugin(
-  name: string,
-  url: string,
-  desc?: string,
-): Promise<void> {
-  const pluginUrl = normalizeGithubUrl(url);
-  const response = await fetchWithRetry<string>(pluginUrl, {
-    responseType: "text",
-  });
-  if (response.status !== 200 || typeof response.data !== "string") {
-    throw new Error(`下载失败 HTTP ${response.status}`);
-  }
-  if (!fs.existsSync(PLUGIN_PATH)) {
-    fs.mkdirSync(PLUGIN_PATH, { recursive: true });
-  }
-  const filePath = path.join(PLUGIN_PATH, `${name}.ts`);
-  if (fs.existsSync(filePath)) {
-    const cacheDir = createDirectoryInTemp("plugin_backups");
-    const timestamp = new Date()
-      .toISOString()
-      .replace(/[:.]/g, "-")
-      .slice(0, -5);
-    fs.copyFileSync(
-      filePath,
-      path.join(cacheDir, `${name}_${timestamp}.ts.bak`),
-    );
-  }
-  const oldBackupPath = path.join(PLUGIN_PATH, `${name}.ts.backup`);
-  if (fs.existsSync(oldBackupPath)) fs.unlinkSync(oldBackupPath);
-  fs.writeFileSync(filePath, response.data, "utf-8");
-
-  const db = await getDatabase();
-  db.data[name] = {
-    url,
-    desc,
-    _updatedAt: Date.now(),
-  };
-  await db.write();
-}
-
 export async function tpmInstall(
   names: string[],
-): Promise<{ ok: string[]; failed: Array<{ name: string; error: string }> }> {
+): Promise<{
+  ok: string[];
+  failed: Array<{ name: string; error: string }>;
+  details: InstallOutcome[];
+}> {
   return withLock(async () => {
-    const catalog = await getMergedRemotePluginsIndex();
+    const { catalog } = await getPluginCatalog();
     const ok: string[] = [];
     const failed: Array<{ name: string; error: string }> = [];
+    const details: InstallOutcome[] = [];
     const targets =
       names.length === 1 && names[0].toLowerCase() === "all"
         ? Object.keys(catalog)
@@ -468,14 +340,11 @@ export async function tpmInstall(
       const name = raw.trim();
       if (!name) continue;
       try {
-        const info = catalog[name];
-        if (!info?.url) {
-          failed.push({ name, error: "远程目录中不存在" });
-          continue;
-        }
-        await downloadAndWritePlugin(name, info.url, info.desc);
+        const outcome = await installPluginByName(name, catalog);
+        await recordInstalled(name, catalog);
         await incrementalLoad(name);
         ok.push(name);
+        details.push(outcome);
       } catch (e: unknown) {
         failed.push({
           name,
@@ -483,51 +352,37 @@ export async function tpmInstall(
         });
       }
     }
-    return { ok, failed };
+    return { ok, failed, details };
   });
 }
 
 export async function tpmUninstall(
   names: string[],
-): Promise<{ ok: string[]; failed: Array<{ name: string; error: string }> }> {
+): Promise<{
+  ok: string[];
+  failed: Array<{ name: string; error: string }>;
+  details: UninstallOutcome[];
+}> {
   return withLock(async () => {
     const ok: string[] = [];
     const failed: Array<{ name: string; error: string }> = [];
+    const details: UninstallOutcome[] = [];
     const db = await getDatabase();
+    const { catalog } = await getPluginCatalog();
+    const targets =
+      names.length === 1 && names[0].toLowerCase() === "all"
+        ? listLocalPluginFiles()
+        : names;
 
-    if (names.length === 1 && names[0].toLowerCase() === "all") {
-      const local = listLocalPluginFiles();
-      for (const name of local) {
-        try {
-          await incrementalUnload(name);
-          const fp = path.join(PLUGIN_PATH, `${name}.ts`);
-          if (fs.existsSync(fp)) fs.unlinkSync(fp);
-          delete db.data[name];
-          ok.push(name);
-        } catch (e: unknown) {
-          failed.push({
-            name,
-            error: e instanceof Error ? e.message : String(e),
-          });
-        }
-      }
-      await db.write();
-      return { ok, failed };
-    }
-
-    for (const raw of names) {
+    for (const raw of targets) {
       const name = raw.trim();
       if (!name) continue;
       try {
-        const fp = path.join(PLUGIN_PATH, `${name}.ts`);
-        if (!fs.existsSync(fp)) {
-          failed.push({ name, error: "本地文件不存在" });
-          continue;
-        }
         await incrementalUnload(name);
-        fs.unlinkSync(fp);
+        const outcome = uninstallPluginByName(name, catalog);
         delete db.data[name];
         ok.push(name);
+        details.push(outcome);
       } catch (e: unknown) {
         failed.push({
           name,
@@ -536,7 +391,7 @@ export async function tpmUninstall(
       }
     }
     await db.write();
-    return { ok, failed };
+    return { ok, failed, details };
   });
 }
 
@@ -544,80 +399,51 @@ export async function tpmUpdateAll(): Promise<{
   updated: string[];
   unchanged: string[];
   failed: Array<{ name: string; error: string }>;
+  details: InstallOutcome[];
+  thirdParty: string[];
 }> {
   return withLock(async () => {
-    const [catalog, db] = await Promise.all([
-      getMergedRemotePluginsIndex(),
-      getDatabase(),
-    ]);
-    await rebuildPluginDb(db);
+    const db = await getDatabase();
+    const { catalog } = await rebuildPluginDb(db);
     const updated: string[] = [];
     const unchanged: string[] = [];
     const failed: Array<{ name: string; error: string }> = [];
-    const names = Object.keys(db.data);
+    const details: InstallOutcome[] = [];
+    const thirdParty: string[] = [];
+    const names = listLocalPluginFiles();
     tpmUpdateEmitter.emit(TPM_UPDATE_EVENT, { type: "start", total: names.length });
 
     for (const name of names) {
-      const rec = db.data[name];
-      const remote = catalog[name];
       tpmUpdateEmitter.emit(TPM_UPDATE_EVENT, { type: "checking", name, total: names.length });
-      if (!remote?.url) {
-        unchanged.push(name);
-        tpmUpdateEmitter.emit(TPM_UPDATE_EVENT, { type: "unchanged", name });
-        continue;
-      }
+      const stateBefore = getPluginState(name, catalog);
+      if (stateBefore.thirdParty) thirdParty.push(name);
       try {
-        const pluginUrl = normalizeGithubUrl(remote.url);
-        const response = await fetchWithRetry<string>(pluginUrl, {
-          responseType: "text",
-        });
-        if (response.status !== 200 || typeof response.data !== "string") {
-          failed.push({ name, error: `HTTP ${response.status}` });
-          tpmUpdateEmitter.emit(TPM_UPDATE_EVENT, { type: "failed", name, error: `HTTP ${response.status}` });
-          continue;
-        }
-        const filePath = path.join(PLUGIN_PATH, `${name}.ts`);
-        const current = fs.existsSync(filePath)
-          ? fs.readFileSync(filePath, "utf-8")
-          : "";
-        if (current === response.data) {
+        const outcome = await updatePluginByName(name, catalog);
+        if (!outcome) {
           unchanged.push(name);
           tpmUpdateEmitter.emit(TPM_UPDATE_EVENT, { type: "unchanged", name });
           continue;
         }
-        if (current) {
-          const cacheDir = createDirectoryInTemp("plugin_backups");
-          const timestamp = new Date()
-            .toISOString()
-            .replace(/[:.]/g, "-")
-            .slice(0, -5);
-          fs.copyFileSync(
-            filePath,
-            path.join(cacheDir, `${name}_${timestamp}.ts.bak`),
-          );
-        }
-        fs.writeFileSync(filePath, response.data, "utf-8");
-        db.data[name] = {
-          url: remote.url,
-          desc: remote.desc,
-          _updatedAt: Date.now(),
-        };
+        await recordInstalled(name, catalog);
         updated.push(name);
-        tpmUpdateEmitter.emit(TPM_UPDATE_EVENT, { type: "updated", name });
-      } catch (e: unknown) {
-        failed.push({
+        details.push(outcome);
+        tpmUpdateEmitter.emit(TPM_UPDATE_EVENT, {
+          type: "updated",
           name,
-          error: e instanceof Error ? e.message : String(e),
+          version: outcome.version,
+          backupPath: outcome.backupPath,
         });
-        tpmUpdateEmitter.emit(TPM_UPDATE_EVENT, { type: "failed", name, error: e instanceof Error ? e.message : String(e) });
+      } catch (e: unknown) {
+        const error = e instanceof Error ? e.message : String(e);
+        failed.push({ name, error });
+        tpmUpdateEmitter.emit(TPM_UPDATE_EVENT, { type: "failed", name, error });
       }
     }
-    await db.write();
     for (const name of updated) {
       try { await incrementalLoad(name); }
       catch { /* fallback full reload already scheduled */ }
     }
-    return { updated, unchanged, failed };
+    return { updated, unchanged, failed, details, thirdParty };
   });
 }
 
@@ -626,27 +452,22 @@ export async function tpmGetSource(): Promise<{
   custom: string | null;
 }> {
   const custom = await getCustomSourceConfig();
-  return { official: PLUGINS_INDEX_URL, custom: custom?.url || null };
+  return { official: OFFICIAL_INDEX_URL, custom: custom?.url || null };
 }
 
 export async function tpmSetSource(url: string): Promise<void> {
   const raw = url.trim();
   if (!raw) throw new Error("URL 不能为空");
-  const indexUrl = convertGithubToRawPluginUrl(raw);
-  const res = await fetchWithRetry<RemotePluginsIndex>(indexUrl);
+  const indexUrl = convertGithubToRawIndexUrl(raw);
+  const res = await fetchWithRetry<PluginCatalog>(indexUrl);
   if (res.status !== 200 || !res.data || typeof res.data !== "object") {
     throw new Error(`无法验证插件源 (HTTP ${res.status})`);
   }
-  fs.writeFileSync(
-    getCustomSourceConfigPath(),
-    JSON.stringify({ url: raw }, null, 2),
-    "utf-8",
-  );
+  await setCustomSourceConfig(raw);
 }
 
 export async function tpmClearSource(): Promise<void> {
-  const p = getCustomSourceConfigPath();
-  if (fs.existsSync(p)) fs.unlinkSync(p);
+  await clearCustomSourceConfig();
 }
 
 export async function tpmReadPluginSource(

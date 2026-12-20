@@ -317,6 +317,128 @@
   /* ===== TPM ===== */
   let tpmTab = "remote";
 
+  function pluginBadges(p) {
+    const statusBadge = p.status === "installed"
+      ? '<span class="badge ok status-badge">已装</span>'
+      : p.status === "local"
+        ? '<span class="badge warn status-badge">本地</span>'
+        : '<span class="badge err status-badge">未装</span>';
+    const thirdPartyBadge = p.thirdParty
+      ? ' <span class="badge err">第三方</span>'
+      : "";
+    const updateBadge = p.hasUpdate
+      ? ' <span class="badge warn">有更新</span>'
+      : "";
+    return statusBadge + thirdPartyBadge + updateBadge;
+  }
+
+  function pluginVersionLine(p) {
+    const parts = [];
+    if (p.localVersion) parts.push("本地 v" + p.localVersion);
+    if (p.remoteVersion) parts.push("远程 v" + p.remoteVersion);
+    return parts.length ? `<div class="desc">${escape(parts.join(" · "))}</div>` : "";
+  }
+
+  function pluginActionButtons(p) {
+    const enabled = p.status === "installed" || p.status === "local";
+    if (!enabled) {
+      return `<button class="btn sm filled" data-tpm-install="${escape(p.name)}">安装</button>`;
+    }
+    const canUpdate = p.hasUpdate || (p.thirdParty && p.remoteVersion);
+    const updateBtn = canUpdate
+      ? `<button class="btn sm filled" data-tpm-update="${escape(p.name)}">${p.thirdParty ? "更新（将备份本地版本）" : "更新"}</button>`
+      : "";
+    return updateBtn +
+      `<button class="btn sm outlined" data-tpm-uninstall="${escape(p.name)}">卸载</button>`;
+  }
+
+  function installToast(name, r) {
+    const d = (r.details || [])[0] || {};
+    let msg = "✅ 已安装 " + name + (d.version ? " v" + d.version : "");
+    if (d.action === "local") msg = "✅ 已用本地副本启用 " + name + (d.version ? " v" + d.version : "");
+    if (d.action === "local-newer") msg = "✅ 本地版本更高，未覆盖，已启用 " + name + (d.version ? " v" + d.version : "");
+    if (d.action === "updated") msg = "✅ 已更新 " + name + (d.version ? " v" + d.version : "");
+    if (d.backupPath) {
+      toast(msg + "；第三方原版本已备份到 " + d.backupPath, 8000);
+    } else {
+      toast(msg);
+    }
+  }
+
+  function wireTpmButtons(tab) {
+    $$("[data-tpm-install]").forEach((btn) => {
+      btn.onclick = async () => {
+        const name = btn.dataset.tpmInstall;
+        const done = setBtnLoading(btn, "安装中…");
+        try {
+          const r = await post("/tpm/install", { names: [name] });
+          if (r.failed?.length) { toast("❌ " + r.failed[0].error); done(); loadTpm(tab); }
+          else {
+            const item = btn.closest(".list-item");
+            if (item) {
+              const badge = item.querySelector(".status-badge");
+              if (badge) { badge.className = "badge ok status-badge"; badge.textContent = "已装"; }
+              btn.className = "btn sm outlined"; btn.textContent = "卸载";
+              btn.removeAttribute("data-tpm-install");
+              btn.setAttribute("data-tpm-uninstall", name);
+              btn.disabled = false; btn.classList.remove("loading");
+              wireTpmButtons(tab);
+            }
+            installToast(name, r);
+            refreshAfterOp(tab);
+          }
+        } catch (e) { toast("❌ " + e.message); done(); }
+      };
+    });
+    $$("[data-tpm-update]").forEach((btn) => {
+      btn.onclick = async () => {
+        const name = btn.dataset.tpmUpdate;
+        const done = setBtnLoading(btn, "更新中…");
+        try {
+          const r = await post("/tpm/install", { names: [name] });
+          if (r.failed?.length) { toast("❌ " + r.failed[0].error); done(); loadTpm(tab); }
+          else {
+            installToast(name, r);
+            refreshAfterOp(tab);
+          }
+        } catch (e) { toast("❌ " + e.message); done(); }
+      };
+    });
+    $$("[data-tpm-uninstall]").forEach((btn) => {
+      btn.onclick = () => {
+        const name = btn.dataset.tpmUninstall;
+        modal("卸载插件", `确定卸载 <b>${escape(name)}</b>？官方插件移回 plugins-available，第三方插件移入 backups 备份，不直接删除。`, [
+          { label: "取消", primary: false },
+          { label: "卸载", primary: true, action: async () => {
+            const done = setBtnLoading(btn, "卸载中…");
+            try {
+              const r = await post("/tpm/uninstall", { names: [name] });
+              if (r.ok?.length) {
+                const d = (r.details || [])[0] || {};
+                if (tab === "installed") {
+                  btn.closest(".list-item")?.remove();
+                } else {
+                  const item = btn.closest(".list-item");
+                  if (item) {
+                    const badge = item.querySelector(".status-badge");
+                    if (badge) { badge.className = "badge err status-badge"; badge.textContent = "未装"; }
+                    btn.className = "btn sm filled"; btn.textContent = "安装";
+                    btn.removeAttribute("data-tpm-uninstall");
+                    btn.setAttribute("data-tpm-install", name);
+                    btn.disabled = false; btn.classList.remove("loading");
+                    wireTpmButtons(tab);
+                  }
+                }
+                toast("✅ 已卸载 " + name + (d.movedTo ? "，文件已移至 " + d.movedTo : ""), d.movedTo ? 8000 : 3000);
+                refreshAfterOp(tab);
+              } else { toast("❌ " + (r.failed?.[0]?.error || "失败")); done(); loadTpm(tab); }
+            } catch (e) { toast("❌ " + e.message); done(); }
+          }},
+        ]);
+      };
+    });
+  }
+
   async function loadTpm(tab, isRetry) {
     tpmTab = tab || tpmTab;
     $$("[data-tpm-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tpmTab === tpmTab));
@@ -326,79 +448,23 @@
       if (tpmTab === "remote") {
         const q = $("#tpm-q").value.trim();
         const data = await get("/tpm/search?q=" + encodeURIComponent(q));
-        stats.innerHTML = `共 ${data.total} 个插件 | ✅ ${data.installed} 已装 | 🔶 ${data.localOnly} 本地 | ❌ ${data.remoteOnly} 远端`;
+        stats.innerHTML = `共 ${data.total} 个插件 | ✅ ${data.installed} 已装 | 🔶 ${data.localOnly} 本地 | ❌ ${data.remoteOnly} 远端 | ⚠️ ${data.thirdParty || 0} 第三方`;
         if (!data.items.length) {
           list.innerHTML = '<div class="empty">无结果</div>';
           return;
         }
-        list.innerHTML = data.items.map((p) => {
-          const statusBadge = p.status === "installed"
-            ? '<span class="badge ok">已装</span>'
-            : p.status === "local"
-              ? '<span class="badge warn">本地</span>'
-              : '<span class="badge err">未装</span>';
-          return `<div class="list-item">
+        list.innerHTML = data.items.map((p) => `<div class="list-item">
             <div class="leading">🔌</div>
             <div class="body">
-              <div class="title">${escape(p.name)} ${statusBadge}</div>
+              <div class="title">${escape(p.name)} ${pluginBadges(p)}</div>
               <div class="desc">${escape(cleanDesc(p.desc))}</div>
+              ${pluginVersionLine(p)}
             </div>
             <div class="trailing">
-              ${p.status === "installed" ? `<button class="btn sm outlined" data-tpm-uninstall="${escape(p.name)}">卸载</button>` : `<button class="btn sm filled" data-tpm-install="${escape(p.name)}">安装</button>`}
+              ${pluginActionButtons(p)}
             </div>
-          </div>`;
-        }).join("");
-        // Wire install/uninstall
-        $$("[data-tpm-install]").forEach((btn) => {
-          btn.onclick = async () => {
-            const name = btn.dataset.tpmInstall;
-            const done = setBtnLoading(btn, "安装中…");
-            try {
-              const r = await post("/tpm/install", { names: [name] });
-              if (r.failed?.length) { toast("❌ " + r.failed[0].error); done(); loadTpm("remote"); }
-              else {
-                // 乐观更新：立即变已装/卸载按钮，再回拉校验
-                const item = btn.closest(".list-item");
-                if (item) {
-                  const badge = item.querySelector(".badge");
-                  if (badge) { badge.className = "badge ok"; badge.textContent = "已装"; }
-                  btn.className = "btn sm outlined"; btn.textContent = "卸载";
-                  btn.removeAttribute("data-tpm-install");
-                  btn.setAttribute("data-tpm-uninstall", name);
-                }
-                toast("✅ 已安装 " + name);
-                refreshAfterOp("remote");
-              }
-            } catch (e) { toast("❌ " + e.message); done(); }
-          };
-        });
-        $$("[data-tpm-uninstall]").forEach((btn) => {
-          btn.onclick = async () => {
-            const name = btn.dataset.tpmUninstall;
-            modal("卸载插件", `确定卸载 <b>${escape(name)}</b>？`, [
-              { label: "取消", primary: false },
-              { label: "卸载", primary: true, action: async () => {
-                const done = setBtnLoading(btn, "卸载中…");
-                try {
-                  const r = await post("/tpm/uninstall", { names: [name] });
-                  if (r.ok?.length) {
-                    const item = btn.closest(".list-item");
-                    if (item) {
-                      const badge = item.querySelector(".badge");
-                      if (badge) { badge.className = "badge err"; badge.textContent = "未装"; }
-                      btn.className = "btn sm filled"; btn.textContent = "安装";
-                      btn.removeAttribute("data-tpm-uninstall");
-                      btn.setAttribute("data-tpm-install", name);
-                      btn.disabled = false; btn.classList.remove("loading");
-                    }
-                    toast("✅ 已卸载 " + name);
-                    refreshAfterOp("remote");
-                  } else { toast("❌ " + (r.failed?.[0]?.error || "失败")); done(); loadTpm("remote"); }
-                } catch (e) { toast("❌ " + e.message); done(); }
-              }},
-            ]);
-          };
-        });
+          </div>`).join("");
+        wireTpmButtons("remote");
       } else {
         const data = await get("/tpm/installed?verbose=1");
         stats.innerHTML = `已安装 ${data.count} 个插件`;
@@ -409,40 +475,23 @@
         list.innerHTML = data.items.map((p) => {
           const size = p.fileSize ? ` ${(p.fileSize / 1024).toFixed(1)}KB` : "";
           const installedAt = p.updatedAt ? new Date(p.updatedAt).toLocaleString("zh-CN") : "";
+          const view = { ...p, status: p.thirdParty ? "local" : "installed" };
           return `<div class="list-item">
             <div class="leading">📦</div>
             <div class="body">
-              <div class="title">${escape(p.name)}</div>
+              <div class="title">${escape(p.name)} ${pluginBadges(view)}</div>
               <div class="desc">${p.desc ? escape(cleanDesc(p.desc)) : ""}${installedAt ? " · 安装于 " + installedAt : ""}</div>
+              ${pluginVersionLine(p)}
             </div>
             <div class="trailing">
               <span class="badge">${size}</span>
-              <button class="btn sm outlined" data-tpm-uninstall="${escape(p.name)}">卸载</button>
+              ${pluginActionButtons(view)}
             </div>
           </div>`;
         }).join("");
-        $$("[data-tpm-uninstall]").forEach((btn) => {
-          btn.onclick = () => {
-            const name = btn.dataset.tpmUninstall;
-            modal("卸载插件", `确定卸载 <b>${escape(name)}</b>？`, [
-              { label: "取消", primary: false },
-              { label: "卸载", primary: true, action: async () => {
-                const done = setBtnLoading(btn, "卸载中…");
-                try {
-                  const r = await post("/tpm/uninstall", { names: [name] });
-                  if (r.ok?.length) {
-                    btn.closest(".list-item")?.remove();
-                    toast("✅ 已卸载 " + name);
-                    refreshAfterOp("installed");
-                  } else { toast("❌ " + (r.failed?.[0]?.error || "失败")); done(); }
-                } catch (e) { toast("❌ " + e.message); done(); }
-              }},
-            ]);
-          };
-        });
+        wireTpmButtons("installed");
       }
     } catch (e) {
-      // 保留旧列表，只提示并自动重试一次，不整页空白
       if (list.querySelector(".list-item") && !isRetry) {
         toast("⏳ " + e.message + "，自动重试中…");
         setTimeout(() => { loadTpm(tpmTab, true).catch(() => {}); }, 1500);
@@ -534,7 +583,7 @@
                   appendProgress(`⏳ 检查 ${ev.name} (${ev.total ? `${ev.total} 个中` : ""})`);
                   break;
                 case "updated":
-                  appendProgress(`✅ 已更新 ${ev.name}`);
+                  appendProgress(`✅ 已更新 ${ev.name}${ev.version ? " v" + ev.version : ""}${ev.backupPath ? "；第三方原版本已备份到 " + ev.backupPath : ""}`);
                   break;
                 case "unchanged":
                   appendProgress(`⏸ 未变 ${ev.name}`);

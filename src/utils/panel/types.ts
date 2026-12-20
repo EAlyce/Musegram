@@ -128,6 +128,10 @@ export interface TpmRemotePlugin {
   desc: string;
   status: "installed" | "local" | "remote";
   source?: "official" | "custom";
+  localVersion?: string | null;
+  remoteVersion?: string | null;
+  thirdParty?: boolean;
+  hasUpdate?: boolean;
 }
 
 export interface TpmInstalledPlugin {
@@ -137,6 +141,10 @@ export interface TpmInstalledPlugin {
   updatedAt?: number;
   hasFile: boolean;
   fileSize?: number;
+  localVersion?: string | null;
+  remoteVersion?: string | null;
+  thirdParty?: boolean;
+  hasUpdate?: boolean;
 }
 
 export interface HelpCommandInfo {
