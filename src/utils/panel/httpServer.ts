@@ -60,7 +60,7 @@ let server: http.Server | null = null;
 let runningMeta: { host: string; port: number } | null = null;
 
 // Self-healing constants
-const MAX_PORT_RETRIES = 10;
+const MAX_PORT_RETRIES = 20;
 const PORT_RETRY_DELAY_MS = 500;
 const MAX_TUNNEL_RETRIES = 5;
 const TUNNEL_RETRY_BASE_DELAY_MS = 3000;
@@ -710,14 +710,11 @@ export async function startHttpServer(
           resolve();
         });
       });
-      // If config port changed, persist it
       if (currentPort !== port) {
-        logger.warn(`[panel-http] Auto-selected alternative port ${currentPort} (original ${port} was in use)`);
-        try {
-          updatePanelConfig({ bindPort: currentPort }).catch((e) => 
-            logger.error("[panel-http] failed to persist auto-selected port", e)
-          );
-        } catch {}
+        // Do not persist a drifted port: a reverse proxy (manual domain
+        // mode) points at the configured port, and persisting the drift
+        // breaks it permanently. Next start retries the configured port.
+        logger.warn(`[panel-http] Auto-selected alternative port ${currentPort} (original ${port} was in use); not persisting drifted port`);
       }
       return;
     } catch (e: unknown) {
@@ -725,9 +722,12 @@ export async function startHttpServer(
       const isAddrInUse = msg.includes("EADDRINUSE") || msg.includes("address already in use");
       
       if (isAddrInUse && attempt < MAX_PORT_RETRIES) {
+        // Restart overlap: the old process may still hold the configured
+        // port for a few seconds. Retry the same port first; only drift
+        // after ~5s so a reverse proxy on the configured port keeps working.
         logger.warn(`[panel-http] Port ${currentPort} in use, retrying (${attempt}/${MAX_PORT_RETRIES})...`);
         await new Promise(r => setTimeout(r, PORT_RETRY_DELAY_MS));
-        currentPort = port + attempt; // try next port
+        if (attempt >= 10) currentPort = port + (attempt - 9);
         continue;
       }
       throw e;
