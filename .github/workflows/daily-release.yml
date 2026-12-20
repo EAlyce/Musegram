@@ -43,5 +43,21 @@ jobs:
           NEW_TAG="v${VERSION}"
           echo "New version: $NEW_TAG"
           python3 .github/scripts/release_notes.py "$NEW_TAG" "$LATEST" "$RANGE" > /tmp/release-notes.md
-          gh release create "$NEW_TAG" --title "$NEW_TAG" --notes-file /tmp/release-notes.md
+          # 版本号唯一来源是 package.json：发版必须回写并提交，
+          # 否则 tag 与运行时显示版本不一致
+          python3 - "$VERSION" <<'PYEOF'
+          import json, pathlib, sys
+          p = pathlib.Path('package.json')
+          d = json.loads(p.read_text())
+          d['version'] = sys.argv[1]
+          p.write_text(json.dumps(d, ensure_ascii=False, indent=2) + chr(10))
+          PYEOF
+          if ! git diff --quiet package.json; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add package.json
+            git commit -m "chore(release): ${NEW_TAG} [skip ci]"
+            git push origin HEAD:main
+          fi
+          gh release create "$NEW_TAG" --title "$NEW_TAG" --notes-file /tmp/release-notes.md --target "$(git rev-parse HEAD)"
           echo "Released $NEW_TAG"
