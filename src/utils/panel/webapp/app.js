@@ -577,7 +577,7 @@
               btn.className = "btn sm outlined"; btn.textContent = "卸载";
               btn.removeAttribute("data-tpm-install");
               btn.setAttribute("data-tpm-uninstall", name);
-              doneBtn(); btn.classList.remove("loading");
+              btn.disabled = false; btn.classList.remove("loading");
               wireTpmButtons(tab);
             }
             installToast(name, r);
@@ -621,7 +621,7 @@
                     btn.className = "btn sm filled"; btn.textContent = "安装";
                     btn.removeAttribute("data-tpm-uninstall");
                     btn.setAttribute("data-tpm-install", name);
-                    doneBtn(); btn.classList.remove("loading");
+                    btn.disabled = false; btn.classList.remove("loading");
                     wireTpmButtons(tab);
                   }
                 }
