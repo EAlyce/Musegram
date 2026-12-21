@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.16
+// @musegram-plugin-version: 1.0.17
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -559,11 +559,53 @@ function purgeBotRecords(): number {
   return removed;
 }
 
-/** 批量解析白名单/已验证用户资料后清理其中的 bot 记录 */
+/**
+ * 解析白名单/已验证用户资料后清理其中的 bot 记录。
+ * 批量 GetUsers（accessHash=0）解析不到的历史用户，再按用户名
+ * ResolveUsername / getEntity 兜底（并发 3，FLOOD_WAIT 即停并冷却）。
+ */
 async function resolveAndPurgeBotRecords(client: TelegramClient): Promise<number> {
-  const ids = [...cfg.whitelist(), ...cfg.verified().map(r => Number(r.id))];
-  if (ids.length) await batchResolveUsers(client, ids);
-  return purgeBotRecords();
+  const ids = [...new Set([...cfg.whitelist(), ...cfg.verified().map(r => Number(r.id))])]
+    .filter(id => id > 0);
+  if (!ids.length) return 0;
+  await batchResolveUsers(client, ids);
+  loadUserInfoCache();
+  const usernameById = new Map<number, string>();
+  for (const r of cfg.verified()) {
+    if (r?.username) usernameById.set(Number(r.id), String(r.username));
+  }
+  const unresolved = ids.filter(id => userInfoCache.get(id)?.bot === undefined);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(3, unresolved.length) }, async () => {
+    while (cursor < unresolved.length) {
+      if (Date.now() < userResolveCooldownUntil) return;
+      const id = unresolved[cursor++];
+      try {
+        const username = usernameById.get(id) || usernameCache.get(id);
+        if (username) {
+          const res = await withTimeout(
+            client.invoke(new Api.contacts.ResolveUsername({ username })) as Promise<any>, 4000, null);
+          const user = res?.users?.find((u: any) => Number(u?.id) === id);
+          if (user && !(user instanceof Api.UserEmpty)) { cacheUserFromSender(user); continue; }
+        }
+        await withTimeout(fetchUserInfo(client, id), 4000, null);
+      } catch (e) {
+        const wait = floodWaitSeconds(e);
+        if (wait > 0) {
+          userResolveCooldownUntil = Date.now() + wait * 1000;
+          log(LogLevel.WARN, `resolveAndPurgeBotRecords FLOOD_WAIT ${wait}s, cooldown`);
+          return;
+        }
+      }
+    }
+  });
+  await Promise.all(workers);
+  const removed = purgeBotRecords();
+  const stillUnknown = ids.filter(id =>
+    (cfg.whitelist().includes(id) || cfg.verified().some(r => Number(r.id) === id)) &&
+    userInfoCache.get(id)?.bot === undefined).length;
+  log(LogLevel.INFO, `Bot record purge check: ${ids.length} record(s), purged ${removed}, unresolved ${stillUnknown}`);
+  return removed;
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
