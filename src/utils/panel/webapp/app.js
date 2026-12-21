@@ -1467,6 +1467,41 @@
     // 权限组下方不再内嵌管理员卡片
   }
 
+  /* disabledWhen: grey out + disable fields while a controlling field matches
+     (e.g. pmcaptcha zen mode on -> verification settings temporarily inactive). */
+  function fieldControlValue(form, key) {
+    const el = form.elements[key];
+    if (!el) return undefined;
+    return el.type === "checkbox" ? el.checked : el.value;
+  }
+  function applyDisabledState(schema, form) {
+    schema.forEach((f) => {
+      if (!f.disabledWhen) return;
+      const group = form.querySelector(`.field-group[data-field-key="${f.key}"]`);
+      if (!group) return;
+      const equals = f.disabledWhen.equals === undefined ? true : f.disabledWhen.equals;
+      const off = fieldControlValue(form, f.disabledWhen.key) === equals;
+      group.classList.toggle("field-disabled", off);
+      group.setAttribute("aria-disabled", off ? "true" : "false");
+      group.querySelectorAll("input,select,textarea,button").forEach((el) => { el.disabled = off; });
+      let note = group.querySelector(".field-disabled-note");
+      if (off && f.disabledWhen.hint) {
+        if (!note) {
+          note = document.createElement("div");
+          note.className = "hint field-disabled-note";
+          group.appendChild(note);
+        }
+        note.textContent = f.disabledWhen.hint;
+      } else if (note) note.remove();
+    });
+  }
+  function wireDisabledState(schema, form) {
+    if (!schema.some((f) => f.disabledWhen)) return;
+    applyDisabledState(schema, form);
+    form.addEventListener("change", () => applyDisabledState(schema, form));
+    form.addEventListener("input", () => applyDisabledState(schema, form));
+  }
+
   function renderGenericField(f, values) {
     const val = fieldValue(f, values);
     let input = "";
@@ -1485,7 +1520,7 @@
     }
     const hints = [f.description, rangeHint(f)].filter(Boolean).join(" · ");
     const hint = hints ? `<div class="hint">${escape(hints)}</div>` : "";
-    return `<div class="field-group"><label>${escape(f.label)}</label>${input}${hint}</div>`;
+    return `<div class="field-group" data-field-key="${escape(f.key)}"><label>${escape(f.label)}</label>${input}${hint}</div>`;
   }
 
   /* Every control hot-applies: switches/selects instantly, text/number debounced. */
@@ -1559,11 +1594,13 @@
       if (hasCustomRenderer) {
         form.innerHTML = schema.map((f) => renderCustomField(f, values)).join("");
         wireCustomFields(id, schema, form);
+        wireDisabledState(schema, form);
         return;
       }
       
       form.innerHTML = schema.map((f) => renderGenericField(f, values)).join("");
       wireHotFields(id, schema, form);
+      wireDisabledState(schema, form);
     } catch (e) {
       if (opts?.rethrow) throw e;
       $("#settings-form").innerHTML = `<div class="empty">❌ ${escape(e.message)}</div>`;
@@ -1988,13 +2025,13 @@
     let hint = field.description ? `<div class="hint">${escape(field.description)}</div>` : "";
     
     if (field.type === "provider-list") {
-      return `<div class="field-group"><label>${escape(field.label)}</label>${renderProviderListEditor(values, field)}${hint}</div>`;
+      return `<div class="field-group" data-field-key="${escape(field.key)}"><label>${escape(field.label)}</label>${renderProviderListEditor(values, field)}${hint}</div>`;
     }
     if (field.type === "prompt-map") {
-      return `<div class="field-group"><label>${escape(field.label)}</label>${renderPromptMapEditor(values, field)}${hint}</div>`;
+      return `<div class="field-group" data-field-key="${escape(field.key)}"><label>${escape(field.label)}</label>${renderPromptMapEditor(values, field)}${hint}</div>`;
     }
     if (field.type === "tag-list") {
-      return `<div class="field-group"><label>${escape(field.label)}</label>${renderTagListEditor(values, field)}${hint}</div>`;
+      return `<div class="field-group" data-field-key="${escape(field.key)}"><label>${escape(field.label)}</label>${renderTagListEditor(values, field)}${hint}</div>`;
     }
     return renderGenericField(field, values);
   }

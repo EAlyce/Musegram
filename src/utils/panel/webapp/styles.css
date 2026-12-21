@@ -439,3 +439,11 @@ body.tg-dark .log-ERROR{color:#ef9a9a}
 .hot-saved{outline:2px solid rgba(52,199,89,.55);outline-offset:2px;border-radius:12px;transition:outline-color .9s}
 .prefix-tag.locked .remove-prefix{opacity:.25;pointer-events:none}
 @media (prefers-reduced-motion:reduce){.hot-saving::after{animation:none!important}}
+
+/* Temporarily inactive fields (disabledWhen, e.g. zen mode overrides) */
+.field-group{transition:opacity .25s ease,filter .25s ease}
+.field-group.field-disabled{opacity:.42;filter:grayscale(1)}
+.field-group.field-disabled input,.field-group.field-disabled select,
+.field-group.field-disabled textarea,.field-group.field-disabled button{cursor:not-allowed}
+.field-group.field-disabled .switch,.field-group.field-disabled .tag-item{pointer-events:none}
+@media (prefers-reduced-motion:reduce){.field-group{transition:none}}

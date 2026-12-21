@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.5
+// @musegram-plugin-version: 1.0.6
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -2567,29 +2567,29 @@ class PMCaptchaPlugin extends Plugin {
       { key: K.ZEN_BLOCK_AFTER, label: "禅模式拉黑阈值（条）", type: "number", min: 2, max: 1000, default: 20, description: "自动回复超过该条数举报骚扰并拉黑；必须大于警告阈值" },
       { key: K.ZEN_RESET_HOURS, label: "禅模式计数重置（小时）", type: "number", min: 0, max: 8760, default: 24, description: "无新消息超过该时长计数重置；0 = 不自动重置" },
       { key: "zen_reset_counts", label: "立即清零禅模式计数", type: "boolean", description: "打开即清零全部用户计数并自动复位" },
-      { key: K.CAP_ENABLED, label: "启用验证", type: "boolean", description: "陌生人私聊时发送验证题" },
-      { key: K.NO_GROUP_REJECT, label: "无共同群直接拒绝", type: "boolean", description: "无共同群的陌生人回复拒绝说明后举报并拉黑，不走验证；查不到共同群数时不误伤" },
-      { key: K.CAP_MODE, label: "验证方式", type: "select", description: "只保留表情与个位算数两种", options: [
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_ENABLED, label: "启用验证", type: "boolean", description: "陌生人私聊时发送验证题" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.NO_GROUP_REJECT, label: "无共同群直接拒绝", type: "boolean", description: "无共同群的陌生人回复拒绝说明后举报并拉黑，不走验证；查不到共同群数时不误伤" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_MODE, label: "验证方式", type: "select", description: "只保留表情与个位算数两种", options: [
         { value: CaptchaMode.EMOJI, label: "表情验证（任意贴纸或表情 emoji）" },
         { value: CaptchaMode.MATH, label: "个位算数（两个一位数加/减/乘）" },
       ] },
-      { key: K.CAP_TIMEOUT, label: "验证超时（秒）", type: "number", min: 0, max: 86400, default: 30, description: "0 = 不限时" },
-      { key: K.CAP_TRIES, label: "最大尝试次数", type: "number", min: 0, max: 100, default: 3, description: "0 = 不限次数" },
-      { key: K.CAP_PROMPT, label: "自定义验证提示", type: "textarea", description: "留空恢复默认；{question} 为题目/表情验证提示占位符" },
-      { key: "fail_block", label: "失败动作：屏蔽", type: "boolean", description: "验证失败/超时后屏蔽用户" },
-      { key: "fail_report", label: "失败动作：举报", type: "boolean", description: "举报陌生人骚扰诈骗（固定顺序：举报→拉黑→删对话）" },
-      { key: "fail_delete", label: "失败动作：删除对话", type: "boolean", description: "双方删除全部消息并完全删除对话框" },
-      { key: "fail_mute", label: "失败动作：永久静音", type: "boolean", description: "默认已静音，此开关为额外确认执行" },
-      { key: "fail_archive", label: "失败动作：归档", type: "boolean", description: "默认已归档，此开关为额外确认执行" },
-      { key: "pass_unmute", label: "通过动作：取消静音", type: "boolean", description: "验证通过后取消静音" },
-      { key: "pass_unarchive", label: "通过动作：取消归档", type: "boolean", description: "验证通过后取消归档" },
-      { key: "pass_wl", label: "通过动作：加入白名单", type: "boolean", description: "验证通过后加入白名单，下次免验证" },
-      { key: K.INITIATIVE, label: "主动对话过白", type: "boolean", description: "我方主动发起私聊时对方自动通过" },
-      { key: K.HISTORY_COUNT, label: "聊天记录过白阈值", type: "number", min: -1, max: 1000, default: -1, description: "历史消息数达到该值自动通过；-1 = 禁用" },
-      { key: K.GROUPS_IN_COMMON, label: "共同群过白阈值", type: "number", min: -1, max: 10000, default: -1, description: "共同群达到该值自动通过；-1 = 禁用" },
-      { key: K.WL_WORDS, label: "白名单关键词", type: "tag-list", tagPlaceholder: "添加关键词", description: "首条消息包含任一关键词自动通过" },
-      { key: K.BL_WORDS, label: "黑名单关键词", type: "tag-list", tagPlaceholder: "添加关键词", description: "首条消息包含任一关键词自动拦截并执行失败动作" },
-      { key: K.PREMIUM, label: "Premium 用户策略", type: "select", description: "对 Telegram Premium 用户的判断方式", options: [
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_TIMEOUT, label: "验证超时（秒）", type: "number", min: 0, max: 86400, default: 30, description: "0 = 不限时" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_TRIES, label: "最大尝试次数", type: "number", min: 0, max: 100, default: 3, description: "0 = 不限次数" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_PROMPT, label: "自定义验证提示", type: "textarea", description: "留空恢复默认；{question} 为题目/表情验证提示占位符" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "fail_block", label: "失败动作：屏蔽", type: "boolean", description: "验证失败/超时后屏蔽用户" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "fail_report", label: "失败动作：举报", type: "boolean", description: "举报陌生人骚扰诈骗（固定顺序：举报→拉黑→删对话）" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "fail_delete", label: "失败动作：删除对话", type: "boolean", description: "双方删除全部消息并完全删除对话框" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "fail_mute", label: "失败动作：永久静音", type: "boolean", description: "默认已静音，此开关为额外确认执行" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "fail_archive", label: "失败动作：归档", type: "boolean", description: "默认已归档，此开关为额外确认执行" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "pass_unmute", label: "通过动作：取消静音", type: "boolean", description: "验证通过后取消静音" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "pass_unarchive", label: "通过动作：取消归档", type: "boolean", description: "验证通过后取消归档" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "pass_wl", label: "通过动作：加入白名单", type: "boolean", description: "验证通过后加入白名单，下次免验证" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.INITIATIVE, label: "主动对话过白", type: "boolean", description: "我方主动发起私聊时对方自动通过" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.HISTORY_COUNT, label: "聊天记录过白阈值", type: "number", min: -1, max: 1000, default: -1, description: "历史消息数达到该值自动通过；-1 = 禁用" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.GROUPS_IN_COMMON, label: "共同群过白阈值", type: "number", min: -1, max: 10000, default: -1, description: "共同群达到该值自动通过；-1 = 禁用" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.WL_WORDS, label: "白名单关键词", type: "tag-list", tagPlaceholder: "添加关键词", description: "首条消息包含任一关键词自动通过" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.BL_WORDS, label: "黑名单关键词", type: "tag-list", tagPlaceholder: "添加关键词", description: "首条消息包含任一关键词自动拦截并执行失败动作" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.PREMIUM, label: "Premium 用户策略", type: "select", description: "对 Telegram Premium 用户的判断方式", options: [
         { value: "none", label: "无（不做特殊处理）" },
         { value: "allow", label: "允许（Premium 自动通过）" },
         { value: "ban", label: "封禁（拒绝 Premium）" },
@@ -2632,6 +2632,13 @@ class PMCaptchaPlugin extends Plugin {
     },
     setValues: async (patch: Record<string, unknown>): Promise<void> => {
       await waitDb();
+      // 禅模式开启时其余功能临时失效：面板变灰禁用，后端同步忽略对失效项的写入
+      const zenEffective = typeof patch[K.ZEN] === "boolean" ? patch[K.ZEN] : cfg.zen();
+      if (zenEffective) {
+        const zenKeys = new Set<string>([K.ENABLED, K.ZEN, K.ZEN_ESCALATION, K.ZEN_WARN_AFTER,
+          K.ZEN_BLOCK_AFTER, K.ZEN_RESET_HOURS, "zen_reset_counts"]);
+        patch = Object.fromEntries(Object.entries(patch).filter(([k]) => zenKeys.has(k)));
+      }
       const boolKeys = [K.ENABLED, K.ZEN, K.ZEN_ESCALATION, K.CAP_ENABLED, K.NO_GROUP_REJECT, K.INITIATIVE] as const;
       for (const k of boolKeys) {
         if (typeof patch[k] === "boolean") set(k, patch[k]);
