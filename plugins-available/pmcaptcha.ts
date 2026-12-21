@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.3
+// @musegram-plugin-version: 1.1.4
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -642,7 +642,7 @@ async function resolveAndPurgeBotRecords(client: TelegramClient): Promise<number
         withTimeout(client.getDialogs({ limit: 1000 } as any) as Promise<any>, 15000, null),
         withTimeout(client.getDialogs({ folder: 1, limit: 1000 } as any) as Promise<any>, 15000, null),
       ]);
-      const want = new Set(unresolvedOf());
+      const want = new Set(ids);
       for (const d of [...(dialogsMain || []), ...(dialogsArchived || [])]) {
         const entity = d?.entity;
         const eid = Number(entity?.id);
@@ -659,7 +659,7 @@ async function resolveAndPurgeBotRecords(client: TelegramClient): Promise<number
           client.invoke(new Api.contacts.GetBlocked({ offset, limit: 100 })) as Promise<any>, 8000, null);
         const users = res?.users || [];
         if (!users.length) break;
-        cacheWanted(users, new Set(unresolvedOf()));
+        cacheWanted(users, new Set(ids));
         offset += users.length;
         if (users.length < 100) break;
         if (!unresolvedOf().length) break;
@@ -671,7 +671,7 @@ async function resolveAndPurgeBotRecords(client: TelegramClient): Promise<number
     try {
       const res: any = await withTimeout(
         client.invoke(new Api.contacts.GetContacts({ hash: bigInt.zero })) as Promise<any>, 8000, null);
-      cacheWanted(res?.users, new Set(unresolvedOf()));
+      cacheWanted(res?.users, new Set(ids));
     } catch (e) { noteFlood("resolveAndPurgeBotRecords GetContacts", e); }
   }
   // 逐个兜底：ResolveUsername（有用户名）/ fetchUserInfo，并发 3
