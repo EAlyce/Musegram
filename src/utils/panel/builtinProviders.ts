@@ -453,15 +453,15 @@ function registerBuiltinPlugins(): void {
   registerPanelSettings({
     id: "builtin-plugins",
     title: "内置插件",
-    description: "系统级插件随框架内置启用，不进商城；核心插件不可关，其余可开关，保存后重载生效",
+    description: "系统级插件随框架内置，不进商城；核心插件不可关，自用插件默认关闭，其余可开关，保存后重载生效",
     category: "系统",
     icon: "⚙️",
     getSchema: (): PanelSettingField[] =>
       listBuiltinPlugins().map((x) => ({
         key: x.name,
-        label: `${x.label} (${x.name})${x.core ? " · 核心" : ""}`,
+        label: `${x.label} (${x.name})${x.core ? " · 核心" : x.selfUse ? " · 自用" : ""}`,
         type: "boolean" as const,
-        description: x.core ? "核心插件，始终启用" : "关闭后保存重载即停用",
+        description: x.core ? "核心插件，始终启用" : x.selfUse ? "自用内置插件，默认关闭，开启后保存重载生效" : "关闭后保存重载即停用",
       })),
     getValues: async () => {
       const out: Record<string, unknown> = {};

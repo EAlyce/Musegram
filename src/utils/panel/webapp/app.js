@@ -410,6 +410,7 @@
     const perms = permissionText(p);
     if (perms) parts.push("权限：" + perms);
     if (p.conflictWithOfficial) parts.push("与官方源同名，安装将使用本源版本");
+    if (p.thirdParty && p.remoteVersion) parts.push("更新将备份本地版本");
     if (p.minTeleboxVersion) parts.push("需 telebox ≥ v" + p.minTeleboxVersion);
     return parts.length
       ? `<div class="plugin-meta">${escape(parts.join(" · "))}</div>`
@@ -470,7 +471,7 @@
       list.innerHTML = `<div class="empty">${src && src.error ? "❌ 该源拉取失败" : "无结果"}</div>`;
       return;
     }
-    list.innerHTML = items.map((p) => `<div class="list-item">
+    list.innerHTML = items.map((p) => `<div class="list-item plugin-item">
         <div class="leading">🔌</div>
         <div class="body">
           <div class="title">${escape(p.name)} ${pluginBadges(p)}</div>
@@ -516,7 +517,7 @@
     }
     const canUpdate = p.hasUpdate || (p.thirdParty && p.remoteVersion);
     const updateBtn = canUpdate
-      ? `<button class="btn sm filled" data-tpm-update="${escape(p.name)}">${p.thirdParty ? "更新（将备份本地版本）" : "更新"}</button>`
+      ? `<button class="btn sm filled" data-tpm-update="${escape(p.name)}">更新</button>`
       : "";
     return updateBtn +
       `<button class="btn sm outlined" data-tpm-uninstall="${escape(p.name)}">卸载</button>`;
@@ -627,7 +628,7 @@
     });
   }
 
-  const TPM_TAB_ORDER = { remote: 0, installed: 1 };
+  const TPM_TAB_ORDER = { remote: 0, installed: 1, builtin: 2 };
   async function loadTpm(tab, isRetry, opts) {
     const prevTab = tpmTab;
     tpmTab = tab || tpmTab;
@@ -649,6 +650,30 @@
         renderSourceTabs();
         renderSourceInfo();
         renderTpmRemoteList();
+      } else if (tpmTab === "builtin") {
+        renderSourceTabs();
+        renderSourceInfo();
+        const data = await get("/tpm/builtin");
+        const q = $("#tpm-q").value.trim().toLowerCase();
+        const items = (data.items || []).filter((p) =>
+          !q || p.name.toLowerCase().includes(q) ||
+          (p.label || "").toLowerCase().includes(q) ||
+          (p.desc || "").toLowerCase().includes(q));
+        stats.innerHTML = `官方内置 ${data.count} 个插件 · 只读展示，不能安装/卸载，开关在设置页「内置插件」`;
+        if (!items.length) {
+          list.innerHTML = '<div class="empty">无结果</div>';
+          return;
+        }
+        list.innerHTML = items.map((p) => `<div class="list-item plugin-item">
+            <div class="leading">⚙️</div>
+            <div class="body">
+              <div class="title">${escape(p.label)} · ${escape(p.name)}
+                <span class="badge ok">内置</span>${p.core ? '<span class="badge warn">核心</span>' : ""}${p.selfUse ? '<span class="badge warn">自用</span>' : ""}<span class="badge ${p.enabled ? "ok" : "err"}">${p.enabled ? "已启用" : "已关闭"}</span>
+              </div>
+              <div class="desc">${escape(cleanDesc(p.desc))}</div>
+              ${p.commands && p.commands.length ? `<div class="plugin-meta">${p.commands.map((c) => "." + escape(c)).join("  ")}</div>` : ""}
+            </div>
+          </div>`).join("");
       } else {
         renderSourceTabs();
         renderSourceInfo();
@@ -662,7 +687,7 @@
           const size = p.fileSize ? ` ${(p.fileSize / 1024).toFixed(1)}KB` : "";
           const installedAt = p.updatedAt ? new Date(p.updatedAt).toLocaleString("zh-CN") : "";
           const view = { ...p, status: p.thirdParty ? "local" : "installed" };
-          return `<div class="list-item">
+          return `<div class="list-item plugin-item">
             <div class="leading">📦</div>
             <div class="body">
               <div class="title">${escape(p.name)} ${pluginBadges(view)}</div>
@@ -1661,7 +1686,7 @@
     const doTpmSearch = async () => {
       haptic();
       const done = setBtnLoading($("#tpm-search-btn"), "搜索中…");
-      try { await loadTpm("remote"); } finally { done(); }
+      try { await loadTpm(tpmTab === "builtin" ? "builtin" : "remote"); } finally { done(); }
     };
     $("#tpm-search-btn").onclick = doTpmSearch;
     $("#tpm-q").onkeydown = (e) => { if (e.key === "Enter") doTpmSearch(); };

@@ -1,4 +1,3 @@
-// @telebox-plugin-version: 1.0.0
 import { Plugin } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import { getGlobalClient } from "@utils/runtimeManager";
@@ -50,7 +49,7 @@ class CollectBotPlugin extends Plugin {
   listenMessageHandler = async (msg: Api.Message): Promise<void> => {
     const peer: any = msg.peerId as any;
     const peerId = String(peer?.userId ?? peer?.channelId ?? peer?.chatId ?? "");
-    if (peerId !== BOT_ID || !msg.out || !msg.media) return;
+    if (!BOT_ID || peerId !== BOT_ID || !msg.out || !msg.media) return;
     const doc: any = (msg.media as any).document;
     if (!doc && !(msg.media as any).photo) return;
     let fileName = "";

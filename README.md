@@ -5,7 +5,7 @@
 TeleBox 是个人维护的 Telegram userbot 框架。框架与全部官方插件位于同一仓库：
 安装时官方插件随仓库一并下载至 `plugins-available/`，默认不启用，用户按需
 通过 `.tpm` 命令或面板商城启用。当前官方插件共
-<!-- PLUGIN_COUNT -->127<!-- /PLUGIN_COUNT --> 个，清单见文末「插件清单」，
+<!-- PLUGIN_COUNT -->123<!-- /PLUGIN_COUNT --> 个，清单见文末「插件清单」，
 由脚本自动生成。
 
 原插件仓库 `EAlyce/telebox-plugins` 已删除，插件开发与分发统一在本仓库进行。
@@ -309,12 +309,16 @@ bot 私聊里用按钮管理 telebox（状态、插件商城、重启、日志�
 
 ## 内置插件与帮助栏
 
-系统级插件随框架内置（`src/plugin/`），默认启用，不出现在商城与
-已安装列表中，第三方源同名条目会被剔除。核心插件 help、panel、tpm、
-prefix、alias、reload、update 始终启用；agent、bf、debug、exec、kitt、
-leech、loglevel、memory、ping、re、sendLog、sudo、sure、switch、
-watchdog 可在面板设置页「内置插件」中逐个开关，保存后重载生效。
-普通功能插件仍在商城按官方源/第三方源标签页收纳安装。
+系统级插件随框架内置（`src/plugin/`），不出现在商城远程与已安装
+列表中，第三方源同名条目会被剔除；商城「官方内置」栏可只读查看
+全部内置插件（名称、描述、指令与启用状态），不能安装或卸载。
+核心插件 help、panel、tpm、prefix、alias、reload、update 始终启用；
+agent、bf、debug、exec、kitt、leech、loglevel、memory、ping、re、
+sendLog、sudo、sure、switch、watchdog 默认启用，可在面板设置页
+「内置插件」中逐个开关，保存后重载生效。collectbot、dig、
+keep_online、music_hub 为自用内置插件，不进官方插件清单，默认
+关闭，需要时在设置页「内置插件」中开启。普通功能插件仍在商城
+按官方源/第三方源标签页收纳安装。
 
 面板帮助页按插件收纳分组展示全部插件（含内置）的完整指令文案，
 可搜索、可折叠。每条指令可点击运行：无参数直接执行，有参数弹出
@@ -381,7 +385,7 @@ Enable telebox drop alerts (watchdog)? [y/N]:
 - **告警延迟**：探活间隔 5 分钟、连续 3 次失败才报，最迟约 15 分钟
   收到，这是防误报设计。
 
-## 插件清单（<!-- PLUGIN_COUNT -->127<!-- /PLUGIN_COUNT -->）
+## 插件清单（<!-- PLUGIN_COUNT -->123<!-- /PLUGIN_COUNT -->）
 
 以下清单由 `node scripts/plugin-manifest.mjs generate` 根据
 `plugins-available/` 与 `plugins.json` 自动生成，请勿手工编辑计数与条目。
@@ -416,7 +420,6 @@ Enable telebox drop alerts (watchdog)? [y/N]:
 - `clean_member` v1.0.0
 - `clear_sticker` v1.0.0 — 🧹 清理群内贴纸消息
 - `codex_image` v1.0.0 — 通过codex调用gpt-image-2
-- `collectbot` v1.0.0 — 收藏bot接管：所有媒体用MTProto下载归类到OpenList，一条消息编辑进度
 - `convert` v1.0.0
 - `copy_sticker_set` v1.0.0 — 📦 复制贴纸包
 - `cosplay` v1.0.0
@@ -426,7 +429,6 @@ Enable telebox drop alerts (watchdog)? [y/N]:
 - `dbdj` v1.0.0 — 点兵点将
 - `dc` v1.0.0 — 获取指定用户或当前群组/频道的 DC
 - `deepwiki` v1.0.0
-- `dig` v1.0.0 — 调用系统 dig 命令进行查询并显示 IP 归属地及 ASN
 - `diss` v1.0.0 — 🗣️ 儒雅随和版祖安语录
 - `dme` v1.0.0 — 智能防撤回删除插件
 - `duckduckgo` v1.0.0 — DuckDuckGo 搜索（TLS 伪装 + Firecrawl 回退）
@@ -451,7 +453,6 @@ Enable telebox drop alerts (watchdog)? [y/N]:
 - `isalive` v1.0.0 — isalive
 - `javdb` v1.0.0 — JavDB 番号查询
 - `jupai` v1.0.0 — 举牌小人
-- `keep_online` v1.0.0
 - `keyword` v1.0.0 — 关键词回复管理
 - `kkp` v1.0.0 — 🎲 随机色色视频获取
 - `komari` v1.0.0
@@ -463,7 +464,6 @@ Enable telebox drop alerts (watchdog)? [y/N]:
 - `moyu` v1.0.0 — 摸鱼日报
 - `music` v1.0.0 — 🎵 音乐下载助手
 - `music_bot` v1.0.0 — 多音源音乐搜索
-- `music_hub` v1.0.0 — Music Hub 多音源音乐搜索和下载
 - `netease` v1.0.0 — netease
 - `news` v1.0.0 — 🔧 NEWS
 - `nezha` v1.0.0

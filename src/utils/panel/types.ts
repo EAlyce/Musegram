@@ -173,6 +173,16 @@ export interface TpmInstalledPlugin {
   permissions?: string[];
 }
 
+export interface TpmBuiltinPlugin {
+  name: string;
+  label: string;
+  desc: string;
+  commands: string[];
+  core: boolean;
+  selfUse: boolean;
+  enabled: boolean;
+}
+
 export interface HelpCommandInfo {
   command: string;
   aliases: string[];

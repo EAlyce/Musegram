@@ -333,6 +333,9 @@ async function routeApi(
     const q = url.searchParams.get("q") || "";
     return { status: 200, body: await tpm.tpmSearch(q) };
   }
+  if (method === "GET" && p === "/api/tpm/builtin") {
+    return { status: 200, body: await tpm.tpmListBuiltin() };
+  }
   if (method === "GET" && p === "/api/tpm/installed") {
     const verbose = url.searchParams.get("verbose") === "1";
     return { status: 200, body: await tpm.tpmListInstalled(verbose) };

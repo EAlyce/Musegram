@@ -16,6 +16,12 @@ export interface BuiltinPluginInfo {
   label: string;
   /** Core plugins are always on and cannot be toggled. */
   core: boolean;
+  /**
+   * Owner self-use plugins moved out of the store: still shipped as
+   * built-in, but default OFF for other installs (opt in via panel
+   * Settings -> 内置插件). Never listed in the store catalog.
+   */
+  selfUse?: boolean;
 }
 
 export const BUILTIN_PLUGINS: BuiltinPluginInfo[] = [
@@ -43,6 +49,11 @@ export const BUILTIN_PLUGINS: BuiltinPluginInfo[] = [
   { name: "sure", label: "Sure 代发权限", core: false },
   { name: "switch", label: "版本切换", core: false },
   { name: "watchdog", label: "掉线看门狗", core: false },
+  // Self-use: owner plugins, built-in but default off, not in store.
+  { name: "collectbot", label: "收藏接管", core: false, selfUse: true },
+  { name: "dig", label: "DNS 查询", core: false, selfUse: true },
+  { name: "keep_online", label: "保活心跳", core: false, selfUse: true },
+  { name: "music_hub", label: "音乐搜索", core: false, selfUse: true },
 ];
 
 const BUILTIN_NAMES = new Set(BUILTIN_PLUGINS.map((x) => x.name));
@@ -61,21 +72,52 @@ function configPath(): string {
   return path.join(createDirectoryInAssets("builtin"), "config.json");
 }
 
-/** Names of toggleable built-in plugins the user switched off. */
-export function getDisabledBuiltins(): Set<string> {
+interface BuiltinConfig {
+  disabled: string[];
+  /** Self-use built-ins explicitly switched on (they default off). */
+  enabled: string[];
+}
+
+function readConfig(): BuiltinConfig {
   try {
     const cfg = JSON.parse(fs.readFileSync(configPath(), "utf8"));
-    const list = Array.isArray(cfg?.disabled) ? cfg.disabled : [];
-    return new Set(
-      list.filter(
-        (n: unknown) =>
-          typeof n === "string" &&
-          BUILTIN_PLUGINS.some((x) => x.name === n && !x.core),
-      ),
-    );
+    const pick = (v: unknown): string[] =>
+      Array.isArray(v)
+        ? v.filter(
+            (n: unknown): n is string =>
+              typeof n === "string" &&
+              BUILTIN_PLUGINS.some((x) => x.name === n && !x.core),
+          )
+        : [];
+    return { disabled: pick(cfg?.disabled), enabled: pick(cfg?.enabled) };
   } catch {
-    return new Set();
+    return { disabled: [], enabled: [] };
   }
+}
+
+function writeConfig(cfg: BuiltinConfig): void {
+  fs.writeFileSync(
+    configPath(),
+    JSON.stringify(
+      {
+        disabled: [...new Set(cfg.disabled)].sort(),
+        enabled: [...new Set(cfg.enabled)].sort(),
+      },
+      null,
+      2,
+    ) + "\n",
+    "utf8",
+  );
+}
+
+/** Names of toggleable built-in plugins currently switched off. */
+export function getDisabledBuiltins(): Set<string> {
+  const cfg = readConfig();
+  const disabled = new Set(cfg.disabled);
+  for (const x of BUILTIN_PLUGINS) {
+    if (x.selfUse && !cfg.enabled.includes(x.name)) disabled.add(x.name);
+  }
+  return disabled;
 }
 
 export function isBuiltinEnabled(name: string): boolean {
@@ -89,14 +131,15 @@ export function isBuiltinEnabled(name: string): boolean {
 export function setBuiltinEnabled(name: string, enabled: boolean): void {
   const info = builtinPluginInfo(name);
   if (!info || info.core) return;
-  const disabled = getDisabledBuiltins();
-  if (enabled) disabled.delete(name);
-  else disabled.add(name);
-  fs.writeFileSync(
-    configPath(),
-    JSON.stringify({ disabled: [...disabled].sort() }, null, 2) + "\n",
-    "utf8",
-  );
+  const cfg = readConfig();
+  cfg.disabled = cfg.disabled.filter((n) => n !== name);
+  cfg.enabled = cfg.enabled.filter((n) => n !== name);
+  if (enabled) {
+    if (info.selfUse) cfg.enabled.push(name);
+  } else if (!info.selfUse) {
+    cfg.disabled.push(name);
+  }
+  writeConfig(cfg);
 }
 
 export function listBuiltinPlugins(): Array<

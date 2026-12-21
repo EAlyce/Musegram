@@ -202,13 +202,6 @@
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/codex_image.ts"
   },
-  "collectbot": {
-    "version": "1.0.0",
-    "desc": "收藏bot接管：所有媒体用MTProto下载归类到OpenList，一条消息编辑进度",
-    "sha256": "0a365d0a3896c2283e9886a3b44e8d873d618a23b3aae9674c8ccfb43fc7fd68",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/collectbot.ts"
-  },
   "convert": {
     "version": "1.0.0",
     "desc": "",
@@ -271,13 +264,6 @@
     "sha256": "867df2864b34f441aac9776c19d8af055a5394dc7bd81f667fc1816db2397ea8",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/deepwiki.ts"
-  },
-  "dig": {
-    "version": "1.0.0",
-    "desc": "调用系统 dig 命令进行查询并显示 IP 归属地及 ASN",
-    "sha256": "a00078665f64704f5ff7d49c1370653fcf53b291f29acba91e8ca0cf03867b70",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/dig.ts"
   },
   "diss": {
     "version": "1.0.0",
@@ -447,13 +433,6 @@
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/jupai.ts"
   },
-  "keep_online": {
-    "version": "1.0.0",
-    "desc": "",
-    "sha256": "0415ebb69a512edc1c65e8d32eb64343b50c47471e85f6c9d8fb4bd78e4d9bbe",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/keep_online.ts"
-  },
   "keyword": {
     "version": "1.0.0",
     "desc": "关键词回复管理",
@@ -530,13 +509,6 @@
     "sha256": "a4894358d68f9793a77bbf61d522f727894fb4389766baf505a17af593b6072c",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/music_bot.ts"
-  },
-  "music_hub": {
-    "version": "1.0.0",
-    "desc": "Music Hub 多音源音乐搜索和下载",
-    "sha256": "48fbf279cd6c72096ed96425bdaeffd3bffb78708a8dcc446f3eace26726fd7c",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/music_hub.ts"
   },
   "netease": {
     "version": "1.0.0",

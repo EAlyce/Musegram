@@ -1,4 +1,3 @@
-// @telebox-plugin-version: 1.0.0
 import axios from "axios";
 import { userAgent } from "@utils/teleboxInfoHelper";
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";

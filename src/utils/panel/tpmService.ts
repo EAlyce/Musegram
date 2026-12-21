@@ -10,6 +10,7 @@ import { loadPlugins, loadUserPlugin, unloadUserPlugin } from "@utils/pluginMana
 import { syncPluginPanelAdapters } from "./settingsRegistry";
 import { logger } from "@utils/logger";
 import type {
+  TpmBuiltinPlugin,
   TpmInstalledPlugin,
   TpmPluginSource,
   TpmRemotePlugin,
@@ -33,7 +34,7 @@ import {
   type UninstallOutcome,
 } from "@utils/pluginCatalog";
 import { createDirectoryInAssets } from "@utils/pathHelpers";
-import { isBuiltinPlugin } from "@utils/builtinPlugins";
+import { isBuiltinPlugin, listBuiltinPlugins } from "@utils/builtinPlugins";
 
 export const tpmUpdateEmitter = new EventEmitter();
 export const TPM_UPDATE_EVENT = "progress";
@@ -75,6 +76,9 @@ function descFromLocalFile(name: string): string {
     let fp = path.join(PLUGIN_PATH, `${name}.ts`);
     if (!fs.existsSync(fp)) {
       fp = path.join(process.cwd(), "plugins-available", `${name}.ts`);
+    }
+    if (!fs.existsSync(fp)) {
+      fp = path.join(process.cwd(), "src", "plugin", `${name}.ts`);
     }
     if (!fs.existsSync(fp)) return "";
     const src = fs.readFileSync(fp, "utf-8").slice(0, 20000);
@@ -541,4 +545,35 @@ export async function tpmReadPluginSource(
   if (!fs.existsSync(fp)) throw new Error("插件文件不存在");
   const content = fs.readFileSync(fp, "utf-8");
   return { name: safe, content, size: Buffer.byteLength(content) };
+}
+
+/**
+ * Official built-in plugins, read-only store view: every built-in
+ * (core, toggleable, self-use) with label/description/commands and
+ * current enabled state. No install/uninstall from here; toggles live
+ * in panel Settings -> 内置插件.
+ */
+export async function tpmListBuiltin(): Promise<{
+  count: number;
+  items: TpmBuiltinPlugin[];
+}> {
+  const loaded = new Map<string, { description: string; commands: string[] }>();
+  try {
+    for (const x of await listLoadedPlugins()) {
+      loaded.set(x.name, { description: x.description, commands: x.commands });
+    }
+  } catch { /* ignore */ }
+  const items = listBuiltinPlugins().map((x) => {
+    const live = loaded.get(x.name);
+    return {
+      name: x.name,
+      label: x.label,
+      desc: cleanDesc(live?.description) || descFromLocalFile(x.name) || x.label,
+      commands: live?.commands || [],
+      core: x.core,
+      selfUse: !!x.selfUse,
+      enabled: x.enabled,
+    };
+  });
+  return { count: items.length, items };
 }

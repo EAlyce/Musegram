@@ -360,3 +360,15 @@ body.tg-dark .log-ERROR{color:#ef9a9a}
   border-radius:14px;padding:12px 14px;max-height:55vh;overflow-y:auto;
   -webkit-overflow-scrolling:touch}
 .modal-card{max-height:calc(100dvh - 48px);overflow-y:auto}
+
+/* ===== Store card layout: actions never squeeze the text column =====
+   Long trailing button groups (size + update + uninstall) used to be
+   flex:none, crushing .body to a few px so badges/author wrapped one
+   character per line. Body keeps a min basis; actions wrap below. */
+.plugin-item{flex-wrap:wrap;align-items:flex-start}
+.plugin-item .body{flex:1 1 190px;min-width:0}
+.plugin-item .trailing{margin-left:auto;flex-wrap:wrap;justify-content:flex-end;max-width:100%}
+.plugin-item .title{flex-wrap:wrap}
+.badge{white-space:nowrap;flex:none}
+.plugin-meta{overflow-wrap:break-word;word-break:normal;line-height:1.45}
+.segment{padding:7px 13px;font-size:13.5px}
