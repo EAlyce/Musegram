@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.7
+// @musegram-plugin-version: 1.0.8
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -138,6 +138,8 @@ const K = {
   ZEN_WARN_AFTER:   "zen_warn_after",           // 禅模式自动回复超过该条数发警告
   ZEN_BLOCK_AFTER:  "zen_block_after",          // 禅模式自动回复超过该条数举报骚扰并拉黑
   ZEN_RESET_HOURS:  "zen_reset_hours",          // 禅模式计数无消息重置小时数（0=不自动重置）
+  ZEN_ANTIBURST:    "zen_antiburst",            // 禅模式防爆破开关（短时大量私聊触发批量处置）
+  ZEN_ANTIBURST_AT: "zen_antiburst_threshold",  // 防爆破触发起点：30 秒内私聊用户数（最低 100）
 } as const;
 
 const D = {
@@ -146,6 +148,7 @@ const D = {
   FAILED:    "failed_users",
   REPORTED:  "reported_users",
   ZEN_COUNTS: "zen_counts",          // 禅模式按用户自动回复计数（持久化）
+  ZEN_BURST_QUEUE: "zen_burst_queue", // 防爆破待处理队列（持久化，重启不丢）
 } as const;
 
 interface VerifiedRecord { id: number; name: string; username?: string; time: string }
@@ -174,6 +177,8 @@ const DEFAULT_CONFIG = {
   [K.ZEN_WARN_AFTER]:   10,                // 超过 10 条发警告
   [K.ZEN_BLOCK_AFTER]:  20,                // 超过 20 条举报骚扰并拉黑
   [K.ZEN_RESET_HOURS]:  24,                // 24 小时无消息计数重置
+  [K.ZEN_ANTIBURST]:    true,              // 防爆破默认开（仅禅模式开启时生效）
+  [K.ZEN_ANTIBURST_AT]: 100,               // 30 秒内 100 名用户私聊触发（最低 100）
 };
 
 /** Premium 用户策略枚举 */
@@ -193,6 +198,7 @@ const DEFAULT_DATA = {
   [D.FAILED]:    [] as FailedRecord[],
   [D.REPORTED]:  [] as number[],
   [D.ZEN_COUNTS]: [] as ZenCountRecord[],
+  [D.ZEN_BURST_QUEUE]: [] as number[],
 };
 
 // ─── 数据库 ───────────────────────────────────────────────────────────────────
@@ -352,6 +358,13 @@ const cfg = {
     return Number.isFinite(n) ? Math.min(8760, Math.max(0, Math.floor(n))) : 24;
   },
   zenCounts:       () => get<ZenCountRecord[]>(D.ZEN_COUNTS, []),
+  zenAntiburst:    () => get<boolean>(K.ZEN_ANTIBURST, true),
+  zenAntiburstAt:  () => {
+    const n = Number(get<number>(K.ZEN_ANTIBURST_AT, 100));
+    // 触发起点最低 100：低于 100 一律按 100，避免误触发批量处置
+    return Number.isFinite(n) ? Math.min(10000, Math.max(100, Math.floor(n))) : 100;
+  },
+  zenBurstQueue:   () => get<number[]>(D.ZEN_BURST_QUEUE, []),
   premium:         (): PremiumStrategy => {
     const v = get<string>(K.PREMIUM, "none");
     return PREMIUM_STRATEGIES.includes(v as PremiumStrategy) ? v as PremiumStrategy : "none";
@@ -1385,6 +1398,232 @@ function enqueueZenMode(client: TelegramClient, userId: number): Promise<void> {
   return next;
 }
 
+
+// ─── 禅模式防爆破 ─────────────────────────────────────────────────────────────
+// 30 秒窗口内私聊的不同用户数达到触发起点（可自定义，最低 100）即触发：
+// 窗口内全部用户与触发期间新到的私聊用户逐一串行处置——
+// 移入归档 → 举报骚扰 → 拉黑 → 为双方删除（删对话框+聊天记录）。
+// 遇 FLOOD_WAIT 按限制间隔慢慢等、原地重试该步，队列不丢；
+// 队列持久化在 dataDb，进程重启后下一条私聊到达时自动恢复处理。
+// 触发期间不再逐条自动回复，避免回复本身触发限流。
+const ZEN_BURST_WINDOW_MS = 30_000;
+const zenBurstWindow = new Map<number, number>(); // userId -> 最近私聊时间
+const zenBurstQueue: number[] = [];
+const zenBurstQueued = new Set<number>();
+let zenBurstActive = false;
+let zenBurstProcessed = 0;
+let zenBurstTotal = 0;
+let zenBurstWorkerGeneration = -1;
+let zenBurstPersistTick = 0;
+
+const sleepMs = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+function persistZenBurstQueue(force = false) {
+  // 千人队列逐条写盘太重：每 20 次变更落盘一次，关键节点强制落盘
+  if (!force && ++zenBurstPersistTick % 20 !== 0) return;
+  set(D.ZEN_BURST_QUEUE, [...zenBurstQueue]);
+}
+
+function savedZenBurstQueue(): number[] {
+  const raw = cfg.zenBurstQueue();
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.map(Number).filter(id => Number.isFinite(id) && id > 0))];
+}
+
+function stopZenBurst(reason: string) {
+  if (zenBurstActive || zenBurstQueue.length) {
+    log(LogLevel.INFO, `Zen anti-burst stopped (${reason}), dropped queue ${zenBurstQueue.length}`);
+  }
+  zenBurstActive = false;
+  zenBurstQueue.length = 0;
+  zenBurstQueued.clear();
+  zenBurstWindow.clear();
+  set(D.ZEN_BURST_QUEUE, []);
+}
+
+function floodWaitSecondsRaw(e: any): number {
+  const sec = Number(e?.seconds);
+  if (Number.isFinite(sec) && sec > 0) return Math.ceil(sec);
+  const m = String(e?.errorMessage ?? e?.message ?? e).match(/FLOOD_WAIT_(\d+)/);
+  return m ? parseInt(m[1]) : 0;
+}
+
+// 防爆破单步执行：FLOOD_WAIT 按限制间隔等满后原地重试（不设上限、不丢队列）；
+// 其他错误重试 3 次后记录并跳过该步，避免单个坏 peer 卡死整个千人队列。
+async function burstStep(label: string, fn: () => Promise<any>): Promise<boolean> {
+  let fails = 0;
+  for (;;) {
+    try {
+      const r = await fn();
+      if (r === false) throw new Error(`${label} returned false`);
+      return true;
+    } catch (e) {
+      const wait = floodWaitSecondsRaw(e);
+      if (wait > 0) {
+        log(LogLevel.WARN, `${label}: FLOOD_WAIT ${wait}s, waiting in queue`);
+        await sleepMs((wait + 1) * 1000);
+        continue;
+      }
+      fails++;
+      log(LogLevel.WARN, `${label} attempt ${fails}/3 failed`, e);
+      if (fails >= 3) {
+        log(LogLevel.ERROR, `${label} failed after retries, skip step`, e);
+        return false;
+      }
+      await sleepMs(fails * 2000);
+    }
+  }
+}
+
+async function processZenBurstUser(client: TelegramClient, userId: number) {
+  removeCaptchaState(userId);
+  // 1) 移入归档
+  await burstStep(`burst archive ${userId}`, async () => {
+    const peer = await resolveInputPeer(client, userId);
+    return client.invoke(new Api.folders.EditPeerFolders({
+      folderPeers: [new Api.InputFolderPeer({ peer, folderId: 1 })]
+    }));
+  });
+  // 2) 举报骚扰（已举报过的跳过；主接口失败回退对话内举报）
+  await burstStep(`burst report ${userId}`, async () => {
+    if (cfg.reported().includes(userId)) return true;
+    const peer = await resolveInputPeer(client, userId);
+    try {
+      await client.invoke(new Api.account.ReportPeer({
+        peer, reason: new Api.InputReportReasonSpam(), message: REPORT_MESSAGE
+      }));
+    } catch (e) {
+      if (floodWaitSecondsRaw(e) > 0) throw e;
+      await client.invoke(new Api.messages.ReportSpam({ peer }));
+    }
+    const list = cfg.reported();
+    if (!list.includes(userId)) { list.push(userId); set(D.REPORTED, list.slice(-5000)); }
+    return true;
+  });
+  // 3) 拉黑
+  await burstStep(`burst block ${userId}`, async () => {
+    const peer = await resolveInputPeer(client, userId);
+    return client.invoke(new Api.contacts.Block({ id: peer }));
+  });
+  // 4) 为双方删除：revoke 双方撤回 + justClear=false 删对话框，offset 循环删完
+  await burstStep(`burst delete ${userId}`, async () => {
+    const peer = await resolveInputPeer(client, userId);
+    let rounds = 0;
+    for (;;) {
+      const res: any = await client.invoke(new Api.messages.DeleteHistory({
+        peer, justClear: false, revoke: true, maxId: 0,
+      }));
+      rounds++;
+      const offset = Number(res?.offset ?? 0);
+      if (!Number.isFinite(offset) || offset <= 0) break;
+      if (rounds >= 100) {
+        log(LogLevel.WARN, `burst delete ${userId}: offset still ${offset} after ${rounds} rounds, stop`);
+        break;
+      }
+    }
+    return true;
+  });
+  log(LogLevel.INFO, `Zen anti-burst: archived+reported+blocked+deleted ${userId}`);
+}
+
+async function zenBurstWorker(client: TelegramClient, generation: number) {
+  while (zenBurstActive && zenBurstQueue.length) {
+    if (generation !== runtimeGeneration) {
+      // 插件已重载：停下并保留持久化队列，由新一代实例恢复，不双跑
+      log(LogLevel.WARN, `Zen anti-burst worker generation changed, queue kept (${zenBurstQueue.length})`);
+      persistZenBurstQueue(true);
+      return;
+    }
+    if (!cfg.zen() || !cfg.zenAntiburst()) { stopZenBurst("disabled"); break; }
+    const userId = zenBurstQueue.shift()!;
+    zenBurstQueued.delete(userId);
+    try {
+      await processZenBurstUser(client, userId);
+      zenBurstProcessed++;
+    } catch (e) {
+      log(LogLevel.ERROR, `Zen anti-burst user ${userId} failed`, e);
+    }
+    persistZenBurstQueue();
+    await sleepMs(200); // 串行节流，降低触发限流的概率
+  }
+  if (zenBurstActive && !zenBurstQueue.length) {
+    const done = zenBurstProcessed;
+    const total = zenBurstTotal;
+    zenBurstActive = false;
+    zenBurstWindow.clear();
+    persistZenBurstQueue(true);
+    log(LogLevel.INFO, `Zen anti-burst finished: ${done}/${total} users processed`);
+    await notifySelf(client, `🧘 禅模式防爆破处理完成：共处置 ${done} 名用户（归档→举报→拉黑→双方删除）`);
+  }
+}
+
+function startZenBurstWorker(client: TelegramClient) {
+  if (zenBurstWorkerGeneration === runtimeGeneration) return; // 本代 worker 已在跑
+  const generation = runtimeGeneration;
+  zenBurstWorkerGeneration = generation;
+  void zenBurstWorker(client, generation).finally(() => {
+    if (zenBurstWorkerGeneration === generation) zenBurstWorkerGeneration = -1;
+  });
+}
+
+function enqueueZenBurst(client: TelegramClient, userId: number) {
+  if (zenBurstQueued.has(userId)) return;
+  if (zenBurstQueue.length >= 20000) {
+    log(LogLevel.WARN, `Zen anti-burst queue full (20000), skip ${userId}`);
+    return;
+  }
+  zenBurstQueue.push(userId);
+  zenBurstQueued.add(userId);
+  zenBurstTotal++;
+  persistZenBurstQueue();
+  startZenBurstWorker(client);
+}
+
+// 禅模式私聊到达时先过防爆破判定。返回 true 表示已由防爆破接管
+// （触发中/处理中，不再走逐条自动回复）；false 走普通禅模式。
+function noteZenBurstArrival(client: TelegramClient, userId: number): boolean {
+  if (!cfg.zenAntiburst()) return false;
+  if (!zenBurstActive) {
+    const saved = savedZenBurstQueue();
+    if (saved.length) {
+      // 重启/重载后恢复未处理完的队列
+      zenBurstActive = true;
+      zenBurstProcessed = 0;
+      zenBurstTotal = 0;
+      log(LogLevel.INFO, `Zen anti-burst resumed saved queue: ${saved.length} users`);
+      for (const id of saved) enqueueZenBurst(client, id);
+      enqueueZenBurst(client, userId);
+      persistZenBurstQueue(true);
+      return true;
+    }
+  }
+  if (zenBurstActive) {
+    enqueueZenBurst(client, userId);
+    return true;
+  }
+  const now = Date.now();
+  zenBurstWindow.set(userId, now);
+  const threshold = cfg.zenAntiburstAt();
+  if (zenBurstWindow.size >= threshold) {
+    for (const [id, ts] of zenBurstWindow) {
+      if (now - ts > ZEN_BURST_WINDOW_MS) zenBurstWindow.delete(id);
+    }
+    if (zenBurstWindow.size >= threshold) {
+      zenBurstActive = true;
+      zenBurstProcessed = 0;
+      zenBurstTotal = 0;
+      const ids = [...zenBurstWindow.keys()];
+      zenBurstWindow.clear();
+      log(LogLevel.WARN, `Zen anti-burst triggered: ${ids.length} users in 30s (threshold ${threshold})`);
+      void notifySelf(client, `🧘 禅模式防爆破触发：30 秒内 ${ids.length} 名用户私聊，开始逐一归档→举报→拉黑→双方删除，遇限制间隔排队等待`);
+      for (const id of ids) enqueueZenBurst(client, id);
+      persistZenBurstQueue(true);
+      return true;
+    }
+  }
+  return false;
+}
+
 // ─── 消息监听 ─────────────────────────────────────────────────────────────────
 
 async function messageListener(message: Api.Message) {
@@ -1451,9 +1690,12 @@ async function messageListener(message: Api.Message) {
     const botFlag = sender ? isBotFromSender(sender) : await isBot(client, userId);
     if (botFlag) return;
 
-    // 禅模式最高优先级：包括白名单在内所有私聊一律静音归档并回复
+    // 禅模式最高优先级：包括白名单在内所有私聊一律静音归档并回复；
+    // 防爆破触发/处理中则改走批量处置队列（归档→举报→拉黑→双方删除）
     if (cfg.zen()) {
-      await enqueueZenMode(client, userId);
+      if (!noteZenBurstArrival(client, userId)) {
+        await enqueueZenMode(client, userId);
+      }
       return;
     }
 
@@ -1595,7 +1837,9 @@ function helpText(section?: string): string {
 • <code>${p}pmc set premium allow/ban/only/none</code> — Premium 策略
 • <code>${p}pmc set nogroup on/off</code> — 无共同群拒绝私聊（回复+举报+拉黑）
 • <code>${p}pmc zen on/off</code> — 禅模式（最高优先级，拒绝所有私聊含白名单，静音归档并回复；超过 10 条警告，超过 20 条举报骚扰并拉黑）
-• <code>${p}pmc zen reset</code> — 清零禅模式计数</blockquote>
+• <code>${p}pmc zen reset</code> — 清零禅模式计数
+• <code>${p}pmc zen burst on/off</code> — 禅模式防爆破开关（30 秒内大量用户私聊触发批量归档→举报→拉黑→双方删除）
+• <code>${p}pmc zen burst &lt;数量&gt;</code> — 防爆破触发起点（30 秒内私聊用户数，最低 100）</blockquote>
 
 <b>ℹ️ 使用说明：</b>
 • 验证失败默认执行静音+归档
@@ -1785,6 +2029,7 @@ const pmcaptcha = async (message: Api.Message) => {
           `• 插件：${cfg.pluginOn() ? "✅ 启用" : "🚫 禁用"}\n` +
           `• 禅模式：${cfg.zen() ? "🧘 开启（拒绝所有私聊）" : "❌ 关闭"}` +
           `${cfg.zenEscalation() ? `（计数升级：>${cfg.zenWarnAfter()} 条警告，>${cfg.zenBlockAfter()} 条举报拉黑，${cfg.zenResetHours() > 0 ? cfg.zenResetHours() + " 小时无消息重置" : "不自动重置"}，已计数 ${zenCountList().length} 人）` : "（计数升级关）"}\n` +
+          `• 防爆破：${cfg.zenAntiburst() ? `✅ 开启（30 秒内 ≥${cfg.zenAntiburstAt()} 名用户私聊触发${zenBurstActive ? `，处理中：队列 ${zenBurstQueue.length} 人，已处置 ${zenBurstProcessed}/${zenBurstTotal}` : ""}）` : "❌ 关闭"}\n` +
           `• 验证：${cfg.captchaOn() ? "✅ 开启" : "❌ 关闭（默认）"}\n` +
           `• 模式：${htmlEscape(modeLabel(cfg.mode()))}${modeInvalid ? " ⚠️ 原设置无效已自动降级" : ""}\n` +
           `• 超时：${htmlEscape(cfg.timeout() > 0 ? cfg.timeout() + " 秒" : "不限")}\n` +
@@ -1818,7 +2063,7 @@ const pmcaptcha = async (message: Api.Message) => {
         const sub = args[1]?.toLowerCase();
         if (sub === "on" || sub === "off") {
           set(K.ZEN, sub === "on");
-          if (sub === "off") clearZenCounts();
+          if (sub === "off") { clearZenCounts(); stopZenBurst("zen off"); }
           await edit(sub === "on"
             ? `🧘 禅模式已开启：拒绝所有私聊（含白名单），静音归档并回复；自动回复超过 ${cfg.zenWarnAfter()} 条警告，超过 ${cfg.zenBlockAfter()} 条举报骚扰并拉黑`
             : "❌ 禅模式已关闭，计数已清零");
@@ -1829,11 +2074,38 @@ const pmcaptcha = async (message: Api.Message) => {
           await edit("🧘 禅模式计数已清零");
           break;
         }
+        if (sub === "burst") {
+          const arg = args[2]?.toLowerCase();
+          if (arg === "on" || arg === "off") {
+            set(K.ZEN_ANTIBURST, arg === "on");
+            if (arg === "off") stopZenBurst("antiburst off");
+            await edit(arg === "on"
+              ? `🧘 防爆破已开启：30 秒内 ≥${cfg.zenAntiburstAt()} 名用户私聊触发，逐一归档→举报→拉黑→双方删除`
+              : "❌ 防爆破已关闭，待处理队列已清空");
+            break;
+          }
+          const n = Number(arg);
+          if (Number.isFinite(n) && n > 0) {
+            const v = Math.min(10000, Math.max(100, Math.floor(n)));
+            set(K.ZEN_ANTIBURST_AT, v);
+            await edit(`🧘 防爆破触发起点：30 秒内 ≥${v} 名用户私聊${n < 100 ? "（最低 100，已按 100 设置）" : ""}`);
+            break;
+          }
+          await edit(
+            `防爆破：${cfg.zenAntiburst() ? "✅ 开启" : "❌ 关闭"}（30 秒内 ≥${cfg.zenAntiburstAt()} 名用户私聊触发${zenBurstActive ? `，处理中：队列 ${zenBurstQueue.length} 人，已处置 ${zenBurstProcessed}/${zenBurstTotal}` : ""}）\n\n` +
+            `<code>${mainPrefix}pmc zen burst on/off</code> — 开关防爆破\n` +
+            `<code>${mainPrefix}pmc zen burst &lt;数量&gt;</code> — 触发起点（最低 100）`
+          );
+          break;
+        }
         await edit(
           `禅模式：${cfg.zen() ? "🧘 开启" : "❌ 关闭"}\n` +
-          `计数升级：${cfg.zenEscalation() ? `✅ 超过 ${cfg.zenWarnAfter()} 条警告，超过 ${cfg.zenBlockAfter()} 条举报骚扰并拉黑，${cfg.zenResetHours() > 0 ? cfg.zenResetHours() + " 小时无消息重置" : "不自动重置"}，已计数 ${zenCountList().length} 人` : "❌ 关闭"}\n\n` +
+          `计数升级：${cfg.zenEscalation() ? `✅ 超过 ${cfg.zenWarnAfter()} 条警告，超过 ${cfg.zenBlockAfter()} 条举报骚扰并拉黑，${cfg.zenResetHours() > 0 ? cfg.zenResetHours() + " 小时无消息重置" : "不自动重置"}，已计数 ${zenCountList().length} 人` : "❌ 关闭"}\n` +
+          `防爆破：${cfg.zenAntiburst() ? `✅ 30 秒内 ≥${cfg.zenAntiburstAt()} 名用户私聊触发批量归档→举报→拉黑→双方删除${zenBurstActive ? `（处理中：队列 ${zenBurstQueue.length} 人，已处置 ${zenBurstProcessed}/${zenBurstTotal}）` : ""}` : "❌ 关闭"}\n\n` +
           `<code>${mainPrefix}pmc zen on/off</code> — 开关禅模式（关闭清零计数）\n` +
           `<code>${mainPrefix}pmc zen reset</code> — 清零全部计数\n` +
+          `<code>${mainPrefix}pmc zen burst on/off</code> — 防爆破开关\n` +
+          `<code>${mainPrefix}pmc zen burst &lt;数量&gt;</code> — 防爆破触发起点（最低 100）\n` +
           `最高优先级覆盖全部规则，所有私聊静音归档并回复「${ZEN_REPLY}」`
         );
         break;
@@ -2523,6 +2795,8 @@ class PMCaptchaPlugin extends Plugin {
       `• <code>${p}pmc captcha emoji</code> - 表情验证（任意贴纸或表情 emoji）`,
       `• <code>${p}pmc zen on/off</code> - 禅模式（最高优先级拒绝所有私聊，超过 10 条警告，超过 20 条举报拉黑）`,
       `• <code>${p}pmc zen reset</code> - 清零禅模式计数`,
+      `• <code>${p}pmc zen burst on/off</code> - 禅模式防爆破（30 秒内大量私聊触发批量归档→举报→拉黑→双方删除）`,
+      `• <code>${p}pmc zen burst &lt;数量&gt;</code> - 防爆破触发起点（最低 100）`,
       ``,
       `<b>⚙️ 参数设置:</b>`,
       `• <code>${p}pmc set time &lt;秒&gt;</code> - 验证超时（默认30秒）`,
@@ -2556,7 +2830,7 @@ class PMCaptchaPlugin extends Plugin {
   panelAdapter: PanelSettingsAdapter = {
     id: "pmcaptcha",
     title: "pmcaptcha 私聊验证",
-    description: "陌生人私聊验证：禅模式（计数警告/举报拉黑）、表情 / 个位算数、自动过白规则、失败与通过动作",
+    description: "陌生人私聊验证：禅模式（计数警告/举报拉黑/防爆破批量处置）、表情 / 个位算数、自动过白规则、失败与通过动作",
     category: "插件配置",
     icon: "🛡️",
     getSchema: (): PanelSettingField[] => [
@@ -2567,6 +2841,8 @@ class PMCaptchaPlugin extends Plugin {
       { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: K.ZEN_BLOCK_AFTER, label: "禅模式拉黑阈值（条）", type: "number", min: 2, max: 1000, default: 20, description: "自动回复超过该条数举报骚扰并拉黑；必须大于警告阈值" },
       { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: K.ZEN_RESET_HOURS, label: "禅模式计数重置（小时）", type: "number", min: 0, max: 8760, default: 24, description: "无新消息超过该时长计数重置；0 = 不自动重置" },
       { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: "zen_reset_counts", label: "立即清零禅模式计数", type: "boolean", description: "打开即清零全部用户计数并自动复位" },
+      { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: K.ZEN_ANTIBURST, label: "禅模式防爆破", type: "boolean", description: "30 秒内私聊用户数达到触发起点时，逐一归档→举报→拉黑→双方删除；遇操作限制间隔排队等待，不丢队列" },
+      { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: K.ZEN_ANTIBURST_AT, label: "防爆破触发起点（30 秒内用户数）", type: "number", min: 100, max: 10000, default: 100, description: "30 秒内同时私聊的不同用户数达到该值触发防爆破；最低 100" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_ENABLED, label: "启用验证", type: "boolean", description: "陌生人私聊时发送验证题" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.NO_GROUP_REJECT, label: "无共同群直接拒绝", type: "boolean", description: "无共同群的陌生人回复拒绝说明后举报并拉黑，不走验证；查不到共同群数时不误伤" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_MODE, label: "验证方式", type: "select", description: "只保留表情与个位算数两种", options: [
@@ -2608,6 +2884,8 @@ class PMCaptchaPlugin extends Plugin {
         [K.ZEN_BLOCK_AFTER]: cfg.zenBlockAfter(),
         [K.ZEN_RESET_HOURS]: cfg.zenResetHours(),
         zen_reset_counts: false,
+        [K.ZEN_ANTIBURST]: cfg.zenAntiburst(),
+        [K.ZEN_ANTIBURST_AT]: cfg.zenAntiburstAt(),
         [K.CAP_ENABLED]: cfg.captchaOn(),
         [K.NO_GROUP_REJECT]: cfg.noGroupReject(),
         [K.CAP_MODE]: cfg.mode(),
@@ -2636,19 +2914,20 @@ class PMCaptchaPlugin extends Plugin {
       const zenEffective = typeof patch[K.ZEN] === "boolean" ? patch[K.ZEN] : cfg.zen();
       if (zenEffective) {
         const zenKeys = new Set<string>([K.ENABLED, K.ZEN, K.ZEN_ESCALATION, K.ZEN_WARN_AFTER,
-          K.ZEN_BLOCK_AFTER, K.ZEN_RESET_HOURS, "zen_reset_counts"]);
+          K.ZEN_BLOCK_AFTER, K.ZEN_RESET_HOURS, "zen_reset_counts", K.ZEN_ANTIBURST, K.ZEN_ANTIBURST_AT]);
         patch = Object.fromEntries(Object.entries(patch).filter(([k]) => zenKeys.has(k)));
       } else {
         // 禅模式关闭时其相关功能临时失效：面板变灰禁用，后端同步忽略对禅模式子项的写入（禅模式开关本身可操作）
         const zenSubKeys = new Set<string>([K.ZEN_ESCALATION, K.ZEN_WARN_AFTER,
-          K.ZEN_BLOCK_AFTER, K.ZEN_RESET_HOURS, "zen_reset_counts"]);
+          K.ZEN_BLOCK_AFTER, K.ZEN_RESET_HOURS, "zen_reset_counts", K.ZEN_ANTIBURST, K.ZEN_ANTIBURST_AT]);
         patch = Object.fromEntries(Object.entries(patch).filter(([k]) => !zenSubKeys.has(k)));
       }
-      const boolKeys = [K.ENABLED, K.ZEN, K.ZEN_ESCALATION, K.CAP_ENABLED, K.NO_GROUP_REJECT, K.INITIATIVE] as const;
+      const boolKeys = [K.ENABLED, K.ZEN, K.ZEN_ESCALATION, K.ZEN_ANTIBURST, K.CAP_ENABLED, K.NO_GROUP_REJECT, K.INITIATIVE] as const;
       for (const k of boolKeys) {
         if (typeof patch[k] === "boolean") set(k, patch[k]);
       }
-      if (patch[K.ZEN] === false) clearZenCounts();
+      if (patch[K.ZEN] === false) { clearZenCounts(); stopZenBurst("zen off"); }
+      if (patch[K.ZEN_ANTIBURST] === false) stopZenBurst("antiburst off");
       if (patch["zen_reset_counts"] === true) clearZenCounts();
       const patchedMode = normalizeCaptchaMode(patch[K.CAP_MODE]);
       if (patchedMode) set(K.CAP_MODE, patchedMode);
@@ -2660,6 +2939,7 @@ class PMCaptchaPlugin extends Plugin {
       num(K.ZEN_WARN_AFTER, 1, 1000);
       num(K.ZEN_BLOCK_AFTER, 2, 1000);
       num(K.ZEN_RESET_HOURS, 0, 8760);
+      num(K.ZEN_ANTIBURST_AT, 100, 10000);
       num(K.CAP_TIMEOUT, 0, 86400);
       num(K.CAP_TRIES, 0, 100);
       num(K.HISTORY_COUNT, -1, 1000);
