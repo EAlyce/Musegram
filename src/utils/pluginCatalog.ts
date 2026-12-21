@@ -76,6 +76,11 @@ export interface PluginState {
   name: string;
   /** Present in plugins/ (enabled). */
   enabled: boolean;
+  /** Installed into plugins-disabled/ (auto side-effect, not enabled). */
+  installedDisabled: boolean;
+  /** Local copy registers listener/cron/timer/setup automation. */
+  auto: boolean;
+  autoKinds: string[];
   /** Present as built-in official copy. */
   available: boolean;
   /** Version of the enabled copy, else of the available copy. */
@@ -88,7 +93,18 @@ export interface PluginState {
 
 export interface InstallOutcome {
   name: string;
-  action: "remote" | "local" | "local-newer" | "already" | "updated";
+  action:
+    | "remote"
+    | "local"
+    | "local-newer"
+    | "already"
+    | "updated"
+    | "installed-disabled";
+  /** Whether the plugin is enabled (loaded) after this operation. */
+  enabled: boolean;
+  /** Auto side-effect plugin (listener/cron/timer/setup automation). */
+  auto?: boolean;
+  autoKinds?: string[];
   version: string | null;
   remoteVersion: string | null;
   thirdParty: boolean;
@@ -133,6 +149,15 @@ export function pluginsDir(): string {
 export function availableDir(): string {
   return path.join(process.cwd(), "src", "plugin", "official");
 }
+/**
+ * Installed-but-not-enabled user plugins. Auto side-effect third-party
+ * plugins land here on install and are only moved into plugins/ (and
+ * loaded) when the user explicitly enables them (`.tpm enable <name>`
+ * or the panel store button). The loader never scans this directory.
+ */
+export function disabledDir(): string {
+  return path.join(process.cwd(), "plugins-disabled");
+}
 export function thirdPartyBackupDir(): string {
   return path.join(process.cwd(), "backups", "third-party");
 }
@@ -144,6 +169,41 @@ export function enabledPluginPath(name: string): string {
 }
 export function availablePluginPath(name: string): string {
   return path.join(availableDir(), `${name}.ts`);
+}
+export function disabledPluginPath(name: string): string {
+  return path.join(disabledDir(), `${name}.ts`);
+}
+
+/**
+ * Classify plugin source by side effect. Auto = acts without a user
+ * command: message listener, cron/timer task, or setup-time automation.
+ * Pure command plugins (cmdHandlers only) are not auto and keep the
+ * historical install-and-enable behaviour. Conservative on purpose:
+ * a false positive only lands the plugin installed-but-disabled, the
+ * user can still enable it explicitly.
+ */
+export function classifyPluginSource(content: string): {
+  auto: boolean;
+  kinds: string[];
+} {
+  const kinds: string[] = [];
+  if (/\blistenMessageHandler(?!IgnoreEdited)\b/.test(content)) {
+    kinds.push("监听");
+  }
+  if (
+    /^\s+cronTasks\s*[?:=]/m.test(content) ||
+    /cronManager|from\s+["']cron["']|node-cron|scheduleJob/.test(content)
+  ) {
+    kinds.push("定时");
+  }
+  if (/(?<!lifecycle\.)\bsetInterval\s*\(/.test(content)) {
+    kinds.push("定时");
+  }
+  if (/^\s+(async\s+)?setup\s*\(/m.test(content)) {
+    kinds.push("启动自动执行");
+  }
+  const uniq = [...new Set(kinds)];
+  return { auto: uniq.length > 0, kinds: uniq };
 }
 
 export function hashContent(content: string): string {
@@ -193,6 +253,9 @@ export function listEnabledPluginNames(): string[] {
 }
 export function listAvailablePluginNames(): string[] {
   return listTsNames(availableDir());
+}
+export function listDisabledPluginNames(): string[] {
+  return listTsNames(disabledDir());
 }
 
 let localManifestCache: { mtimeMs: number; data: PluginCatalog } | null = null;
@@ -779,6 +842,7 @@ function readFileOrNull(filePath: string): string | null {
 export function getPluginState(name: string, catalog: PluginCatalog): PluginState {
   const entry = catalog[name];
   const enabledContent = readFileOrNull(enabledPluginPath(name));
+  const disabledContent = readFileOrNull(disabledPluginPath(name));
   const availableContent = readFileOrNull(availablePluginPath(name));
   const enabledVersion = enabledContent ? parseVersionHeader(enabledContent) : null;
   const availableVersion = availableContent
@@ -810,12 +874,23 @@ export function getPluginState(name: string, catalog: PluginCatalog): PluginStat
       matchesOfficialBody = true;
     }
   }
+  const disabledVersion = disabledContent
+    ? parseVersionHeader(disabledContent)
+    : null;
   const localVersion =
     enabledVersion ||
+    disabledVersion ||
     (matchesOfficialBody ? availableVersion || remoteVersion : null) ||
     availableVersion;
+  const localContent = enabledContent ?? disabledContent;
+  const cls = localContent
+    ? classifyPluginSource(localContent)
+    : { auto: false, kinds: [] as string[] };
 
   let thirdParty = false;
+  if (disabledContent !== null && enabledContent === null) {
+    thirdParty = !entry || (!!entry.source && entry.source !== "official");
+  }
   if (enabledContent !== null) {
     if (!entry || (entry.source && entry.source !== "official")) {
       thirdParty = true;
@@ -854,13 +929,16 @@ export function getPluginState(name: string, catalog: PluginCatalog): PluginStat
   }
 
   const hasUpdate =
-    enabledContent !== null &&
+    (enabledContent !== null || disabledContent !== null) &&
     !!remoteVersion &&
     compareVersions(remoteVersion, localVersion) > 0;
 
   return {
     name,
     enabled: enabledContent !== null,
+    installedDisabled: disabledContent !== null && enabledContent === null,
+    auto: cls.auto,
+    autoKinds: cls.kinds,
     available: availableContent !== null,
     localVersion,
     remoteVersion,
@@ -894,6 +972,7 @@ export function backupThirdPartyPlugin(name: string): string {
 
 function ensureDirs(): void {
   fs.mkdirSync(pluginsDir(), { recursive: true });
+  fs.mkdirSync(disabledDir(), { recursive: true });
   fs.mkdirSync(availableDir(), { recursive: true });
 }
 
@@ -928,13 +1007,21 @@ export async function downloadVerifiedPlugin(
 }
 
 /**
- * Install / enable one plugin with version comparison:
- * - remote newer than local: download, enable, refresh the built-in copy
- *   and the local manifest; a third-party enabled copy is backed up first.
- * - same version: enable the local copy (no download).
- * - local newer: keep and enable the local copy, never overwrite it.
+ * Install one plugin with version comparison:
+ * - remote newer than local: download; a third-party enabled copy is
+ *   backed up first.
+ * - same version: use the local copy (no download).
+ * - local newer: keep the local copy, never overwrite it.
  * Legacy catalogs without versions fall back to: local copy if present,
  * otherwise download.
+ *
+ * Auto side-effect rule: a plugin that registers a message listener,
+ * cron/timer task or setup-time automation (e.g. auto-deleting command
+ * messages) is NEVER enabled by installing. A fresh install lands in
+ * plugins-disabled/ and only an explicit user action (`.tpm enable
+ * <name>` / panel 启用 button) moves it into plugins/ and loads it.
+ * Updating a plugin the user already enabled keeps it enabled. Pure
+ * command plugins keep the historical install-and-enable behaviour.
  */
 export async function installPluginByName(
   name: string,
@@ -948,17 +1035,25 @@ export async function installPluginByName(
   const entry = catalog[name];
   const state = getPluginState(name, catalog);
   const enabledPath = enabledPluginPath(name);
+  const disabledPath = disabledPluginPath(name);
   const availablePath = availablePluginPath(name);
+  const wasEnabled = state.enabled;
 
   const download = async (): Promise<InstallOutcome> => {
     if (!entry?.url) throw new Error(`未找到插件 ${name} 的远程资源`);
     const { content: downloaded, warning } = await downloadVerifiedPlugin(name, entry);
     const res = { data: downloaded };
+    const cls = classifyPluginSource(res.data);
+    // Fresh install of an auto side-effect plugin: installed, NOT enabled.
+    const landDisabled = !wasEnabled && (cls.auto || state.installedDisabled);
     let backupPath: string | undefined;
     if (state.enabled && state.thirdParty) {
       backupPath = backupThirdPartyPlugin(name);
     }
-    fs.writeFileSync(enabledPath, res.data, "utf8");
+    fs.writeFileSync(landDisabled ? disabledPath : enabledPath, res.data, "utf8");
+    if (!landDisabled && fs.existsSync(disabledPath)) {
+      fs.unlinkSync(disabledPath);
+    }
     // Official copies also refresh the built-in copy + local manifest.
     if (!entry.source || entry.source === "official") {
       fs.writeFileSync(availablePath, res.data, "utf8");
@@ -970,7 +1065,14 @@ export async function installPluginByName(
     }
     return {
       name,
-      action: state.enabled ? "updated" : "remote",
+      action: landDisabled
+        ? "installed-disabled"
+        : state.enabled
+          ? "updated"
+          : "remote",
+      enabled: !landDisabled,
+      auto: cls.auto,
+      autoKinds: cls.kinds,
       version: parseVersionHeader(res.data) || entry.version || null,
       remoteVersion: entry.version || null,
       thirdParty: !!entry.source && entry.source !== "official",
@@ -984,12 +1086,45 @@ export async function installPluginByName(
   };
 
   const enableLocal = (action: InstallOutcome["action"]): InstallOutcome => {
-    if (!state.enabled) {
-      fs.copyFileSync(availablePath, enabledPath);
+    if (state.enabled) {
+      return {
+        name,
+        action,
+        enabled: true,
+        auto: state.auto,
+        autoKinds: state.autoKinds,
+        version: state.localVersion,
+        remoteVersion: state.remoteVersion,
+        thirdParty: state.thirdParty,
+      };
+    }
+    const srcPath = state.installedDisabled ? disabledPath : availablePath;
+    const content = readFileOrNull(srcPath) || "";
+    const cls = classifyPluginSource(content);
+    if (cls.auto) {
+      // Auto side-effect: installing never enables it.
+      if (!state.installedDisabled) fs.copyFileSync(srcPath, disabledPath);
+      return {
+        name,
+        action: "installed-disabled",
+        enabled: false,
+        auto: true,
+        autoKinds: cls.kinds,
+        version: state.localVersion,
+        remoteVersion: state.remoteVersion,
+        thirdParty: state.thirdParty,
+      };
+    }
+    fs.copyFileSync(srcPath, enabledPath);
+    if (state.installedDisabled && fs.existsSync(disabledPath)) {
+      fs.unlinkSync(disabledPath);
     }
     return {
       name,
       action,
+      enabled: true,
+      auto: false,
+      autoKinds: [],
       version: state.localVersion,
       remoteVersion: state.remoteVersion,
       thirdParty: state.thirdParty,
@@ -997,7 +1132,9 @@ export async function installPluginByName(
   };
 
   if (!entry) {
-    if (state.available || state.enabled) return enableLocal("local");
+    if (state.available || state.enabled || state.installedDisabled) {
+      return enableLocal("local");
+    }
     throw new Error(`未找到插件 ${name} 的远程资源`);
   }
 
@@ -1018,10 +1155,22 @@ export async function installPluginByName(
         if (state.enabled && state.thirdParty) {
           backupPath = backupThirdPartyPlugin(name);
         }
-        fs.copyFileSync(availablePath, enabledPath);
+        const cls = classifyPluginSource(availableContent);
+        const landDisabled = !wasEnabled && (cls.auto || state.installedDisabled);
+        fs.copyFileSync(
+          availablePath,
+          landDisabled ? disabledPath : enabledPath,
+        );
         return {
           name,
-          action: state.enabled ? "updated" : "local",
+          action: landDisabled
+            ? "installed-disabled"
+            : state.enabled
+              ? "updated"
+              : "local",
+          enabled: !landDisabled,
+          auto: cls.auto,
+          autoKinds: cls.kinds,
           version: remoteVersion,
           remoteVersion,
           thirdParty: false,
@@ -1031,7 +1180,9 @@ export async function installPluginByName(
       return download();
     }
     if (cmp < 0) {
-      if (state.enabled || state.available) return enableLocal("local-newer");
+      if (state.enabled || state.available || state.installedDisabled) {
+        return enableLocal("local-newer");
+      }
       return download();
     }
     // Same version.
@@ -1039,9 +1190,24 @@ export async function installPluginByName(
       return {
         name,
         action: "already",
+        enabled: true,
+        auto: state.auto,
+        autoKinds: state.autoKinds,
         version: state.localVersion,
         remoteVersion,
         thirdParty: false,
+      };
+    }
+    if (state.installedDisabled) {
+      return {
+        name,
+        action: "already",
+        enabled: false,
+        auto: state.auto,
+        autoKinds: state.autoKinds,
+        version: state.localVersion,
+        remoteVersion,
+        thirdParty: state.thirdParty,
       };
     }
     if (state.available) {
@@ -1054,6 +1220,9 @@ export async function installPluginByName(
         return {
           name,
           action: "local",
+          enabled: true,
+          auto: state.auto,
+          autoKinds: state.autoKinds,
           version: state.localVersion,
           remoteVersion,
           thirdParty: false,
@@ -1073,13 +1242,61 @@ export async function installPluginByName(
     return {
       name,
       action: "already",
+      enabled: true,
+      auto: state.auto,
+      autoKinds: state.autoKinds,
       version: state.localVersion,
       remoteVersion,
       thirdParty: state.thirdParty,
     };
   }
-  if (state.available) return enableLocal("local");
+  if (state.available || state.installedDisabled) return enableLocal("local");
   return download();
+}
+
+/**
+ * Explicitly enable an installed-but-disabled user plugin: move it from
+ * plugins-disabled/ into plugins/. Caller loads it afterwards. This is
+ * the only path that enables an auto side-effect plugin.
+ */
+export function enablePluginByName(name: string): {
+  name: string;
+  alreadyEnabled: boolean;
+} {
+  if (!isValidPluginName(name)) throw new Error(`非法插件名: ${name}`);
+  if (isBuiltinPlugin(name)) {
+    throw new Error(`插件 ${name} 为官方内置，在设置页「内置插件」开关`);
+  }
+  ensureDirs();
+  const src = disabledPluginPath(name);
+  const dest = enabledPluginPath(name);
+  if (fs.existsSync(dest)) return { name, alreadyEnabled: true };
+  if (!fs.existsSync(src)) {
+    throw new Error(`插件 ${name} 未安装，先用 .tpm i ${name} 安装`);
+  }
+  fs.renameSync(src, dest);
+  return { name, alreadyEnabled: false };
+}
+
+/** Explicitly disable an enabled user plugin (move back, keep file). */
+export function disablePluginByName(name: string): {
+  name: string;
+  alreadyDisabled: boolean;
+} {
+  if (!isValidPluginName(name)) throw new Error(`非法插件名: ${name}`);
+  if (isBuiltinPlugin(name)) {
+    throw new Error(`插件 ${name} 为官方内置，在设置页「内置插件」开关`);
+  }
+  ensureDirs();
+  const src = enabledPluginPath(name);
+  const dest = disabledPluginPath(name);
+  if (!fs.existsSync(src)) {
+    if (fs.existsSync(dest)) return { name, alreadyDisabled: true };
+    throw new Error(`插件 ${name} 未安装`);
+  }
+  if (fs.existsSync(dest)) fs.unlinkSync(dest);
+  fs.renameSync(src, dest);
+  return { name, alreadyDisabled: false };
 }
 
 /**
@@ -1096,7 +1313,7 @@ export async function updatePluginByName(
   if (!isValidPluginName(name)) throw new Error(`非法插件名: ${name}`);
   const entry = catalog[name];
   const state = getPluginState(name, catalog);
-  if (!state.enabled || !entry?.url) return null;
+  if ((!state.enabled && !state.installedDisabled) || !entry?.url) return null;
 
   if (entry.version && state.localVersion) {
     const cmp = compareVersions(entry.version, state.localVersion);
@@ -1112,13 +1329,18 @@ export async function updatePluginByName(
   // Legacy / custom catalog without versions: content comparison.
   const { content: downloaded, warning } = await downloadVerifiedPlugin(name, entry);
   const res = { data: downloaded };
-  const current = readFileOrNull(enabledPluginPath(name)) || "";
+  const targetPath = state.enabled
+    ? enabledPluginPath(name)
+    : disabledPluginPath(name);
+  const current = readFileOrNull(targetPath) || "";
   if (hashContent(current) === hashContent(res.data)) return null;
   if (state.thirdParty && !opts?.force) return null;
   let backupPath: string | undefined;
-  if (state.thirdParty) backupPath = backupThirdPartyPlugin(name);
+  if (state.thirdParty && state.enabled) {
+    backupPath = backupThirdPartyPlugin(name);
+  }
   ensureDirs();
-  fs.writeFileSync(enabledPluginPath(name), res.data, "utf8");
+  fs.writeFileSync(targetPath, res.data, "utf8");
   if (!entry.source || entry.source === "official") {
     fs.writeFileSync(availablePluginPath(name), res.data, "utf8");
     syncLocalManifestEntry(name, {
@@ -1127,9 +1349,13 @@ export async function updatePluginByName(
       sha256: hashContent(res.data),
     });
   }
+  const cls = classifyPluginSource(res.data);
   return {
     name,
     action: "updated",
+    enabled: state.enabled,
+    auto: cls.auto,
+    autoKinds: cls.kinds,
     version: parseVersionHeader(res.data) || entry.version || null,
     remoteVersion: entry.version || null,
     thirdParty: !!entry.source && entry.source !== "official",
@@ -1156,7 +1382,9 @@ export function uninstallPluginByName(
     throw new Error(`插件 ${name} 为官方内置，不能卸载（设置页「内置插件」可开关）`);
   }
   const state = getPluginState(name, catalog);
-  const src = enabledPluginPath(name);
+  const src = fs.existsSync(enabledPluginPath(name))
+    ? enabledPluginPath(name)
+    : disabledPluginPath(name);
   if (!fs.existsSync(src)) throw new Error(`未找到插件 ${name}`);
   ensureDirs();
 

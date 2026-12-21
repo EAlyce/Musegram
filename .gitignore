@@ -63,4 +63,6 @@ src/**/*.js.map
 # enabled user plugins / third-party backups (official copies live in plugins-available/)
 plugins/*.ts
 !plugins/.gitkeep
+plugins-disabled/*.ts
+!plugins-disabled/.gitkeep
 backups/

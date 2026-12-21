@@ -18,6 +18,10 @@ import {
   installPluginByName,
   updatePluginByName,
   uninstallPluginByName,
+  enablePluginByName,
+  disablePluginByName,
+  classifyPluginSource,
+  disabledPluginPath,
   listEnabledPluginNames,
   addRegisteredSource,
   removeRegisteredSource,
@@ -26,7 +30,11 @@ import {
   type PluginCatalog,
   type InstallOutcome,
 } from "@utils/pluginCatalog";
-import { isBuiltinPlugin } from "@utils/builtinPlugins";
+import {
+  isBuiltinPlugin,
+  builtinPluginInfo,
+  setBuiltinEnabled,
+} from "@utils/builtinPlugins";
 
 const prefixes = getPrefixes();
 const mainPrefix = prefixes[0];
@@ -81,7 +89,12 @@ function hashPluginContent(content: string): string {
 function formatInstallOutcome(outcome: InstallOutcome): string {
   const version = outcome.version ? ` v${outcome.version}` : "";
   const lines: string[] = [];
-  if (outcome.action === "remote") {
+  if (outcome.action === "installed-disabled" || outcome.enabled === false) {
+    lines.push(
+      `插件 ${outcome.name}${version} 已安装，未启用（自动${outcome.autoKinds?.length ? outcome.autoKinds.join("/") : "副作用"}类插件禁止默认启用）`,
+    );
+    lines.push(`启用: ${mainPrefix}tpm enable ${outcome.name}`);
+  } else if (outcome.action === "remote") {
     lines.push(`插件 ${outcome.name}${version} 已从远程下载并启用`);
   } else if (outcome.action === "updated") {
     lines.push(`插件 ${outcome.name} 已更新到${version || "远程版本"}并重新加载`);
@@ -406,6 +419,7 @@ async function installPluginBatch(
   let failedCount = 0;
   const failedPlugins: string[] = [];
   const backupNotes: string[] = [];
+  const disabledNames: string[] = [];
 
   await sendOrEditMessage(
     statusMsg,
@@ -430,6 +444,7 @@ async function installPluginBatch(
       if (outcome.backupPath) {
         backupNotes.push(`${pluginName} [第三方] 备份: ${outcome.backupPath}`);
       }
+      if (outcome.enabled === false) disabledNames.push(pluginName);
       installedCount++;
       await lifecycleDelay(100, "tpm:batch-install-throttle");
     } catch (error) {
@@ -452,6 +467,9 @@ async function installPluginBatch(
         ? `\n• ... 还有 ${failedPlugins.length - 5} 个失败`
         : "";
     resultMsg += `\n\n❌ <b>失败列表:</b>\n• ${failedList}${moreFailures}`;
+  }
+  if (disabledNames.length > 0) {
+    resultMsg += `\n\n⏸ <b>已安装未启用（自动类，禁止默认启用）:</b>\n• ${disabledNames.slice(0, 10).map(htmlEscape).join("\n• ")}\n逐个启用: <code>${mainPrefix}tpm enable 插件名</code>`;
   }
   resultMsg += `\n\n🔄 插件已重新加载，可以开始使用!`;
   await reloadAndFinalize(statusMsg, resultMsg, { parseMode: "html" });
@@ -478,7 +496,12 @@ async function installPlugin(args: string[], msg: Api.Message) {
         
         const pluginName = fileName.replace(".ts", "");
         const statusMsg = await sendOrEditMessage(msg, `🔍 正在验证插件 ${pluginName} ...`);
-        const filePath = path.join(PLUGIN_PATH, fileName);
+        // Land in plugins-disabled first: auto side-effect plugins must
+        // not be enabled by installing; pure command plugins move on.
+        fs.mkdirSync(path.dirname(disabledPluginPath(pluginName)), {
+          recursive: true,
+        });
+        const filePath = disabledPluginPath(pluginName);
 
         await msg.client?.downloadMedia(replied, { outputFile: filePath });
         
@@ -516,11 +539,24 @@ async function installPlugin(args: string[], msg: Api.Message) {
           console.error(`[TPM] 清除数据库记录失败: ${error}`);
         }
 
-        await reloadAndFinalize(
-          statusMsg,
-          `✅ 插件 ${htmlEscape(pluginName)} 已安装并加载成功${overrideMessage}`,
-          { parseMode: "html" }
+        const cls = classifyPluginSource(
+          fs.readFileSync(filePath, "utf8"),
         );
+        if (cls.auto) {
+          await reloadAndFinalize(
+            statusMsg,
+            `✅ 插件 ${htmlEscape(pluginName)} 已安装，未启用（自动${cls.kinds.join("/")}类插件禁止默认启用）\n启用: <code>${mainPrefix}tpm enable ${htmlEscape(pluginName)}</code>${overrideMessage}`,
+            { parseMode: "html" }
+          );
+        } else {
+          fs.mkdirSync(PLUGIN_PATH, { recursive: true });
+          fs.renameSync(filePath, path.join(PLUGIN_PATH, fileName));
+          await reloadAndFinalize(
+            statusMsg,
+            `✅ 插件 ${htmlEscape(pluginName)} 已安装并加载成功${overrideMessage}`,
+            { parseMode: "html" }
+          );
+        }
       } else {
         await sendOrEditMessage(msg, "请回复一个插件文件");
       }
@@ -1251,6 +1287,53 @@ async function handleSourceCommand(args: string[], msg: Api.Message): Promise<vo
   await sendOrEditMessage(msg, `❌ 未知 source 子命令: ${codeTag(subCmd)}\n\n用法:\n• <code>${mainPrefix}tpm source add &lt;url&gt;</code> - 添加第三方源\n• <code>${mainPrefix}tpm source remove &lt;源id&gt;</code> - 移除单个\n• <code>${mainPrefix}tpm source remove</code> - 清除全部第三方源\n• <code>${mainPrefix}tpm source</code> - 查看全部插件源`, { parseMode: "html" });
 }
 
+async function setPluginEnabled(
+  names: string[],
+  enable: boolean,
+  msg: Api.Message,
+) {
+  if (names.length === 0) {
+    await sendOrEditMessage(
+      msg,
+      `请提供要${enable ? "启用" : "停用"}的插件名称`,
+    );
+    return;
+  }
+  const lines: string[] = [];
+  for (const name of names) {
+    try {
+      const info = builtinPluginInfo(name);
+      if (info) {
+        if (info.core) {
+          lines.push(`插件 ${name} 为核心内置，始终启用`);
+          continue;
+        }
+        setBuiltinEnabled(name, enable);
+        lines.push(`插件 ${name} 已${enable ? "启用" : "停用"}（内置）`);
+      } else if (enable) {
+        const r = enablePluginByName(name);
+        lines.push(
+          r.alreadyEnabled
+            ? `插件 ${name} 已在启用状态`
+            : `插件 ${name} 已启用`,
+        );
+      } else {
+        const r = disablePluginByName(name);
+        lines.push(
+          r.alreadyDisabled
+            ? `插件 ${name} 已在停用状态`
+            : `插件 ${name} 已停用（文件保留，可随时启用）`,
+        );
+      }
+    } catch (e) {
+      lines.push(
+        `插件 ${name} ${enable ? "启用" : "停用"}失败: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  }
+  await reloadAndFinalize(msg, lines.join("\n"));
+}
+
 class TpmPlugin extends Plugin {
 
   description: string = `<b>📦 TeleBox 插件管理器 (TPM)</b>
@@ -1265,6 +1348,8 @@ class TpmPlugin extends Plugin {
 • <code>${mainPrefix}tpm i [插件名1] [插件名2]</code> - 安装多个插件
 • <code>${mainPrefix}tpm i all</code> - 一键安装全部远程插件
 • <code>${mainPrefix}tpm i</code> (回复插件文件) - 安装本地插件文件
+• <code>${mainPrefix}tpm enable [插件名]</code> - 启用插件（自动监听/定时类插件安装后默认关闭，必须用此指令或面板按钮启用；官方内置同样适用）
+• <code>${mainPrefix}tpm disable [插件名]</code> - 停用插件（文件保留）
 
 <b>🔄 更新插件:</b>
 • <code>${mainPrefix}tpm update</code> (别名: <code>updateAll</code>, <code>ua</code>) - 一键更新所有已启用的插件（先比远程版本，有新版才下载）
@@ -1298,6 +1383,8 @@ class TpmPlugin extends Plugin {
       const cmd = args[0];
       if (cmd === "install" || cmd === "i") {
         await installPlugin(args, msg);
+      } else if (cmd === "enable" || cmd === "disable") {
+        await setPluginEnabled(args.slice(1), cmd === "enable", msg);
       } else if (
         cmd === "uninstall" ||
         cmd == "un" ||

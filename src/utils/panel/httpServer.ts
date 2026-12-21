@@ -350,6 +350,24 @@ async function routeApi(
     if (!names.length) return { status: 400, body: { error: "缺少 names" } };
     return { status: 200, body: await tpm.tpmInstall(names) };
   }
+  if (method === "POST" && p === "/api/tpm/enable") {
+    const body = await parseJsonBody(req);
+    const names = Array.isArray(body.names)
+      ? body.names.map(String)
+      : body.name
+        ? [String(body.name)]
+        : [];
+    return { status: 200, body: await tpm.tpmEnable(names) };
+  }
+  if (method === "POST" && p === "/api/tpm/disable") {
+    const body = await parseJsonBody(req);
+    const names = Array.isArray(body.names)
+      ? body.names.map(String)
+      : body.name
+        ? [String(body.name)]
+        : [];
+    return { status: 200, body: await tpm.tpmDisable(names) };
+  }
   if (method === "POST" && p === "/api/tpm/uninstall") {
     const body = await parseJsonBody(req);
     const names = Array.isArray(body.names)

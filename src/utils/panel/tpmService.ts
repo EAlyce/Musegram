@@ -24,7 +24,10 @@ import {
   installPluginByName,
   updatePluginByName,
   uninstallPluginByName,
+  enablePluginByName,
+  disablePluginByName,
   listEnabledPluginNames,
+  listDisabledPluginNames,
   getRegisteredSources,
   addRegisteredSource,
   removeRegisteredSource,
@@ -237,6 +240,9 @@ export async function tpmSearch(keyword = ""): Promise<{
           status = "installed";
           installed++;
         }
+      } else if (state.installedDisabled && isWinner) {
+        status = "disabled";
+        installed++;
       } else if (!state.enabled) {
         remoteOnly++;
       }
@@ -258,11 +264,14 @@ export async function tpmSearch(keyword = ""): Promise<{
         remoteVersion: info?.version || null,
         thirdParty: itemThirdParty,
         hasUpdate: isWinner ? state.hasUpdate : false,
+        auto: state.auto,
+        autoKinds: state.autoKinds,
       });
     }
   }
 
-  for (const name of local) {
+  const localAll = new Set([...local, ...listDisabledPluginNames()]);
+  for (const name of localAll) {
     if (isBuiltinPlugin(name)) continue;
     if (catalog[name]) continue;
     if (!matches(name)) continue;
@@ -273,7 +282,9 @@ export async function tpmSearch(keyword = ""): Promise<{
       name,
       url: db.data[name]?.url || "",
       desc: cleanDesc(db.data[name]?.desc) || descFromLocalFile(name) || "本地插件",
-      status: "local",
+      status: state.installedDisabled ? "disabled" : "local",
+      auto: state.auto,
+      autoKinds: state.autoKinds,
       source: "custom",
       sourceId: "local",
       sourceName: "本地第三方",
@@ -327,13 +338,17 @@ export async function tpmListInstalled(verbose = false): Promise<{
 }> {
   const db = await getDatabase();
   const { catalog } = await rebuildPluginDb(db);
-  const local = listLocalPluginFiles().filter((n) => !isBuiltinPlugin(n));
+  const local = [
+    ...new Set([...listLocalPluginFiles(), ...listDisabledPluginNames()]),
+  ].filter((n) => !isBuiltinPlugin(n));
   const items: TpmInstalledPlugin[] = local
     .sort((a, b) => a.localeCompare(b))
     .map((name) => {
       const rec = db.data[name];
-      const filePath = path.join(PLUGIN_PATH, `${name}.ts`);
       const state = getPluginState(name, catalog);
+      const filePath = state.enabled
+        ? path.join(PLUGIN_PATH, `${name}.ts`)
+        : path.join(process.cwd(), "plugins-disabled", `${name}.ts`);
       let fileSize: number | undefined;
       if (verbose && fs.existsSync(filePath)) {
         try {
@@ -344,6 +359,9 @@ export async function tpmListInstalled(verbose = false): Promise<{
       }
       return {
         name,
+        enabled: state.enabled,
+        auto: state.auto,
+        autoKinds: state.autoKinds,
         url: rec?.url || catalog[name]?.url,
         desc: cleanDesc(rec?.desc || catalog[name]?.desc) || descFromLocalFile(name) || undefined,
         updatedAt: rec?._updatedAt,
@@ -390,7 +408,8 @@ export async function tpmInstall(
       try {
         const outcome = await installPluginByName(name, catalog);
         await recordInstalled(name, catalog);
-        await incrementalLoad(name);
+        // Auto side-effect plugins install disabled: never load here.
+        if (outcome.enabled) await incrementalLoad(name);
         ok.push(name);
         details.push(outcome);
       } catch (e: unknown) {
@@ -401,6 +420,56 @@ export async function tpmInstall(
       }
     }
     return { ok, failed, details };
+  });
+}
+
+export async function tpmEnable(names: string[]): Promise<{
+  ok: string[];
+  failed: Array<{ name: string; error: string }>;
+}> {
+  return withLock(async () => {
+    const ok: string[] = [];
+    const failed: Array<{ name: string; error: string }> = [];
+    for (const raw of names) {
+      const name = raw.trim();
+      if (!name) continue;
+      try {
+        enablePluginByName(name);
+        await incrementalLoad(name);
+        ok.push(name);
+      } catch (e: unknown) {
+        failed.push({
+          name,
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
+    }
+    return { ok, failed };
+  });
+}
+
+export async function tpmDisable(names: string[]): Promise<{
+  ok: string[];
+  failed: Array<{ name: string; error: string }>;
+}> {
+  return withLock(async () => {
+    const ok: string[] = [];
+    const failed: Array<{ name: string; error: string }> = [];
+    for (const raw of names) {
+      const name = raw.trim();
+      if (!name) continue;
+      try {
+        await incrementalUnload(name);
+        disablePluginByName(name);
+        ok.push(name);
+      } catch (e: unknown) {
+        failed.push({
+          name,
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
+    }
+    return { ok, failed };
   });
 }
 
@@ -572,6 +641,7 @@ export async function tpmListBuiltin(): Promise<{
       commands: live?.commands || [],
       core: x.core,
       selfUse: !!x.selfUse,
+      auto: !!x.auto,
       enabled: x.enabled,
     };
   });

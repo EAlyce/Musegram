@@ -472,7 +472,7 @@
     const stats = $("#tpm-stats");
     const src = tpmSources.find((x) => x.id === tpmSourceId);
     const items = tpmItems.filter((x) => (x.sourceId || "official") === tpmSourceId);
-    const installed = items.filter((x) => x.status === "installed" || x.status === "local").length;
+    const installed = items.filter((x) => x.status === "installed" || x.status === "local" || x.status === "disabled").length;
     stats.innerHTML = `${escape(src ? src.name : "")} · 共 ${items.length} 个插件 | ✅ ${installed} 已装 | ❌ ${items.length - installed} 未装${src && !src.official ? " | ⚠️ 第三方源" : ""}`;
     if (!items.length) {
       list.innerHTML = `<div class="empty">${src && src.error ? "❌ 该源拉取失败" : "无结果"}</div>`;
@@ -498,16 +498,21 @@
   function pluginBadges(p) {
     const statusBadge = p.status === "installed"
       ? '<span class="badge ok status-badge">已装</span>'
-      : p.status === "local"
-        ? '<span class="badge warn status-badge">本地</span>'
-        : '<span class="badge err status-badge">未装</span>';
+      : p.status === "disabled"
+        ? '<span class="badge warn status-badge">已装 · 未启用</span>'
+        : p.status === "local"
+          ? '<span class="badge warn status-badge">本地</span>'
+          : '<span class="badge err status-badge">未装</span>';
+    const autoBadge = p.auto
+      ? ` <span class="badge warn">自动${p.autoKinds && p.autoKinds.length ? " · " + escape(p.autoKinds.join("/")) : ""}</span>`
+      : "";
     const thirdPartyBadge = p.thirdParty
       ? ' <span class="badge err">第三方</span>'
       : "";
     const updateBadge = p.hasUpdate
       ? ' <span class="badge warn">有更新</span>'
       : "";
-    return statusBadge + thirdPartyBadge + updateBadge;
+    return statusBadge + autoBadge + thirdPartyBadge + updateBadge;
   }
 
   function pluginVersionLine(p) {
@@ -518,6 +523,14 @@
   }
 
   function pluginActionButtons(p) {
+    if (p.status === "disabled") {
+      const updateBtn = p.hasUpdate
+        ? `<button class="btn sm filled" data-tpm-update="${escape(p.name)}">更新</button>`
+        : "";
+      return updateBtn +
+        `<button class="btn sm filled" data-tpm-enable="${escape(p.name)}">启用</button>` +
+        `<button class="btn sm outlined" data-tpm-uninstall="${escape(p.name)}">卸载</button>`;
+    }
     const enabled = p.status === "installed" || p.status === "local";
     if (!enabled) {
       return `<button class="btn sm filled" data-tpm-install="${escape(p.name)}">安装</button>`;
@@ -527,6 +540,7 @@
       ? `<button class="btn sm filled" data-tpm-update="${escape(p.name)}">更新</button>`
       : "";
     return updateBtn +
+      `<button class="btn sm outlined" data-tpm-disable="${escape(p.name)}">停用</button>` +
       `<button class="btn sm outlined" data-tpm-uninstall="${escape(p.name)}">卸载</button>`;
   }
 
@@ -536,6 +550,9 @@
     if (d.action === "local") msg = "✅ 已用本地副本启用 " + name + (d.version ? " v" + d.version : "");
     if (d.action === "local-newer") msg = "✅ 本地版本更高，未覆盖，已启用 " + name + (d.version ? " v" + d.version : "");
     if (d.action === "updated") msg = "✅ 已更新 " + name + (d.version ? " v" + d.version : "");
+    if (d.action === "installed-disabled" || d.enabled === false) {
+      msg = "✅ 已安装 " + name + "，自动类插件默认关闭，点「启用」或发 .tpm enable " + name + " 后生效";
+    }
     if (d.backupPath) {
       toast(msg + "；第三方原版本已备份到 " + d.backupPath, 8000);
     } else {
@@ -570,6 +587,12 @@
           const r = await post("/tpm/install", { names: [name] });
           if (r.failed?.length) { toast("❌ " + r.failed[0].error); done(); loadTpm(tab); }
           else {
+            const d = (r.details || [])[0] || {};
+            if (d.enabled === false) {
+              installToast(name, r);
+              loadTpm(tab);
+              return;
+            }
             const item = btn.closest(".list-item");
             if (item) {
               const badge = item.querySelector(".status-badge");
@@ -597,6 +620,28 @@
             installToast(name, r);
             refreshAfterOp(tab);
           }
+        } catch (e) { toast("❌ " + e.message); done(); }
+      };
+    });
+    $$("[data-tpm-enable]").forEach((btn) => {
+      btn.onclick = async () => {
+        const name = btn.dataset.tpmEnable;
+        const done = setBtnLoading(btn, "启用中…");
+        try {
+          const r = await post("/tpm/enable", { names: [name] });
+          if (r.failed?.length) { toast("❌ " + r.failed[0].error); done(); }
+          else { toast("✅ 已启用 " + name); loadTpm(tab); }
+        } catch (e) { toast("❌ " + e.message); done(); }
+      };
+    });
+    $$("[data-tpm-disable]").forEach((btn) => {
+      btn.onclick = async () => {
+        const name = btn.dataset.tpmDisable;
+        const done = setBtnLoading(btn, "停用中…");
+        try {
+          const r = await post("/tpm/disable", { names: [name] });
+          if (r.failed?.length) { toast("❌ " + r.failed[0].error); done(); }
+          else { toast("✅ 已停用 " + name + "，文件保留，可随时启用"); loadTpm(tab); }
         } catch (e) { toast("❌ " + e.message); done(); }
       };
     });
@@ -675,7 +720,7 @@
             <div class="leading">⚙️</div>
             <div class="body">
               <div class="title">${escape(p.label)} · ${escape(p.name)}
-                <span class="badge ok">内置</span>${p.core ? '<span class="badge warn">核心</span>' : ""}${p.selfUse ? '<span class="badge warn">自用</span>' : ""}<span class="badge ${p.enabled ? "ok" : "err"}">${p.enabled ? "已启用" : "已关闭"}</span>
+                <span class="badge ok">内置</span>${p.core ? '<span class="badge warn">核心</span>' : ""}${p.selfUse ? '<span class="badge warn">自用</span>' : ""}${p.auto ? '<span class="badge warn">自动</span>' : ""}<span class="badge ${p.enabled ? "ok" : "err"}">${p.enabled ? "已启用" : "已关闭"}</span>
               </div>
               <div class="desc">${escape(cleanDesc(p.desc))}</div>
               ${p.commands && p.commands.length ? `<div class="plugin-meta">${p.commands.map((c) => "." + escape(c)).join("  ")}</div>` : ""}
@@ -693,7 +738,7 @@
         list.innerHTML = data.items.map((p) => {
           const size = p.fileSize ? ` ${(p.fileSize / 1024).toFixed(1)}KB` : "";
           const installedAt = p.updatedAt ? new Date(p.updatedAt).toLocaleString("zh-CN") : "";
-          const view = { ...p, status: p.thirdParty ? "local" : "installed" };
+          const view = { ...p, status: p.enabled === false ? "disabled" : p.thirdParty ? "local" : "installed" };
           return `<div class="list-item plugin-item">
             <div class="leading">📦</div>
             <div class="body">
@@ -726,6 +771,88 @@
       void stats.offsetWidth;
       stats.classList.add("stats-enter");
     }
+  }
+
+
+  /* ===== Install all (current source, not-yet-installed) ===== */
+  async function startTpmInstallAll() {
+    const btn = $("#tpm-install-all");
+    if (!btn || btn.disabled) return;
+    haptic();
+    if (tpmTab === "builtin") {
+      toast("官方内置插件无需安装，在设置页「内置插件」开关");
+      return;
+    }
+    if (tpmTab !== "remote") {
+      toast("切到「远程」标签页后可全部安装当前源插件");
+      return;
+    }
+    const targets = tpmItems.filter(
+      (x) => (x.sourceId || "official") === tpmSourceId && x.status === "remote",
+    );
+    if (!targets.length) {
+      toast("当前源没有未安装的插件");
+      return;
+    }
+    const src = tpmSources.find((x) => x.id === tpmSourceId);
+    const ok = await new Promise((resolve) => {
+      modal("全部安装",
+        `将安装当前源 <b>${escape(src ? src.name : "")}</b> 未安装的 <b>${targets.length}</b> 个插件。` +
+        `<br>带自动监听/定时副作用的插件安装后默认关闭，不会自动启用，需逐个点「启用」或发 .tpm enable 插件名。确认继续？`,
+        [
+          { label: "取消", primary: false, action: () => resolve(false) },
+          { label: "全部安装", primary: true, action: () => resolve(true) },
+        ],
+        () => resolve(false));
+    });
+    if (!ok) return;
+    const doneBtn = setBtnLoading(btn, "安装中…");
+    const overlay = document.createElement("div");
+    overlay.className = "modal-overlay";
+    overlay.innerHTML = `<div class="modal card elevation-3" style="max-height:80vh;display:flex;flex-direction:column">
+      <div class="modal-title" style="flex-shrink:0">全部安装</div>
+      <div class="modal-body" id="install-progress-body" style="flex:1;overflow:auto;white-space:pre-wrap;font-size:0.82rem;font-family:monospace;line-height:1.5">开始安装 ${targets.length} 个插件…</div>
+      <div class="modal-actions" style="flex-shrink:0">
+        <button class="btn text" id="install-progress-close">关闭</button>
+      </div>
+    </div>`;
+    document.body.appendChild(overlay);
+    const body = () => document.getElementById("install-progress-body");
+    const append = (line) => { const el = body(); if (el) { el.textContent += "\n" + line; el.scrollTop = el.scrollHeight; } };
+    document.getElementById("install-progress-close").onclick = () => overlay.remove();
+    let okCount = 0;
+    const disabledNames = [];
+    const failed = [];
+    for (let i = 0; i < targets.length; i++) {
+      const name = targets[i].name;
+      append(`⏳ (${i + 1}/${targets.length}) 安装 ${name}…`);
+      try {
+        const r = await post("/tpm/install", { names: [name] });
+        if (r.failed?.length) {
+          failed.push(name + "：" + r.failed[0].error);
+          append(`❌ 失败 ${name}：${r.failed[0].error}`);
+        } else {
+          okCount++;
+          const d = (r.details || [])[0] || {};
+          if (d.enabled === false) {
+            disabledNames.push(name);
+            append(`✅ 已安装 ${name}（自动类，默认关闭，未启用）`);
+          } else {
+            append(`✅ 已安装并启用 ${name}`);
+          }
+        }
+      } catch (e) {
+        failed.push(name + "：" + e.message);
+        append(`❌ 失败 ${name}：${e.message}`);
+      }
+    }
+    append(`\n📊 完成：成功 ${okCount}/${targets.length}，失败 ${failed.length}`);
+    if (disabledNames.length) {
+      append(`⏸ 已安装未启用（自动类，逐个启用）：${disabledNames.join("、")}`);
+    }
+    if (failed.length) append(`❌ 失败汇总：\n${failed.join("\n")}`);
+    doneBtn();
+    loadTpm("remote");
   }
 
   /* ===== SSE-based TPM update all ===== */
@@ -1713,6 +1840,7 @@
 
     // TPM update all — SSE streaming
     $("#tpm-update-all").onclick = startTpmUpdateStream;
+    $("#tpm-install-all").onclick = startTpmInstallAll;
 
     // TPM source
     $("#tpm-source-btn").onclick = async () => {

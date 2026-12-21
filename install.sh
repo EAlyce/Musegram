@@ -121,7 +121,7 @@ JSON
   echo "==> Created config.json template. Fill in api_id/api_hash from https://my.telegram.org"
 fi
 [ -f .env ] || cp .env-sample .env 2>/dev/null || true
-mkdir -p plugins backups/third-party assets temp logs
+mkdir -p plugins plugins-disabled backups/third-party assets temp logs
 
 
 # --- watchdog drop alert (optional) ---
@@ -150,6 +150,15 @@ if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { console.error("Invalid
 fs.mkdirSync("assets/watchdog", { recursive: true });
 fs.writeFileSync("assets/watchdog/watchdog_config.json",
   JSON.stringify({ enabled: true, email, ntfyTopic }, null, 2) + "\n", { mode: 0o600 });
+// Auto side-effect plugins default OFF; the user opted in here, so
+// explicitly enable the watchdog built-in as well.
+fs.mkdirSync("assets/builtin", { recursive: true });
+let bcfg = { disabled: [], enabled: [] };
+try { bcfg = JSON.parse(fs.readFileSync("assets/builtin/config.json", "utf8")); } catch {}
+bcfg.disabled = (bcfg.disabled || []).filter((x) => x !== "watchdog");
+bcfg.enabled = [...new Set([...(bcfg.enabled || []), "watchdog"])].sort();
+bcfg.autoDefaultsMigrated = true;
+fs.writeFileSync("assets/builtin/config.json", JSON.stringify(bcfg, null, 2) + "\n");
 console.log("==> Watchdog enabled" + (email ? ", alerts to " + email : "") + (ntfyTopic ? ", ntfy topic " + ntfyTopic : ""));
 console.log("    First alert triggers a formsubmit.co activation email - click Activate once.");
 NODE
@@ -161,7 +170,7 @@ fi
 echo "==> Done. Start with: cd $INSTALL_DIR && pnpm start"
 echo "    Or with pm2:  pnpm add -g pm2 && pm2 start ecosystem.config.js"
 echo "    Plugins: all official plugins are built in (src/plugin/official/, disabled by default)."
-echo "             Enable with .tpm i <name> in Telegram or the panel store."
+echo "             Enable with .tpm enable <name> in Telegram or panel Settings -> Built-in plugins."
 
 # --- manual steps the user must do (red, only for enabled features) ---
 RED=$'\033[31m'; RESET=$'\033[0m'
@@ -174,7 +183,7 @@ fi
 if [ "$WATCHDOG_ENABLED" -eq 1 ] && [ -n "$WATCHDOG_EMAIL" ]; then
   TODO+=("Watchdog email: open your mailbox ($WATCHDOG_EMAIL) and click the Activate link in the FormSubmit activation email. Check the spam folder too. Alert emails will NOT be delivered until you activate.")
 fi
-TODO+=("Official plugins are built in and NOT enabled by default: switch on the ones you want in panel Settings -> Built-in plugins. The store only lists third-party sources. Third-party plugins are marked [third-party]; updating over one backs it up to backups/third-party/ and reports the path.")
+TODO+=("Official plugins are built in and NOT enabled by default: switch on the ones you want in panel Settings -> Built-in plugins or with .tpm enable <name>. Auto side-effect third-party plugins (listeners/cron/timers) also install disabled and need explicit enable. The store only lists third-party sources. Third-party plugins are marked [third-party]; updating over one backs it up to backups/third-party/ and reports the path.")
 TODO+=("Bot panel: after telebox is logged in, send .panel in any chat. TeleBox will automatically apply to @BotFather for a panel bot and reply with its link - open the bot and send /start to manage telebox with buttons. No manual bot creation, public domain or port forwarding needed - the mini-app entry is auto-provisioned via a free Cloudflare quick tunnel and the menu button is bound automatically. Optional fixed domain entry: see README section on custom domain setup (DuckDNS + acme.sh + reverse proxy, then .panel url + .panel tunnel manual).")
 if [ "$WATCHDOG_ENABLED" -eq 1 ] && [ -n "$WATCHDOG_NTFY" ]; then
   TODO+=("Watchdog ntfy: install the ntfy app and subscribe to topic: $WATCHDOG_NTFY")

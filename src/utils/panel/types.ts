@@ -126,7 +126,10 @@ export interface TpmRemotePlugin {
   name: string;
   url: string;
   desc: string;
-  status: "installed" | "local" | "remote";
+  status: "installed" | "local" | "remote" | "disabled";
+  /** Auto side-effect plugin: installs disabled, explicit enable only. */
+  auto?: boolean;
+  autoKinds?: string[];
   source?: "official" | "custom";
   /** Owning source id; "local" for plugins in no source manifest. */
   sourceId?: string;
@@ -158,6 +161,9 @@ export interface TpmPluginSource {
 
 export interface TpmInstalledPlugin {
   name: string;
+  enabled: boolean;
+  auto?: boolean;
+  autoKinds?: string[];
   url?: string;
   desc?: string;
   updatedAt?: number;
@@ -180,6 +186,7 @@ export interface TpmBuiltinPlugin {
   commands: string[];
   core: boolean;
   selfUse: boolean;
+  auto: boolean;
   enabled: boolean;
 }
 
