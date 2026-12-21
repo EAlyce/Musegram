@@ -137,6 +137,70 @@
       btn.textContent = old;
     };
   }
+  /* ===== 流式进度小窗：只保留最近三条，可关闭，关闭不中断后台任务 ===== */
+  function createStreamBox(title) {
+    document.querySelectorAll(".stream-box").forEach((el) => el.remove());
+    const box = document.createElement("div");
+    box.className = "stream-box";
+    box.setAttribute("role", "status");
+    box.innerHTML =
+      '<div class="stream-head">' +
+        '<span class="stream-dot" aria-hidden="true"></span>' +
+        '<span class="stream-title"></span>' +
+        '<span class="stream-count"></span>' +
+        '<button class="stream-close" type="button" aria-label="关闭">✕</button>' +
+      "</div>" +
+      '<div class="stream-bar"><div class="stream-fill indeterminate"></div></div>' +
+      '<div class="stream-lines"></div>';
+    box.querySelector(".stream-title").textContent = title;
+    document.body.appendChild(box);
+    requestAnimationFrame(() => box.classList.add("stream-in"));
+    const linesEl = box.querySelector(".stream-lines");
+    const fillEl = box.querySelector(".stream-fill");
+    const countEl = box.querySelector(".stream-count");
+    let closed = false;
+    let finished = false;
+    function close() {
+      if (closed) return;
+      closed = true;
+      box.classList.remove("stream-in");
+      box.classList.add("stream-out");
+      setTimeout(() => box.remove(), 220);
+    }
+    box.querySelector(".stream-close").onclick = () => {
+      close();
+      if (!finished) toast(title + "在后台继续，完成会提示");
+    };
+    return {
+      push(line) {
+        if (closed) return;
+        const div = document.createElement("div");
+        div.className = "stream-line";
+        div.textContent = line;
+        linesEl.appendChild(div);
+        while (linesEl.children.length > 3) linesEl.firstChild.remove();
+        [...linesEl.children].forEach((el, i, arr) => {
+          el.style.opacity = String(0.45 + 0.55 * ((i + 1) / arr.length));
+        });
+      },
+      setProgress(done, total) {
+        if (closed || !total) return;
+        fillEl.classList.remove("indeterminate");
+        fillEl.style.width = Math.min(100, Math.round((done / total) * 100)) + "%";
+        countEl.textContent = done + "/" + total;
+      },
+      finish(summary) {
+        finished = true;
+        if (closed) { toast(summary, 4500); return; }
+        this.push(summary);
+        fillEl.classList.remove("indeterminate");
+        fillEl.style.width = "100%";
+        box.classList.add("stream-done");
+        setTimeout(close, 3500);
+      },
+      get closed() { return closed; },
+    };
+  }
   /* 操作后回拉校验：增量加载已同步完成，立即刷新；失败才短重试 */
   async function refreshAfterOp(tab) {
     for (const wait of [0, 700, 1500]) {
@@ -943,127 +1007,85 @@
     });
     if (!ok) return;
     const doneBtn = setBtnLoading(btn, "安装中…");
-    const overlay = document.createElement("div");
-    overlay.className = "modal-overlay";
-    overlay.innerHTML = `<div class="modal card elevation-3" style="max-height:80vh;display:flex;flex-direction:column">
-      <div class="modal-title" style="flex-shrink:0">全部安装</div>
-      <div class="modal-body" id="install-progress-body" style="flex:1;overflow:auto;white-space:pre-wrap;font-size:0.82rem;font-family:monospace;line-height:1.5">开始安装 ${targets.length} 个插件…</div>
-      <div class="modal-actions" style="flex-shrink:0">
-        <button class="btn text" id="install-progress-close">关闭</button>
-      </div>
-    </div>`;
-    document.body.appendChild(overlay);
-    const body = () => document.getElementById("install-progress-body");
-    const append = (line) => { const el = body(); if (el) { el.textContent += "\n" + line; el.scrollTop = el.scrollHeight; } };
-    document.getElementById("install-progress-close").onclick = () => overlay.remove();
+    const stream = createStreamBox("全部安装");
+    stream.push(`开始安装 ${targets.length} 个插件…`);
     let okCount = 0;
     const disabledNames = [];
     const failed = [];
     for (let i = 0; i < targets.length; i++) {
       const name = targets[i].name;
-      append(`⏳ (${i + 1}/${targets.length}) 安装 ${name}…`);
+      stream.setProgress(i, targets.length);
+      stream.push(`⏳ 安装 ${name}…`);
       try {
         const r = await post("/tpm/install", { names: [name] });
         if (r.failed?.length) {
           failed.push(name + "：" + r.failed[0].error);
-          append(`❌ 失败 ${name}：${r.failed[0].error}`);
+          stream.push(`❌ 失败 ${name}：${r.failed[0].error}`);
         } else {
           okCount++;
           const d = (r.details || [])[0] || {};
           if (d.enabled === false) {
             disabledNames.push(name);
-            append(`✅ 已安装 ${name}（自动类，默认关闭，未启用）`);
+            stream.push(`✅ 已安装 ${name}（自动类默认关闭）`);
           } else {
-            append(`✅ 已安装并启用 ${name}`);
+            stream.push(`✅ 已安装并启用 ${name}`);
           }
         }
       } catch (e) {
         failed.push(name + "：" + e.message);
-        append(`❌ 失败 ${name}：${e.message}`);
+        stream.push(`❌ 失败 ${name}：${e.message}`);
       }
+      stream.setProgress(i + 1, targets.length);
     }
-    append(`\n📊 完成：成功 ${okCount}/${targets.length}，失败 ${failed.length}`);
-    if (disabledNames.length) {
-      append(`⏸ 已安装未启用（自动类，逐个启用）：${disabledNames.join("、")}`);
-    }
-    if (failed.length) append(`❌ 失败汇总：\n${failed.join("\n")}`);
+    let summary = `📊 全部安装完成：成功 ${okCount}/${targets.length}，失败 ${failed.length}`;
+    if (disabledNames.length) summary += `；${disabledNames.length} 个自动类已安装未启用`;
+    if (failed.length) summary += `；失败：${failed.join("；")}`;
+    stream.finish(summary);
     doneBtn();
     loadTpm("remote");
   }
 
-  /* ===== SSE-based TPM update all ===== */
+  /* ===== SSE-based TPM update all (stream box, last 3 lines) ===== */
   function startTpmUpdateStream() {
     const btn = $("#tpm-update-all");
-    if (btn.disabled) return;
+    if (!btn || btn.disabled) return;
     haptic();
     const doneBtn = setBtnLoading(btn, "更新中…");
-
-    // Build overlay
-    const overlay = document.createElement("div");
-    overlay.className = "modal-overlay";
-    overlay.innerHTML = `<div class="modal card elevation-3" style="max-height:80vh;display:flex;flex-direction:column">
-      <div class="modal-title" style="flex-shrink:0">更新全部插件</div>
-      <div class="modal-body" id="update-progress-body" style="flex:1;overflow:auto;white-space:pre-wrap;font-size:0.82rem;font-family:monospace;line-height:1.5">正在连接…</div>
-      <div class="modal-actions" id="update-progress-actions" style="flex-shrink:0">
-        <button class="btn text" id="update-progress-close">关闭</button>
-      </div>
-    </div>`;
-    document.body.appendChild(overlay);
-
-    const setProgress = (msg) => {
-      const el = document.getElementById("update-progress-body");
-      if (el) el.textContent = msg;
+    const stream = createStreamBox("更新全部插件");
+    stream.push("正在连接更新服务…");
+    let total = 0;
+    let done = 0;
+    let updated = 0;
+    let failedCount = 0;
+    let settled = false;
+    const settle = (summary) => {
+      if (settled) return;
+      settled = true;
+      stream.finish(summary);
+      doneBtn();
+      if (tpmTab === "remote") loadTpm("remote");
+      else loadTpm("installed");
     };
-    const appendProgress = (line) => {
-      const el = document.getElementById("update-progress-body");
-      if (el) el.textContent = (el.textContent || "") + "\n" + line;
-    };
-
-    setProgress("正在连接更新服务…");
-
-    // Connect via SSE
-    const url = API + "/tpm/update/stream";
-    const es = new EventSource(url + "?token=" + encodeURIComponent(TOKEN));
-
-    // Since we need auth, send token as query param
-    // Actually, EventSource doesn't support custom headers, so we need a different approach:
-    // Use fetch with GET + Authorization header, then read the stream
-    // Let's use fetch-based SSE reader instead
-
-    // Close the EventSource experiment, use fetch
-    es.close();
-
-    // Use fetch-based SSE
-    let lines = [];
-    let currentEvent = "";
-
-    fetch(url, {
-      headers: { "Authorization": "Bearer " + TOKEN }
+    fetch(API + "/tpm/update/stream", {
+      headers: { "Authorization": "Bearer " + TOKEN },
     }).then(async (response) => {
       if (!response.ok) {
-        const err = await response.text();
-        setProgress("❌ 连接失败: " + err);
-        doneBtn();
-        document.getElementById("update-progress-close").onclick = () => overlay.remove();
-        overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+        settle("❌ 更新连接失败：" + (await response.text()));
         return;
       }
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
-
       while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
+        const { done: eof, value } = await reader.read();
+        if (eof) break;
         buffer += decoder.decode(value, { stream: true });
         const parts = buffer.split("\n\n");
-        buffer = parts.pop(); // keep incomplete last part
-
+        buffer = parts.pop();
         for (const part of parts) {
-          const lines = part.split("\n");
           let eventType = "message";
           let data = "";
-          for (const line of lines) {
+          for (const line of part.split("\n")) {
             if (line.startsWith("event: ")) eventType = line.slice(7);
             else if (line.startsWith("data: ")) data = line.slice(6);
           }
@@ -1071,55 +1093,49 @@
             try {
               const ev = JSON.parse(data);
               switch (ev.type) {
+                case "start":
+                  total = ev.total || 0;
+                  stream.setProgress(0, total);
+                  stream.push(`开始检查 ${total} 个插件…`);
+                  break;
                 case "checking":
-                  appendProgress(`⏳ 检查 ${ev.name} (${ev.total ? `${ev.total} 个中` : ""})`);
+                  if (ev.total) total = ev.total;
+                  stream.push(`⏳ 检查 ${ev.name}…`);
                   break;
                 case "updated":
-                  appendProgress(`✅ 已更新 ${ev.name}${ev.version ? " v" + ev.version : ""}${ev.backupPath ? "；第三方原版本已备份到 " + ev.backupPath : ""}`);
+                  done++; updated++;
+                  stream.setProgress(done, total);
+                  stream.push(`✅ 已更新 ${ev.name}${ev.version ? " v" + ev.version : ""}`);
                   break;
                 case "unchanged":
-                  appendProgress(`⏸ 未变 ${ev.name}`);
+                  done++;
+                  stream.setProgress(done, total);
+                  stream.push(`⏸ 未变 ${ev.name}`);
                   break;
                 case "failed":
-                  appendProgress(`❌ 失败 ${ev.name}: ${ev.error}`);
-                  break;
-                case "start":
-                  setProgress(`开始检查 ${ev.total} 个插件…`);
+                  done++; failedCount++;
+                  stream.setProgress(done, total);
+                  stream.push(`❌ 失败 ${ev.name}：${ev.error}`);
                   break;
                 case "end":
-                  appendProgress("\n✅ 更新完成");
-                  doneBtn();
-                  // Refresh list
-                  if (tpmTab === "remote") loadTpm("remote");
-                  else loadTpm("installed");
+                  settle(`✅ 全部更新完成：更新 ${updated} 个，失败 ${failedCount} 个`);
                   break;
                 default:
-                  appendProgress(`📋 ${ev.type}: ${ev.name || JSON.stringify(ev)}`);
+                  stream.push(`📋 ${ev.type}：${ev.name || ""}`);
               }
             } catch { /* ignore parse error */ }
           } else if (eventType === "done") {
-            appendProgress("\n✅ 全部更新完成");
-            doneBtn();
-            if (tpmTab === "remote") loadTpm("remote");
-            else loadTpm("installed");
+            settle(`✅ 全部更新完成：更新 ${updated} 个，失败 ${failedCount} 个`);
           } else if (eventType === "error") {
-            try {
-              const err = JSON.parse(data);
-              appendProgress("❌ 错误: " + (err.error || "未知"));
-            } catch {
-              appendProgress("❌ 更新出错");
-            }
-            doneBtn();
+            let msg = "未知";
+            try { msg = JSON.parse(data).error || msg; } catch { /* keep default */ }
+            settle("❌ 更新出错：" + msg);
           }
         }
       }
+      settle(`✅ 全部更新完成：更新 ${updated} 个，失败 ${failedCount} 个`);
     }).catch((err) => {
-      setProgress("❌ 连接失败: " + err.message);
-      doneBtn();
-    }).finally(() => {
-      doneBtn();
-      document.getElementById("update-progress-close").onclick = () => overlay.remove();
-      overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+      settle("❌ 更新连接失败：" + err.message);
     });
   }
 

@@ -388,3 +388,43 @@ body.tg-dark .log-ERROR{color:#ef9a9a}
 .res-fill.hot { background: #ff3b30; }
 .res-detail { font-size: 0.8rem; opacity: 0.62; font-variant-numeric: tabular-nums; }
 .res-sampled { font-size: 0.78rem; opacity: 0.55; padding-top: 8px; }
+
+/* ===== Stream progress box: small floating window, last 3 lines ===== */
+.stream-box{position:fixed;left:14px;right:14px;bottom:calc(var(--nav-h) + 14px);z-index:55;
+  max-width:520px;margin:0 auto;background:var(--card);border:1px solid var(--sep);
+  border-radius:20px;padding:12px 16px 10px;box-shadow:0 14px 40px rgba(0,0,0,.22);
+  backdrop-filter:blur(20px) saturate(1.6);-webkit-backdrop-filter:blur(20px) saturate(1.6);
+  opacity:0;transform:translateY(18px) scale(.98);transition:opacity .25s ease,transform .3s cubic-bezier(.32,.72,.24,1)}
+.stream-box.stream-in{opacity:1;transform:none}
+.stream-box.stream-out{opacity:0;transform:translateY(14px) scale(.98)}
+.stream-head{display:flex;align-items:center;gap:8px}
+.stream-dot{flex:none;width:9px;height:9px;border-radius:50%;background:var(--ios-blue);
+  animation:streamPulse 1s ease-in-out infinite}
+.stream-box.stream-done .stream-dot{background:var(--ios-green);animation:none}
+@keyframes streamPulse{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.45);opacity:.55}}
+.stream-title{font-size:15px;font-weight:700;color:var(--text)}
+.stream-count{margin-left:auto;font-size:13px;color:var(--text2);font-variant-numeric:tabular-nums}
+.stream-close{flex:none;border:0;cursor:pointer;width:28px;height:28px;border-radius:50%;
+  background:var(--fill);color:var(--text2);font-size:13px;line-height:1;
+  display:flex;align-items:center;justify-content:center;transition:transform .1s,opacity .15s}
+.stream-close:active{transform:scale(.9);opacity:.6}
+.stream-bar{height:5px;border-radius:999px;background:var(--fill);overflow:hidden;margin:10px 0 8px}
+.stream-fill{height:100%;width:0;border-radius:999px;background:var(--ios-blue);
+  transition:width .45s cubic-bezier(.32,.72,.24,1)}
+.stream-box.stream-done .stream-fill{background:var(--ios-green)}
+.stream-fill.indeterminate{width:38%!important;animation:streamSlide 1.15s ease-in-out infinite}
+@keyframes streamSlide{0%{transform:translateX(-110%)}100%{transform:translateX(280%)}}
+.stream-lines{height:66px;display:flex;flex-direction:column;justify-content:flex-end;overflow:hidden}
+.stream-line{font-size:13.5px;line-height:22px;color:var(--text);white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;animation:streamLineIn .3s cubic-bezier(.32,.72,.24,1)}
+@keyframes streamLineIn{from{opacity:0;transform:translateY(10px)}to{transform:none}}
+/* Chip button loading: spinner + label stays visible, gentle pulse */
+.chip.loading{position:relative;pointer-events:none;animation:chipPulse 1.2s ease-in-out infinite}
+.chip.loading::before{content:"";display:inline-block;width:13px;height:13px;margin-right:7px;
+  vertical-align:-2px;border-radius:50%;border:2px solid rgba(255,255,255,.45);
+  border-top-color:#fff;animation:spin .7s linear infinite}
+@keyframes chipPulse{0%,100%{filter:brightness(1)}50%{filter:brightness(1.14)}}
+@media (prefers-reduced-motion:reduce){
+  .stream-box,.stream-line,.stream-dot,.stream-fill.indeterminate,.chip.loading,.chip.loading::before{
+    animation:none!important;transition:none!important}
+}
