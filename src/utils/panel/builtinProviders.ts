@@ -495,19 +495,33 @@ function registerOpenList(): void {
   const {
     openListSettingsValues,
     updateOpenListConfig,
+    localOpenListStatusText,
     OPENLIST_DEFAULTS,
     OPENLIST_LIMITS,
   } = require("./openlistService") as typeof import("./openlistService");
   registerPanelSettings({
     id: "openlist",
     title: "OpenList",
-    description: "OpenList 网盘配置、文件浏览预览与管理：填地址后可用用户名/密码登录，或直接填 Token；密码与 Token 脱敏保存、不回显",
+    description: "OpenList 网盘配置、文件浏览预览与管理：本机装有 OpenList 时自动免登录直连；远程服务填地址后可用用户名/密码登录，或直接填 Token；密码与 Token 脱敏保存、不回显",
     category: "插件配置",
     icon: "☁️",
     alwaysShow: true,
-    getSchema: (): PanelSettingField[] => [
+    getSchema: async (): Promise<PanelSettingField[]> => [
+      {
+        key: "connectionMode",
+        label: "连接方式",
+        type: "select",
+        options: [
+          { value: "auto", label: "自动（本机优先）" },
+          { value: "local", label: "本机直连（免登录）" },
+          { value: "manual", label: "手动配置" },
+        ],
+        default: OPENLIST_DEFAULTS.connectionMode,
+        description: await localOpenListStatusText(),
+      },
       {
         key: "baseUrl",
+        collapseWhen: { key: "connectionMode", equals: "local" },
         label: "OpenList 地址",
         type: "string",
         placeholder: "https://example.com:5244",
@@ -517,6 +531,7 @@ function registerOpenList(): void {
       },
       {
         key: "username",
+        collapseWhen: { key: "connectionMode", equals: "local" },
         label: "用户名",
         type: "string",
         placeholder: "admin",
@@ -526,6 +541,7 @@ function registerOpenList(): void {
       },
       {
         key: "password",
+        collapseWhen: { key: "connectionMode", equals: "local" },
         label: "密码",
         type: "password",
         secret: true,
@@ -535,6 +551,7 @@ function registerOpenList(): void {
       },
       {
         key: "token",
+        collapseWhen: { key: "connectionMode", equals: "local" },
         label: "Token",
         type: "password",
         secret: true,

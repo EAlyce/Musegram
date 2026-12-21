@@ -21,6 +21,13 @@
  * default; trash records live in assets/panel/openlist-trash.json
  * (600) and expire after trashRetentionDays (default 30).
  * A directly filled Token skips the login step.
+ *
+ * Local direct mode (default "auto"): when an OpenList service runs on
+ * the same host, Musegram (already root there) reads its data directory
+ * config + the static admin token from its sqlite DB and talks to
+ * 127.0.0.1 directly — no address/username/password to fill, and no
+ * login round-trip (which 2FA would block anyway). Hosts without a
+ * local OpenList fall back to the manual config below.
  */
 
 import fs from "fs";
@@ -32,7 +39,11 @@ import { openStore, type Store } from "@utils/lowdbStore";
 import { createDirectoryInAssets } from "@utils/pathHelpers";
 import { logger } from "@utils/logger";
 
+export type OpenListConnectionMode = "auto" | "local" | "manual";
+
 export interface OpenListConfig {
+  /** auto = local service first, manual fallback; local/manual force one. */
+  connectionMode: OpenListConnectionMode;
   baseUrl: string;
   username: string;
   password: string;
@@ -44,9 +55,12 @@ export interface OpenListConfig {
   trashEnabled: boolean;
   /** Days a trashed item is kept before automatic purge (1-365). */
   trashRetentionDays: number;
+  /** Set on the resolved (effective) config only; never persisted. */
+  authSource?: "local" | "manual";
 }
 
 export const OPENLIST_DEFAULTS: OpenListConfig = {
+  connectionMode: "auto",
   baseUrl: "",
   username: "",
   password: "",
@@ -153,6 +167,10 @@ function clampTrashRetention(raw: unknown): number {
 export async function readOpenListConfig(): Promise<OpenListConfig> {
   const instance = await getDb();
   const cfg = { ...OPENLIST_DEFAULTS, ...instance.data };
+  cfg.connectionMode =
+    cfg.connectionMode === "local" || cfg.connectionMode === "manual"
+      ? cfg.connectionMode
+      : "auto";
   cfg.baseUrl = normalizeBaseUrl(cfg.baseUrl);
   cfg.defaultPath = normalizeOpenListPath(cfg.defaultPath || "/");
   cfg.timeoutSec = clampTimeout(cfg.timeoutSec);
@@ -166,6 +184,13 @@ export async function updateOpenListConfig(
 ): Promise<OpenListConfig> {
   const instance = await getDb();
   const next: OpenListConfig = { ...OPENLIST_DEFAULTS, ...instance.data };
+  if (
+    patch.connectionMode === "auto" ||
+    patch.connectionMode === "local" ||
+    patch.connectionMode === "manual"
+  ) {
+    next.connectionMode = patch.connectionMode;
+  }
   if (typeof patch.baseUrl === "string") next.baseUrl = normalizeBaseUrl(patch.baseUrl);
   if (typeof patch.username === "string") {
     next.username = patch.username.trim().slice(0, OPENLIST_LIMITS.usernameMaxLength);
@@ -197,6 +222,7 @@ export async function updateOpenListConfig(
 export async function openListSettingsValues(): Promise<Record<string, unknown>> {
   const cfg = await readOpenListConfig();
   return {
+    connectionMode: cfg.connectionMode,
     baseUrl: cfg.baseUrl,
     username: cfg.username,
     password: cfg.password ? "••••••••" : "",
@@ -214,8 +240,154 @@ interface OpenListEnvelope<T> {
   data?: T;
 }
 
+
+/* ===== Local OpenList direct connection (no login) ===== */
+
+export interface LocalOpenList {
+  baseUrl: string;
+  token: string;
+  dataDir: string;
+  port: number;
+}
+
+let localCache: { at: number; value: LocalOpenList | null } | null = null;
+
+function localCandidateDataDirs(): string[] {
+  const dirs = [
+    process.env.MUSEGRAM_OPENLIST_DATA_DIR || "",
+    process.env.OPENLIST_DATA_DIR || "",
+    "/opt/openlist/data",
+    "/usr/local/openlist/data",
+    "/etc/openlist/data",
+    "/opt/alist/data",
+    "/root/openlist/data",
+    path.join(process.env.HOME || "/root", "openlist", "data"),
+    path.join(process.cwd(), "openlist", "data"),
+  ].filter(Boolean);
+  return Array.from(new Set(dirs));
+}
+
+/** Read the static admin token OpenList keeps in its settings table. */
+function readLocalToken(dbFile: string, tablePrefix: string): string {
+  // node:sqlite is built into Node >= 22.5; older runtimes just miss out.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
+  const db = new DatabaseSync(dbFile, { readOnly: true });
+  try {
+    const row = db
+      .prepare(`SELECT value FROM ${tablePrefix}setting_items WHERE key = ?`)
+      .get("token") as { value?: unknown } | undefined;
+    return typeof row?.value === "string" ? row.value.trim() : "";
+  } finally {
+    db.close();
+  }
+}
+
+async function probeLocalDir(dataDir: string): Promise<LocalOpenList | null> {
+  const configFile = path.join(dataDir, "config.json");
+  if (!fs.existsSync(configFile)) return null;
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(fs.readFileSync(configFile, "utf8")) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const scheme = (parsed.scheme || {}) as Record<string, unknown>;
+  const port = Number(scheme.http_port) || 5244;
+  if (port <= 0 || port > 65535) return null;
+  const database = (parsed.database || {}) as Record<string, unknown>;
+  if (database.type && database.type !== "sqlite3") return null;
+  const rawDb = String(database.db_file || "data.db");
+  const dbCandidates = path.isAbsolute(rawDb)
+    ? [rawDb]
+    : [
+        path.join(dataDir, rawDb),
+        path.join(path.dirname(dataDir), rawDb),
+        path.join(dataDir, path.basename(rawDb)),
+      ];
+  const dbFile = dbCandidates.find((p) => fs.existsSync(p));
+  if (!dbFile) return null;
+  const prefixRaw = String(database.table_prefix || "x_");
+  const tablePrefix = /^[A-Za-z0-9_]+$/.test(prefixRaw) ? prefixRaw : "x_";
+  let token = "";
+  try {
+    token = readLocalToken(dbFile, tablePrefix);
+  } catch (e) {
+    logger.debug(`[openlist] local token read failed in ${dataDir}: ${String(e)}`);
+    return null;
+  }
+  if (!token) return null;
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    const res = await axios.get(`${baseUrl}/ping`, {
+      timeout: 1500,
+      validateStatus: () => true,
+    });
+    if (res.status !== 200 || String(res.data).trim() !== "pong") return null;
+  } catch {
+    return null;
+  }
+  return { baseUrl, token, dataDir, port };
+}
+
+/** Detect an OpenList service on this host; cached for 30 seconds. */
+export async function detectLocalOpenList(
+  force = false,
+): Promise<LocalOpenList | null> {
+  if (!force && localCache && Date.now() - localCache.at < 30_000) {
+    return localCache.value;
+  }
+  let value: LocalOpenList | null = null;
+  for (const dir of localCandidateDataDirs()) {
+    value = await probeLocalDir(dir).catch(() => null);
+    if (value) break;
+  }
+  if (value && (!localCache?.value || localCache.value.baseUrl !== value.baseUrl)) {
+    logger.info(
+      `[openlist] local service detected at ${value.baseUrl} (data ${value.dataDir}), direct no-login mode`,
+    );
+  }
+  localCache = { at: Date.now(), value };
+  return value;
+}
+
+export async function localOpenListStatusText(): Promise<string> {
+  const local = await detectLocalOpenList();
+  return local
+    ? `已检测到本机 OpenList（${local.baseUrl}），免登录直连，无需填写下方地址与账号`
+    : "未检测到本机 OpenList，请填写下方地址与账号（或在本机安装 OpenList 后自动直连）";
+}
+
+/**
+ * Effective config for API calls: local direct connection when available
+ * (auto/local), otherwise the manual settings. The local token is read
+ * fresh from the OpenList DB and never persisted into Musegram config.
+ */
+export async function resolveOpenListConfig(): Promise<OpenListConfig> {
+  const cfg = await readOpenListConfig();
+  if (cfg.connectionMode === "manual") return { ...cfg, authSource: "manual" };
+  const local = await detectLocalOpenList();
+  if (local) {
+    return {
+      ...cfg,
+      baseUrl: local.baseUrl,
+      username: "",
+      password: "",
+      token: local.token,
+      authSource: "local",
+    };
+  }
+  return { ...cfg, authSource: "manual" };
+}
+
 function requireBaseUrl(cfg: OpenListConfig): string {
-  if (!cfg.baseUrl) throw new Error("未填写 OpenList 地址，请先在上方填写并等待生效");
+  if (!cfg.baseUrl) {
+    throw new Error(
+      cfg.connectionMode === "local"
+        ? "未检测到本机 OpenList 服务，请确认本机 OpenList 正在运行，或把连接方式改为自动/手动配置"
+        : "未检测到本机 OpenList，且未填写手动地址，请在设置里填写 OpenList 地址与账号",
+    );
+  }
   let parsed: URL;
   try {
     parsed = new URL(cfg.baseUrl);
@@ -317,7 +489,7 @@ async function resolveToken(cfg: OpenListConfig, forceLogin = false): Promise<st
   return login(cfg);
 }
 
-/** Run an OpenList call; on 401 with password login available, re-login once. */
+/** Run an OpenList call; on 401 re-login once, or re-read the local token. */
 async function withToken<T>(
   cfg: OpenListConfig,
   action: string,
@@ -331,6 +503,19 @@ async function withToken<T>(
     throw describeError(e, cfg, action);
   }
   if (
+    (res.status === 401 || res.data?.code === 401) &&
+    cfg.authSource === "local"
+  ) {
+    // Static token may have been rotated in OpenList; re-read it once.
+    const fresh = await detectLocalOpenList(true);
+    if (fresh && fresh.token !== token) {
+      try {
+        res = await run(fresh.token);
+      } catch (e) {
+        throw describeError(e, cfg, action);
+      }
+    }
+  } else if (
     (res.status === 401 || res.data?.code === 401) &&
     cfg.username &&
     cfg.password
@@ -357,9 +542,9 @@ export async function testOpenListConnection(): Promise<{
   message: string;
   username?: string;
   defaultPath: string;
-  authMode: "token" | "password";
+  authMode: "local" | "token" | "password";
 }> {
-  const cfg = await readOpenListConfig();
+  const cfg = await resolveOpenListConfig();
   const base = requireBaseUrl(cfg);
   const me = await withToken<{ username?: string }>(cfg, "测试连接", (token) =>
     axios.get(`${base}/api/me`, {
@@ -372,10 +557,10 @@ export async function testOpenListConnection(): Promise<{
   await listOpenListDirs(cfg.defaultPath);
   return {
     ok: true,
-    message: `连接正常${me?.username ? `，账号 ${me.username}` : ""}，默认路径 ${cfg.defaultPath} 可访问`,
+    message: `连接正常${cfg.authSource === "local" ? "（本机直连，免登录）" : ""}${me?.username ? `，账号 ${me.username}` : ""}，默认路径 ${cfg.defaultPath} 可访问`,
     username: me?.username,
     defaultPath: cfg.defaultPath,
-    authMode: cfg.token ? "token" : "password",
+    authMode: cfg.authSource === "local" ? "local" : cfg.token ? "token" : "password",
   };
 }
 
@@ -384,7 +569,7 @@ export async function listOpenListDirs(rawPath: unknown): Promise<{
   parent: string | null;
   dirs: Array<{ name: string; path: string }>;
 }> {
-  const cfg = await readOpenListConfig();
+  const cfg = await resolveOpenListConfig();
   const base = requireBaseUrl(cfg);
   const dirPath = normalizeOpenListPath(rawPath ?? cfg.defaultPath);
   const data = await withToken<{
@@ -432,7 +617,7 @@ export async function uploadToOpenList(opts: {
   body: Readable;
   contentLength: number;
 }): Promise<{ ok: true; path: string; size: number }> {
-  const cfg = await readOpenListConfig();
+  const cfg = await resolveOpenListConfig();
   const base = requireBaseUrl(cfg);
   const dirPath = normalizeOpenListPath(opts.dirPath ?? cfg.defaultPath);
   const fileName = sanitizeUploadFileName(opts.fileName);
@@ -571,7 +756,7 @@ export async function listOpenListEntries(opts: {
   page: number;
   perPage: number;
 }> {
-  const cfg = await readOpenListConfig();
+  const cfg = await resolveOpenListConfig();
   const base = requireBaseUrl(cfg);
   const dirPath = normalizeOpenListPath(opts.path ?? cfg.defaultPath);
   const page = clampPage(opts.page);
@@ -631,7 +816,7 @@ export async function getOpenListEntry(rawPath: unknown): Promise<{
   entry: OpenListEntry;
   parent: string | null;
 }> {
-  const cfg = await readOpenListConfig();
+  const cfg = await resolveOpenListConfig();
   requireBaseUrl(cfg);
   const filePath = normalizeOpenListPath(rawPath);
   if (filePath === "/") throw new Error("根目录没有单个文件详情");
@@ -658,7 +843,7 @@ export async function searchOpenListEntries(opts: {
   page: number;
   perPage: number;
 }> {
-  const cfg = await readOpenListConfig();
+  const cfg = await resolveOpenListConfig();
   const base = requireBaseUrl(cfg);
   const parent = normalizeOpenListPath(opts.parent ?? "/");
   const keyword = String(opts.keyword ?? "").trim().slice(0, 200);
@@ -772,7 +957,7 @@ export async function openOpenListPreview(opts: {
   name: string;
   size: number;
 }> {
-  const cfg = await readOpenListConfig();
+  const cfg = await resolveOpenListConfig();
   const base = requireBaseUrl(cfg);
   const filePath = normalizeOpenListPath(opts.path);
   if (filePath === "/") throw new Error("根目录不能预览");
@@ -994,7 +1179,7 @@ export async function mkdirOpenList(opts: {
   path?: unknown;
   name?: unknown;
 }): Promise<{ ok: true; path: string }> {
-  const cfg = await readOpenListConfig();
+  const cfg = await resolveOpenListConfig();
   requireBaseUrl(cfg);
   const dirPath = normalizeOpenListPath(opts.path ?? cfg.defaultPath);
   const name = sanitizeEntryName(opts.name);
@@ -1011,7 +1196,7 @@ export async function renameOpenList(opts: {
   path?: unknown;
   name?: unknown;
 }): Promise<{ ok: true; path: string; name: string }> {
-  const cfg = await readOpenListConfig();
+  const cfg = await resolveOpenListConfig();
   requireBaseUrl(cfg);
   const filePath = normalizeOpenListPath(opts.path);
   if (filePath === "/") throw new Error("不能重命名根目录");
@@ -1064,7 +1249,7 @@ async function transferOpenList(
   kind: "move" | "copy",
   opts: { srcDir?: unknown; dstDir?: unknown; names?: unknown },
 ): Promise<{ ok: true; srcDir: string; dstDir: string; names: string[] }> {
-  const cfg = await readOpenListConfig();
+  const cfg = await resolveOpenListConfig();
   requireBaseUrl(cfg);
   const srcDir = normalizeOpenListPath(opts.srcDir ?? cfg.defaultPath);
   const dstDir = normalizeOpenListPath(opts.dstDir ?? cfg.defaultPath);
@@ -1144,7 +1329,7 @@ export async function removeOpenListToTrash(opts: {
   trashEnabled: boolean;
   trashRetentionDays: number;
 }> {
-  const cfg = await readOpenListConfig();
+  const cfg = await resolveOpenListConfig();
   requireBaseUrl(cfg);
   const dirPath = normalizeOpenListPath(opts.dir ?? cfg.defaultPath);
   if (isTrashPath(dirPath)) {
@@ -1246,7 +1431,7 @@ export async function listOpenListTrash(): Promise<{
   trashEnabled: boolean;
   trashRetentionDays: number;
 }> {
-  const cfg = await readOpenListConfig();
+  const cfg = await resolveOpenListConfig();
   await autoPurgeExpiredOpenListTrash().catch(() => undefined);
   const now = Date.now();
   const entries = (await readTrashEntries())
@@ -1282,7 +1467,7 @@ export async function restoreOpenListTrash(id: unknown): Promise<{
   name: string;
   renamed: boolean;
 }> {
-  const cfg = await readOpenListConfig();
+  const cfg = await resolveOpenListConfig();
   requireBaseUrl(cfg);
   const { entries, entry } = await findTrashEntry(id);
   const trashDir = parentOf(entry.trashPath) || "/";
@@ -1321,7 +1506,7 @@ export async function restoreOpenListTrash(id: unknown): Promise<{
 }
 
 export async function purgeOpenListTrash(id: unknown): Promise<{ ok: true }> {
-  const cfg = await readOpenListConfig();
+  const cfg = await resolveOpenListConfig();
   requireBaseUrl(cfg);
   const { entries, entry } = await findTrashEntry(id);
   const trashDir = parentOf(entry.trashPath) || "/";
@@ -1337,7 +1522,7 @@ export async function emptyOpenListTrash(): Promise<{
   purged: number;
   failed: Array<{ name: string; error: string }>;
 }> {
-  const cfg = await readOpenListConfig();
+  const cfg = await resolveOpenListConfig();
   requireBaseUrl(cfg);
   const entries = await readTrashEntries();
   const keep: OpenListTrashEntry[] = [];
@@ -1367,7 +1552,7 @@ export async function emptyOpenListTrash(): Promise<{
 export async function autoPurgeExpiredOpenListTrash(): Promise<{
   purged: number;
 }> {
-  const cfg = await readOpenListConfig();
+  const cfg = await resolveOpenListConfig();
   if (!cfg.baseUrl || (!cfg.token && !(cfg.username && cfg.password))) {
     return { purged: 0 };
   }
