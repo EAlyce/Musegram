@@ -1815,7 +1815,8 @@
     </div>`;
   }
 
-  async function openOpenListDirPicker(currentPath, onPick) {
+  async function openOpenListDirPicker(currentPath, onPick, opts) {
+    const options = opts || {};
     let data;
     try {
       data = await get("/openlist/dirs?path=" + encodeURIComponent(currentPath || "/"));
@@ -1823,24 +1824,67 @@
       toast("❌ 列目录失败：" + e.message, 4500);
       return;
     }
-    const rows = (data.dirs || []).map((d) =>
+    const dirs = (data.dirs || []).filter((d) => d.name !== ".musegram-trash");
+    const rows = dirs.map((d) =>
       `<button type="button" class="btn text openlist-dir-row" data-openlist-dir="${escape(d.path)}">📁 ${escape(d.name)}</button>`).join("");
-    modal("选择 OpenList 目录",
-      `<div class="upload-intro">当前目录：${escape(data.path)}</div>` +
+    const parts = String(data.path || "/").split("/").filter(Boolean);
+    let acc = "";
+    let crumbs = `<button type="button" class="ol-crumb" data-ol-pick-crumb="/">根目录</button>`;
+    parts.forEach((part) => {
+      acc += "/" + part;
+      crumbs += `<span class="ol-crumb-sep">›</span><button type="button" class="ol-crumb" data-ol-pick-crumb="${escape(acc)}">${escape(part)}</button>`;
+    });
+    modal(options.title || "选择 OpenList 目录",
+      `<div class="ol-crumbs">${crumbs}</div>` +
+      `<div class="upload-intro">目标目录：<b>${escape(data.path)}</b></div>` +
       `<div class="upload-list">${rows || '<div class="upload-note">此目录下没有子目录</div>'}</div>`,
       [
         ...(data.parent ? [{
           label: "上级目录", primary: false, keepOpen: true,
-          action: () => openOpenListDirPicker(data.parent, onPick),
+          action: () => openOpenListDirPicker(data.parent, onPick, options),
         }] : []),
+        {
+          label: "新建文件夹", primary: false, keepOpen: true,
+          action: () => {
+            modal("新建文件夹",
+              `<div class="upload-intro">在 ${escape(data.path)} 下新建</div>` +
+              `<div class="openlist-row"><input type="text" id="ol-pick-mkdir-input" maxlength="255" aria-label="文件夹名称" /></div>`,
+              [
+                { label: "返回", primary: false, keepOpen: true,
+                  action: () => openOpenListDirPicker(data.path, onPick, options) },
+                { label: "创建", primary: true, keepOpen: true, action: async () => {
+                  const input = $("#ol-pick-mkdir-input");
+                  const name = input ? input.value.trim() : "";
+                  if (!name) { toast("名称不能为空"); return; }
+                  if (name.includes("/") || name.includes("\\")) { toast("名称不能包含 / 或 \\"); return; }
+                  try {
+                    const r = await post("/openlist/mkdir", { path: data.path, name });
+                    toast("✅ 已创建文件夹 " + name, 2000);
+                    await openOpenListDirPicker(r.path || data.path, onPick, options);
+                  } catch (e) {
+                    toast("❌ 创建失败：" + e.message, 5000);
+                  }
+                } },
+              ]);
+            setTimeout(() => { const i = $("#ol-pick-mkdir-input"); if (i) i.focus(); }, 60);
+          },
+        },
         { label: "取消", primary: false },
         {
-          label: "使用此目录", primary: true,
-          action: () => onPick(data.path),
+          label: options.confirmLabel || "使用此目录", primary: true, keepOpen: true,
+          action: async () => {
+            const err = options.validate ? options.validate(data.path) : null;
+            if (err) { toast("❌ " + err, 4500); return; }
+            closeModal();
+            await onPick(data.path);
+          },
         },
       ]);
     $$("[data-openlist-dir]").forEach((b) => {
-      b.onclick = () => openOpenListDirPicker(b.dataset.openlistDir, onPick);
+      b.onclick = () => openOpenListDirPicker(b.dataset.openlistDir, onPick, options);
+    });
+    $$("[data-ol-pick-crumb]").forEach((b) => {
+      b.onclick = () => openOpenListDirPicker(b.dataset.olPickCrumb, onPick, options);
     });
   }
 
@@ -1999,6 +2043,7 @@
         <button type="button" class="btn sm outlined" id="ol-refresh">刷新</button>
         <button type="button" class="btn sm outlined" id="ol-mkdir">新建文件夹</button>
         <button type="button" class="btn sm outlined" id="ol-trash-open">回收站</button>
+        <button type="button" class="btn sm outlined" id="ol-select-toggle">选择</button>
         <select id="ol-sort" aria-label="排序方式">
           <option value="name:asc">名称 ↑</option>
           <option value="name:desc">名称 ↓</option>
@@ -2015,6 +2060,17 @@
       <div class="hint" id="ol-status">打开后自动加载默认路径</div>
       <div class="ol-trash hidden" id="ol-trash"></div>
       <div class="ol-list" id="ol-list"></div>
+      <div class="ol-select-bar hidden" id="ol-select-bar">
+        <div class="ol-select-info" id="ol-select-info">已选 0 项</div>
+        <div class="ol-select-actions">
+          <button type="button" class="btn sm outlined" id="ol-select-all">全选</button>
+          <button type="button" class="btn sm outlined" id="ol-select-invert">反选</button>
+          <button type="button" class="btn sm outlined" id="ol-batch-move">移动</button>
+          <button type="button" class="btn sm outlined" id="ol-batch-copy">复制</button>
+          <button type="button" class="btn sm outlined ol-danger-btn" id="ol-batch-remove">删除</button>
+          <button type="button" class="btn sm outlined" id="ol-select-cancel">取消</button>
+        </div>
+      </div>
       <div class="openlist-row">
         <button type="button" class="btn sm outlined hidden" id="ol-more">加载更多</button>
       </div>
@@ -2036,6 +2092,9 @@
     const mkdirBtn = section.querySelector("#ol-mkdir");
     const trashOpenBtn = section.querySelector("#ol-trash-open");
     const trashEl = section.querySelector("#ol-trash");
+    const selectToggleBtn = section.querySelector("#ol-select-toggle");
+    const selectBar = section.querySelector("#ol-select-bar");
+    const selectInfo = section.querySelector("#ol-select-info");
     const trashEnabled = values.trashEnabled !== false;
     const trashRetentionDays = Number(values.trashRetentionDays) || 30;
 
@@ -2047,6 +2106,8 @@
     let searching = false;
     let keyword = "";
     let loading = false;
+    let selecting = false;
+    const selected = new Map(); // path -> entry
     const PER_PAGE = 200;
 
     function sortedEntries() {
@@ -2079,6 +2140,40 @@
       });
     }
 
+    function selectable(entry) {
+      return entry.name !== ".musegram-trash" && !olInTrash(entry.path);
+    }
+    function renderSelectBar() {
+      selectBar.classList.toggle("hidden", !selecting);
+      section.classList.toggle("ol-selecting", selecting);
+      selectToggleBtn.textContent = selecting ? "退出选择" : "选择";
+      if (!selecting) return;
+      let fileBytes = 0;
+      let dirCount = 0;
+      selected.forEach((e) => {
+        if (e.isDir) dirCount++;
+        else fileBytes += Number(e.size) || 0;
+      });
+      selectInfo.textContent = "已选 " + selected.size + " 项 · 文件共 " +
+        fmtBytes(fileBytes) + (dirCount ? "（含 " + dirCount + " 个目录，大小未计）" : "");
+      const has = selected.size > 0;
+      ["#ol-batch-move", "#ol-batch-copy", "#ol-batch-remove"].forEach((sel) => {
+        const b = section.querySelector(sel);
+        if (b) b.disabled = !has;
+      });
+    }
+    function setSelecting(on) {
+      selecting = !!on;
+      if (!selecting) selected.clear();
+      renderList();
+    }
+    function toggleSelected(entry) {
+      if (!selectable(entry)) { toast("回收站目录不能选择"); return; }
+      if (selected.has(entry.path)) selected.delete(entry.path);
+      else selected.set(entry.path, entry);
+      renderList();
+    }
+
     function renderList() {
       renderCrumbs();
       upBtn.disabled = loading || (!searching && !parentPath);
@@ -2090,20 +2185,43 @@
             ? olFmtTime(e.modified)
             : fmtBytes(e.size) + (e.modified ? " · " + olFmtTime(e.modified) : "");
           const sub = searching ? `<span class="ol-entry-path">${escape(e.path)}</span>` : "";
-          return `<div class="ol-entry-row">
+          const checked = selected.has(e.path);
+          const check = selecting
+            ? `<span class="ol-check${checked ? " ol-check-on" : ""}" aria-hidden="true">${checked ? "✓" : ""}</span>`
+            : "";
+          return `<div class="ol-entry-row${checked ? " ol-entry-selected" : ""}">
             <button type="button" class="ol-entry" data-ol-path="${escape(e.path)}" data-ol-dir="${e.isDir ? "1" : ""}">
+              ${check}
               <span class="ol-entry-icon">${olIcon(e)}</span>
               <span class="ol-entry-main"><span class="ol-entry-name">${escape(e.name)}</span>${sub}<span class="ol-entry-meta">${escape(meta)}</span></span>
-              <span class="ol-entry-arrow">${e.isDir ? "›" : ""}</span>
+              <span class="ol-entry-arrow">${selecting ? "" : (e.isDir ? "›" : "")}</span>
             </button>
-            <button type="button" class="ol-entry-menu" data-ol-menu="${escape(e.path)}" aria-label="操作 ${escape(e.name)}">⋯</button>
+            ${selecting ? "" : `<button type="button" class="ol-entry-menu" data-ol-menu="${escape(e.path)}" aria-label="操作 ${escape(e.name)}">⋯</button>`}
           </div>`;
         }).join("");
         listEl.querySelectorAll(".ol-entry").forEach((btn) => {
+          let pressTimer = null;
+          let longPressed = false;
+          btn.addEventListener("pointerdown", () => {
+            longPressed = false;
+            pressTimer = setTimeout(() => {
+              const entry = entries.find((x) => x.path === btn.dataset.olPath);
+              if (!entry || !selectable(entry)) return;
+              longPressed = true;
+              haptic();
+              if (!selecting) selecting = true;
+              if (!selected.has(entry.path)) selected.set(entry.path, entry);
+              renderList();
+            }, 500);
+          });
+          ["pointerup", "pointerleave", "pointercancel"].forEach((ev) =>
+            btn.addEventListener(ev, () => { if (pressTimer) clearTimeout(pressTimer); }));
           btn.onclick = () => {
+            if (longPressed) { longPressed = false; return; }
             const entry = entries.find((x) => x.path === btn.dataset.olPath);
             if (!entry) return;
             haptic();
+            if (selecting) { toggleSelected(entry); return; }
             if (entry.isDir) loadDir(entry.path);
             else previewEntry(entry, btn);
           };
@@ -2119,6 +2237,7 @@
       statusEl.textContent = searching
         ? `搜索「${keyword}」：已显示 ${entries.length} / 共 ${total} 项`
         : `${currentPath}：已显示 ${entries.length} / 共 ${total} 项`;
+      renderSelectBar();
     }
 
     async function loadDir(path, opts) {
@@ -2135,6 +2254,7 @@
         const data = await get("/openlist/list" + qs);
         searching = false;
         keyword = "";
+        if (!append) { selecting = false; selected.clear(); }
         currentPath = data.path;
         parentPath = data.parent;
         page = data.page;
@@ -2167,6 +2287,7 @@
         const data = await get("/openlist/search" + qs);
         searching = true;
         keyword = kw;
+        if (!append) { selecting = false; selected.clear(); }
         page = data.page;
         total = data.total;
         entries = append ? entries.concat(data.entries || []) : (data.entries || []);
@@ -2263,6 +2384,133 @@
         ]);
       setTimeout(() => { const i = $("#ol-name-input"); if (i) { i.focus(); i.select(); } }, 60);
     }
+    /* ===== P3: move / copy / batch selection ===== */
+    function groupByParent(list) {
+      const groups = new Map();
+      list.forEach((e) => {
+        const dir = olParentOf(e.path);
+        if (!groups.has(dir)) groups.set(dir, []);
+        groups.get(dir).push(e);
+      });
+      return groups;
+    }
+    function validateTransferTarget(dstDir, list) {
+      if (olInTrash(dstDir)) return "不能把文件移动/复制到回收站目录";
+      for (const e of list) {
+        if (e.isDir && (dstDir === e.path || dstDir.startsWith(e.path + "/"))) {
+          return "不能把目录「" + e.name + "」移动/复制到自身或其子目录";
+        }
+        if (olParentOf(e.path) === dstDir) {
+          return "目标目录与「" + e.name + "」所在目录相同";
+        }
+      }
+      return null;
+    }
+    async function doTransfer(kind, list, dstDir, btn) {
+      const verb = kind === "move" ? "移动" : "复制";
+      const done = btn ? setBtnLoading(btn, verb + "中…") : null;
+      const failed = [];
+      let okCount = 0;
+      try {
+        for (const [srcDir, group] of groupByParent(list)) {
+          try {
+            await post("/openlist/" + kind, {
+              srcDir,
+              dstDir,
+              names: group.map((e) => e.name),
+            });
+            okCount += group.length;
+            group.forEach((e) => selected.delete(e.path));
+          } catch (e) {
+            group.forEach((entry) => failed.push(entry.name + "：" + e.message));
+          }
+        }
+        if (okCount) {
+          toast("✅ 已" + verb + " " + okCount + " 项到 " + dstDir, 3000);
+        }
+        if (failed.length) {
+          toast("❌ " + verb + "失败 " + failed.length + " 项：" + failed.join("；"), 6000);
+        }
+        if (!failed.length) setSelecting(false);
+        else renderList();
+        await reloadCurrent();
+        // reloadCurrent clears selection on fresh load; restore failed picks.
+        if (failed.length) {
+          selecting = true;
+          list.forEach((e) => {
+            if (failed.some((f) => f.startsWith(e.name + "："))) selected.set(e.path, e);
+          });
+          renderList();
+        }
+      } finally {
+        if (done) done();
+      }
+    }
+    function pickTransferTarget(kind, list, btn) {
+      const verb = kind === "move" ? "移动" : "复制";
+      if (!list.length) { toast("请先选择要" + verb + "的文件"); return; }
+      openOpenListDirPicker(currentPath, async (dstDir) => {
+        await doTransfer(kind, list, dstDir, btn);
+      }, {
+        title: verb + " " + list.length + " 项到…",
+        confirmLabel: "确认" + verb + "到此目录",
+        validate: (dstDir) => validateTransferTarget(dstDir, list),
+      });
+    }
+    function confirmBatchRemove(btn) {
+      const list = [...selected.values()];
+      if (!list.length) { toast("请先选择要删除的文件"); return; }
+      const body = trashEnabled
+        ? `<div class="upload-intro">删除已选 ${list.length} 项？<br />文件将移入回收站，保留 ${trashRetentionDays} 天，期间可在回收站恢复；超过 ${trashRetentionDays} 天自动彻底删除。</div>`
+        : `<div class="upload-intro">回收站已关闭。删除已选 ${list.length} 项将<b>彻底删除、无法恢复</b>，确定吗？</div>`;
+      modal("批量删除确认", body, [
+        { label: "取消", primary: false },
+        { label: trashEnabled ? "移入回收站" : "彻底删除", danger: true, keepOpen: true, action: async () => {
+          const done = setBtnLoading(btn, "删除中…");
+          const failed = [];
+          let okCount = 0;
+          try {
+            for (const [dir, group] of groupByParent(list)) {
+              try {
+                const r = await post("/openlist/remove", {
+                  dir,
+                  names: group.map((e) => e.name),
+                });
+                const failedNames = new Set((r.failed || []).map((f) => f.name));
+                group.forEach((e) => {
+                  if (failedNames.has(e.name)) {
+                    const f = r.failed.find((x) => x.name === e.name);
+                    failed.push(e.name + "：" + (f ? f.error : "删除失败"));
+                  } else {
+                    okCount++;
+                    selected.delete(e.path);
+                  }
+                });
+              } catch (e) {
+                group.forEach((entry) => failed.push(entry.name + "：" + e.message));
+              }
+            }
+            closeModal();
+            if (okCount) {
+              toast(trashEnabled
+                ? "✅ 已移入回收站 " + okCount + " 项，保留 " + trashRetentionDays + " 天"
+                : "✅ 已彻底删除 " + okCount + " 项", 3000);
+            }
+            if (failed.length) toast("❌ 删除失败：" + failed.join("；"), 6000);
+            if (!failed.length) setSelecting(false);
+            await reloadCurrent();
+            if (failed.length) {
+              selecting = true;
+              list.forEach((e) => {
+                if (failed.some((f) => f.startsWith(e.name + "："))) selected.set(e.path, e);
+              });
+              renderList();
+            }
+          } finally { done(); }
+        } },
+      ]);
+    }
+
     function openEntryMenu(entry, btn) {
       haptic();
       if (entry.name === ".musegram-trash" || olInTrash(entry.path)) {
@@ -2289,6 +2537,8 @@
               } finally { done(); }
             });
           } },
+          { label: "移动", primary: false, keepOpen: true, action: () => pickTransferTarget("move", [entry], btn) },
+          { label: "复制", primary: false, keepOpen: true, action: () => pickTransferTarget("copy", [entry], btn) },
           { label: "删除", danger: true, keepOpen: true, action: () => confirmRemove(entry, btn) },
         ]);
     }
@@ -2416,6 +2666,26 @@
         if (done) done();
       }
     }
+    selectToggleBtn.onclick = () => { haptic(); setSelecting(!selecting); };
+    section.querySelector("#ol-select-all").onclick = () => {
+      entries.forEach((e) => { if (selectable(e)) selected.set(e.path, e); });
+      renderList();
+    };
+    section.querySelector("#ol-select-invert").onclick = () => {
+      entries.forEach((e) => {
+        if (!selectable(e)) return;
+        if (selected.has(e.path)) selected.delete(e.path);
+        else selected.set(e.path, e);
+      });
+      renderList();
+    };
+    section.querySelector("#ol-select-cancel").onclick = () => setSelecting(false);
+    section.querySelector("#ol-batch-move").onclick = (ev) =>
+      pickTransferTarget("move", [...selected.values()], ev.currentTarget);
+    section.querySelector("#ol-batch-copy").onclick = (ev) =>
+      pickTransferTarget("copy", [...selected.values()], ev.currentTarget);
+    section.querySelector("#ol-batch-remove").onclick = (ev) =>
+      confirmBatchRemove(ev.currentTarget);
     mkdirBtn.onclick = () => {
       if (searching) { toast("搜索结果页不能新建，请先返回目录"); return; }
       if (olInTrash(currentPath)) { toast("回收站目录内不能新建文件夹"); return; }

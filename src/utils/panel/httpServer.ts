@@ -608,6 +608,28 @@ async function routeApi(
       }),
     };
   }
+  if (method === "POST" && p === "/api/openlist/move") {
+    const body = await parseJsonBody(req);
+    return {
+      status: 200,
+      body: await openlist.moveOpenList({
+        srcDir: body.srcDir,
+        dstDir: body.dstDir,
+        names: body.names,
+      }),
+    };
+  }
+  if (method === "POST" && p === "/api/openlist/copy") {
+    const body = await parseJsonBody(req);
+    return {
+      status: 200,
+      body: await openlist.copyOpenList({
+        srcDir: body.srcDir,
+        dstDir: body.dstDir,
+        names: body.names,
+      }),
+    };
+  }
   if (method === "GET" && p === "/api/openlist/trash") {
     return { status: 200, body: await openlist.listOpenListTrash() };
   }

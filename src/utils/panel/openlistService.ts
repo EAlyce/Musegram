@@ -14,6 +14,7 @@
  *   POST /api/fs/mkdir    {path}
  *   POST /api/fs/rename   {path, name}
  *   POST /api/fs/move     {src_dir, dst_dir, names[]}
+ *   POST /api/fs/copy     {src_dir, dst_dir, names[]}
  *   POST /api/fs/remove   {dir, names[]}
  *
  * Deletes go to a per-mount trash directory (.musegram-trash) by
@@ -1030,7 +1031,7 @@ export async function renameOpenList(opts: {
   return { ok: true, path: joinOpenListPath(parent, name), name };
 }
 
-async function moveOpenList(
+async function moveOpenListRaw(
   cfg: OpenListConfig,
   srcDir: string,
   dstDir: string,
@@ -1055,6 +1056,81 @@ async function removeOpenListRaw(
     "/api/fs/remove",
     { dir, names },
   );
+}
+
+/* ===== P3: move / copy (single + batch, conflict pre-check) ===== */
+
+async function transferOpenList(
+  kind: "move" | "copy",
+  opts: { srcDir?: unknown; dstDir?: unknown; names?: unknown },
+): Promise<{ ok: true; srcDir: string; dstDir: string; names: string[] }> {
+  const cfg = await readOpenListConfig();
+  requireBaseUrl(cfg);
+  const srcDir = normalizeOpenListPath(opts.srcDir ?? cfg.defaultPath);
+  const dstDir = normalizeOpenListPath(opts.dstDir ?? cfg.defaultPath);
+  const verb = kind === "move" ? "移动" : "复制";
+  if (srcDir === dstDir) {
+    throw new Error(`目标目录与当前目录相同，无需${verb}`);
+  }
+  if (isTrashPath(srcDir) || isTrashPath(dstDir)) {
+    throw new Error("回收站目录不能作为移动/复制的来源或目标，回收站内文件请在回收站页恢复");
+  }
+  const rawNames = Array.isArray(opts.names) ? opts.names : [];
+  const names = [...new Set(rawNames.map((n) => sanitizeEntryName(n)))];
+  if (!names.length) throw new Error(`没有选择要${verb}的文件`);
+  if (names.length > 100) throw new Error(`一次最多${verb} 100 项`);
+  if (names.includes(OPENLIST_TRASH_DIR_NAME)) {
+    throw new Error("不能移动或复制回收站目录本身");
+  }
+  // Verify every source exists and reject moving a directory into
+  // itself or its own subtree before touching anything.
+  for (const name of names) {
+    const srcPath = joinOpenListPath(srcDir, name);
+    const info = await fsGet(cfg, srcPath).catch(() => null);
+    if (!info) throw new Error(`源文件不存在：${srcPath}，未做任何操作`);
+    if (info.is_dir && (dstDir === srcPath || dstDir.startsWith(`${srcPath}/`))) {
+      throw new Error(`不能把目录「${name}」${verb}到自身或其子目录，未做任何操作`);
+    }
+  }
+  // Conflict pre-check: never silently overwrite same-name targets,
+  // regardless of how the underlying storage driver behaves.
+  const conflicts: string[] = [];
+  for (const name of names) {
+    if (await entryExists(cfg, joinOpenListPath(dstDir, name))) {
+      conflicts.push(name);
+    }
+  }
+  if (conflicts.length) {
+    throw new Error(
+      `目标目录 ${dstDir} 已有同名项：${conflicts.join("、")}，未做任何操作。请先改名或换目标目录`,
+    );
+  }
+  await fsPost(
+    cfg,
+    `${verb} ${names.join(", ")} 到 ${dstDir}`,
+    kind === "move" ? "/api/fs/move" : "/api/fs/copy",
+    { src_dir: srcDir, dst_dir: dstDir, names },
+  );
+  logger.info(
+    `[panel-openlist] ${kind} ${names.length} item(s) ${srcDir} -> ${dstDir}`,
+  );
+  return { ok: true, srcDir, dstDir, names };
+}
+
+export async function moveOpenList(opts: {
+  srcDir?: unknown;
+  dstDir?: unknown;
+  names?: unknown;
+}): Promise<{ ok: true; srcDir: string; dstDir: string; names: string[] }> {
+  return transferOpenList("move", opts);
+}
+
+export async function copyOpenList(opts: {
+  srcDir?: unknown;
+  dstDir?: unknown;
+  names?: unknown;
+}): Promise<{ ok: true; srcDir: string; dstDir: string; names: string[] }> {
+  return transferOpenList("copy", opts);
 }
 
 export async function removeOpenListToTrash(opts: {
@@ -1115,7 +1191,7 @@ export async function removeOpenListToTrash(opts: {
         moveName = storedName;
       }
       try {
-        await moveOpenList(cfg, dirPath, trashDir, [moveName]);
+        await moveOpenListRaw(cfg, dirPath, trashDir, [moveName]);
       } catch (e) {
         // Roll the collision rename back so the file keeps its name.
         if (moveName !== name) {
@@ -1223,7 +1299,7 @@ export async function restoreOpenListTrash(id: unknown): Promise<{
     moveName = finalName;
   }
   try {
-    await moveOpenList(cfg, trashDir, originalDir, [moveName]);
+    await moveOpenListRaw(cfg, trashDir, originalDir, [moveName]);
   } catch (e) {
     if (moveName !== storedName) {
       await fsPost(cfg, `恢复回收站内原名 ${storedName}`, "/api/fs/rename", {
