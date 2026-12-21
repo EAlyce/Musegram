@@ -488,7 +488,7 @@ Enable Musegram drop alerts (watchdog)? [y/N]:
 - `shift` v1.0.0 — 智能转发助手 - 自动转发消息到指定目标
 - `soutu` v1.0.0 — 回复图片进行搜图
 - `speedlink` v1.0.1 — ⚡️ 网络速度测试工具 (多服务器)
-- `speedtest` v1.0.1 — ⚡️ 网络速度测试工具 | SpeedTest by Ookla
+- `speedtest` v1.1.0 — ⚡️ 网络速度测试工具 | SpeedTest by Ookla
 - `ssh` v1.0.0 — SSH管理和服务器配置
 - `sticker` v1.0.0
 - `sticker_to_pic` v1.0.0

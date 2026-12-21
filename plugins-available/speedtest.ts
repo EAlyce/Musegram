@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.1
+// @telebox-plugin-version: 1.1.0
 import { openStore as JSONFilePreset } from "@utils/lowdbStore";
 /**
  * SpeedNext plugin for Musegram - Network Speed Test
@@ -19,6 +19,7 @@ import { execFile } from "child_process";
 import * as crypto from "crypto";
 import { promisify } from "util";
 import axios from "axios";
+import * as net from "net";
 import sharp from "sharp";
 import { getPrefixes } from "@utils/pluginManager";
 
@@ -32,7 +33,7 @@ const pluginName = "speedtest";
 const commandName = `${mainPrefix}${pluginName}`;
 
 const help_txt = `<b>使用方法:</b>
-<code>${commandName}</code> - 开始速度测试
+<code>${commandName}</code> - 开始速度测试（自动模式多候选实测取最优，避免选到限速节点）
 <code>${commandName} [服务器ID]</code> - 使用指定服务器测试
 <code>${commandName} list</code> - 显示可用服务器列表
 <code>${commandName} test [服务器ID]</code> - 测试指定服务器可用性
@@ -62,7 +63,7 @@ function getSpeedtestExecutableName(): string {
 
 const SPEEDTEST_PATH = path.join(ASSETS_DIR, getSpeedtestExecutableName());
 const SPEEDTEST_JSON = path.join(ASSETS_DIR, "speedtest.json");
-const SPEEDTEST_VERSION = "1.2.0";
+const SPEEDTEST_VERSION = "1.3.0";
 
 type MessageType = "photo" | "sticker" | "file" | "txt";
 const DEFAULT_ORDER: MessageType[] = ["photo", "sticker", "file", "txt"];
@@ -70,6 +71,10 @@ const DEFAULT_ORDER: MessageType[] = ["photo", "sticker", "file", "txt"];
 interface SpeedtestConfig {
   default_server_id?: number | null;
   preferred_type?: MessageType;
+  /** 自动模式候选实测次数（1-5，默认 3） */
+  attempts?: number;
+  /** 上次实测最优节点缓存，自动模式优先复测 */
+  best_server?: { id: number; down: number; up: number; at: number };
 }
 
 interface SpeedtestResult {
@@ -105,6 +110,8 @@ interface ServerInfo {
   id: number;
   name: string;
   location: string;
+  host?: string;
+  port?: number;
   distance?: number;
   ping?: number;
   available?: boolean;
@@ -643,7 +650,7 @@ async function runSystemSpeedtest(serverId?: number, retryCount: number = 0): Pr
   }
 }
 
-async function runSpeedtest(serverId?: number, retryCount: number = 0, useSystem: boolean = false): Promise<SpeedtestResult> {
+async function runSpeedtest(serverId?: number, retryCount: number = 0, useSystem: boolean = false, allowAutoFallback: boolean = true): Promise<SpeedtestResult> {
   const MAX_RETRIES = 1; // 最多重试1次，避免无限循环
 
   try {
@@ -679,7 +686,7 @@ async function runSpeedtest(serverId?: number, retryCount: number = 0, useSystem
       console.log("Speedtest stderr:", stderr);
       if (stderr.includes("NoServersException")) {
         // 如果指定服务器不可用，尝试自动选择
-        if (serverId) {
+        if (serverId && allowAutoFallback) {
           console.log(`Server ${serverId} not available, trying auto selection...`);
           return await runSpeedtest(undefined, retryCount, useSystem); // 递归调用，不指定服务器ID，保持重试计数
         }
@@ -765,7 +772,7 @@ async function runSpeedtest(serverId?: number, retryCount: number = 0, useSystem
     }
 
     // 如果是指定服务器失败，尝试自动选择
-    if (serverId && (error.message?.includes('NoServersException') ||
+    if (serverId && allowAutoFallback && (error.message?.includes('NoServersException') ||
       error.message?.includes('Server not found') ||
       error.message?.includes('不可用'))) {
       console.log(`Server ${serverId} failed, trying auto selection...`);
@@ -802,7 +809,7 @@ async function getAllServers(): Promise<ServerInfo[]> {
       await downloadCli();
     }
 
-    const { stdout } = await execFileAsync(SPEEDTEST_PATH, ["-f", "json", "-L"], { timeout: 30000, maxBuffer: 16 * 1024 * 1024 });
+    const { stdout } = await execFileAsync(SPEEDTEST_PATH, ["--accept-license", "--accept-gdpr", "-f", "json", "-L"], { timeout: 30000, maxBuffer: 16 * 1024 * 1024 });
     const result = JSON.parse(stdout);
 
     return result.servers || [];
@@ -813,163 +820,118 @@ async function getAllServers(): Promise<ServerInfo[]> {
 }
 
 /**
- * 轻量级服务器ping测试
+ * TCP 连接延迟（中位数）。注意：延迟低不代表带宽足，
+ * 有些节点延迟最低但限速约 1Gbps，带宽只能靠实测对比。
  */
-async function quickPingTest(serverId: number): Promise<{ available: boolean; ping?: number; error?: string }> {
-  try {
-    if (!fs.existsSync(SPEEDTEST_PATH)) {
-      await downloadCli();
-    }
-
-    // 只进行ping测试，不执行完整的速度测试
-    const { stdout, stderr } = await execFileAsync(SPEEDTEST_PATH, ["--accept-license", "--accept-gdpr", "-f", "json", "-s", String(serverId), "--progress=no", "--selection-details"], {
-      timeout: 8000, maxBuffer: 16 * 1024 * 1024
+async function tcpPingMs(host: string, port: number): Promise<number | null> {
+  const samples: number[] = [];
+  for (let i = 0; i < 3; i++) {
+    const ms = await new Promise<number | null>((resolve) => {
+      const t0 = Date.now();
+      const sock = net.connect({ host, port });
+      const done = (v: number | null) => { try { sock.destroy(); } catch { } resolve(v); };
+      sock.setTimeout(3000, () => done(null));
+      sock.once("connect", () => done(Date.now() - t0));
+      sock.once("error", () => done(null));
     });
-
-    if (stderr) {
-      if (stderr.includes("NoServersException") || stderr.includes("Server not found")) {
-        return { available: false, error: "服务器不存在" };
-      }
-      if (stderr.includes("Timeout") || stderr.includes("timeout")) {
-        return { available: false, error: "连接超时" };
-      }
-      if (stderr.includes("Cannot read from socket")) {
-        return { available: false, error: "网络连接失败" };
-      }
-    }
-
-    // 如果能获取到输出，说明服务器基本可用
-    if (stdout && stdout.trim()) {
-      try {
-        const result = JSON.parse(stdout);
-        if (result.ping && result.ping.latency) {
-          return { available: true, ping: result.ping.latency };
-        }
-        if (result.server && result.server.id === serverId) {
-          return { available: true };
-        }
-      } catch (parseError) {
-        // JSON解析失败，但有输出说明服务器响应了
-        return { available: true };
-      }
-    }
-
-    return { available: true };
-  } catch (error: any) {
-    console.error(`Server ${serverId} ping test failed:`, error);
-
-    if (error.code === 'ETIMEDOUT') {
-      return { available: false, error: "连接超时" };
-    }
-    if (error.message?.includes('NoServersException')) {
-      return { available: false, error: "服务器不可用" };
-    }
-
-    return { available: false, error: error.message || "未知错误" };
+    if (ms !== null) samples.push(ms);
   }
+  if (samples.length === 0) return null;
+  samples.sort((a, b) => a - b);
+  return samples[Math.floor(samples.length / 2)];
 }
 
-/**
- * 简化的服务器可用性检测 - 仅检查服务器是否在列表中
- */
+async function quickPingTest(serverId: number): Promise<{ available: boolean; ping?: number; error?: string }> {
+  const servers = await getAllServers();
+  const server = servers.find((x) => x.id === serverId);
+  if (!server) return { available: false, error: "服务器不在可用列表中" };
+  if (!server.host) return { available: true };
+  const ping = await tcpPingMs(server.host, server.port || 8080);
+  if (ping === null) return { available: false, error: "TCP 连接失败" };
+  return { available: true, ping };
+}
+
 async function testServerAvailability(serverId: number): Promise<{ available: boolean; ping?: number; error?: string }> {
   try {
-    // 只检查服务器是否在可用列表中，不进行实际ping测试
-    const allServers = await getAllServers();
-    const serverExists = allServers.find(s => s.id === serverId);
-
-    if (!serverExists) {
-      return { available: false, error: "服务器不在可用列表中" };
-    }
-
-    // 服务器在列表中就认为可用
-    return { available: true };
+    return await quickPingTest(serverId);
   } catch (error: any) {
-    console.error(`Server ${serverId} availability test failed:`, error);
     return { available: false, error: error.message || "测试失败" };
   }
 }
 
-/**
- * 快速ping测试多个服务器
- */
-async function quickPingServers(servers: ServerInfo[], maxServers: number = 5): Promise<ServerInfo[]> {
-  const testPromises = servers.slice(0, maxServers).map(async (server) => {
-    try {
-      const result = await testServerAvailability(server.id);
-      return {
-        ...server,
-        available: result.available,
-        ping: result.ping,
-        error: result.error
-      } as ServerInfo;
-    } catch (error) {
-      return {
-        ...server,
-        available: false,
-        error: 'Test failed'
-      } as ServerInfo;
-    }
-  });
-
-  try {
-    const results = await Promise.all(testPromises);
-    return results
-      .filter(server => server.available === true)
-      .sort((a, b) => (a.ping || 999) - (b.ping || 999));
-  } catch (error) {
-    console.error('Quick ping test failed:', error);
-    return [];
-  }
+/** 候选节点按 TCP 延迟排序（仅排序，带宽靠实测） */
+async function rankCandidates(limit: number = 8): Promise<ServerInfo[]> {
+  const servers = (await getAllServers()).slice(0, limit);
+  const ranked = await Promise.all(servers.map(async (server) => {
+    const ping = server.host ? await tcpPingMs(server.host, server.port || 8080) : null;
+    return { ...server, ping: ping ?? undefined, available: ping !== null } as ServerInfo;
+  }));
+  return ranked.filter((x) => x.available).sort((a, b) => (a.ping || 999) - (b.ping || 999));
 }
 
-/**
- * 智能选择最佳可用服务器 - 简化版本
- */
 async function selectBestServer(): Promise<number | null> {
-  try {
-    const allServers = await getAllServers();
-    if (allServers.length === 0) {
-      return null;
-    }
-
-    // 直接返回第一个服务器，因为服务器列表通常按距离排序
-    // 这避免了复杂的ping测试，提高成功率
-    return allServers[0].id;
-  } catch (error) {
-    console.error('Failed to select best server:', error);
-    return null;
-  }
+  const ranked = await rankCandidates();
+  return ranked[0]?.id ?? null;
 }
 
+interface SpeedAttempt { id: number; name: string; down: number; up: number; }
+
 /**
- * 备用：选择多个候选服务器进行测试
+ * 自动模式多候选实测取最优：
+ * Ookla 自动选服只看延迟，会选到延迟最低但限速的节点（如约 1Gbps），跑不满带宽。
+ * 这里依次实测至多 attempts 个候选，取下载+上传总分最高者；
+ * 缓存的上次最优节点优先复测，达到缓存成绩 90% 即停（通常只测一次）；
+ * 相邻两次成绩进入平台期（差 <3%）也提前停，视为已达线路上限。
  */
-async function selectBestServerWithFallback(): Promise<number | null> {
-  try {
-    const allServers = await getAllServers();
-    if (allServers.length === 0) {
-      return null;
-    }
+export async function runSpeedtestBest(
+  useSystem: boolean,
+  onProgress?: (text: string) => Promise<void>
+): Promise<{ result: SpeedtestResult; attempts: SpeedAttempt[] }> {
+  const cfg = readConfig();
+  const maxAttempts = Math.min(5, Math.max(1, cfg.attempts ?? 3));
+  const cached = cfg.best_server && Date.now() - cfg.best_server.at < 7 * 24 * 3600 * 1000
+    ? cfg.best_server : null;
 
-    // 尝试前3个服务器，通常按距离排序，成功率更高
-    for (let i = 0; i < Math.min(3, allServers.length); i++) {
-      const serverId = allServers[i].id;
-      try {
-        // 简单验证：检查服务器是否在列表中即认为可用
-        return serverId;
-      } catch (error) {
-        console.log(`Server ${serverId} test failed, trying next...`);
-        continue;
-      }
-    }
-
-    // 如果前3个都有问题，返回第一个作为fallback
-    return allServers[0].id;
-  } catch (error) {
-    console.error('Failed to select best server with fallback:', error);
-    return null;
+  const candidateIds: number[] = [];
+  if (cached) candidateIds.push(cached.id);
+  for (const c of await rankCandidates()) {
+    if (!candidateIds.includes(c.id)) candidateIds.push(c.id);
+    if (candidateIds.length >= maxAttempts) break;
   }
+  if (candidateIds.length === 0) {
+    const result = await runSpeedtest(undefined, 0, useSystem);
+    return { result, attempts: [{ id: result.server.id, name: result.server.name, down: result.download.bandwidth, up: result.upload.bandwidth }] };
+  }
+
+  const attempts: SpeedAttempt[] = [];
+  let best: SpeedtestResult | null = null;
+  let bestScore = -1;
+  let lastError: any = null;
+  const total = Math.min(maxAttempts, candidateIds.length);
+  for (let i = 0; i < total; i++) {
+    const id = candidateIds[i];
+    if (onProgress) {
+      await onProgress(`⚡️ 正在测速（候选 ${i + 1}/${total}，节点 ${id}）...`).catch(() => { });
+    }
+    try {
+      const result = await runSpeedtest(id, 0, useSystem, false);
+      const score = result.download.bandwidth + result.upload.bandwidth;
+      attempts.push({ id: result.server.id, name: result.server.name, down: result.download.bandwidth, up: result.upload.bandwidth });
+      if (score > bestScore) { bestScore = score; best = result; }
+      if (cached && id === cached.id && score >= 0.9 * (cached.down + cached.up)) break;
+      if (attempts.length >= 2) {
+        const prev = attempts[attempts.length - 2];
+        const prevScore = prev.down + prev.up;
+        if (Math.abs(score - prevScore) / Math.max(score, prevScore) < 0.03) break;
+      }
+    } catch (e: any) {
+      lastError = e;
+      console.error(`Speedtest candidate ${id} failed:`, e?.message || e);
+    }
+  }
+  if (!best) throw lastError || new Error("全部候选节点测速失败");
+  writeConfig({ best_server: { id: best.server.id, down: best.download.bandwidth, up: best.upload.bandwidth, at: Date.now() } });
+  return { result: best, attempts };
 }
 
 async function checkNetworkConnectivity(): Promise<{ connected: boolean; message: string }> {
@@ -1191,37 +1153,23 @@ const speedtest = async (msg: Api.Message) => {
         });
       }
     } else if (command === "best") {
-      await msg.edit({
-        text: "🎯 正在查找推荐服务器...",
-        parseMode: "html",
-      });
-
+      await msg.edit({ text: "🎯 正在测候选节点延迟...", parseMode: "html" });
       try {
-        const servers = await getAllServers();
-        if (servers.length > 0) {
-          // 推荐前3个服务器（通常按距离排序）
-          const topServers = servers.slice(0, 3);
-          const serverList = topServers
+        const ranked = await rankCandidates();
+        if (ranked.length > 0) {
+          const serverList = ranked.slice(0, 5)
             .map((server, index) =>
-              `${index + 1}. <code>${server.id}</code> - <code>${htmlEscape(server.name)}</code> - <code>${htmlEscape(server.location)}</code>`
-            )
-            .join('\n');
-
+              `${index + 1}. <code>${server.id}</code> - <code>${htmlEscape(server.name)}</code> - <code>${htmlEscape(server.location)}</code> - <code>${server.ping ?? "?"}ms</code>`)
+            .join("\n");
           await msg.edit({
-            text: `<blockquote><b>⚡️SPEEDTEST by OOKLA</b></blockquote>\n🎯 <b>推荐服务器 (按距离排序):</b>\n\n${serverList}\n\n💡 使用 <code>${commandName} set [ID]</code> 设为默认服务器\n💡 使用 <code>${commandName} [ID]</code> 直接测试`,
+            text: `<blockquote><b>⚡️SPEEDTEST by OOKLA</b></blockquote>\n🎯 <b>候选节点 (按延迟排序):</b>\n\n${serverList}\n\n💡 延迟低不等于带宽足，个别节点限速；自动测速会多候选实测取最优\n💡 使用 <code>${commandName} set [ID]</code> 设为默认服务器`,
             parseMode: "html",
           });
         } else {
-          await msg.edit({
-            text: "<blockquote><b>⚡️SPEEDTEST by OOKLA</b></blockquote>\n❌ <code>无法获取服务器列表</code>\n\n💡 <b>建议:</b>\n• 检查网络连接\n• 稍后重试",
-            parseMode: "html",
-          });
+          await msg.edit({ text: "<blockquote><b>⚡️SPEEDTEST by OOKLA</b></blockquote>\n❌ <code>无法获取服务器列表</code>", parseMode: "html" });
         }
       } catch (error) {
-        await msg.edit({
-          text: `<blockquote><b>⚡️SPEEDTEST by OOKLA</b></blockquote>\n❌ <code>获取服务器列表失败: ${htmlEscape(String(error))}</code>`,
-          parseMode: "html",
-        });
+        await msg.edit({ text: `<blockquote><b>⚡️SPEEDTEST by OOKLA</b></blockquote>\n❌ <code>获取服务器列表失败: ${htmlEscape(String(error))}</code>`, parseMode: "html" });
       }
     } else if (command === "diagnose") {
       await msg.edit({
@@ -1343,7 +1291,17 @@ const speedtest = async (msg: Api.Message) => {
           : getDefaultServer();
 
       try {
-        const result = await runSpeedtest(serverId || undefined, 0, useSystem);
+        let attempts: SpeedAttempt[] = [];
+        let result: SpeedtestResult;
+        if (serverId) {
+          result = await runSpeedtest(serverId, 0, useSystem);
+        } else {
+          const best = await runSpeedtestBest(useSystem, async (text) => {
+            await msg.edit({ text, parseMode: "html" });
+          });
+          result = best.result;
+          attempts = best.attempts;
+        }
         const { asInfo, ccName, ccCode, ccFlag, ccLink } = await getIpApi(
           result.interface.externalIp
         );
@@ -1387,6 +1345,9 @@ const speedtest = async (msg: Api.Message) => {
             .replace("Z", ""))}</code>`,
         ];
 
+        if (attempts.length > 1) {
+          description.push(`<code>Pick</code>  <code>${attempts.length} 候选实测取最优</code>`);
+        }
         // 如果上传失败，添加说明
         if ((result as any).uploadFailed) {
           description.push(`<code>Note</code>  <code>${htmlEscape("上传测试失败，可能是网络环境限制")}</code>`);
@@ -1538,6 +1499,12 @@ class SpeednextPlugin extends Plugin {
             "description": "Speedtest 默认使用的测试服务器 ID，留空=自动选择"
       },
       {
+            "key": "attempts",
+            "label": "自动模式候选实测次数",
+            "type": "number",
+            "description": "自动选服时依次实测的候选节点数（1-5，默认 3），取最优，避免选到限速节点；缓存最优节点达标时只测一次"
+      },
+      {
             "key": "preferred_type",
             "label": "首选消息类型",
             "type": "select",
@@ -1552,13 +1519,14 @@ class SpeednextPlugin extends Plugin {
 ],
     getValues: async (): Promise<Record<string, unknown>> => {
       const cfg = readConfig();
-      return { default_server_id: cfg.default_server_id ?? null, preferred_type: cfg.preferred_type ?? "photo" };
+      return { default_server_id: cfg.default_server_id ?? null, preferred_type: cfg.preferred_type ?? "photo", attempts: cfg.attempts ?? 3 };
     },
     setValues: async (patch: Record<string, unknown>): Promise<void> => {
       const next: Partial<SpeedtestConfig> = {};
       if (patch.default_server_id === null || patch.default_server_id === "") next.default_server_id = null;
       else if (typeof patch.default_server_id === "number" && Number.isInteger(patch.default_server_id) && patch.default_server_id > 0) next.default_server_id = patch.default_server_id;
       if (["photo", "sticker", "file", "txt"].includes(String(patch.preferred_type))) next.preferred_type = patch.preferred_type as MessageType;
+      if (typeof patch.attempts === "number" && Number.isInteger(patch.attempts)) next.attempts = Math.min(5, Math.max(1, patch.attempts));
       writeConfig(next);
     },
   };
