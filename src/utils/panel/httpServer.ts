@@ -584,6 +584,47 @@ async function routeApi(
       }),
     };
   }
+  if (method === "POST" && p === "/api/openlist/mkdir") {
+    const body = await parseJsonBody(req);
+    return {
+      status: 200,
+      body: await openlist.mkdirOpenList({ path: body.path, name: body.name }),
+    };
+  }
+  if (method === "POST" && p === "/api/openlist/rename") {
+    const body = await parseJsonBody(req);
+    return {
+      status: 200,
+      body: await openlist.renameOpenList({ path: body.path, name: body.name }),
+    };
+  }
+  if (method === "POST" && p === "/api/openlist/remove") {
+    const body = await parseJsonBody(req);
+    return {
+      status: 200,
+      body: await openlist.removeOpenListToTrash({
+        dir: body.dir,
+        names: body.names,
+      }),
+    };
+  }
+  if (method === "GET" && p === "/api/openlist/trash") {
+    return { status: 200, body: await openlist.listOpenListTrash() };
+  }
+  if (method === "POST" && p === "/api/openlist/trash/restore") {
+    const body = await parseJsonBody(req);
+    return {
+      status: 200,
+      body: await openlist.restoreOpenListTrash(body.id),
+    };
+  }
+  if (method === "POST" && p === "/api/openlist/trash/purge") {
+    const body = await parseJsonBody(req);
+    return { status: 200, body: await openlist.purgeOpenListTrash(body.id) };
+  }
+  if (method === "POST" && p === "/api/openlist/trash/empty") {
+    return { status: 200, body: await openlist.emptyOpenListTrash() };
+  }
   if (method === "PUT" && p === "/api/openlist/upload") {
     const contentLength = Number(req.headers["content-length"]);
     if (!Number.isFinite(contentLength) || contentLength < 0) {
@@ -991,6 +1032,7 @@ export async function startHttpServer(
           server = s;
           runningMeta = { host, port: currentPort };
           logger.info(`[panel-http] listening on http://${host}:${currentPort}`);
+          openlist.startOpenListTrashAutoPurge();
           resolve();
         });
       });

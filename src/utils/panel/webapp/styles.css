@@ -513,3 +513,13 @@ img.ol-preview-media{background:transparent}
 .ol-preview-text{max-height:58vh;overflow:auto;text-align:left;white-space:pre-wrap;word-break:break-word;
   font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;line-height:1.55;
   background:var(--fill2);border-radius:14px;padding:12px;margin:0}
+.btn.danger{background:#ff3b30;color:#fff}
+.ol-entry-row{display:flex;align-items:stretch;gap:6px}
+.ol-entry-row .ol-entry{flex:1;min-width:0}
+.ol-entry-menu{flex:none;width:40px;border:0;cursor:pointer;border-radius:14px;background:var(--fill2);color:var(--text2);font:inherit;font-size:18px;font-weight:700}
+.ol-entry-menu:active{opacity:.65}
+.ol-trash{margin-top:8px}
+.ol-trash-row{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:14px;background:var(--fill2);color:var(--text)}
+.ol-trash-actions{display:flex;flex-direction:column;gap:6px;flex:none}
+.ol-danger-btn{color:#ff3b30!important;box-shadow:inset 0 0 0 1.2px rgba(255,59,48,.55)!important}
+#ol-name-input{flex:1;min-width:0;font:inherit;font-size:15px;border:0;border-radius:12px;background:var(--fill);color:var(--text);padding:10px 12px}

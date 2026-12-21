@@ -11,6 +11,14 @@
  *   GET  /api/me          Authorization: <token>
  *   POST /api/fs/list     {path, page, per_page} -> data.content[]
  *   PUT  /api/fs/put      Authorization + File-Path headers, raw body
+ *   POST /api/fs/mkdir    {path}
+ *   POST /api/fs/rename   {path, name}
+ *   POST /api/fs/move     {src_dir, dst_dir, names[]}
+ *   POST /api/fs/remove   {dir, names[]}
+ *
+ * Deletes go to a per-mount trash directory (.musegram-trash) by
+ * default; trash records live in assets/panel/openlist-trash.json
+ * (600) and expire after trashRetentionDays (default 30).
  * A directly filled Token skips the login step.
  */
 
@@ -31,6 +39,10 @@ export interface OpenListConfig {
   defaultPath: string;
   /** Seconds; login / test / list only. Upload bodies are not timed out. */
   timeoutSec: number;
+  /** Delete moves items into the per-mount trash directory first. */
+  trashEnabled: boolean;
+  /** Days a trashed item is kept before automatic purge (1-365). */
+  trashRetentionDays: number;
 }
 
 export const OPENLIST_DEFAULTS: OpenListConfig = {
@@ -40,6 +52,8 @@ export const OPENLIST_DEFAULTS: OpenListConfig = {
   token: "",
   defaultPath: "/",
   timeoutSec: 120,
+  trashEnabled: true,
+  trashRetentionDays: 30,
 };
 
 export const OPENLIST_LIMITS = {
@@ -49,6 +63,8 @@ export const OPENLIST_LIMITS = {
   pathMaxLength: 500,
   timeoutMinSec: 5,
   timeoutMaxSec: 3600,
+  trashRetentionMinDays: 1,
+  trashRetentionMaxDays: 365,
 } as const;
 
 let db: Store<OpenListConfig> | null = null;
@@ -124,12 +140,23 @@ function clampTimeout(raw: unknown): number {
   );
 }
 
+function clampTrashRetention(raw: unknown): number {
+  let n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(n)) n = OPENLIST_DEFAULTS.trashRetentionDays;
+  return Math.min(
+    OPENLIST_LIMITS.trashRetentionMaxDays,
+    Math.max(OPENLIST_LIMITS.trashRetentionMinDays, Math.round(n)),
+  );
+}
+
 export async function readOpenListConfig(): Promise<OpenListConfig> {
   const instance = await getDb();
   const cfg = { ...OPENLIST_DEFAULTS, ...instance.data };
   cfg.baseUrl = normalizeBaseUrl(cfg.baseUrl);
   cfg.defaultPath = normalizeOpenListPath(cfg.defaultPath || "/");
   cfg.timeoutSec = clampTimeout(cfg.timeoutSec);
+  cfg.trashEnabled = cfg.trashEnabled !== false;
+  cfg.trashRetentionDays = clampTrashRetention(cfg.trashRetentionDays);
   return cfg;
 }
 
@@ -154,6 +181,10 @@ export async function updateOpenListConfig(
     next.defaultPath = normalizeOpenListPath(patch.defaultPath);
   }
   if (patch.timeoutSec !== undefined) next.timeoutSec = clampTimeout(patch.timeoutSec);
+  if (typeof patch.trashEnabled === "boolean") next.trashEnabled = patch.trashEnabled;
+  if (patch.trashRetentionDays !== undefined) {
+    next.trashRetentionDays = clampTrashRetention(patch.trashRetentionDays);
+  }
   instance.data = next;
   await instance.write();
   tightenPermissions(configPath());
@@ -171,6 +202,8 @@ export async function openListSettingsValues(): Promise<Record<string, unknown>>
     token: cfg.token ? "••••••••" : "",
     defaultPath: cfg.defaultPath,
     timeoutSec: cfg.timeoutSec,
+    trashEnabled: cfg.trashEnabled,
+    trashRetentionDays: cfg.trashRetentionDays,
   };
 }
 
@@ -776,4 +809,537 @@ export async function openOpenListPreview(opts: {
     }
   }
   return { status: res.status, headers, stream: res.data as Readable, name, size };
+}
+
+/* ===== P2: mkdir / rename / delete-to-trash (30-day auto purge) ===== */
+
+export const OPENLIST_TRASH_DIR_NAME = ".musegram-trash";
+
+export interface OpenListTrashEntry {
+  id: string;
+  name: string;
+  originalPath: string;
+  trashPath: string;
+  isDir: boolean;
+  size: number;
+  deletedAt: string;
+  expiresAt: string;
+}
+
+interface TrashStoreData {
+  entries: OpenListTrashEntry[];
+}
+
+let trashDb: Store<TrashStoreData> | null = null;
+let trashDbPromise: Promise<Store<TrashStoreData>> | null = null;
+
+function trashStorePath(): string {
+  return path.join(createDirectoryInAssets("panel"), "openlist-trash.json");
+}
+
+async function getTrashDb(): Promise<Store<TrashStoreData>> {
+  if (trashDb) return trashDb;
+  if (!trashDbPromise) {
+    trashDbPromise = (async () => {
+      const instance = await openStore<TrashStoreData>(trashStorePath(), {
+        entries: [],
+      });
+      const data = instance.data as unknown as Record<string, unknown>;
+      if (!Array.isArray(data.entries)) {
+        data.entries = [];
+        await instance.write();
+      }
+      tightenPermissions(trashStorePath());
+      trashDb = instance;
+      return instance;
+    })();
+  }
+  return trashDbPromise;
+}
+
+async function readTrashEntries(): Promise<OpenListTrashEntry[]> {
+  const instance = await getTrashDb();
+  const raw = Array.isArray(instance.data.entries) ? instance.data.entries : [];
+  // Deep-clone out of the lowdb recording proxy: callers mutate and
+  // reassign these records, and aliased proxy objects corrupt fields.
+  const cloned = JSON.parse(JSON.stringify(raw)) as unknown[];
+  // Normalize persisted shape on load; drop malformed records instead
+  // of letting one bad line break the whole trash page.
+  return cloned.filter(
+    (e: any): e is OpenListTrashEntry =>
+      !!e &&
+      typeof e.id === "string" &&
+      typeof e.name === "string" &&
+      typeof e.originalPath === "string" &&
+      typeof e.trashPath === "string" &&
+      typeof e.deletedAt === "string" &&
+      typeof e.expiresAt === "string",
+  );
+}
+
+async function writeTrashEntries(entries: OpenListTrashEntry[]): Promise<void> {
+  const instance = await getTrashDb();
+  instance.data = { entries: JSON.parse(JSON.stringify(entries)) };
+  await instance.write();
+  tightenPermissions(trashStorePath());
+}
+
+/** A single path segment: no separators, no . or .., bounded length. */
+export function sanitizeEntryName(raw: unknown): string {
+  const name = String(raw ?? "").trim().slice(0, 255);
+  if (!name || name === "." || name === ".." || /[/\\]/.test(name)) {
+    throw new Error(`名称无效：${String(raw ?? "")}（不能包含 / 或 \\，不能为空）`);
+  }
+  return name;
+}
+
+function joinOpenListPath(dir: string, name: string): string {
+  return normalizeOpenListPath(`${dir}/${name}`);
+}
+
+/** Trash directory for a source dir: per mount (first path segment). */
+export function trashDirFor(dirPath: string): string {
+  const parts = normalizeOpenListPath(dirPath).split("/").filter(Boolean);
+  if (!parts.length) return `/${OPENLIST_TRASH_DIR_NAME}`;
+  return `/${parts[0]}/${OPENLIST_TRASH_DIR_NAME}`;
+}
+
+function isTrashPath(p: string): boolean {
+  return normalizeOpenListPath(p)
+    .split("/")
+    .filter(Boolean)
+    .includes(OPENLIST_TRASH_DIR_NAME);
+}
+
+async function fsPost<T>(
+  cfg: OpenListConfig,
+  action: string,
+  endpoint: string,
+  body: Record<string, unknown>,
+): Promise<T> {
+  const base = requireBaseUrl(cfg);
+  return withToken<T>(cfg, action, (token) =>
+    axios.post(`${base}${endpoint}`, body, {
+      headers: { Authorization: token },
+      timeout: cfg.timeoutSec * 1000,
+      validateStatus: () => true,
+    }),
+  );
+}
+
+async function entryExists(
+  cfg: OpenListConfig,
+  filePath: string,
+): Promise<boolean> {
+  try {
+    await fsGet(cfg, filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Create dirPath level by level; existing levels are left alone. */
+async function ensureOpenListDir(
+  cfg: OpenListConfig,
+  dirPath: string,
+): Promise<void> {
+  const target = normalizeOpenListPath(dirPath);
+  if (target === "/") return;
+  const parts = target.split("/").filter(Boolean);
+  let acc = "";
+  for (const part of parts) {
+    acc += `/${part}`;
+    if (await entryExists(cfg, acc)) continue;
+    try {
+      await fsPost(cfg, `创建目录 ${acc}`, "/api/fs/mkdir", { path: acc });
+    } catch (e) {
+      // A concurrent create or a mount root can race us; only fail if
+      // the directory still is not there afterwards.
+      if (!(await entryExists(cfg, acc))) throw e;
+    }
+  }
+}
+
+function timestampSuffix(d = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return (
+    `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}` +
+    `-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
+  );
+}
+
+/** name -> name-YYYYMMDD-HHMMSS.ext, with a counter if still taken. */
+async function uniqueNameInDir(
+  cfg: OpenListConfig,
+  dirPath: string,
+  name: string,
+): Promise<string> {
+  if (!(await entryExists(cfg, joinOpenListPath(dirPath, name)))) return name;
+  const dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : "";
+  const stamp = timestampSuffix();
+  for (let i = 0; i < 100; i++) {
+    const candidate = `${stem}-${stamp}${i ? `-${i}` : ""}${ext}`;
+    if (!(await entryExists(cfg, joinOpenListPath(dirPath, candidate)))) {
+      return candidate;
+    }
+  }
+  throw new Error(`目录 ${dirPath} 中同名文件过多，无法自动改名：${name}`);
+}
+
+export async function mkdirOpenList(opts: {
+  path?: unknown;
+  name?: unknown;
+}): Promise<{ ok: true; path: string }> {
+  const cfg = await readOpenListConfig();
+  requireBaseUrl(cfg);
+  const dirPath = normalizeOpenListPath(opts.path ?? cfg.defaultPath);
+  const name = sanitizeEntryName(opts.name);
+  if (name === OPENLIST_TRASH_DIR_NAME) {
+    throw new Error(`不能手动创建回收站目录 ${OPENLIST_TRASH_DIR_NAME}`);
+  }
+  const fullPath = joinOpenListPath(dirPath, name);
+  await fsPost(cfg, `新建文件夹 ${fullPath}`, "/api/fs/mkdir", { path: fullPath });
+  logger.info(`[panel-openlist] mkdir ${fullPath}`);
+  return { ok: true, path: fullPath };
+}
+
+export async function renameOpenList(opts: {
+  path?: unknown;
+  name?: unknown;
+}): Promise<{ ok: true; path: string; name: string }> {
+  const cfg = await readOpenListConfig();
+  requireBaseUrl(cfg);
+  const filePath = normalizeOpenListPath(opts.path);
+  if (filePath === "/") throw new Error("不能重命名根目录");
+  if (isTrashPath(filePath)) {
+    throw new Error("回收站内的文件请在回收站页恢复或彻底删除，不能直接重命名");
+  }
+  const name = sanitizeEntryName(opts.name);
+  if (name === OPENLIST_TRASH_DIR_NAME) {
+    throw new Error(`不能改名为回收站目录 ${OPENLIST_TRASH_DIR_NAME}`);
+  }
+  await fsPost(cfg, `重命名 ${filePath}`, "/api/fs/rename", {
+    path: filePath,
+    name,
+  });
+  const parent = parentOf(filePath) || "/";
+  logger.info(`[panel-openlist] rename ${filePath} -> ${name}`);
+  return { ok: true, path: joinOpenListPath(parent, name), name };
+}
+
+async function moveOpenList(
+  cfg: OpenListConfig,
+  srcDir: string,
+  dstDir: string,
+  names: string[],
+): Promise<void> {
+  await fsPost(
+    cfg,
+    `移动 ${names.join(", ")} 到 ${dstDir}`,
+    "/api/fs/move",
+    { src_dir: srcDir, dst_dir: dstDir, names },
+  );
+}
+
+async function removeOpenListRaw(
+  cfg: OpenListConfig,
+  dir: string,
+  names: string[],
+): Promise<void> {
+  await fsPost(
+    cfg,
+    `彻底删除 ${names.join(", ")}`,
+    "/api/fs/remove",
+    { dir, names },
+  );
+}
+
+export async function removeOpenListToTrash(opts: {
+  dir?: unknown;
+  names?: unknown;
+}): Promise<{
+  ok: true;
+  trashed: OpenListTrashEntry[];
+  removed: string[];
+  failed: Array<{ name: string; error: string }>;
+  trashEnabled: boolean;
+  trashRetentionDays: number;
+}> {
+  const cfg = await readOpenListConfig();
+  requireBaseUrl(cfg);
+  const dirPath = normalizeOpenListPath(opts.dir ?? cfg.defaultPath);
+  if (isTrashPath(dirPath)) {
+    throw new Error("回收站内的文件请在回收站页彻底删除，不能再次删除进回收站");
+  }
+  const rawNames = Array.isArray(opts.names) ? opts.names : [];
+  const names = [...new Set(rawNames.map((n) => sanitizeEntryName(n)))];
+  if (!names.length) throw new Error("没有选择要删除的文件");
+  if (names.length > 100) throw new Error("一次最多删除 100 项");
+  if (names.includes(OPENLIST_TRASH_DIR_NAME)) {
+    throw new Error("不能删除回收站目录本身");
+  }
+
+  if (!cfg.trashEnabled) {
+    await removeOpenListRaw(cfg, dirPath, names);
+    logger.info(`[panel-openlist] removed (trash off) ${dirPath}: ${names.join(", ")}`);
+    return {
+      ok: true,
+      trashed: [],
+      removed: names,
+      failed: [],
+      trashEnabled: false,
+      trashRetentionDays: cfg.trashRetentionDays,
+    };
+  }
+
+  const trashDir = trashDirFor(dirPath);
+  await ensureOpenListDir(cfg, trashDir);
+  const entries = await readTrashEntries();
+  const trashed: OpenListTrashEntry[] = [];
+  const failed: Array<{ name: string; error: string }> = [];
+  for (const name of names) {
+    const originalPath = joinOpenListPath(dirPath, name);
+    try {
+      const info = await fsGet(cfg, originalPath);
+      const storedName = await uniqueNameInDir(cfg, trashDir, name);
+      let moveName = name;
+      if (storedName !== name) {
+        // Move keeps the source name, so rename first on collision.
+        await fsPost(cfg, `删除前改名 ${originalPath}`, "/api/fs/rename", {
+          path: originalPath,
+          name: storedName,
+        });
+        moveName = storedName;
+      }
+      try {
+        await moveOpenList(cfg, dirPath, trashDir, [moveName]);
+      } catch (e) {
+        // Roll the collision rename back so the file keeps its name.
+        if (moveName !== name) {
+          await fsPost(cfg, `恢复原名 ${name}`, "/api/fs/rename", {
+            path: joinOpenListPath(dirPath, moveName),
+            name,
+          }).catch(() => undefined);
+        }
+        throw e;
+      }
+      const now = new Date();
+      const record: OpenListTrashEntry = {
+        id: crypto.randomUUID(),
+        name,
+        originalPath,
+        trashPath: joinOpenListPath(trashDir, storedName),
+        isDir: !!info?.is_dir,
+        size: Number.isFinite(info?.size) ? Number(info?.size) : 0,
+        deletedAt: now.toISOString(),
+        expiresAt: new Date(
+          now.getTime() + cfg.trashRetentionDays * 24 * 60 * 60 * 1000,
+        ).toISOString(),
+      };
+      entries.push(record);
+      trashed.push(record);
+    } catch (e) {
+      failed.push({ name, error: (e as Error)?.message || String(e) });
+    }
+  }
+  if (trashed.length) await writeTrashEntries(entries);
+  if (trashed.length) {
+    logger.info(
+      `[panel-openlist] trashed ${trashed.length} item(s) from ${dirPath} -> ${trashDir}`,
+    );
+  }
+  if (!trashed.length && failed.length) {
+    throw new Error(failed.map((f) => `${f.name}：${f.error}`).join("；"));
+  }
+  return {
+    ok: true,
+    trashed,
+    removed: [],
+    failed,
+    trashEnabled: true,
+    trashRetentionDays: cfg.trashRetentionDays,
+  };
+}
+
+export async function listOpenListTrash(): Promise<{
+  entries: Array<OpenListTrashEntry & { remainingDays: number }>;
+  total: number;
+  trashEnabled: boolean;
+  trashRetentionDays: number;
+}> {
+  const cfg = await readOpenListConfig();
+  await autoPurgeExpiredOpenListTrash().catch(() => undefined);
+  const now = Date.now();
+  const entries = (await readTrashEntries())
+    .sort((a, b) => b.deletedAt.localeCompare(a.deletedAt))
+    .map((e) => ({
+      ...e,
+      remainingDays: Math.max(
+        0,
+        Math.ceil((new Date(e.expiresAt).getTime() - now) / 86400000),
+      ),
+    }));
+  return {
+    entries,
+    total: entries.length,
+    trashEnabled: cfg.trashEnabled,
+    trashRetentionDays: cfg.trashRetentionDays,
+  };
+}
+
+async function findTrashEntry(id: unknown): Promise<{
+  entries: OpenListTrashEntry[];
+  entry: OpenListTrashEntry;
+}> {
+  const entries = await readTrashEntries();
+  const entry = entries.find((e) => e.id === String(id ?? ""));
+  if (!entry) throw new Error("回收站记录不存在，可能已被恢复或清理");
+  return { entries, entry };
+}
+
+export async function restoreOpenListTrash(id: unknown): Promise<{
+  ok: true;
+  path: string;
+  name: string;
+  renamed: boolean;
+}> {
+  const cfg = await readOpenListConfig();
+  requireBaseUrl(cfg);
+  const { entries, entry } = await findTrashEntry(id);
+  const trashDir = parentOf(entry.trashPath) || "/";
+  const storedName = entry.trashPath.split("/").pop() || entry.name;
+  const originalDir = parentOf(entry.originalPath) || "/";
+  await ensureOpenListDir(cfg, originalDir);
+  const finalName = await uniqueNameInDir(cfg, originalDir, entry.name);
+  let moveName = storedName;
+  if (finalName !== storedName) {
+    await fsPost(cfg, `恢复前改名 ${entry.name}`, "/api/fs/rename", {
+      path: entry.trashPath,
+      name: finalName,
+    });
+    moveName = finalName;
+  }
+  try {
+    await moveOpenList(cfg, trashDir, originalDir, [moveName]);
+  } catch (e) {
+    if (moveName !== storedName) {
+      await fsPost(cfg, `恢复回收站内原名 ${storedName}`, "/api/fs/rename", {
+        path: joinOpenListPath(trashDir, moveName),
+        name: storedName,
+      }).catch(() => undefined);
+    }
+    throw e;
+  }
+  await writeTrashEntries(entries.filter((e) => e.id !== entry.id));
+  const restoredPath = joinOpenListPath(originalDir, finalName);
+  logger.info(`[panel-openlist] restored ${entry.trashPath} -> ${restoredPath}`);
+  return {
+    ok: true,
+    path: restoredPath,
+    name: finalName,
+    renamed: finalName !== entry.name,
+  };
+}
+
+export async function purgeOpenListTrash(id: unknown): Promise<{ ok: true }> {
+  const cfg = await readOpenListConfig();
+  requireBaseUrl(cfg);
+  const { entries, entry } = await findTrashEntry(id);
+  const trashDir = parentOf(entry.trashPath) || "/";
+  const storedName = entry.trashPath.split("/").pop() || entry.name;
+  await removeOpenListRaw(cfg, trashDir, [storedName]);
+  await writeTrashEntries(entries.filter((e) => e.id !== entry.id));
+  logger.info(`[panel-openlist] purged trash item ${entry.name}`);
+  return { ok: true };
+}
+
+export async function emptyOpenListTrash(): Promise<{
+  ok: true;
+  purged: number;
+  failed: Array<{ name: string; error: string }>;
+}> {
+  const cfg = await readOpenListConfig();
+  requireBaseUrl(cfg);
+  const entries = await readTrashEntries();
+  const keep: OpenListTrashEntry[] = [];
+  const failed: Array<{ name: string; error: string }> = [];
+  let purged = 0;
+  for (const entry of entries) {
+    try {
+      const trashDir = parentOf(entry.trashPath) || "/";
+      const storedName = entry.trashPath.split("/").pop() || entry.name;
+      await removeOpenListRaw(cfg, trashDir, [storedName]);
+      purged++;
+    } catch (e) {
+      keep.push(entry);
+      failed.push({ name: entry.name, error: (e as Error)?.message || String(e) });
+    }
+  }
+  await writeTrashEntries(keep);
+  if (purged) logger.info(`[panel-openlist] emptied trash: ${purged} item(s)`);
+  return { ok: true, purged, failed };
+}
+
+/**
+ * Permanently delete trash items past their retention window.
+ * Silent no-op when OpenList is not configured yet; per-item failures
+ * keep their record and are only logged.
+ */
+export async function autoPurgeExpiredOpenListTrash(): Promise<{
+  purged: number;
+}> {
+  const cfg = await readOpenListConfig();
+  if (!cfg.baseUrl || (!cfg.token && !(cfg.username && cfg.password))) {
+    return { purged: 0 };
+  }
+  const entries = await readTrashEntries();
+  const now = Date.now();
+  const expired = entries.filter(
+    (e) => new Date(e.expiresAt).getTime() < now,
+  );
+  if (!expired.length) return { purged: 0 };
+  const keep = entries.filter((e) => !expired.includes(e));
+  let purged = 0;
+  for (const entry of expired) {
+    try {
+      const trashDir = parentOf(entry.trashPath) || "/";
+      const storedName = entry.trashPath.split("/").pop() || entry.name;
+      await removeOpenListRaw(cfg, trashDir, [storedName]);
+      purged++;
+    } catch (e) {
+      const msg = (e as Error)?.message || String(e);
+      if (/404|not found|不存在|no such/i.test(msg)) {
+        // File already gone (deleted outside the panel): drop record.
+        purged++;
+      } else {
+        keep.push(entry);
+        logger.warn(
+          `[panel-openlist] trash auto-purge failed for ${entry.name}: ${msg}`,
+        );
+      }
+    }
+  }
+  await writeTrashEntries(keep);
+  if (purged) {
+    logger.info(`[panel-openlist] trash auto-purge removed ${purged} expired item(s)`);
+  }
+  return { purged };
+}
+
+let trashPurgeTimerStarted = false;
+
+/** Daily trash expiry check; also runs shortly after panel start. */
+export function startOpenListTrashAutoPurge(): void {
+  if (trashPurgeTimerStarted) return;
+  trashPurgeTimerStarted = true;
+  const run = () => {
+    autoPurgeExpiredOpenListTrash().catch((e) => {
+      logger.warn("[panel-openlist] trash auto-purge check failed", e);
+    });
+  };
+  setTimeout(run, 30 * 1000).unref?.();
+  setInterval(run, 24 * 60 * 60 * 1000).unref?.();
 }

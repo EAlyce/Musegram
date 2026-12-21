@@ -234,7 +234,7 @@
     $actions.innerHTML = "";
     (actions || [{ label: "关闭", primary: false }]).forEach((a) => {
       const btn = document.createElement("button");
-      btn.className = "btn " + (a.primary ? "filled" : "text");
+      btn.className = "btn " + (a.danger ? "filled danger" : a.primary ? "filled" : "text");
       btn.textContent = a.label;
       btn.onclick = () => {
         if (a.action) a.action();
@@ -1997,6 +1997,8 @@
       <div class="openlist-row">
         <button type="button" class="btn sm outlined" id="ol-up">上级</button>
         <button type="button" class="btn sm outlined" id="ol-refresh">刷新</button>
+        <button type="button" class="btn sm outlined" id="ol-mkdir">新建文件夹</button>
+        <button type="button" class="btn sm outlined" id="ol-trash-open">回收站</button>
         <select id="ol-sort" aria-label="排序方式">
           <option value="name:asc">名称 ↑</option>
           <option value="name:desc">名称 ↓</option>
@@ -2011,6 +2013,7 @@
         <button type="button" class="btn sm outlined" id="ol-search-btn">搜索</button>
       </div>
       <div class="hint" id="ol-status">打开后自动加载默认路径</div>
+      <div class="ol-trash hidden" id="ol-trash"></div>
       <div class="ol-list" id="ol-list"></div>
       <div class="openlist-row">
         <button type="button" class="btn sm outlined hidden" id="ol-more">加载更多</button>
@@ -2030,6 +2033,11 @@
     const searchInput = section.querySelector("#ol-search-input");
     const searchBtn = section.querySelector("#ol-search-btn");
     const moreBtn = section.querySelector("#ol-more");
+    const mkdirBtn = section.querySelector("#ol-mkdir");
+    const trashOpenBtn = section.querySelector("#ol-trash-open");
+    const trashEl = section.querySelector("#ol-trash");
+    const trashEnabled = values.trashEnabled !== false;
+    const trashRetentionDays = Number(values.trashRetentionDays) || 30;
 
     let currentPath = values.defaultPath || "/";
     let parentPath = null;
@@ -2082,11 +2090,14 @@
             ? olFmtTime(e.modified)
             : fmtBytes(e.size) + (e.modified ? " · " + olFmtTime(e.modified) : "");
           const sub = searching ? `<span class="ol-entry-path">${escape(e.path)}</span>` : "";
-          return `<button type="button" class="ol-entry" data-ol-path="${escape(e.path)}" data-ol-dir="${e.isDir ? "1" : ""}">
-            <span class="ol-entry-icon">${olIcon(e)}</span>
-            <span class="ol-entry-main"><span class="ol-entry-name">${escape(e.name)}</span>${sub}<span class="ol-entry-meta">${escape(meta)}</span></span>
-            <span class="ol-entry-arrow">${e.isDir ? "›" : ""}</span>
-          </button>`;
+          return `<div class="ol-entry-row">
+            <button type="button" class="ol-entry" data-ol-path="${escape(e.path)}" data-ol-dir="${e.isDir ? "1" : ""}">
+              <span class="ol-entry-icon">${olIcon(e)}</span>
+              <span class="ol-entry-main"><span class="ol-entry-name">${escape(e.name)}</span>${sub}<span class="ol-entry-meta">${escape(meta)}</span></span>
+              <span class="ol-entry-arrow">${e.isDir ? "›" : ""}</span>
+            </button>
+            <button type="button" class="ol-entry-menu" data-ol-menu="${escape(e.path)}" aria-label="操作 ${escape(e.name)}">⋯</button>
+          </div>`;
         }).join("");
         listEl.querySelectorAll(".ol-entry").forEach((btn) => {
           btn.onclick = () => {
@@ -2095,6 +2106,12 @@
             haptic();
             if (entry.isDir) loadDir(entry.path);
             else previewEntry(entry, btn);
+          };
+        });
+        listEl.querySelectorAll("[data-ol-menu]").forEach((btn) => {
+          btn.onclick = () => {
+            const entry = entries.find((x) => x.path === btn.dataset.olMenu);
+            if (entry) openEntryMenu(entry, btn);
           };
         });
       }
@@ -2124,7 +2141,7 @@
         total = data.total;
         entries = append ? entries.concat(data.entries || []) : (data.entries || []);
         renderList();
-        if (opts && opts.refresh) toast("✅ 已刷新 " + currentPath, 1800);
+        if (opts && opts.refresh && !opts.silent) toast("✅ 已刷新 " + currentPath, 1800);
       } catch (e) {
         statusEl.textContent = "❌ " + e.message;
         toast("❌ 列目录失败：" + e.message, 4500);
@@ -2217,6 +2234,204 @@
         if (doneBtn) doneBtn();
       }
     }
+
+
+    /* ===== P2: mkdir / rename / delete-to-trash / trash page ===== */
+    function olParentOf(path) {
+      const i = String(path || "").lastIndexOf("/");
+      return i <= 0 ? "/" : String(path).slice(0, i);
+    }
+    function olInTrash(path) {
+      return String(path || "").split("/").includes(".musegram-trash");
+    }
+    async function reloadCurrent() {
+      if (searching) await runSearch(false, null);
+      else await loadDir(currentPath, { refresh: true, silent: true });
+    }
+    function promptNameModal(title, initial, confirmLabel, onConfirm) {
+      modal(title,
+        `<div class="openlist-row"><input type="text" id="ol-name-input" maxlength="255" value="${escape(initial || "")}" aria-label="名称" /></div>`,
+        [
+          { label: "取消", primary: false },
+          { label: confirmLabel, primary: true, keepOpen: true, action: async () => {
+            const input = $("#ol-name-input");
+            const name = input ? input.value.trim() : "";
+            if (!name) { toast("名称不能为空"); return; }
+            if (name.includes("/") || name.includes("\\")) { toast("名称不能包含 / 或 \\"); return; }
+            await onConfirm(name);
+          } },
+        ]);
+      setTimeout(() => { const i = $("#ol-name-input"); if (i) { i.focus(); i.select(); } }, 60);
+    }
+    function openEntryMenu(entry, btn) {
+      haptic();
+      if (entry.name === ".musegram-trash" || olInTrash(entry.path)) {
+        modal(entry.name,
+          `<div class="upload-intro">回收站目录不能重命名或删除。里面的文件请在回收站页恢复或彻底删除。</div>`,
+          [{ label: "关闭", primary: true }]);
+        return;
+      }
+      modal(entry.name,
+        `<div class="upload-intro">${escape(entry.path)}</div>`,
+        [
+          { label: "取消", primary: false },
+          { label: "重命名", primary: false, keepOpen: true, action: () => {
+            promptNameModal("重命名", entry.name, "保存", async (name) => {
+              if (name === entry.name) { closeModal(); return; }
+              const done = setBtnLoading(btn, "");
+              try {
+                await post("/openlist/rename", { path: entry.path, name });
+                closeModal();
+                toast("✅ 已重命名为 " + name, 2200);
+                await reloadCurrent();
+              } catch (e) {
+                toast("❌ 重命名失败：" + e.message, 4500);
+              } finally { done(); }
+            });
+          } },
+          { label: "删除", danger: true, keepOpen: true, action: () => confirmRemove(entry, btn) },
+        ]);
+    }
+    function confirmRemove(entry, btn) {
+      const body = trashEnabled
+        ? `<div class="upload-intro">删除「${escape(entry.name)}」？<br />文件将移入回收站，保留 ${trashRetentionDays} 天，期间可在回收站恢复；超过 ${trashRetentionDays} 天自动彻底删除。</div>`
+        : `<div class="upload-intro">回收站已关闭。删除「${escape(entry.name)}」将<b>彻底删除、无法恢复</b>，确定吗？</div>`;
+      modal("删除确认", body, [
+        { label: "取消", primary: false },
+        { label: trashEnabled ? "移入回收站" : "彻底删除", danger: true, keepOpen: true, action: async () => {
+          const done = setBtnLoading(btn, "");
+          try {
+            const r = await post("/openlist/remove", {
+              dir: olParentOf(entry.path),
+              names: [entry.name],
+            });
+            closeModal();
+            if (r.failed && r.failed.length) {
+              toast("❌ 删除失败：" + r.failed.map((f) => f.error).join("；"), 5000);
+            } else {
+              toast(trashEnabled
+                ? "✅ 已移入回收站，保留 " + trashRetentionDays + " 天"
+                : "✅ 已彻底删除", 2600);
+            }
+            await reloadCurrent();
+          } catch (e) {
+            toast("❌ 删除失败：" + e.message, 5000);
+          } finally { done(); }
+        } },
+      ]);
+    }
+    async function renderTrash(btn) {
+      const done = btn ? setBtnLoading(btn, "读取中…") : null;
+      try {
+        const data = await get("/openlist/trash");
+        const list = data.entries || [];
+        trashEl.classList.remove("hidden");
+        listEl.classList.add("hidden");
+        moreBtn.classList.add("hidden");
+        statusEl.textContent = "回收站：共 " + list.length + " 项，保留 " +
+          (data.trashRetentionDays || trashRetentionDays) + " 天后自动彻底删除";
+        const rows = list.length ? list.map((e) => `
+          <div class="ol-trash-row">
+            <span class="ol-entry-icon">${e.isDir ? "📁" : "📦"}</span>
+            <span class="ol-entry-main">
+              <span class="ol-entry-name">${escape(e.name)}</span>
+              <span class="ol-entry-path">原路径 ${escape(e.originalPath)}</span>
+              <span class="ol-entry-meta">删除于 ${escape(olFmtTime(e.deletedAt))} · 剩余 ${e.remainingDays} 天${e.isDir ? "" : " · " + fmtBytes(e.size)}</span>
+            </span>
+            <span class="ol-trash-actions">
+              <button type="button" class="btn sm outlined" data-ol-restore="${escape(e.id)}">恢复</button>
+              <button type="button" class="btn sm outlined ol-danger-btn" data-ol-purge="${escape(e.id)}">彻底删除</button>
+            </span>
+          </div>`).join("")
+          : `<div class="upload-note">回收站为空</div>`;
+        trashEl.innerHTML = `
+          <div class="openlist-row">
+            <button type="button" class="btn sm outlined" id="ol-trash-back">返回文件列表</button>
+            <button type="button" class="btn sm outlined ol-danger-btn" id="ol-trash-empty" ${list.length ? "" : "disabled"}>清空回收站</button>
+          </div>
+          <div class="ol-list">${rows}</div>`;
+        trashEl.querySelector("#ol-trash-back").onclick = () => {
+          trashEl.classList.add("hidden");
+          listEl.classList.remove("hidden");
+          renderList();
+        };
+        trashEl.querySelector("#ol-trash-empty").onclick = (ev) => {
+          modal("清空回收站",
+            `<div class="upload-intro">将彻底删除回收站内全部 ${list.length} 项，<b>无法恢复</b>，确定吗？</div>`,
+            [
+              { label: "取消", primary: false },
+              { label: "全部彻底删除", danger: true, keepOpen: true, action: async () => {
+                const d2 = setBtnLoading(ev.currentTarget, "清理中…");
+                try {
+                  const r = await post("/openlist/trash/empty", {});
+                  closeModal();
+                  toast("✅ 回收站已清空 " + r.purged + " 项" +
+                    (r.failed && r.failed.length ? "，失败 " + r.failed.length + " 项" : ""), 3000);
+                  await renderTrash(null);
+                } catch (e) {
+                  toast("❌ 清空失败：" + e.message, 5000);
+                } finally { d2(); }
+              } },
+            ]);
+        };
+        trashEl.querySelectorAll("[data-ol-restore]").forEach((b) => {
+          b.onclick = async () => {
+            const entry = list.find((x) => x.id === b.dataset.olRestore);
+            const d2 = setBtnLoading(b, "恢复中…");
+            try {
+              const r = await post("/openlist/trash/restore", { id: b.dataset.olRestore });
+              toast("✅ 已恢复到 " + r.path + (r.renamed ? "（同名已自动改名）" : ""), 3200);
+              await renderTrash(null);
+              if (!searching) await loadDir(currentPath, { refresh: true, silent: true });
+            } catch (e) {
+              toast("❌ 恢复失败：" + e.message, 5000);
+            } finally { d2(); }
+            void entry;
+          };
+        });
+        trashEl.querySelectorAll("[data-ol-purge]").forEach((b) => {
+          b.onclick = () => {
+            const entry = list.find((x) => x.id === b.dataset.olPurge);
+            modal("彻底删除",
+              `<div class="upload-intro">彻底删除「${escape(entry ? entry.name : "")}」？<b>无法恢复</b>。</div>`,
+              [
+                { label: "取消", primary: false },
+                { label: "彻底删除", danger: true, keepOpen: true, action: async () => {
+                  const d2 = setBtnLoading(b, "删除中…");
+                  try {
+                    await post("/openlist/trash/purge", { id: b.dataset.olPurge });
+                    closeModal();
+                    toast("✅ 已彻底删除", 2200);
+                    await renderTrash(null);
+                  } catch (e) {
+                    toast("❌ 彻底删除失败：" + e.message, 5000);
+                  } finally { d2(); }
+                } },
+              ]);
+          };
+        });
+      } catch (e) {
+        toast("❌ 读取回收站失败：" + e.message, 5000);
+      } finally {
+        if (done) done();
+      }
+    }
+    mkdirBtn.onclick = () => {
+      if (searching) { toast("搜索结果页不能新建，请先返回目录"); return; }
+      if (olInTrash(currentPath)) { toast("回收站目录内不能新建文件夹"); return; }
+      promptNameModal("新建文件夹", "", "创建", async (name) => {
+        const done = setBtnLoading(mkdirBtn, "创建中…");
+        try {
+          await post("/openlist/mkdir", { path: currentPath, name });
+          closeModal();
+          toast("✅ 已创建文件夹 " + name, 2200);
+          await reloadCurrent();
+        } catch (e) {
+          toast("❌ 创建失败：" + e.message, 5000);
+        } finally { done(); }
+      });
+    };
+    trashOpenBtn.onclick = () => renderTrash(trashOpenBtn);
 
     upBtn.onclick = () => {
       if (searching) { loadDir(currentPath, { btn: upBtn }); return; }

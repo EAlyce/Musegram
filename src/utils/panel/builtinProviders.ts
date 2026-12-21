@@ -501,7 +501,7 @@ function registerOpenList(): void {
   registerPanelSettings({
     id: "openlist",
     title: "OpenList",
-    description: "OpenList 网盘配置与文件上传：填地址后可用用户名/密码登录，或直接填 Token；密码与 Token 脱敏保存、不回显",
+    description: "OpenList 网盘配置、文件浏览预览与管理：填地址后可用用户名/密码登录，或直接填 Token；密码与 Token 脱敏保存、不回显",
     category: "插件配置",
     icon: "☁️",
     alwaysShow: true,
@@ -550,6 +550,22 @@ function registerOpenList(): void {
         default: OPENLIST_DEFAULTS.defaultPath,
         maxLength: OPENLIST_LIMITS.pathMaxLength,
         description: "上传区默认打开的目录，可在上传时改选其他目录",
+      },
+      {
+        key: "trashEnabled",
+        label: "删除进回收站",
+        type: "boolean",
+        default: OPENLIST_DEFAULTS.trashEnabled,
+        description: "开启后删除的文件先移入各挂载的 .musegram-trash 目录，可恢复；关闭后删除即彻底删除",
+      },
+      {
+        key: "trashRetentionDays",
+        label: "回收站保留天数",
+        type: "number",
+        min: OPENLIST_LIMITS.trashRetentionMinDays,
+        max: OPENLIST_LIMITS.trashRetentionMaxDays,
+        default: OPENLIST_DEFAULTS.trashRetentionDays,
+        description: "回收站文件超过天数后自动彻底删除，每天检查一次",
       },
       {
         key: "timeoutSec",
