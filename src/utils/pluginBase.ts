@@ -83,7 +83,8 @@ export type PanelFieldType =
   | "password"
   | "provider-list"
   | "prompt-map"
-  | "tag-list";
+  | "tag-list"
+  | "user-list";
 
 type PluginEventHandler = {
   event?: EventBuilder;

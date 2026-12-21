@@ -1589,7 +1589,7 @@
       
       // Check for custom renderer types
       const hasCustomRenderer = schema.some((f) => 
-        ["provider-list", "prompt-map", "tag-list"].includes(f.type)
+        ["provider-list", "prompt-map", "tag-list", "user-list"].includes(f.type)
       );
       if (hasCustomRenderer) {
         form.innerHTML = schema.map((f) => renderCustomField(f, values)).join("");
@@ -2018,6 +2018,79 @@
     input.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); container.querySelector(".add-tag")?.click(); } };
   }
 
+
+  /* user-list: visual user list with refresh + per-item remove.
+     Value shape: [{ id, name, username }] from getValues; remove PUTs
+     { [key]: remainingIds } and the provider applies it. */
+  function userListRows(users) {
+    if (!Array.isArray(users) || !users.length) {
+      return `<div class="user-list-empty">列表为空</div>`;
+    }
+    return users.map((u) => {
+      const name = u.name || String(u.id);
+      const sub = [u.username ? "@" + u.username : "", "ID " + u.id].filter(Boolean).join(" · ");
+      return `<div class="user-list-row" data-user-id="${escape(String(u.id))}">
+        <div class="user-list-main"><div class="user-list-name">${escape(name)}</div><div class="user-list-sub">${escape(sub)}</div></div>
+        <button type="button" class="btn sm text remove-user" title="移除"><span class="material-icons-round">close</span></button>
+      </div>`;
+    }).join("");
+  }
+  function renderUserListEditor(values, field) {
+    const users = Array.isArray(values[field.key]) ? values[field.key] : [];
+    return `<div class="user-list-editor" data-field-key="${escape(field.key)}">
+      <div class="user-list-head"><span class="user-list-count">共 ${users.length} 人</span><button type="button" class="btn sm filled refresh-user-list"><span class="material-icons-round">refresh</span>刷新</button></div>
+      <div class="user-list-rows">${userListRows(users)}</div>
+    </div>`;
+  }
+  function wireUserListEditor(id, form, field) {
+    const container = form.querySelector(`.user-list-editor[data-field-key="${field.key}"]`);
+    if (!container || container.dataset.wired) return;
+    container.dataset.wired = "1";
+    const rowsEl = container.querySelector(".user-list-rows");
+    const countEl = container.querySelector(".user-list-count");
+    const refreshBtn = container.querySelector(".refresh-user-list");
+    const applyUsers = (users) => {
+      rowsEl.innerHTML = userListRows(users);
+      countEl.textContent = "共 " + users.length + " 人";
+    };
+    refreshBtn.addEventListener("click", async () => {
+      if (refreshBtn.disabled) return;
+      refreshBtn.disabled = true;
+      refreshBtn.classList.add("spinning");
+      try {
+        const data = await get("/settings/" + encodeURIComponent(id));
+        const users = Array.isArray(data.values?.[field.key]) ? data.values[field.key] : [];
+        applyUsers(users);
+        toast("✅ " + field.label + " 已刷新（" + users.length + " 人）", 1600);
+        try { tg?.HapticFeedback?.notificationOccurred("success"); } catch {}
+      } catch (e) {
+        toast("❌ 刷新失败：" + e.message, 4000);
+      } finally {
+        refreshBtn.disabled = false;
+        refreshBtn.classList.remove("spinning");
+      }
+    });
+    container.addEventListener("click", async (e) => {
+      const rm = e.target.closest(".remove-user");
+      if (!rm || rm.disabled) return;
+      const row = rm.closest(".user-list-row");
+      const uid = Number(row?.dataset.userId);
+      if (!uid) return;
+      rm.disabled = true;
+      const remaining = [...rowsEl.querySelectorAll(".user-list-row")]
+        .map((r) => Number(r.dataset.userId)).filter((x) => x && x !== uid);
+      const ok = await hotSave(id, { [field.key]: remaining }, container, "已从" + field.label + "移除");
+      if (ok) {
+        row.remove();
+        const n = rowsEl.querySelectorAll(".user-list-row").length;
+        countEl.textContent = "共 " + n + " 人";
+        if (!n) rowsEl.innerHTML = userListRows([]);
+      } else {
+        rm.disabled = false;
+      }
+    });
+  }
+
   /* ===== Generic custom field renderer ===== */
   
   function renderCustomField(field, values) {
@@ -2032,6 +2105,9 @@
     }
     if (field.type === "tag-list") {
       return `<div class="field-group" data-field-key="${escape(field.key)}"><label>${escape(field.label)}</label>${renderTagListEditor(values, field)}${hint}</div>`;
+    }
+    if (field.type === "user-list") {
+      return `<div class="field-group" data-field-key="${escape(field.key)}"><label>${escape(field.label)}</label>${renderUserListEditor(values, field)}${hint}</div>`;
     }
     return renderGenericField(field, values);
   }
@@ -2065,9 +2141,10 @@
       if (f.type === "provider-list") wireProviderListEditor(form, f);
       else if (f.type === "prompt-map") wirePromptMapEditor(form, f);
       else if (f.type === "tag-list") wireTagListEditor(form, f);
+      else if (f.type === "user-list") wireUserListEditor(id, form, f);
     });
     // Generic fields hot-apply; custom editors hot-apply on any edit.
-    wireHotFields(id, schema.filter((f) => !["provider-list", "prompt-map", "tag-list"].includes(f.type)), form);
+    wireHotFields(id, schema.filter((f) => !["provider-list", "prompt-map", "tag-list", "user-list"].includes(f.type)), form);
     schema.filter((f) => ["provider-list", "prompt-map", "tag-list"].includes(f.type)).forEach((f) => {
       const apply = (el) => {
         const v = collectCustomValue(f, form);

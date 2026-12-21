@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.9
+// @musegram-plugin-version: 1.0.10
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -7,7 +7,7 @@ import { randomInt } from "crypto";
 import { openStore as JSONFilePreset } from "@utils/lowdbStore";
 import { createDirectoryInAssets } from "@utils/pathHelpers";
 import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
-import { getCurrentGeneration, tryGetCurrentGenerationContext } from "@utils/runtimeManager";
+import { getCurrentGeneration, tryGetCurrentGenerationContext, getGlobalClient } from "@utils/runtimeManager";
 import type { GenerationContext } from "@utils/generationContext";
 import { getPrefixes } from "@utils/pluginManager";
 import bigInt from "big-integer";
@@ -2953,6 +2953,7 @@ class PMCaptchaPlugin extends Plugin {
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "pass_wl", label: "通过动作：加入白名单", type: "boolean", description: "验证通过后加入白名单，下次免验证" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.INITIATIVE, label: "主动发出的消息加白", type: "boolean", description: "我方主动发出消息时，对方自动加入白名单放行" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.HISTORY_WL, label: "有历史对话加白", type: "boolean", description: "历史对话中存在我方发出的消息（主动发过/聊过）时自动加入白名单放行" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "whitelist_users", label: "白名单列表", type: "user-list", description: "白名单用户（名字 / 用户名 / ID）；点刷新实时拉取，点 × 移除单项" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.HISTORY_COUNT, label: "聊天记录过白阈值", type: "number", min: -1, max: 1000, default: -1, description: "历史消息数达到该值自动通过；-1 = 禁用" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.GROUPS_IN_COMMON, label: "共同群过白阈值", type: "number", min: -1, max: 10000, default: -1, description: "共同群达到该值自动通过；-1 = 禁用" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.WL_WORDS, label: "白名单关键词", type: "tag-list", tagPlaceholder: "添加关键词", description: "首条消息包含任一关键词自动通过" },
@@ -2966,6 +2967,32 @@ class PMCaptchaPlugin extends Plugin {
     ],
     getValues: async (): Promise<Record<string, unknown>> => {
       await waitDb();
+      // 白名单可视化列表：名字/用户名/ID（缓存优先，缺失时实时解析，记录兜底）
+      const whitelistUsers = await (async () => {
+        const ids = cfg.whitelist().filter(id => id > 0).slice(-500);
+        const verifiedById = new Map(cfg.verified().map((r: any) => [r.id, r]));
+        let client: TelegramClient | null = null;
+        try { client = await getGlobalClient(); } catch {}
+        const rows: Array<{ id: number; name: string; username?: string }> = [];
+        for (let i = 0; i < ids.length; i += 20) {
+          const batch = ids.slice(i, i + 20);
+          const resolved = await Promise.all(batch.map(async (id) => {
+            let name = nameCache.get(id);
+            let username = usernameCache.get(id);
+            if ((!name || !username) && client) {
+              const user = await fetchUserInfo(client, id).catch(() => null);
+              if (user) {
+                name = [user.firstName, user.lastName].filter(Boolean).join(" ").trim() || name;
+                username = user.username || username;
+              }
+            }
+            const rec: any = verifiedById.get(id);
+            return { id, name: name || rec?.name || String(id), username: username || rec?.username || undefined };
+          }));
+          rows.push(...resolved);
+        }
+        return rows;
+      })();
       const fail = cfg.failActions();
       const pass = cfg.passActions();
       return {
@@ -3000,6 +3027,7 @@ class PMCaptchaPlugin extends Plugin {
         [K.WL_WORDS]: cfg.wlWords().join(" "),
         [K.BL_WORDS]: cfg.blWords().join(" "),
         [K.PREMIUM]: cfg.premium(),
+        whitelist_users: whitelistUsers,
       };
     },
     setValues: async (patch: Record<string, unknown>): Promise<void> => {
@@ -3067,6 +3095,13 @@ class PMCaptchaPlugin extends Plugin {
       };
       words(K.WL_WORDS);
       words(K.BL_WORDS);
+      if (Array.isArray(patch["whitelist_users"])) {
+        // 面板白名单列表移除单项：前端回传剩余 ID，只保留仍在白名单内的（不借此新增）
+        const current = new Set(cfg.whitelist());
+        const keep = (patch["whitelist_users"] as unknown[])
+          .map(v => Number(v)).filter(id => Number.isInteger(id) && id > 0 && current.has(id));
+        set(D.WHITELIST, [...new Set(keep)].slice(0, 10000));
+      }
       if (typeof patch[K.PREMIUM] === "string" &&
           PREMIUM_STRATEGIES.includes(patch[K.PREMIUM] as PremiumStrategy)) {
         set(K.PREMIUM, patch[K.PREMIUM]);

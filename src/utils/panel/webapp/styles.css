@@ -447,3 +447,20 @@ body.tg-dark .log-ERROR{color:#ef9a9a}
 .field-group.field-disabled textarea,.field-group.field-disabled button{cursor:not-allowed}
 .field-group.field-disabled .switch,.field-group.field-disabled .tag-item{pointer-events:none}
 @media (prefers-reduced-motion:reduce){.field-group{transition:none}}
+
+/* user-list visual panel (whitelist etc.) */
+.user-list-editor{display:flex;flex-direction:column;gap:8px}
+.user-list-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.user-list-count{font-size:13px;opacity:.65}
+.refresh-user-list{display:inline-flex;align-items:center;gap:4px}
+.refresh-user-list .material-icons-round{font-size:16px}
+.refresh-user-list.spinning .material-icons-round{animation:user-list-spin .8s linear infinite}
+@keyframes user-list-spin{to{transform:rotate(360deg)}}
+.user-list-rows{display:flex;flex-direction:column;gap:6px;max-height:320px;overflow-y:auto}
+.user-list-row{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:12px;background:var(--surface-2,rgba(127,127,127,.12))}
+.user-list-main{flex:1;min-width:0}
+.user-list-name{font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.user-list-sub{font-size:12px;opacity:.6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.user-list-empty{font-size:14px;opacity:.55;padding:10px 2px}
+.field-group.field-disabled .user-list-row{pointer-events:none}
+@media (prefers-reduced-motion: reduce){.refresh-user-list.spinning .material-icons-round{animation:none}}
