@@ -86,14 +86,14 @@ const CACHE_PURGE_EXCLUDE = new Set<string>([
 
 let prefixes = [".", "。", "$"];
 const envPrefixes =
-  process.env.TB_PREFIX?.split(/\s+/g).filter((p) => p.length > 0) || [];
+  (process.env.MUSEGRAM_PREFIX ?? process.env.TB_PREFIX)?.split(/\s+/g).filter((p) => p.length > 0) || [];
 if (envPrefixes.length > 0) {
   prefixes = envPrefixes;
 } else if (process.env.NODE_ENV === "development") {
   prefixes = ["!", "！"];
 }
 console.log(
-  `[PREFIXES] ${prefixes.join(" ")} (${envPrefixes.length > 0 ? "" : "可"}使用环境变量 TB_PREFIX 覆盖, 多个前缀用空格分隔)`
+  `[PREFIXES] ${prefixes.join(" ")} (${envPrefixes.length > 0 ? "" : "可"}使用环境变量 MUSEGRAM_PREFIX 覆盖, 多个前缀用空格分隔)`
 );
 
 function getPrefixes(): string[] {
@@ -445,7 +445,7 @@ async function dealEditedMsgEvent(event: EditedMessageEvent): Promise<void> {
 }
 
 const listenerHandleEdited =
-  process.env.TB_LISTENER_HANDLE_EDITED?.split(/\s+/g).filter(
+  (process.env.MUSEGRAM_LISTENER_HANDLE_EDITED ?? process.env.TB_LISTENER_HANDLE_EDITED)?.split(/\s+/g).filter(
     (p) => p.length > 0
   ) || [];
 
@@ -454,7 +454,7 @@ console.log(
     listenerHandleEdited.length === 0
       ? "未设置"
       : listenerHandleEdited.join(", ")
-  } (可使用环境变量 TB_LISTENER_HANDLE_EDITED 设置, 多个插件用空格分隔)`
+  } (可使用环境变量 MUSEGRAM_LISTENER_HANDLE_EDITED 设置, 多个插件用空格分隔)`
 );
 
 

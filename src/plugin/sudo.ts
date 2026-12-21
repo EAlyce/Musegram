@@ -14,7 +14,7 @@ const mainPrefix = prefixes[0];
 
 // 缓存下用户设置的 sudo 前缀，减少频繁 IO
 const envPrefixes =
-  process.env.TB_SUDO_PREFIX?.split(/\s+/g).filter((p) => p.length > 0) || [];
+  (process.env.MUSEGRAM_SUDO_PREFIX ?? process.env.TB_SUDO_PREFIX)?.split(/\s+/g).filter((p) => p.length > 0) || [];
 
 // 简单缓存 sudo 用户 ID，减少频繁 IO
 let sudoCache = { ids: [] as number[], cids: [] as number[], ts: 0 };

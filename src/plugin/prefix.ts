@@ -84,14 +84,14 @@ class PrefixPlugin extends Plugin {
         console.log('[prefix] setPrefixes 不可用，使用备用方案');
       }
       const value = uniq.join(" ");
-      (process.env as any).TB_PREFIX = value;
+      (process.env as any).MUSEGRAM_PREFIX = value;
       let persisted = true;
       try {
         const envPath = path.join(process.cwd(), ".env");
         let content = fs.existsSync(envPath) ? fs.readFileSync(envPath, "utf-8") : "";
-        const line = `TB_PREFIX="${value}"`;
-        if (/^[ \t]*TB_PREFIX\s*=.*$/m.test(content)) {
-          content = content.replace(/^[ \t]*TB_PREFIX\s*=.*$/m, line);
+        const line = `MUSEGRAM_PREFIX="${value}"`;
+        if (/^[ \t]*MUSEGRAM_PREFIX\s*=.*$/m.test(content)) {
+          content = content.replace(/^[ \t]*MUSEGRAM_PREFIX\s*=.*$/m, line);
         } else {
           if (content && !content.endsWith("\n")) content += "\n";
           content += line + "\n";

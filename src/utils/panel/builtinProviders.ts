@@ -136,7 +136,7 @@ function registerPrefix(): void {
   registerPanelSettings({
     id: "prefix",
     title: "命令前缀",
-    description: "Musegram 指令前缀（写入 .env TB_PREFIX）",
+    description: "Musegram 指令前缀（写入 .env MUSEGRAM_PREFIX）",
     category: "系统",
     icon: "❕",
     getSchema: (): PanelSettingField[] => [
@@ -159,8 +159,8 @@ function registerPrefix(): void {
       );
       if (list.length === 0) throw new Error("至少保留一个前缀");
       setPrefixes(list);
-      process.env.TB_PREFIX = list.join(" ");
-      writeEnvKey("TB_PREFIX", list.join(" "));
+      process.env.MUSEGRAM_PREFIX = list.join(" ");
+      writeEnvKey("MUSEGRAM_PREFIX", list.join(" "));
       await loadPlugins();
     },
   });
@@ -369,10 +369,10 @@ function registerEnv(): void {
     icon: "🧩",
     getSchema: (): PanelSettingField[] => [
       {
-        key: "TB_CMD_IGNORE_EDITED",
+        key: "MUSEGRAM_CMD_IGNORE_EDITED",
         label: "忽略编辑消息命令",
         type: "boolean",
-        description: "对应 TB_CMD_IGNORE_EDITED",
+        description: "对应 MUSEGRAM_CMD_IGNORE_EDITED",
       },
       {
         key: "NODE_ENV",
@@ -385,15 +385,15 @@ function registerEnv(): void {
       },
     ],
     getValues: () => ({
-      TB_CMD_IGNORE_EDITED:
-        (process.env.TB_CMD_IGNORE_EDITED || "true").toLowerCase() !== "false",
+      MUSEGRAM_CMD_IGNORE_EDITED:
+        ((process.env.MUSEGRAM_CMD_IGNORE_EDITED ?? process.env.TB_CMD_IGNORE_EDITED) || "true").toLowerCase() !== "false",
       NODE_ENV: process.env.NODE_ENV || "production",
     }),
     setValues: async (patch: Record<string, unknown>) => {
-      if (patch.TB_CMD_IGNORE_EDITED !== undefined) {
-        const v = patch.TB_CMD_IGNORE_EDITED ? "true" : "false";
-        process.env.TB_CMD_IGNORE_EDITED = v;
-        writeEnvKey("TB_CMD_IGNORE_EDITED", v);
+      if (patch.MUSEGRAM_CMD_IGNORE_EDITED !== undefined) {
+        const v = patch.MUSEGRAM_CMD_IGNORE_EDITED ? "true" : "false";
+        process.env.MUSEGRAM_CMD_IGNORE_EDITED = v;
+        writeEnvKey("MUSEGRAM_CMD_IGNORE_EDITED", v);
       }
       if (typeof patch.NODE_ENV === "string" && patch.NODE_ENV) {
         process.env.NODE_ENV = patch.NODE_ENV;

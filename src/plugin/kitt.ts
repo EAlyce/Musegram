@@ -207,7 +207,7 @@ const help_text = `▎格式
 
 可使用
 
-<code>isEdited: boolean</code>: 是否为编辑消息事件(默认情况并不监听编辑消息事件, 可使用环境变量 <code>TB_LISTENER_HANDLE_EDITED</code> 设置, 多个插件用空格分隔)
+<code>isEdited: boolean</code>: 是否为编辑消息事件(默认情况并不监听编辑消息事件, 可使用环境变量 <code>MUSEGRAM_LISTENER_HANDLE_EDITED</code> 设置, 多个插件用空格分隔)
 <code>msg: Api.Message</code>: 当前消息
 <code>chat: Entity</code>: 当前消息的对话(可从 <code>msg</code> 上取, 这里是为了精简)
 <code>sender: Entity</code>: 当前消息的发送者(可从 <code>msg</code> 上取, 这里是为了精简)
@@ -391,7 +391,7 @@ class KittPlugin extends Plugin {
       }
     },
   };
-  // 可使用环境变量 TB_LISTENER_HANDLE_EDITED 设置, 多个插件用空格分隔
+  // 可使用环境变量 MUSEGRAM_LISTENER_HANDLE_EDITED 设置, 多个插件用空格分隔
   // listenMessageHandlerIgnoreEdited: boolean = false;
   listenMessageHandler?:
     | ((msg: Api.Message, options?: { isEdited?: boolean }) => Promise<void>)
