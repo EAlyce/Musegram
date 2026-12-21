@@ -360,7 +360,7 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `pangu` v1.0.1 — 📝 Pangu 消息格式化插件
 - `parsehub` v1.0.1 — 链接解析插件状态：初始化状态、忽略消息 ID
 - `pic_to_sticker` v1.0.1 — 图片转贴纸配置
-- `pmcaptcha` v1.0.18
+- `pmcaptcha` v1.0.19
 - `portball` v1.0.1 — 🔇 临时禁言工具 - 回复消息实现XX秒禁言
 - `premium` v1.0.1 — 🎁 群组大会员统计插件
 - `qr` v1.0.1 — 📱 QR 二维码插件

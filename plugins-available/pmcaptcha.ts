@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.18
+// @musegram-plugin-version: 1.0.19
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -578,10 +578,13 @@ async function resolveAndPurgeBotRecords(client: TelegramClient): Promise<number
   let unresolved = ids.filter(id => userInfoCache.get(id)?.bot === undefined);
   if (unresolved.length && Date.now() >= userResolveCooldownUntil) {
     try {
-      const dialogs: any = await withTimeout(
-        client.getDialogs({ limit: 1000 } as any) as Promise<any>, 15000, null);
+      // 主列表 + 归档列表（验证流程会归档陌生人对话，历史用户多在归档里）
+      const [dialogsMain, dialogsArchived]: any[] = await Promise.all([
+        withTimeout(client.getDialogs({ limit: 1000 } as any) as Promise<any>, 15000, null),
+        withTimeout(client.getDialogs({ folder: 1, limit: 1000 } as any) as Promise<any>, 15000, null),
+      ]);
       const want = new Set(unresolved);
-      for (const d of dialogs || []) {
+      for (const d of [...(dialogsMain || []), ...(dialogsArchived || [])]) {
         const entity = d?.entity;
         const eid = Number(entity?.id);
         if (entity && want.has(eid)) cacheUserFromSender(entity);
