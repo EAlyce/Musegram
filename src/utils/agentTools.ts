@@ -168,7 +168,7 @@ function workspaceDir(context: RuntimeContext): string {
   return context.workspace?.dir ?? context.projectRoot ?? ".";
 }
 function defaultRoot(context: RuntimeContext) {
-  return context.scope === "telebox" ? context.projectRoot ?? "." : workspaceDir(context);
+  return context.scope === "musegram" ? context.projectRoot ?? "." : workspaceDir(context);
 }
 function resolveAgentPath(context: RuntimeContext, rawPath: unknown, fallback = ".") {
   let requested = asString(rawPath, fallback).trim().replace(/^['"]|['"]$/g, "") || fallback;
@@ -181,7 +181,7 @@ function resolveAgentPath(context: RuntimeContext, rawPath: unknown, fallback = 
     base = context.projectRoot ?? ".";
   }
   const resolved = import_path.resolve(base, requested || ".");
-  if (context.scope === "telebox" && !within(context.projectRoot ?? ".", resolved) && !within(workspaceDir(context), resolved)) {
+  if (context.scope === "musegram" && !within(context.projectRoot ?? ".", resolved) && !within(workspaceDir(context), resolved)) {
     throw new Error("Musegram 智能体不能访问项目目录以外的路径；请使用 .sysagent 执行系统级任务");
   }
   return resolved;

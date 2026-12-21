@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @musegram-plugin-version: 1.0.1
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";

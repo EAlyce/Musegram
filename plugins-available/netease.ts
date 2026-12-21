@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @musegram-plugin-version: 1.0.1
 //@ts-nocheck
 import { Plugin } from "@utils/pluginBase";
 import { Api } from "teleproto";

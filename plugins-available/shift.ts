@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @musegram-plugin-version: 1.0.1
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import path from "path";
 import Database from "better-sqlite3";

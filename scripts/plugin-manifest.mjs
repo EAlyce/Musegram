@@ -7,7 +7,7 @@
  *   node scripts/plugin-manifest.mjs bump <name> [patch|minor|major]
  *
  * Source of truth: plugins-available/*.ts (each file carries a
- * `// @telebox-plugin-version: x.y.z` header) + plugins.json
+ * `// @musegram-plugin-version: x.y.z` header) + plugins.json
  * (version / desc / sha256 / source / url per plugin).
  * `generate` also refreshes the README plugin count/list markers.
  */
@@ -21,8 +21,8 @@ const AVAILABLE_DIR = path.join(ROOT, "plugins-available");
 const MANIFEST_PATH = path.join(ROOT, "plugins.json");
 const README_PATH = path.join(ROOT, "README.md");
 const RAW_BASE =
-  "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available";
-const VERSION_RE = /^\/\/ @telebox-plugin-version:\s*(\d+\.\d+\.\d+)\s*$/m;
+  "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available";
+const VERSION_RE = /^\/\/ @(?:musegram|telebox)-plugin-version:\s*(\d+\.\d+\.\d+)\s*$/m;
 const DEFAULT_VERSION = "1.0.0";
 
 function sha256(content) {
@@ -88,7 +88,7 @@ function ensureVersionHeader(content, fallbackVersion) {
   if (m) return { content, version: m[1], changed: false };
   const version = fallbackVersion || DEFAULT_VERSION;
   return {
-    content: `// @telebox-plugin-version: ${version}\n${content}`,
+    content: `// @musegram-plugin-version: ${version}\n${content}`,
     version,
     changed: true,
   };
@@ -96,9 +96,9 @@ function ensureVersionHeader(content, fallbackVersion) {
 
 function setVersionHeader(content, version) {
   if (VERSION_RE.test(content)) {
-    return content.replace(VERSION_RE, `// @telebox-plugin-version: ${version}`);
+    return content.replace(VERSION_RE, `// @musegram-plugin-version: ${version}`);
   }
-  return `// @telebox-plugin-version: ${version}\n${content}`;
+  return `// @musegram-plugin-version: ${version}\n${content}`;
 }
 
 function bumpVersion(version, level) {
@@ -194,7 +194,7 @@ function check() {
     }
     const content = fs.readFileSync(pluginFile(name), "utf8");
     const header = content.match(VERSION_RE);
-    if (!header) errors.push(`${name}: missing @telebox-plugin-version header`);
+    if (!header) errors.push(`${name}: missing @musegram-plugin-version header`);
     else if (header[1] !== entry.version)
       errors.push(`${name}: header version ${header[1]} != manifest ${entry.version}`);
     if (!/^\d+\.\d+\.\d+$/.test(entry.version || ""))

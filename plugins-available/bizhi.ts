@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @musegram-plugin-version: 1.0.1
 /**
  * bizhi 插件类型参数说明：
  *
@@ -19,7 +19,7 @@
  *   2. btstu.cn - fallback备用
  */
 import axios from "axios";
-import { userAgent } from "@utils/teleboxInfoHelper";
+import { userAgent } from "@utils/musegramInfoHelper";
 import { getPrefixes } from "@utils/pluginManager";
 import { Plugin } from "@utils/pluginBase";
 import { Api } from "teleproto";

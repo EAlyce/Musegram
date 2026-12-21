@@ -1,5 +1,5 @@
 import { Plugin } from "@utils/pluginBase";
-import { userAgent } from "@utils/teleboxInfoHelper";
+import { userAgent } from "@utils/musegramInfoHelper";
 import { Api } from "teleproto";
 import { execFile } from "child_process";
 import util from "util";

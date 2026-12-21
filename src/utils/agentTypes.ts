@@ -16,7 +16,7 @@ export function getPlatform(): AgentPlatform {
 // ─────────────────────────── 真实类型层 ───────────────────────────
 export type ProviderType = "openai" | "gemini" | "anthropic" | "responses" | "deepseek" | "xai" | "custom";
 export type AuthMethod = "bearer" | "api_key_header" | "query_param";
-export type AgentScope = "private" | "group" | "system" | "global" | "telebox";
+export type AgentScope = "private" | "group" | "system" | "global" | "musegram";
 export type ChatRole = "system" | "user" | "assistant" | "tool";
 
 export interface AIProvider {

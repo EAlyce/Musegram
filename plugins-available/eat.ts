@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import * as path from "path";
 import { Plugin } from "@utils/pluginBase";
 import sharp from "sharp";

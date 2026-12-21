@@ -1,5 +1,4 @@
-// @telebox-plugin-version: 1.0.0
-
+// @musegram-plugin-version: 1.0.1
 import axios from "axios";
 // 不再需要 form-data 依赖，Axios 会自动序列化对象为 FormData
 import { getPrefixes } from "@utils/pluginManager";

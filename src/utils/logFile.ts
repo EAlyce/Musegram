@@ -2,7 +2,7 @@
  * Merged single-stream log access (PagerMaid-style: one log file).
  *
  * Runtime writes stdout+stderr into one file via pm2 `log_file`
- * (logs/telebox.log). Older installs split out.log/error.log; when the
+ * (logs/musegram.log). Older installs split out.log/error.log; when the
  * merged file does not exist yet we merge the legacy pair by their pm2
  * timestamp prefix so viewers still see one chronological page.
  */
@@ -17,7 +17,7 @@ const LEVEL_RE = /\[(DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\s*\]/;
 const PM2_TS = /^(\d{4}-\d{2}-\d{2}T[\d:.]+Z?):\s?/;
 
 export function mergedLogPath(cwd = process.cwd()): string {
-  return path.join(cwd, "logs", "telebox.log");
+  return path.join(cwd, "logs", "musegram.log");
 }
 
 function readTail(file: string, maxBytes = 2 * 1024 * 1024): string {
@@ -57,10 +57,13 @@ export function readMergedLog(opts: { limit?: number; level?: string; query?: st
 } {
   const dir = path.join(process.cwd(), "logs");
   const merged = mergedLogPath();
-  let file = "telebox.log";
+  const legacyMerged = path.join(dir, "telebox.log");
+  let file = "musegram.log";
   let lines: LogLine[] = [];
   if (fs.existsSync(merged) && fs.statSync(merged).size > 0) {
     lines = toLines(readTail(merged));
+  } else if (fs.existsSync(legacyMerged) && fs.statSync(legacyMerged).size > 0) {
+    lines = toLines(readTail(legacyMerged));
   } else {
     const parts: { ts: string; line: LogLine }[] = [];
     for (const name of ["out.log", "error.log"]) {
@@ -74,7 +77,7 @@ export function readMergedLog(opts: { limit?: number; level?: string; query?: st
     }
     parts.sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
     lines = parts.map((x) => x.line);
-    file = parts.length ? "out.log + error.log（旧格式合并）" : "telebox.log";
+    file = parts.length ? "out.log + error.log（旧格式合并）" : "musegram.log";
   }
   const counts: Record<LogLevelName, number> = { DEBUG: 0, INFO: 0, WARN: 0, ERROR: 0, OTHER: 0 };
   for (const l of lines) counts[l.level]++;

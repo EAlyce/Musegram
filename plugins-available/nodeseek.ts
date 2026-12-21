@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 /**
  * NodeSeek 论坛每日签到插件
  *

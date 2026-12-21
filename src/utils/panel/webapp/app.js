@@ -271,7 +271,7 @@
       const data = await get("/logs?limit=300&level=" + logLevel + (q ? "&q=" + encodeURIComponent(q) : ""));
       const c = data.counts || {};
       $("#logs-stats").textContent =
-        `${data.file || "telebox.log"} · INFO ${c.INFO || 0} · WARN ${c.WARN || 0} · ERROR ${c.ERROR || 0} · DEBUG ${c.DEBUG || 0}`;
+        `${data.file || "musegram.log"} · INFO ${c.INFO || 0} · WARN ${c.WARN || 0} · ERROR ${c.ERROR || 0} · DEBUG ${c.DEBUG || 0}`;
       const view = $("#logs-view");
       view.innerHTML = (data.lines || []).length
         ? data.lines.map((l) => `<div class="log-line log-${l.level}">${escape(l.text)}</div>`).join("")
@@ -549,7 +549,7 @@
     if (perms) parts.push("权限：" + perms);
     if (p.conflictWithOfficial) parts.push("与官方源同名，安装将使用本源版本");
     if (p.thirdParty && p.remoteVersion) parts.push("更新将备份本地版本");
-    if (p.minTeleboxVersion) parts.push("需 Musegram ≥ v" + p.minTeleboxVersion);
+    if (p.minMusegramVersion) parts.push("需 Musegram ≥ v" + p.minMusegramVersion);
     return parts.length
       ? `<div class="plugin-meta">${escape(parts.join(" · "))}</div>`
       : "";

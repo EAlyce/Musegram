@@ -7,7 +7,7 @@
  * survives a PM2 restart of the source bot.
  *
  * Flow:
- *   1. Read ~/.telebox-switch/state.json (created by the source plugin).
+ *   1. Read ~/.musegram-switch/state.json (created by the source plugin).
  *   2. Offline session convert (teleproto StringSession ↔ mtcute SQLite)
  *      via versionSwitchSessionConvert.ts — NO re-login / SMS.
  *   3. stop source PM2 → migrate plugins/data → start target PM2 →
@@ -60,7 +60,7 @@ import path from "path";
 
 // ─── Config ────────────────────────────────────────────────────────────────
 
-// Nested layout under original runtime home (telebox-classic / telebox-next).
+// Nested layout under original runtime home (musegram-classic / musegram-next).
 let REPO_ROOTS = resolveRepoRoots({ prepareMissing: false });
 const NESTED = ensureNestedLayout({ prepareMissing: false });
 REPO_ROOTS = NESTED.roots;
@@ -71,7 +71,7 @@ const PLUGIN_INDEX_PATHS: Record<"teleproto" | "mtcute", string | null> = {
 
 const PM2_NAMES: Record<"teleproto" | "mtcute", string> = {
   teleproto: "Musegram",
-  mtcute: "telebox-next",
+  mtcute: "musegram-next",
 };
 
 const READY_TIMEOUT_MS = 60_000;
@@ -509,7 +509,7 @@ async function main(): Promise<void> {
       await progress.set("flatten", "done");
     }
 
-    // Flatten → nested: move live edition into home/telebox-xx after process stopped (nested layout only)
+    // Flatten → nested: move live edition into home/musegram-xx after process stopped (nested layout only)
     const nestState = ensureNestedLayout();
     if (nestState.pendingNest) {
       await progress.set("nest", "running");
@@ -655,7 +655,7 @@ async function main(): Promise<void> {
 }
 
 /**
- * Fresh clones under runtime home (e.g. telebox/telebox-next) have no config.json.
+ * Fresh clones under runtime home (e.g. musegram/musegram-next) have no config.json.
  * Zero-config switch: seed api_id/api_hash (and optional proxy) from the source
  * edition or any known sibling install so the user never hand-copies credentials.
  */

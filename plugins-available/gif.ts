@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @musegram-plugin-version: 1.0.1
 import { openStore as JSONFilePreset } from "@utils/lowdbStore";
 // 文件名: plugins/gif.ts
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";

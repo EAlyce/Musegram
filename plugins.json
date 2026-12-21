@@ -1,863 +1,863 @@
 {
   "aban": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "",
-    "sha256": "2dcab6b3cd7d62e393df1621d597f905955fda5a39b9edae393a58bfc99e1904",
+    "sha256": "2c01043df976ad09cad0455ac777a3cae72b43068f268b6f1cabe859102001c4",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/aban.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/aban.ts"
   },
   "acron": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "定时发送/转发/复制/置顶/取消置顶/删除消息/执行命令",
-    "sha256": "3912bb884f36b58d5eebafa8a66b98bb94dacb6e7067df7b5f48b2bb463c865e",
+    "sha256": "22e361019a967962e96afb19be460efd974c3b0e5460d943d219ec3c155812f4",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/acron.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/acron.ts"
   },
   "admin_board": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "bf0c695b614ba60e870438ccd53d9edf27d035212b87f5bfda7013671dca94f1",
+    "sha256": "e0b7b104c01550007263e23f803d66e88af785cdf7c29fa88aaf12cc5ea61846",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/admin_board.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/admin_board.ts"
   },
   "aff": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "✈️ 机场Affiliate信息管理",
-    "sha256": "a7d832cc6e775fb1ae8d9937d637321e3309f61becd5e6f4c98689803e3c3859",
+    "sha256": "77023ee6e23df8a543185ae60092cb18e1f3b4383296179c0fa077a99391b068",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/aff.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/aff.ts"
   },
   "ai": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "管理 API 配置",
-    "sha256": "18ced5bde2fa9e834722750a84222997b81d72a68f1185ab902f7948d128d0ff",
+    "sha256": "e780d70c5400077d8bb154b0abd6e3f73b19181a1640f69636614c8cca4fd4f3",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/ai.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/ai.ts"
   },
   "aitc": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "2f47b53ba35065a4d51a1ba8937f5cfe6773e809ea52b2c05044b941ddc70e30",
+    "sha256": "3e7bcec808b1b95e0454a64bf6df359a7756351cd86de02f63a9039d16f72955",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/aitc.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/aitc.ts"
   },
   "annualreport": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "📊 年度报告插件",
-    "sha256": "12310dee394215b79d9d08e896011f700c339a562140749ac3cb2ea09c07bdd6",
+    "sha256": "10135e43f2b4aaff8b488f5d4b5e66cad39cae9cac4ae562a16c19fa52537c9a",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/annualreport.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/annualreport.ts"
   },
   "atadmins": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "👮 一键 AT 管理员",
-    "sha256": "db8a7d26222aecfa5241257f3685bbda6f24cf81d355707757b8f413f470eb1c",
+    "sha256": "fa0a00d42f518d45e6ddb5f476412582ef54b5e678e04beb237b03f003688fbd",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/atadmins.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/atadmins.ts"
   },
   "atall": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "📢 AtAll",
-    "sha256": "aa19cd8d8824a99325a1051fbd1c569089006b0b8ca6fba62bb1b73282932fd9",
+    "sha256": "87f1d1eedf85bdcf9e8fe60a1d714b1d4340c14e4a6c3820039ed1c2b5b6ef10",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/atall.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/atall.ts"
   },
   "audio_to_voice": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "🎙️ 音频转语音",
-    "sha256": "9c780a8d91944930d7a0354582c460f79a17237af556b93e62f5d327518d6cb9",
+    "sha256": "aa729b891cc54c3b74ed2c5837475833540591671923665b4b2a5ca64024ae99",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/audio_to_voice.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/audio_to_voice.ts"
   },
   "autochangename": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "36e088875f2d34aaba830f7a0d6e575f5c85b507384f5b415fbeb3a1aebf05f0",
+    "sha256": "0a848d6daba98b0f49f273ff0f1dbf6ec118d953422a87399fcf8fa53cbf3b26",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/autochangename.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/autochangename.ts"
   },
   "autodel": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "🕒 定时自动删除消息",
-    "sha256": "8d04fde98382909eb409b612607f59c5b5eb1ea38a1323cc4848d8407ad06c35",
+    "sha256": "999d64b301afaa99d00f3fb440945ff9d94e41dc31e1eb49a5dfe677a3b4d8be",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/autodel.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/autodel.ts"
   },
   "autodelcmd": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "🗑️ 自动删除命令消息插件",
-    "sha256": "9218e0b94dbd9e11ad2a3428a2148ec08a6c06ce2fe7c5ed2ea6545c358609f9",
+    "sha256": "ca331bc1d350b30742e57c485136d4250a191e9fee848e09bb40c16e638a1465",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/autodelcmd.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/autodelcmd.ts"
   },
   "autorepeat": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "7151e37710660716fb38784b27f1e90926857effdd75e1d494f863f598bf1731",
+    "sha256": "ce11dddf48115dc8889e57123f79374af978f475d76f2e0002083d9b5d608a4f",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/autorepeat.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/autorepeat.ts"
   },
   "banana": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "Nano-Banana 图像编辑插件",
-    "sha256": "ae8521ff32040d386024b260c0accfa242be239b6cc26c46951f9e05e3e2ec7f",
+    "sha256": "582cc6dd36034dc1b5efa16ec036fb1155846c507bf8d01a1333dd43e0e08bb4",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/banana.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/banana.ts"
   },
   "bgp": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "🌐 BGP路由图查询工具",
-    "sha256": "4f6a2d37a209fa110ae43f60c06a148f48e4b2186c5c6a3aa73b3a28d43fbce5",
+    "sha256": "8939212854f3e8a5116c1ad87aface999ff9ebe9f1e471751c3982faf09f5095",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/bgp.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/bgp.ts"
   },
   "biko": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "5a63bc488b1de2ed77a867ddb2ee9ccad70f7716a95786167a4139624a2616d0",
+    "sha256": "eb777440a3607bd4974a1db70488096d0e5dc988591849df90bbadfaacb1e6bc",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/biko.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/biko.ts"
   },
   "bin": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "BIN 查询插件",
-    "sha256": "9f196c9d9edb3dd9a41dd67afd27929cc92d9f1f874a8c3a3c7367cde14694d5",
+    "sha256": "b079c859ca20b3290c3f31350b4edd1958c2b93d0ede4c45519193ac617855a8",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/bin.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/bin.ts"
   },
   "bizhi": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "高品质壁纸",
-    "sha256": "6e2cbe304f51fa8ad89973df4b89553cb3586f5450c7dc2fc25846d89002913a",
+    "sha256": "c71d1a5b596e5ee10aeaf593fbc1b549c67b9f0201f5059c3afc3b9d6d9adb73",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/bizhi.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/bizhi.ts"
   },
   "botmzt": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "妹子图片插件 - 从 获取各类图片",
-    "sha256": "0f9f59821f6125340fd6925ca92585090e39d1246a847bfc03833df598e2a0a4",
+    "sha256": "f1d03b31a23f7ed51a4e9765d3b449cf7f522b40fb78fbd92bcf05ee1ead0b9d",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/botmzt.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/botmzt.ts"
   },
   "bs": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "保送被回复的消息至指定目标",
-    "sha256": "a6aaae31d8852164e5ba62d7ac293d277dc84a954afa8fc95b810f47b4d052e0",
+    "sha256": "60dcf7ce7142656f9262321654116ee59af4a214f7a79e35112d39199076f037",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/bs.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/bs.ts"
   },
   "bulk_delete": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "回复消息并使用 bd, 删除从被回复的消息到当前指令之间的所有消息。或使用 bd ＜数字＞ 删除您最近的消息",
-    "sha256": "577022ab7c6062b13c732a2c00cd0e70665d9b6c8e2db086183e4c8c83b8f5a3",
+    "sha256": "0c57f869b1af04623334af942430b88a2b77cc4057076157fba3c343610d82c9",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/bulk_delete.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/bulk_delete.ts"
   },
   "calc": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "🧮 计算器插件",
-    "sha256": "5ba3f4a9bdfd83c72dac3619ccad166c3a2c7213ad565257375488c1c54edd90",
+    "sha256": "1229348d5fdb6b6c63bd31462da15fe28f0a66debded448f5cfa080caedbc5fe",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/calc.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/calc.ts"
   },
   "checkapi": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "🔍 API 检测 v6",
-    "sha256": "d8bb00a7d0c2718a675453bb380849bad3e6b135465c0867585b8d9648a769f5",
+    "sha256": "bcedd5f9c54591f81b4c9c48c100a03e7f2dd510b4893c8874df8c196a1c8ba4",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/checkapi.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/checkapi.ts"
   },
   "checkin": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "c79362f36116aaeb2c071566380e4083ac426708ebc9b33144f8c59e3edba157",
+    "sha256": "2d9d7b1b670f413dfcede9fa3d193e13bb850bfe5e23f2ebfa1bb475f949079c",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/checkin.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/checkin.ts"
   },
   "clean": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "b006f12d190223e340afbcc316b154dfdcf3c784ca1e398ce25ece137f46fbed",
+    "sha256": "1e51ace8b146e8ea0fb5354460828ecb7280670b55a3c901aa53fb67e23b3f68",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/clean.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/clean.ts"
   },
   "clean_member": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "b495516efb8eb25894abc2c2022d2d68368fd4b7e0bd491ff5414b9816d0dd3b",
+    "sha256": "7a4280d9e056b3bffac623b73904fef4b5951cfb6265f1559326160517917a25",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/clean_member.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/clean_member.ts"
   },
   "clear_sticker": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "🧹 清理群内贴纸消息",
-    "sha256": "afb6e18725ddc0852df957c8546e20f0c909994954edf0896630501a1d959550",
+    "sha256": "ef0f65941193577a16fc8e87f01750e3f855f4e29e462db4c12a25af7141b0b1",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/clear_sticker.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/clear_sticker.ts"
   },
   "codex_image": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "通过codex调用gpt-image-2",
-    "sha256": "355976c7ae0c38eca8b47f9a7bf6d1dbc418841944af0fd4f532e220543edec7",
+    "sha256": "6a5a547912494fc0f9df310c4fc69cb183c7161e0c8762a6e592bfe2896449c2",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/codex_image.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/codex_image.ts"
   },
   "convert": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "0fa0c874e821cf8a311523499a060379fcccd3ebe48ad24ba83920c80fef0505",
+    "sha256": "5ec5822d948e3714b87b1bda6457f95ed65fb82c3b1d7b2bcfec7d1f9bb1e9b3",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/convert.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/convert.ts"
   },
   "copy_sticker_set": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "📦 复制贴纸包",
-    "sha256": "3ec5c206ed3b5771c04a75bfd00287bec589a5b0147981fa715b7bcccc8538f3",
+    "sha256": "0f57db72336be72d2b642844e967b0286191b53279e4fee0014903986f51298d",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/copy_sticker_set.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/copy_sticker_set.ts"
   },
   "cosplay": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "8919fa9179cf7d8514c82ecab0520e554bda8cbbf716dca74879b6299d835bfe",
+    "sha256": "2ac049634ad72b5df0139d53ded0b2e9e133f8aa9a391c14fd082a95c02df3b1",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/cosplay.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/cosplay.ts"
   },
   "crazy4": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "疯狂星期四文案插件",
-    "sha256": "625799cd17c4406f5689bc22c09b2d54a5a685f72d60e613145896031c7308e1",
+    "sha256": "844ff402c9c54e06539faeae46b42ceb4e6e8f8515c6c6422ae39d6b54492568",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/crazy4.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/crazy4.ts"
   },
   "cy": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "词云",
-    "sha256": "2ff01cdf2cc2533af80f903eff1551bf91f38058cd5fb5d61fe522b15413e5e8",
+    "sha256": "50f33781fd139ed09247425433a6050f036ecc4fae639a592ae13da35e75ae50",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/cy.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/cy.ts"
   },
   "da": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "群组消息批量删除插件",
-    "sha256": "baac50874dbf0cc5bf0cca739a223590683ed14c7abb2945028a413b534b8c64",
+    "sha256": "00acc799e050c8d2b76626d4c975a613cc7536d90f95a15b5c01a8a50bdda75b",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/da.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/da.ts"
   },
   "dbdj": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "点兵点将",
-    "sha256": "43e7346d14b25429c7c61f44b9fa8ab75819ac0403ddce2612c1ffee8827d8f8",
+    "sha256": "ca4c26c9c0781bb0d5e0c53da1cb2ccae8bd9b1182313714f6e1aeff8de281d1",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/dbdj.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/dbdj.ts"
   },
   "dc": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "获取指定用户或当前群组/频道的 DC",
-    "sha256": "57b446700e1a6ede5697c356b47891d506c14a5ef9eed0eac56f2d02b9ff33ae",
+    "sha256": "888f53c6986b29d47e49ca8107eb1224ed2f41f0430bb5bd7c490d27ae910e5b",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/dc.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/dc.ts"
   },
   "deepwiki": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "",
-    "sha256": "7b88db199fce961d8f3de34c1e73d6e3fc025ba7907f479d98b62da4e4ae5bc7",
+    "sha256": "019fac0d8bc3f6cfb598797c0a1c724af07b568914ce4aa30486b239a7da8a0f",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/deepwiki.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/deepwiki.ts"
   },
   "diss": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "🗣️ 儒雅随和版祖安语录",
-    "sha256": "4c7581cfd1092dae2a2efafc6489f4a9fd3c30b37b3d9cefae876ae7666c344d",
+    "sha256": "5fcece39e994eeb4cbc17bd9e94321efee625792fec0e87ee27b223d1bc0a1b3",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/diss.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/diss.ts"
   },
   "dme": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "智能防撤回删除插件",
-    "sha256": "d197502beb4f962293c541c3c83de63d0019fb874a9984b7eba8f15bd178f5c0",
+    "sha256": "96f3115a22dd00c773a950b115fc46129b6ea15ddd650a491829467458adc98f",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/dme.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/dme.ts"
   },
   "duckduckgo": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "DuckDuckGo 搜索（TLS 伪装 + Firecrawl 回退）",
-    "sha256": "12172b8cc9b551f8bc23cc122d21c82e33a6f262a97db7a3a1c0cc2c4e3d272e",
+    "sha256": "b55f2c9e62aaa7b24adbb7978995d625bc3ce6a0d56bff7995538b65782e9c24",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/duckduckgo.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/duckduckgo.ts"
   },
   "eat": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "表情包插件，智能缓存机制，首次使用自动下载配置",
-    "sha256": "dfadea61029e7c2fccefc344a0c5fe95a47d0a9e3a07f559d57aae414a8070db",
+    "sha256": "01a7dea16c54390bbbe7f98417d779c350ad7996b0b17adb7bf1fb0e51771e27",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/eat.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/eat.ts"
   },
   "eatgif": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "生成头像融合动图",
-    "sha256": "d235a8a8d2b85c6d8f1bebec21400e659ef4aac9d91b0c250a36c4af866b6b2e",
+    "sha256": "71edd5c5a2e32d99562065a830e0f3ff63089af22e2a10bfdbb681dbd4359109",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/eatgif.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/eatgif.ts"
   },
   "encode": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "编码解码工具插件",
-    "sha256": "965ae780a13068d628f6164b726585f2d93a3610743888e5ddf98ec0a2d2763b",
+    "sha256": "5671924905f39761fc466b58e3bb57db05e47bbaaf710d3b5fdfefa53c57bc11",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/encode.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/encode.ts"
   },
   "epic": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "⚙️ Epic 限免游戏",
-    "sha256": "c42e7bb8d620466e986d15c8ec176b0f73bf0a76b8c5ee75f6b2732c0178f85d",
+    "sha256": "0419c269627e54f1977e219707c6aa7a00c17b93d03ca7204718334ea4afbde8",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/epic.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/epic.ts"
   },
   "fadian": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "从远程配置随机生成发电语录",
-    "sha256": "62ba9e724de330a9f456ccaf4eb8fb9c4af5d072d5f9ed92ece6cd2c6acaef50",
+    "sha256": "46f72859ed3bffbf2cefe01734c6275e28603f5e801dad85f027e40eebd9eedc",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/fadian.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/fadian.ts"
   },
   "fbi": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "FBI 跨群组追踪",
-    "sha256": "c26b57d6f86f91deeb78feea5ebfba574aa717cc9f869b8c5ca1571489659c71",
+    "sha256": "710d9dcb71f20c5b30d46285641c175c464a0f2bfbdebad7e46ca7d2ed347a9f",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/fbi.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/fbi.ts"
   },
   "getstickers": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "🧩 贴纸包打包下载",
-    "sha256": "c085e9408f24c30e43582c97481f03bf94e29fb7147fcb9b26a2e2f23c518a99",
+    "sha256": "b8c9d8ff369fcd5404611e789e2a82ecc7a69af31bc6a0649862c71c6053d4b3",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/getstickers.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/getstickers.ts"
   },
   "gif": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "GIF 和视频转贴纸插件",
-    "sha256": "159f9bfb9e62857fb9f9386ce4f5aa60fdf6d1326f52043c8efb42cedd527c75",
+    "sha256": "8ce3ea6b4f456d0883a8b02476c08d038186b5f11ec2e57337b995005dafd10b",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/gif.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/gif.ts"
   },
   "git_PR": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "通过Git API管理PR",
-    "sha256": "5e03a3f3b482ec3c1100821e9471237a89e8f3f7abe3804128bbd8f37c0b7c5a",
+    "sha256": "b15d715822fe21d650edeaf461bd55b9dc6937ae8a8ed54b30fbbef70561a7ee",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/git_PR.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/git_PR.ts"
   },
   "goodnight": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "c6d4a1e01c1e557ff2432c1d35f796ed6407a98074c7040b47bfe64ce50e6653",
+    "sha256": "c3d1a54c5073baca2932b9a03d31747b92218c8c0b9fc559181853ee602b216b",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/goodnight.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/goodnight.ts"
   },
   "google": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "Google 搜索（直抓 + Firecrawl 回退）",
-    "sha256": "1af9c7c25a8328e9d82a9aa9b61e09f86c942813f91dbc2080f0c5a6b06d68bb",
+    "sha256": "280d5f988f8fa90831804f3e32e19fe0d6415088766a6d23ef4e2af754634f96",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/google.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/google.ts"
   },
   "gt": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "a1b3ad8b6940b8cb0b92cdc52afedb00953247b18a1dfdcd42019eb455819348",
+    "sha256": "037ac76a6d80940c633e5b77c046195b579fa7f40cdc2ef1110a81131f824cf0",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/gt.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/gt.ts"
   },
   "his": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "消息历史查询插件",
-    "sha256": "f32bd3729f53dbdeaf565bb1fbbdca9a85e665130d697735b4d73b765954410e",
+    "sha256": "56aa29a83e67c7711ab1924ea58e5e2f93aa5db3691503ad7c67d0364d7dcaf7",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/his.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/his.ts"
   },
   "hitokoto": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "3b3da3a2775780cdaec2ed6efa66e54a1d5a255681611310a0e1a7ebefb29125",
+    "sha256": "5214ec00051ada8b55542f7720e3c8e1b0275e54811db3352623a4c89365b90e",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/hitokoto.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/hitokoto.ts"
   },
   "httpcat": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "HTTP猫猫图片",
-    "sha256": "fd14e6edc823d37bfe88ef9a46932be642a4f6bbe3e45f4b9ebdef8a62482df5",
+    "sha256": "27b503d4fa1355e9bc11d8fccab8c01983cc12c381b271a3f014a33080349c31",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/httpcat.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/httpcat.ts"
   },
   "ids": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "用户信息查询插件",
-    "sha256": "189e37a136237cebc1164168b53181335f8b0f45339f393b41175a1f43fa4691",
+    "sha256": "0d60a3f53f22d4cb65388b5db0cfa14bcfe678173f8ba562a38caa3943324f8a",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/ids.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/ids.ts"
   },
   "im": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "",
-    "sha256": "cc36e1f71f8784713fd55f3095596e91db8e51e19138aefdceabfad055f4cc75",
+    "sha256": "4a95c39b1131e171bfd68597fa294f6d2eaa99a7b067f782087b335b98bad883",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/im.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/im.ts"
   },
   "ip": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "f6a3d0ae5fe262a889df43501003ab8a044ab167e9d42d28e7d04395938d1450",
+    "sha256": "6fa6824e480098217e04e64407ff2f07790691f8dbc3cad6b6033b4876052c0f",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/ip.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/ip.ts"
   },
   "isalive": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "isalive",
-    "sha256": "297095538554d2e720882058dacda5c345f5f3a51304dfc29f667ec5984a189e",
+    "sha256": "9e8eea5ffab1f83e6b7e9a50756359df66d776953b3798a0e9184aa50edeea65",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/isalive.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/isalive.ts"
   },
   "javdb": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "JavDB 番号查询",
-    "sha256": "b3af0ff4918ac79d3efd707ec514113fe12b0bcf1dad01cccd8721b003f6ba97",
+    "sha256": "775ec3afeebef7d0e96f203e0655c26d120bd5f24abcb2999d1b34820b74909c",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/javdb.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/javdb.ts"
   },
   "jupai": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "举牌小人",
-    "sha256": "abe3b9567d0b6bc2562bf469440c3c388e351b1570600662e973a970fea53c6d",
+    "sha256": "e4feb8ab77ba559108feb59b80084c694e4cb70eb74ba53177af4e0469a01895",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/jupai.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/jupai.ts"
   },
   "keyword": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "关键词回复管理",
-    "sha256": "55cf89c274140e4736999d26a45433a8cc889e18b5871a6b60eff8e3e446eaef",
+    "sha256": "db09eeecdeb07ea1f6a21988ea3bd73a41c756b40eeb4e0dfba2f5baa96f8d89",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/keyword.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/keyword.ts"
   },
   "kkp": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "🎲 随机色色视频获取",
-    "sha256": "3b6fd31a6cf077dd3dd702d2bd28d5b3471f9ab5657b9fb8e049d4fc48ff3b74",
+    "sha256": "3636f1f9edb9c3c9610386378ff54600ed9245faa7222198ee2756e7c1f3809b",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/kkp.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/kkp.ts"
   },
   "komari": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "5dbec65ca9400e8b420a1e53be058950fbfe2c2aec97dc453a20c66920f3a6c9",
+    "sha256": "af2c4dcfbb2fc63398ae1f7ce40b086624bd219897efc4cc3ec6fc3e9b9f04ba",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/komari.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/komari.ts"
   },
   "listusernames": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "📋 listusernames - 列出公开群组/频道",
-    "sha256": "820d97bdc87e234ca03135346f8c592a046452e682624d2f30d7f41f59f71894",
+    "sha256": "cef97720a00736119ce93b218b5120b8ebfb1ec4a108e6476feba85905c0faa2",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/listusernames.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/listusernames.ts"
   },
   "lottery": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "e1f0b12a638196c501ef487e6c0d8d4e5c8203bbcc62beefd0a8cb0b2d76450e",
+    "sha256": "9ddf9b043844e4c1b4eaca615fa4b8a5bbdfbb23ffe7a6c9c0d9f897a64a7534",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/lottery.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/lottery.ts"
   },
   "lu_bs": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "鲁小迅整点报时",
-    "sha256": "c799235d891f853d8f9a1c231f5ff784aa8148623426cc16cd482bf1445025d6",
+    "sha256": "c3ed7dd0fddb186f34ee29745efe8a6c7afc261d060dc16ff4b4546dd1322a31",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/lu_bs.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/lu_bs.ts"
   },
   "manage_admin": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "管理管理员",
-    "sha256": "81d7203974c7ad0a0b8abbf8dfece32d8efb88473c9a356a4eb6795ed71944bd",
+    "sha256": "1ba2b29e51336b1f5a0b7747ef733cdb1f6d8ac62fff2104d75b113c0aa86f64",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/manage_admin.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/manage_admin.ts"
   },
   "mode": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "📌 消息模式插件",
-    "sha256": "4b239d5a7e732d290654242cb97b8fa0196b45d6eb599151c813652ba2c38d3e",
+    "sha256": "27643e9536ac5c5cbfdd3abe7266f4b6dcbc46ffdd3c0c4882a625315614829e",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/mode.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/mode.ts"
   },
   "moyu": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "摸鱼日报",
-    "sha256": "e04cc8848a9a2350e0c0f6ddbf7a4fdd68c3f4b4100deacd3dcef49c3ff93cfe",
+    "sha256": "ca445c3e0710b3953fb141b4209cb81923036e704306cab8931f4ee6f9c443a6",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/moyu.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/moyu.ts"
   },
   "music": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "🎵 音乐下载助手",
-    "sha256": "e23e9c1091e514bca508c1484b45acb6c6b6ae689672054df216f77c4efbda8a",
+    "sha256": "cc568344a801359521bc50a096c1691b85f2925ba35d904c8db7d902fb9b0911",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/music.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/music.ts"
   },
   "music_bot": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "多音源音乐搜索",
-    "sha256": "a4894358d68f9793a77bbf61d522f727894fb4389766baf505a17af593b6072c",
+    "sha256": "40eab7dd06712ebdbe49960c5fcc521e7cb8461ce2fda8898782a7c8d514e16c",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/music_bot.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/music_bot.ts"
   },
   "netease": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "netease",
-    "sha256": "4a945d59b0739be990c3a3b69da54639119c2f2562e42ee631b0196e2045d5c2",
+    "sha256": "d76c37fa11fb8e12d1e27ef3d8fbab08cbdbeb6fe44a74b002dee2fdad160a5d",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/netease.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/netease.ts"
   },
   "news": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "🔧 NEWS",
-    "sha256": "6dbcaa00ec664884acef00c9de7910632d9ad9e2a321a7bb59b85f4aeebddaf3",
+    "sha256": "04600f04d8dc6cda283b81bd490a4b302098fe3a0ccd99270009631937ee5323",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/news.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/news.ts"
   },
   "nezha": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "9cc9a2dd5f110eccf427692c54fa4253fd4110b810962e9f3e1e896a860f4608",
+    "sha256": "69177089fd0802d970f8eb5969152925f8f9b320ddcc7d9322cbff03f66549ae",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/nezha.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/nezha.ts"
   },
   "nodeseek": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "NodeSeek 论坛每日签到，领取鸡腿",
-    "sha256": "3b660f76f60fe3988d5af2a385de3b3ad861e1747426d63830e4c34f27c755c9",
+    "sha256": "a7dcb991264483d145e479683254a7cbcefaf569312bde22b10a0bbc298ac3b2",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/nodeseek.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/nodeseek.ts"
   },
   "ntp": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "NTP 对时",
-    "sha256": "9c2f330fbda771622968369595781cff66a31958b61317ed8a49fd741d38b384",
+    "sha256": "08a0d8e33d6938baa2a218e458e304c9a7f78f3a8784a8189c40dc644c177f3d",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/ntp.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/ntp.ts"
   },
   "openlist": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "OpenList 管理",
-    "sha256": "954a47f76b71f466e626308683936964a6041b7cef785ddaf12add4623357034",
+    "sha256": "39b1f58bd93fa26c96a50d0bfe6c5e304d00b6ee9ccd6a1eb650e9bde1e83fdf",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/openlist.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/openlist.ts"
   },
   "oxost": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "文件上传到 0x0.st",
-    "sha256": "45f0c4ed0ca51a9457c9d2a8f3fdc8c071ee02d5221be60771dbd596aa0ec5e8",
+    "sha256": "45478de7adf35e6a24d6de3aa8bb326c14a9c8488d51c15000617115212f300d",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/oxost.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/oxost.ts"
   },
   "pangu": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "📝 Pangu 消息格式化插件",
-    "sha256": "394d748e0d1243f63bdbfa02a9b1c2c74f3e5cdcb4a79163d700e0fcc4c57614",
+    "sha256": "ac8acb0d9120028dffd5fe3be563170d300fc965e832ed85c769384d9e408ddb",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/pangu.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/pangu.ts"
   },
   "parsehub": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "链接解析插件状态：初始化状态、忽略消息 ID",
-    "sha256": "064529c0b7c2fe99e2298e158492bd5169ba7ad837bded84ee9395709daffd2c",
+    "sha256": "c709feae6452a71d2eac869fe6f4f3290ea33cb3c0d6daa85021c5cae46f2de3",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/parsehub.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/parsehub.ts"
   },
   "pic_to_sticker": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "图片转贴纸配置",
-    "sha256": "1b282d3d13cb1aa4eedb66b86429d6b13b9812b3b1ec31bb91d83b8802ec2f30",
+    "sha256": "55765de5a0823bf8d08901913ab725f63f2b69453e9cd884af837aec0427fef1",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/pic_to_sticker.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/pic_to_sticker.ts"
   },
   "pmcaptcha": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "6bdad87ae695abb16954417f506912bd514ec3f55da89cbeb33f6c3c2d644199",
+    "sha256": "142bbd80bef5a1d167b7594d83d10c654289850b15f41e79e2fe85d323badc93",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/pmcaptcha.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/pmcaptcha.ts"
   },
   "portball": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "🔇 临时禁言工具 - 回复消息实现XX秒禁言",
-    "sha256": "13386dd3dd24f1915fdcab4487e5dd8105e736d1809b00d8b07b07a89835e87b",
+    "sha256": "9cef36b5467fa6fd2f928eed84b479c097a5b510a56c09426e1da18a651f4096",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/portball.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/portball.ts"
   },
   "premium": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "🎁 群组大会员统计插件",
-    "sha256": "681e3073df1df78c9b4df2254a3bdd902117db1a35362e96b1c2c187ca537a4f",
+    "sha256": "993732662bad501b9a95184a82247bd01bd56dfe7f43f919f7412588110563b2",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/premium.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/premium.ts"
   },
   "qr": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "📱 QR 二维码插件",
-    "sha256": "e7b35bc69540ade3fdac976256d145dd4ee72cedf2a8ea0f23789b02d9f85b38",
+    "sha256": "a2ea2922c1f642b55a7c2c0814c7fedc6246e9cbed11862706cfdd6dd533bf6a",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/qr.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/qr.ts"
   },
   "quote": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "bc73e7b2b938c6a0349441ff5d30af2cf9f6da6ae968ad6e683c03762c5aac57",
+    "sha256": "3b4e68869bc3665f488dc78d4adb4d2cff8b1ffcf6e490b747be6a090f1ca6e8",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/quote.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/quote.ts"
   },
   "rate": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "加密货币汇率查询 & 数量换算",
-    "sha256": "87c13d2b6d3c30910d97eed82cfd3f8ac28556aa7ac3c234360694a36313e5be",
+    "sha256": "753a3afd1a8b43b3557af183437c223bce7788c6a4d095e380b5174921fd827a",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/rate.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/rate.ts"
   },
   "restore_pin": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "📌 恢复置顶插件",
-    "sha256": "45f8957e6050b5a75436aa6798e20b093ba329ceaea7bb3980b0ff50de689092",
+    "sha256": "54db3d3c9e5a7f7abe3e8c14806149b10cda04d7d860148612d9b11ced461b1c",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/restore_pin.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/restore_pin.ts"
   },
   "rev": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "🔄 反转插件",
-    "sha256": "112440614e35d704dffde67f9c8598f982ff7ca647cfddfb8f2f848c9b808610",
+    "sha256": "579dfdb0441dbe00b333075cabc68cd3c9a61fef3e03408b63e576f04fa79260",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/rev.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/rev.ts"
   },
   "save": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "1cb172ecd9e5110fec9f8e7025a7dee7bee88695c2b4959c0f051747a9fb4323",
+    "sha256": "ecdd70307f0e85e0955ee2c4688a7fbd48c7c47ab8cee54044967e4becb808ff",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/save.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/save.ts"
   },
   "say": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "",
-    "sha256": "13d2a1e8afc9d58801f444a83850c836c762167621bd43a959bf650b07262192",
+    "sha256": "cb8f26740ca81f1473ff38c10ccc204bf9cd2f0b0a9eb5d53f4fcc6430719124",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/say.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/say.ts"
   },
   "search": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "强大的多频道资源搜索插件，具备高级功能：",
-    "sha256": "fd6e3a1851a926e6e9ef1a2b4a21cb5b2f9b3cadb48ab9ec471e16ede1cabb3b",
+    "sha256": "56232dc5146886069d7e75b64048bc9d85a142866975690a8f41be2da2dfdf98",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/search.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/search.ts"
   },
   "sendat": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "f626245b4fd6ac22bfc82caada2b540bbdf11fc46f23843c8a00ec72e23a8c31",
+    "sha256": "2f580fb80ea9758b18ed00777f7a7c6867bf37b7132f7786a8f63a601ecd1efc",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/sendat.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/sendat.ts"
   },
   "service": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "b45e4491b29382ba24020305bf7cb3eb08397f99ab61520ba4faac82384c5d59",
+    "sha256": "a77b685de334020d45ac0187cd70cc5af6ae21b55933dd4dc9f71e6a7efbe8db",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/service.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/service.ts"
   },
   "shift": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "智能转发助手 - 自动转发消息到指定目标",
-    "sha256": "1f1f7419b9c78cddc9c8d61c47133142b635bf925f579282ee5e70c690feb867",
+    "sha256": "fd70662503f077f5cee38ba70469a35091397cffb1ddd797f88b837703a7059a",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/shift.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/shift.ts"
   },
   "soutu": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "回复图片进行搜图",
-    "sha256": "3a6204db8e02915efc18c936baededf0558c0491eb6a2bfb91693f7b1aed603b",
+    "sha256": "7659ab53ce9eb33ab51020b41b9addf63138bc9d0d352cd43672a0f58a9d22fe",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/soutu.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/soutu.ts"
   },
   "speedlink": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "⚡️ 网络速度测试工具 (多服务器)",
-    "sha256": "5feae59866d8bbaa6b87f10005713191b4f3882e16c60b7a060d43a5d075788b",
+    "sha256": "2ebcba6c205729424f9bfb2d5b20ee55adbfb4f5a4f70c2d0e47b6f1e39c67b3",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/speedlink.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/speedlink.ts"
   },
   "speedtest": {
-    "version": "1.1.1",
+    "version": "1.1.2",
     "desc": "⚡️ 网络速度测试工具 | SpeedTest by Ookla",
-    "sha256": "94f0ffd89aeda3f2fe7716c86cdc60642c4392b253167a53ace5aadfb0acb4d5",
+    "sha256": "7c38cf992c3eade68676a9f0e5ba297c0484491a3e5488d3b9986082e33cdfa7",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/speedtest.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/speedtest.ts"
   },
   "ssh": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "SSH管理和服务器配置",
-    "sha256": "9707523f1693fb1e39818d0830b2ba53d3345f50f9874dc7aec3920f414223cd",
+    "sha256": "be638d885025210468326db258d126b58b6b0a6da6007c63a1d7d91a52b3f81b",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/ssh.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/ssh.ts"
   },
   "sticker": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "8c13ea3acd1af718d0a302138da518cad574a5d4e45b2127c0c237f0e39aa1cb",
+    "sha256": "81a1f8cf4b1ee8eb6a3e56ae4f5e083608e122c29f98c16bb4f078aab99e40be",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/sticker.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/sticker.ts"
   },
   "sticker_to_pic": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "1975052cba75ee11563de2ac7f1736aa68afa2010cc60e703b7f7f3f701f7e3d",
+    "sha256": "b0b7581410a3f2072ccfc69d6c160f5388d2978a66b2a8ebeb3d09ea527c886d",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/sticker_to_pic.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/sticker_to_pic.ts"
   },
   "sub": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "Sub-Store 管理",
-    "sha256": "f13797ab7a0be7856d5bea0e3875cf585870c492f45cc90df6269649ef28dd15",
+    "sha256": "b3fdc852087d566bf998b6dfdbae0896f49706daf9658f6f2f21f8fa49ca8ea2",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/sub.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/sub.ts"
   },
   "subinfo": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "📈 订阅链接多维度查询工具",
-    "sha256": "2f87f2b689751377526689e8a747583497a8515b7b358ac10d55435e1d903b68",
+    "sha256": "b754a8acccf5f7b65a3f867daaff35c0baa538928132f8b34c2dda258c8d174c",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/subinfo.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/subinfo.ts"
   },
   "sum": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "群消息总结插件",
-    "sha256": "fead8bc6d0a91bcb7f24e22018b22afa4a9b11de12ca6d6cd77ecc7e746ea80c",
+    "sha256": "76639fed450b8a672e7212feee2d127006daa4e11ea5783850441a284e54bce6",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/sum.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/sum.ts"
   },
   "sunremove": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "一键解除被自己做掉的用户",
-    "sha256": "05fa7fce8023031d2e37b0c600aa4adfdcfe8ae30fa380e69061dbc6376e3ca6",
+    "sha256": "a09c0ce3d6af08ce6e0c154450c829f9f37abc3b19756b26d089327d77582203",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/sunremove.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/sunremove.ts"
   },
   "t": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "🚀 文字转语音/音乐插件",
-    "sha256": "0018b9dc85c5d4f3ea3e2a0ac8b03921e48eef0f9e60a901c5840bd019d3e1f0",
+    "sha256": "10786250293d59e5e1562c5410bb00212d97eac696261ce42eb55e46f2aeb3ec",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/t.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/t.ts"
   },
   "teletype": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "28294368a0be9a2396444cd4bac97f9b4bbffe7ca54a57e7eca43468235b20dd",
+    "sha256": "91ffc582e7e9b5237d8740e73f8f9bdae8739d2c9b369a12fc07b657d2d0e74e",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/teletype.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/teletype.ts"
   },
   "theme": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "🎨 主题转换 · 四端 + 云端",
-    "sha256": "22e146437aa83cf9810fdb84a78aaf35a45b27eae2be54b04250fec9857b8e5c",
+    "sha256": "69e0db2dacb7c9edfaa41536f269b446eb7f12c46994e917aa7cd983018b508c",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/theme.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/theme.ts"
   },
   "tmp_admin": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "临时管理员",
-    "sha256": "a75174c36d00c9a38baad403336be66bc557161f2911be7e4c60246528a96d94",
+    "sha256": "335f3a57be9d3b723b03ddadca8336431feae24769ea5ce7ae830f19e4709c3a",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/tmp_admin.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/tmp_admin.ts"
   },
   "trace": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "自动回应消息。",
-    "sha256": "c0326b074034b5f9b3a71dd06b7b2f52684c639474aab8f2c3cf68e9c0c592b9",
+    "sha256": "e5007283e65fb8b9634333f650324885fa92140e98c5b6ca1e9114e393f1b1b4",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/trace.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/trace.ts"
   },
   "tts": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "微软 Azure TTS 配置：Key、Region、语音、风格、语速",
-    "sha256": "88209dd63bfc78aa2df8c9e4b16128978c907e1df22697afd6574493e305e16c",
+    "sha256": "07f9e75473a32b2dcaf468f3331a243cf2674c013594392e5628ee26e176a26d",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/tts.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/tts.ts"
   },
   "uai": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "50e3e651dbfb9577b19de4cfb4c927c0cb03b0f3dbc29cf4994ee65e86af5df4",
+    "sha256": "e0af841393045f2aa6759d26a3f4daf97c526ddb20075a7db6c984dfeda2d5fd",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/uai.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/uai.ts"
   },
   "warp": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "Cloudflare WARP 管理",
-    "sha256": "4420f82b4d3a7b702490253e37776c18de5e8580e6bdff1d58533a4c8b350af5",
+    "sha256": "e78a560c684b3d237e685ce524b73b4aa4895658a1af0daa648c7c8eaed5e3a1",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/warp.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/warp.ts"
   },
   "weather": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "🌡️ 温度: °C",
-    "sha256": "dff19cd223601be9b8a2419ffa0ed167570dbe59b800a002430ff02d1eac2e9f",
+    "sha256": "677b7ff605fe5d95d409cd3ee49906be212eadef55053ffacf765a42fcf29be5",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/weather.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/weather.ts"
   },
   "whois": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "",
-    "sha256": "ca539a6a8dcab97c9a585e0ba44248339259ef0cb1024535ce2d5fd2e834c199",
+    "sha256": "070d3371e02abd4d5b94cec1226a788b7c1e58f8472275333e28625801d0d128",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/whois.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/whois.ts"
   },
   "xmsl": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "🤢 羡慕死了插件 - 快速赛博乞讨",
-    "sha256": "404e4eb147a2514f2325d22797999c20b3cc61a58312454b22ddefc575d5ab5e",
+    "sha256": "3e7d10ead08114be7c884cef828033bcd9ce5aadf341ffe2cc095c572f137f3b",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/xmsl.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/xmsl.ts"
   },
   "yinglish": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "💋 淫语翻译",
-    "sha256": "db876e4f3801ddbc2c6adcd971f910a36616da6eeddd198ccde3e562134a6d1e",
+    "sha256": "71865cfe9600e94e4dc5a614261f7a909b58be45011b29d5376cddf319a62a38",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/yinglish.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/yinglish.ts"
   },
   "yt-dlp": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "a3fc8cdb5fa01f3cbb6deffe92e6845ffe68912b9d7c930f8cbfb5161c1e5657",
+    "sha256": "314437acf085f2bf9540af969901658f53e1cdef3331dc00ed27ade5e4a98411",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/yt-dlp.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/yt-dlp.ts"
   },
   "yvlu": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "生成文字语录贴纸",
-    "sha256": "3d2e5924c5806bba0e1686efbe56124177aa319b3a5d221b08883844c40d3ed1",
+    "sha256": "944c90f343cc28ff719902841a59726d288ad4dad84e2feddb3098edbdcc45aa",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/yvlu.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/yvlu.ts"
   },
   "zhijiao": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "掷筊",
-    "sha256": "f249cf330827bab7bd1ab4179950dfecd9e2f638afcd60f52daf72ad3076755a",
+    "sha256": "67ab93e5786397aead4ad2799de010438e8d16d8e7c552d9bd6a0d4240d28cc1",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/zhijiao.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/zhijiao.ts"
   },
   "zpr": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "随机纸片人插件",
-    "sha256": "47227d60a41a570739d8c49d4cdfec69198c325dd4b8e1206928c34d9200fa7f",
+    "sha256": "8456d2d58a6e44a07e1105c38aa6f02fc32753b5804c29911c75fb1ac5f0f5e4",
     "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/zpr.ts"
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/zpr.ts"
   }
 }

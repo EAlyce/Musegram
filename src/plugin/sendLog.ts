@@ -17,6 +17,7 @@ async function findLogFiles(): Promise<{
 }> {
   const possiblePaths = [
     // 单流合并日志（ecosystem log_file）优先，旧 out/error 仅作兼容
+    path.join(process.cwd(), "logs/musegram.log"),
     path.join(process.cwd(), "logs/telebox.log"),
     path.join(process.cwd(), "logs/telebox-out.log"),
     path.join(process.cwd(), "logs/telebox-error.log"),
@@ -52,7 +53,7 @@ async function findLogFiles(): Promise<{
       await fs.access(logPath);
       const fileName = path.basename(logPath).toLowerCase();
 
-      if (fileName === "telebox.log" && !outLog) {
+      if ((fileName === "musegram.log" || fileName === "telebox.log") && !outLog) {
         outLog = logPath; // 合并单文件：发送后不再单独发 error
         errLog = errLog || logPath;
       } else if (fileName.includes("out") && !outLog) {
@@ -97,7 +98,7 @@ const fn = async (msg: Api.Message) => {
 
     if (!outLog && !errLog) {
       await msg.edit({
-        text: "❌ 未找到日志文件\n\n已检查路径:\n• ./logs/telebox-*.log (ecosystem 默认)\n• ~/.pm2/logs/telebox-*.log\n• ./logs/*.log\n• /var/log/telebox/*.log",
+        text: "❌ 未找到日志文件\n\n已检查路径:\n• ./logs/musegram-*.log (ecosystem 默认)\n• ~/.pm2/logs/musegram-*.log\n• ./logs/*.log\n• /var/log/musegram/*.log",
       });
       return;
     }
@@ -155,7 +156,7 @@ const fn = async (msg: Api.Message) => {
 
     if (!outLog && !errLog) {
       await msg.edit({
-        text: "❌ 未找到日志文件\n\n已检查路径:\n• ./logs/telebox-*.log (ecosystem 默认)\n• ~/.pm2/logs/telebox-*.log\n• ./logs/*.log\n• /var/log/telebox/*.log\n\n建议:\n• 检查PM2进程状态\n• 确认日志文件路径",
+        text: "❌ 未找到日志文件\n\n已检查路径:\n• ./logs/musegram-*.log (ecosystem 默认)\n• ~/.pm2/logs/musegram-*.log\n• ./logs/*.log\n• /var/log/musegram/*.log\n\n建议:\n• 检查PM2进程状态\n• 确认日志文件路径",
       });
       return;
     }
@@ -235,7 +236,7 @@ const fn = async (msg: Api.Message) => {
     await msg.edit({
       text: `❌ 日志发送失败\n\n错误信息: ${
         errorMsg || "未知错误"
-      }\n\n可能的解决方案:\n• 检查文件权限\n• 确认PM2进程状态\n• 重启telebox服务`,
+      }\n\n可能的解决方案:\n• 检查文件权限\n• 确认PM2进程状态\n• 重启 Musegram 服务`,
     });
   }
 };

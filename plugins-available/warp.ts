@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 // 插件系统
 import { Plugin } from "@utils/pluginBase";
 import { getPrefixes } from "@utils/pluginManager";

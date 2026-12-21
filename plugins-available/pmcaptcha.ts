@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @musegram-plugin-version: 1.0.1
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import { CustomFile } from "teleproto/client/uploads";

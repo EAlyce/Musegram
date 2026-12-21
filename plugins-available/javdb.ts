@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 /**
  * @name javdb
  * @desc JavDB 番号查询插件

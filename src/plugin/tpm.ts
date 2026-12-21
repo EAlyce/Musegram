@@ -51,7 +51,7 @@ interface PluginRecord {
 type Database = Record<string, PluginRecord>;
 
 const PLUGIN_PATH = path.join(process.cwd(), "plugins");
-const REPO_LINK = "https://github.com/EAlyce/telebox";
+const REPO_LINK = "https://github.com/EAlyce/Musegram";
 
 class EntityManager {
   private count = 0;
@@ -721,7 +721,7 @@ async function uploadPlugin(args: string[], msg: Api.Message) {
   
   const sendOptions: any = {
     file: pluginPath,
-    thumb: path.join(process.cwd(), "telebox.png"),
+    thumb: path.join(process.cwd(), "musegram.png"),
     caption: `**Musegram plugin ${pluginName}.**`,
   };
 

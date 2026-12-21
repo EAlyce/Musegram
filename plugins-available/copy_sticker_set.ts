@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @musegram-plugin-version: 1.0.1
 import { Plugin } from "@utils/pluginBase";
 import { getGlobalClient, tryGetCurrentGenerationContext } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -61,7 +61,7 @@ class CopyStickerSetPlugin extends Plugin {
     }
     
     try {
-      // 按照Telebox规范解析参数
+      // 按照 Musegram 规范解析参数
       const lines = (msg.text || '').split('\n');
       const parts = lines[0].split(' ');
       const args = parts.slice(1); // 移除命令部分

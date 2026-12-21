@@ -67,7 +67,7 @@ const T = {
       ``,
       `在 Musegram 和 Musegram 之间切换。`,
       `session 直接转换，不用重新登录。`,
-      `两版默认放在同级目录：Musegram 与 telebox-next（或 telebox-classic）。`,
+      `两版默认放在同级目录：Musegram 与 musegram-next（或 musegram-classic）。`,
       `嵌套布局会在切换时自动转为扁平同级目录。`,
       ``,
       `两个子命令：`,
@@ -272,7 +272,7 @@ const plugin = new (class extends Plugin {
           ``,
           message,
           ``,
-          `会在同级目录或原运行时目录下使用 Musegram / telebox-next 子目录；`,
+          `会在同级目录或原运行时目录下使用 Musegram / musegram-next 子目录；`,
           `没有的那一版会自动创建并下载。`,
         ].join("\n"),
       });
@@ -283,7 +283,7 @@ const plugin = new (class extends Plugin {
   }
 
   /**
-   * Poll ~/.telebox-switch/progress.json until done/fail or source process stops.
+   * Poll ~/.musegram-switch/progress.json until done/fail or source process stops.
    * Controller never opens a second MTProto session — avoids AUTH_KEY conflict.
    */
 })();

@@ -2,13 +2,13 @@
  * Path + process helpers for version switch.
  *
  * Default layout (flat / sibling dirs):
- *   /root/telebox          Musegram (teleproto)
- *   /root/telebox-next     Musegram (mtcute)
+ *   /root/musegram         Musegram (teleproto)
+ *   /root/musegram-next    Musegram (mtcute)
  *
  * Legacy nested layout (still supported):
- *   <runtimeHome>/         e.g. ~/telebox
- *     telebox-classic/     Musegram (teleproto)
- *     telebox-next/        Musegram (mtcute)
+ *   <runtimeHome>/         e.g. ~/musegram
+ *     musegram-classic/    Musegram (teleproto)
+ *     musegram-next/       Musegram (mtcute)
  *
  * Flat installs are the default — no restructuring needed. If a user has an
  * old nested layout, it is detected and used as-is. PM2 --cwd always points
@@ -31,8 +31,8 @@ import { DEFAULT_SWITCH_HOME } from "./versionSwitchState";
 
 /** Canonical edition folder names under runtime home. */
 export const PEER_DIR_NAME: Record<MusegramVersion, string> = {
-  teleproto: "telebox-classic",
-  mtcute: "telebox-next",
+  teleproto: "musegram-classic",
+  mtcute: "musegram-next",
 };
 
 /** Legacy folder names still accepted when resolving existing installs. */
@@ -43,8 +43,8 @@ const LEGACY_PEER_DIR_NAMES: Record<MusegramVersion, string[]> = {
 
 /** Canonical flat directory names for each edition (sibling dirs, not under a runtime home). */
 const FLAT_DIR_NAMES: Record<MusegramVersion, string[]> = {
-  teleproto: ["telebox", "telebox-classic"],
-  mtcute: ["telebox-next", "telebox_mtcute"],
+  teleproto: ["Musegram", "musegram", "telebox", "musegram-classic", "telebox-classic"],
+  mtcute: ["musegram-next", "telebox-next", "telebox_mtcute"],
 };
 
 /** Check if a directory name is a flat install name for an edition. */
@@ -95,7 +95,7 @@ function findNestedEdition(home: string, version: MusegramVersion): string | nul
   return null;
 }
 
-const TELEPROTO_CLONE_URL = "https://github.com/EAlyce/telebox.git";
+const TELEPROTO_CLONE_URL = "https://github.com/EAlyce/Musegram.git";
 const MTCUTE_CLONE_URL = "https://github.com/MusegramOrg/Musegram.git";
 
 const PATH_CACHE_FILE = path.join(DEFAULT_SWITCH_HOME, "paths.json");
@@ -297,8 +297,8 @@ function listPm2Cwds(): string[] {
 
 /**
  * Runtime home = directory that owns both editions.
- * - Nested: ~/telebox containing telebox-classic + telebox-next
- * - Flat:   /root containing Musegram + telebox-next (home = parent)
+ * - Nested: ~/musegram containing musegram-classic + musegram-next
+ * - Flat:   /root containing Musegram + musegram-next (home = parent)
  */
 export function resolveRuntimeHome(): string {
   const cache = loadPathCache();
@@ -445,7 +445,7 @@ function ensurePnpmInstall(repo: string, label: string): void {
 }
 
 /**
- * Move flat runtime home contents into home/telebox-xx (nested layout only).
+ * Move flat runtime home contents into home/musegram-xx (nested layout only).
  * Must run only when no process is using the flat root as cwd (after pm2 stop).
  * For flat layout, this is never called (pendingNest is null).
  */
@@ -507,10 +507,10 @@ export function completePendingNest(
 
 /**
  * Convert nested layout to flat layout.
- * Moves edition subdirs (home/telebox-classic, home/telebox-next) up one level
+ * Moves edition subdirs (home/musegram-classic, home/musegram-next) up one level
  * to become sibling dirs under home's parent.
- * e.g. ~/telebox/telebox-classic + ~/telebox/telebox-next
- *      → ~/telebox-classic + ~/telebox-next (or ~/telebox + ~/telebox-next)
+ * e.g. ~/musegram/telebox-classic + ~/telebox/telebox-next
+ *      → ~/musegram-classic + ~/musegram-next (or ~/musegram + ~/musegram-next)
  * Must run when no process is using the nested dirs as cwd (after pm2 stop).
  */
 export function convertNestedToFlat(home: string): EditionLayout {
@@ -536,9 +536,9 @@ export function convertNestedToFlat(home: string): EditionLayout {
   // Move teleproto edition up
   if (nestedTele && isValidRepo(nestedTele, "teleproto")) {
     // Pick a flat dest that doesn't conflict with the home directory itself
-    let flatDest = path.join(parent, FLAT_DIR_NAMES.teleproto[0]); // "telebox"
+    let flatDest = path.join(parent, FLAT_DIR_NAMES.teleproto[0]); // "Musegram"
     if (flatDest === home && FLAT_DIR_NAMES.teleproto.length > 1) {
-      flatDest = path.join(parent, FLAT_DIR_NAMES.teleproto[1]); // "telebox-classic"
+      flatDest = path.join(parent, FLAT_DIR_NAMES.teleproto[1]); // "musegram"
     }
     if (nestedTele !== flatDest) {
       console.log(`[versionSwitch] 移动 teleproto: ${nestedTele} → ${flatDest}`);
@@ -564,9 +564,9 @@ export function convertNestedToFlat(home: string): EditionLayout {
 
   // Move mtcute edition up
   if (nestedMtcute && isValidRepo(nestedMtcute, "mtcute")) {
-    let flatDest = path.join(parent, FLAT_DIR_NAMES.mtcute[0]); // "telebox-next"
+    let flatDest = path.join(parent, FLAT_DIR_NAMES.mtcute[0]); // "musegram-next"
     if (flatDest === home && FLAT_DIR_NAMES.mtcute.length > 1) {
-      flatDest = path.join(parent, FLAT_DIR_NAMES.mtcute[1]); // "telebox_mtcute"
+      flatDest = path.join(parent, FLAT_DIR_NAMES.mtcute[1]); // legacy fallback
     }
     if (nestedMtcute !== flatDest) {
       console.log(`[versionSwitch] 移动 mtcute: ${nestedMtcute} → ${flatDest}`);
@@ -621,11 +621,11 @@ export function convertNestedToFlat(home: string): EditionLayout {
  * Ensure dual-edition layout (flat or nested) under runtime home.
  *
  * Flat layout (default): editions are sibling directories under home.
- *   e.g. /root/telebox + /root/telebox-next (home = /root)
+ *   e.g. /root/musegram + /root/musegram-next (home = /root)
  * No pendingNest is set for flat — no restructuring needed.
  *
  * Nested layout (legacy): editions are subdirs under home.
- *   e.g. ~/telebox/telebox-classic + ~/telebox/telebox-next
+ *   e.g. ~/musegram/telebox-classic + ~/telebox/telebox-next
  * If the current install is still flat at home root, pendingNest is set
  * and completePendingNest() moves it into a subdir after PM2 stop.
  */
@@ -712,7 +712,7 @@ export function ensureNestedLayout(
     });
 
     // Clean up stale nested directories when flat layout is active
-    // e.g. if /root/telebox (flat) is used, remove stale /root/telebox-classic (nested)
+    // e.g. if /root/musegram (flat) is used, remove stale /root/musegram-classic (nested)
     for (const version of ["teleproto", "mtcute"] as const) {
       const nestedPath = path.join(home, PEER_DIR_NAME[version]);
       const flatPath = roots[version];
@@ -779,7 +779,7 @@ export function ensureNestedLayout(
     savePathCache({ runtimeHome: home, pendingNest, mtcute: home });
   }
 
-  // Ensure both edition dirs exist (peer clone into home/telebox-xx)
+  // Ensure both edition dirs exist (peer clone into home/musegram-xx)
   for (const version of ["teleproto", "mtcute"] as const) {
     const dest = path.join(home, PEER_DIR_NAME[version]);
     const isPendingFlat =
@@ -883,8 +883,8 @@ export function resolveRepoRoot(
   options: { prepare?: boolean } = {},
 ): string {
   const envKey =
-    version === "teleproto" ? "TELEBOX_TELEPROTO_ROOT" : "TELEBOX_MTCUTE_ROOT";
-  const fromEnv = process.env[envKey]?.trim();
+    version === "teleproto" ? "MUSEGRAM_TELEPROTO_ROOT" : "MUSEGRAM_MTCUTE_ROOT";
+  const fromEnv = (process.env[envKey] ?? process.env[envKey.replace("MUSEGRAM_", "TELEBOX_")])?.trim();
   if (fromEnv) {
     const resolved = path.resolve(fromEnv);
     if (!isValidRepo(resolved, version)) {
@@ -912,8 +912,8 @@ export function resolveRepoRoot(
 
 /**
  * Clone (if needed) + pnpm install edition.
- * For flat layout: clones as sibling directory (e.g. /root/telebox-next).
- * For nested layout: clones under home/telebox-xx.
+ * For flat layout: clones as sibling directory (e.g. /root/musegram-next).
+ * For nested layout: clones under home/musegram-xx.
  * Safe to call from controller with progress; never from the live bot hot path.
  */
 export function prepareEdition(version: MusegramVersion): string {
@@ -1005,9 +1005,9 @@ function isPluginIndex(file: string): boolean {
 export function resolvePluginIndexPath(version: MusegramVersion): string | null {
   const envKey =
     version === "teleproto"
-      ? "TELEBOX_TELEPROTO_PLUGINS"
-      : "TELEBOX_MTCUTE_PLUGINS";
-  const fromEnv = process.env[envKey]?.trim();
+      ? "MUSEGRAM_TELEPROTO_PLUGINS"
+      : "MUSEGRAM_MTCUTE_PLUGINS";
+  const fromEnv = (process.env[envKey] ?? process.env[envKey.replace("MUSEGRAM_", "TELEBOX_")])?.trim();
   if (fromEnv) {
     const resolved = path.resolve(fromEnv);
     if (!isPluginIndex(resolved)) {
@@ -1158,8 +1158,8 @@ export function spawnTsxDetached(
 }
 
 export const PM2_PROCESS_NAMES: Record<MusegramVersion, string> = {
-  teleproto: "Musegram",
-  mtcute: "telebox-next",
+  teleproto: "musegram",
+  mtcute: "musegram-next",
 };
 
 /**

@@ -13,7 +13,7 @@ import {
 } from "@utils/runtimeManager";
 import { htmlEscape } from "@utils/htmlEscape";
 import { isSwitchInProgress } from "@utils/versionSwitchProgress";
-import { readDisplayVersion } from "@utils/teleboxInfoHelper";
+import { readDisplayVersion } from "@utils/musegramInfoHelper";
 import * as os from "os";
 import * as fs from "fs";
 import { execSync, ExecSyncOptions } from "child_process";
@@ -510,7 +510,7 @@ interface StatusData {
   locale: string;
   nodejsVersion: string;
   teleprotoVersion: string;
-  teleboxVersion: string;
+  musegramVersion: string;
   osInfo: string;
   packages: string;
   initSystem: string;
@@ -526,7 +526,6 @@ interface StatusData {
   teleproto: string;
   musegram: string;
   /** Legacy alias for {musegram} (former name). */
-  telebox: string;
   os: string;
   loadaverage: string;
   init: string;
@@ -1137,7 +1136,7 @@ class MemoryPlugin extends Plugin {
       locale,
       nodejsVersion: versions.nodejs,
       teleprotoVersion: versions.teleproto,
-      teleboxVersion: versions.musegram,
+      musegramVersion: versions.musegram,
       osInfo: systemDetails.osInfo,
       packages: systemDetails.packages,
       initSystem: systemDetails.initSystem,
@@ -1155,8 +1154,7 @@ class MemoryPlugin extends Plugin {
       kernel: baseData.kernelInfo,
       nodejs: baseData.nodejsVersion,
       teleproto: baseData.teleprotoVersion,
-      musegram: baseData.teleboxVersion,
-      telebox: baseData.teleboxVersion,
+      musegram: baseData.musegramVersion,
       os: baseData.osInfo,
       loadaverage: baseData.loadavgStr,
       init: baseData.initSystem,

@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { safeGetMe } from "@utils/authGuards";
 /**
  * DME (Delete My Messages) Plugin for Musegram
@@ -19,7 +19,7 @@ import { htmlEscape } from "@utils/htmlEscape";
 // 常量配置
 const CONFIG = {
   TROLL_IMAGE_URL:
-    "https://raw.githubusercontent.com/EAlyce/telebox/main/telebox.png",
+    "https://raw.githubusercontent.com/EAlyce/Musegram/main/musegram.png",
   TROLL_IMAGE_PATH: "./assets/dme/dme_troll_image.png",
   BATCH_SIZE: 50,
   MIN_BATCH_SIZE: 5, // 最小批次大小

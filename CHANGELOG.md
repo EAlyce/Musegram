@@ -2,12 +2,12 @@
 
 ## Unreleased
 
-- **Musegram**：产品由 TeleBox 更名为 Musegram。面板、帮助文档与 Telegram 登录设备显示同步更名；仓库 slug、命令前缀、插件名与 `TELEBOX_*` 环境变量保持兼容，已有面板 bot 显示名自动同步、用户名保留。
+- **Musegram**：产品更名为 Musegram。面板、帮助文档与 Telegram 登录设备显示同步更名；命令前缀、插件名与 `TELEBOX_*` 环境变量保持兼容，已有面板 bot 显示名自动同步、用户名保留。
 - **插件分类**：官方功能插件恢复为远程可安装/卸载，框架级插件保留内置；自动副作用插件安装后默认关闭，需指令启用。
 
 ## 2026-07-17
 
-- **TeleBox**：`teleproto` 升级至 `^1.228.2`
+- **Musegram**：`teleproto` 升级至 `^1.228.2`
 - **Next**：`mtcute` 系对齐 `^0.31.0`（`@mtcute/node` / `dispatcher` / `convert`）
 - **update**：自动更新开启提示不再提及 TeleBoxLabs 镜像（匹配逻辑仍兼容）
 
@@ -17,9 +17,9 @@
 > **上一版本**：v0.2.8
 
 ### 依赖与底层
-- **TeleBox**：`teleproto` 升级至 `^1.228.1`（上游 #25 下载 AbortSignal/timeout、#28 keepAliveInterval 已合入）
+- **Musegram**：`teleproto` 升级至 `^1.228.1`（上游 #25 下载 AbortSignal/timeout、#28 keepAliveInterval 已合入）
 - **Next**：`mtcute` 系对齐 `^0.30.3`
-- 仍保留 TeleBox 侧 **main-DC MediaScheduler.savePart** 短接（上游 #24 未合）与 **channelGapBreaker**（#26 未合）
+- 仍保留 Musegram 侧 **main-DC MediaScheduler.savePart** 短接（上游 #24 未合）与 **channelGapBreaker**（#26 未合）
 
 ### Quote 本地渲染（插件仓）
 - 对齐 LyoSU quote-api glass 重设计：语音 / 文件 / 音频行内附件、视频播放角标与时长
@@ -47,7 +47,7 @@
 - **相关提交**：
   - `feat(update): use process exit instead of soft reload after update`
   - `feat(tpm): use process exit instead of soft reload after update`
-- **迁移建议**：确保使用 PM2 管理 TeleBox 进程，或配置其他进程监控方案
+- **迁移建议**：确保使用 PM2 管理 Musegram 进程，或配置其他进程监控方案
 
 ### 2. GenerationContext 生命周期系统引入
 - **变更内容**：所有插件和运行时组件现在受 `GenerationContext` 管理，支持优雅的资源清理和中止信号
@@ -148,7 +148,7 @@
 
 ## 🔌 插件系统增强
 
-### TPM（TeleBox Plugin Manager）改进
+### TPM（Musegram Plugin Manager）改进
 #### 安装与状态管理
 - 防止动态内容破坏 HTML 格式
 - 优化消息分页显示
@@ -290,7 +290,7 @@
 
 ### 版本显示改进
 - 添加共享显示版本格式化器
-- help 和 status 使用格式化的 TeleBox 显示版本
+- help 和 status 使用格式化的 Musegram 显示版本
 
 ### Update 命令增强
 - 自动检测 git remote 和分支，支持任意安装方式
@@ -373,8 +373,8 @@ npm install
 # 安装 PM2
 npm install -g pm2
 
-# 启动 TeleBox
-pm2 start "npm start" --name telebox
+# 启动 Musegram
+pm2 start "npm start" --name musegram
 
 # 保存配置并设置开机自启
 pm2 save
@@ -422,11 +422,11 @@ class MyPlugin extends PluginBase {
 // ecosystem.config.cjs
 module.exports = {
   apps: [{
-    name: 'telebox',
+    name: 'musegram',
     script: 'npm',
     args: 'start',
-    error_file: './logs/telebox-error.log',
-    out_file: './logs/telebox-out.log'
+    error_file: './logs/musegram-error.log',
+    out_file: './logs/musegram-out.log'
   }]
 }
 ```
@@ -435,7 +435,7 @@ module.exports = {
 
 ## 🙏 致谢
 
-感谢所有为 TeleBox 0.2.8 做出贡献的开发者！
+感谢所有为 Musegram 0.2.8 做出贡献的开发者！
 
 ---
 

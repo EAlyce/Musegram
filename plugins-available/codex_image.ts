@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @musegram-plugin-version: 1.0.1
 import axios from "axios";
 import path from "path";
 import { openStore as JSONFilePreset, type Store } from "@utils/lowdbStore";

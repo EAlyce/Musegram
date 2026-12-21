@@ -9,7 +9,7 @@
  *                                before an update overwrites them, and on
  *                                uninstall of a third-party plugin
  *
- * Remote manifest: EAlyce/telebox main/plugins.json; the local
+ * Remote manifest: EAlyce/Musegram main/plugins.json; the local
  * plugins.json is the offline fallback.
  *
  * Third-party sources follow docs/third-party-plugin-source.md (format v1):
@@ -24,12 +24,12 @@ import path from "path";
 import axios from "axios";
 import { createHash } from "crypto";
 import { createDirectoryInAssets } from "@utils/pathHelpers";
-import { userAgent } from "@utils/teleboxInfoHelper";
+import { userAgent } from "@utils/musegramInfoHelper";
 import { isBuiltinPlugin } from "@utils/builtinPlugins";
 
 export const OFFICIAL_INDEX_URL =
   process.env.MUSEGRAM_PLUGINS_INDEX_URL || process.env.TELEBOX_PLUGINS_INDEX_URL ||
-  "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins.json";
+  "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins.json";
 
 export interface CatalogEntry {
   url: string;
@@ -44,7 +44,7 @@ export interface CatalogEntry {
   author?: string;
   license?: string;
   homepage?: string;
-  minTeleboxVersion?: string;
+  minMusegramVersion?: string;
   permissions?: string[];
   commands?: string[];
   dependencies?: string[];
@@ -137,7 +137,7 @@ export interface UninstallOutcome {
   movedTo: string;
 }
 
-const VERSION_RE = /^\/\/ @telebox-plugin-version:\s*(\d+\.\d+\.\d+)\s*$/m;
+const VERSION_RE = /^\/\/ @(?:musegram|telebox)-plugin-version:\s*(\d+\.\d+\.\d+)\s*$/m;
 export const SOURCE_FORMAT_VERSION = 1;
 export const MAX_PLUGINS_PER_SOURCE = 500;
 export const MAX_PLUGIN_FILE_BYTES = 2 * 1024 * 1024;
@@ -609,7 +609,7 @@ export function validateSourceManifest(
       id: "official",
       name: "官方源",
       author: "EAlyce",
-      homepage: "https://github.com/EAlyce/telebox",
+      homepage: "https://github.com/EAlyce/Musegram",
       description: "Musegram 官方插件，随框架单仓分发",
       official: true,
       legacy,
@@ -735,10 +735,10 @@ export function validateSourceManifest(
       license:
         typeof raw.license === "string" ? raw.license.slice(0, 40) : undefined,
       homepage: isHttpsUrl(raw.homepage) ? raw.homepage : meta.homepage,
-      minTeleboxVersion:
-        typeof raw.minTeleboxVersion === "string" &&
-        SEMVER_RE.test(raw.minTeleboxVersion)
-          ? raw.minTeleboxVersion
+      minMusegramVersion:
+        typeof (raw.minMusegramVersion ?? raw.minTeleboxVersion) === "string" &&
+        SEMVER_RE.test(raw.minMusegramVersion ?? raw.minTeleboxVersion)
+          ? (raw.minMusegramVersion ?? raw.minTeleboxVersion)
           : undefined,
       permissions: permissions?.length ? permissions : undefined,
       commands: Array.isArray(raw.commands)
@@ -908,7 +908,7 @@ export function getPluginState(name: string, catalog: PluginCatalog): PluginStat
   // manifest hash once the header is injected, it is the official copy at
   // that version, not a third-party modification.
   const stripHeader = (content: string) =>
-    content.replace(/^\/\/ @telebox-plugin-version:\s*\d+\.\d+\.\d+\s*\n/, "");
+    content.replace(/^\/\/ @(?:musegram|telebox)-plugin-version:\s*\d+\.\d+\.\d+\s*\n/, "");
   let matchesOfficialBody = false;
   if (enabledContent !== null && entry && (!entry.source || entry.source === "official")) {
     if (
@@ -921,7 +921,7 @@ export function getPluginState(name: string, catalog: PluginCatalog): PluginStat
       !enabledVersion &&
       remoteVersion &&
       hashContent(
-        `// @telebox-plugin-version: ${remoteVersion}\n${enabledContent}`,
+        `// @musegram-plugin-version: ${remoteVersion}\n${enabledContent}`,
       ) === entry.sha256
     ) {
       matchesOfficialBody = true;

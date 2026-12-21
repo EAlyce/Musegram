@@ -9,7 +9,7 @@ import fs from "fs";
 import path from "path";
 import { URL } from "url";
 import { logger } from "@utils/logger";
-import { readDisplayVersion } from "@utils/teleboxInfoHelper";
+import { readDisplayVersion } from "@utils/musegramInfoHelper";
 import { listCommands } from "@utils/pluginManager";
 import {
   readPanelConfig,
@@ -629,7 +629,7 @@ function serveStatic(
   if (rel === "/logo.png" || rel === "/logo-circle.png") {
     const candidates = [
       path.join(process.cwd(), "logo-circle.png"),
-      path.join(process.cwd(), "telebox.png"),
+      path.join(process.cwd(), "musegram.png"),
     ];
     for (const c of candidates) {
       if (fs.existsSync(c)) {

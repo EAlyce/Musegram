@@ -11,7 +11,7 @@ import {
   executeCommandFromPanel,
 } from "@utils/pluginManager";
 import { AliasDB } from "@utils/aliasDB";
-import { readDisplayVersion } from "@utils/teleboxInfoHelper";
+import { readDisplayVersion } from "@utils/musegramInfoHelper";
 import { getPanelSettingsProvider } from "./settingsRegistry";
 import type { HelpCommandInfo, LoadedPluginInfo } from "./types";
 import { builtinPluginInfo, isBuiltinPlugin } from "@utils/builtinPlugins";

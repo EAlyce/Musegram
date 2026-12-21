@@ -41,7 +41,7 @@ function isolated(t) {
   assert.equal(Number(process.versions.node.split('.')[0]), 24, 'Node 24 is required');
   assert.ok(process.env.TMPDIR && path.isAbsolute(process.env.TMPDIR),
     'Set TMPDIR to an explicit absolute scratch directory');
-  const root = fs.mkdtempSync(path.join(process.env.TMPDIR, 'telebox-private-helpers-'));
+  const root = fs.mkdtempSync(path.join(process.env.TMPDIR, 'musegram-private-helpers-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, 'scripts'));
   fs.mkdirSync(path.join(root, 'plugins'));

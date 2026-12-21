@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.1.1
+// @musegram-plugin-version: 1.1.2
 import { openStore as JSONFilePreset } from "@utils/lowdbStore";
 /**
  * SpeedNext plugin for Musegram - Network Speed Test

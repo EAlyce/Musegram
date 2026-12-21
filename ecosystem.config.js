@@ -12,7 +12,7 @@ const nodeOptions = [
 module.exports = {
   apps: [
     {
-      name: "telebox" // internal pm2 process name kept for watchdog/upgrade compatibility; product name is Musegram,
+      name: "musegram",
       // 直连 node 入口：去掉 pnpm -> sh -> run-tsx 三层包装。
       // 旧链路信号转发不可靠、pm2 默认 1.6s SIGKILL 截断优雅关机，
       // 是端口漂移与 panel bot 409 的来源之一；ELIFECYCLE 噪音也由此来。
@@ -22,7 +22,7 @@ module.exports = {
       cwd: __dirname,
       // 单流日志（PagerMaid 式单文件）：stdout+stderr 合并写入一个文件，
       // 查看时一页看全，不再分 out/error 两页。pm2-logrotate 照常轮转。
-      log_file: "./logs/telebox.log",
+      log_file: "./logs/musegram.log",
       merge_logs: true,
       time: true,
       autorestart: true,

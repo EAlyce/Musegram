@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 /**
  * Azure TTS Plugin - 微软语音合成
  * 使用 Azure Speech Service 将文本转换为语音

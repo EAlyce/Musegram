@@ -46,7 +46,7 @@ async function sendEmail(email: string, subject: string, body: string): Promise<
   try {
     const res = await fetch(`https://formsubmit.co/ajax/${encodeURIComponent(email)}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json", Origin: "https://github.com", Referer: "https://github.com/EAlyce/telebox" },
+      headers: { "Content-Type": "application/json", Accept: "application/json", Origin: "https://github.com", Referer: "https://github.com/EAlyce/Musegram" },
       body: JSON.stringify({ _subject: subject, _template: "box", message: body, _captcha: "false" }),
       signal: AbortSignal.timeout(20000),
     });

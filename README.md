@@ -1,14 +1,14 @@
-<p align="center"><img src="telebox.png" width="128" alt="Musegram" /></p>
+<p align="center"><img src="musegram.png" width="128" alt="Musegram" /></p>
 
 # Musegram
 
-Musegram（原名 TeleBox）是个人维护的 Telegram userbot 框架。产品名、面板与登录设备显示已改为 Musegram；GitHub 仓库 slug 暂保留 `EAlyce/telebox` 以兼容既有安装与更新链接，命令前缀、插件名、环境变量 `TELEBOX_*` 与插件文件头 `@telebox-plugin-version` 保持兼容（新环境变量 `MUSEGRAM_*` 同样可用）。已有面板 bot 的用户名不可更改，保留原 `telebox_*_bot`，显示名自动同步为 Musegram Panel；新申请的 bot 使用 `musegram_*_bot`。框架与全部官方插件位于同一仓库：
+Musegram 是个人维护的 Telegram userbot 框架。框架与全部官方插件位于同一仓库，面板 bot 显示名为 Musegram Panel，新申请的 bot 使用 `musegram_*_bot` 用户名：
 安装时官方插件随仓库一并下载至 `plugins-available/`，默认不启用，用户按需
 通过 `.tpm` 命令或面板商城启用。当前官方插件共
 <!-- PLUGIN_COUNT -->123<!-- /PLUGIN_COUNT --> 个，清单见文末「插件清单」，
 由脚本自动生成。
 
-原插件仓库 `EAlyce/telebox-plugins` 已删除，插件开发与分发统一在本仓库进行。
+插件开发与分发统一在本仓库进行。
 
 ## 版本标准
 
@@ -26,7 +26,7 @@ Musegram（原名 TeleBox）是个人维护的 Telegram userbot 框架。产品�
 
 插件版本记录于根目录清单 `plugins.json`（每项含 `version`、`desc`、
 `sha256`、`source`、`url`），每个插件文件头另有一行机器可读注释
-`// @telebox-plugin-version: x.y.z`，与清单保持一致。插件文件变更时使用
+`// @musegram-plugin-version: x.y.z`，与清单保持一致。插件文件变更时使用
 `node scripts/plugin-manifest.mjs bump <插件名> [patch|minor|major]` 升版并
 刷新哈希；`node scripts/plugin-manifest.mjs check` 校验清单、文件头版本、
 哈希与本 README 的插件计数和清单是否一致，推送前应运行该校验；
@@ -56,13 +56,13 @@ better-sqlite3 为原生模块，更换 Node 大版本时需执行 `pnpm rebuild
 在服务器上直接运行（远程拉取安装脚本）：
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/EAlyce/telebox/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/EAlyce/Musegram/main/install.sh)
 ```
 
 没有 curl 时用 wget：
 
 ```bash
-bash <(wget -qO- https://raw.githubusercontent.com/EAlyce/telebox/main/install.sh)
+bash <(wget -qO- https://raw.githubusercontent.com/EAlyce/Musegram/main/install.sh)
 ```
 
 已经克隆仓库时，也可本地运行 `bash install.sh`。
@@ -71,7 +71,7 @@ bash <(wget -qO- https://raw.githubusercontent.com/EAlyce/telebox/main/install.s
 字符串文件）免扫码登录：
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/EAlyce/telebox/main/install.sh) --session-file /path/to/config.json
+bash <(curl -fsSL https://raw.githubusercontent.com/EAlyce/Musegram/main/install.sh) --session-file /path/to/config.json
 ```
 
 不带参数时脚本会交互提示输入 session 文件路径，直接回车跳过则生成配置
@@ -88,8 +88,8 @@ api_id / api_hash）→ 可选启用掉线看门狗。脚本结尾以红字列�
 手动安装：
 
 ```bash
-git clone https://github.com/EAlyce/telebox.git
-cd telebox
+git clone https://github.com/EAlyce/Musegram.git
+cd Musegram
 corepack enable pnpm   # 没装 pnpm 时
 pnpm install --frozen-lockfile
 cp .env-sample .env   # 按需改命令前缀等
@@ -225,7 +225,7 @@ bot 私聊里用按钮管理 Musegram（状态、插件商城、重启、日志�
 ```
 
 - `.panel`：无 bot 时自动申请（显示名 Musegram Panel，
-  用户名 `telebox_<随机6位>_bot`，被占自动换名重试），
+  用户名 `musegram_<随机6位>_bot`，被占自动换名重试），
   有 bot 时直接回复 bot 链接；点开 bot 发 `/start` 用按钮菜单。
 - `.panel off`：停用面板（停 bot 轮询，保留 bot）。
 - `.panel del`：向 BotFather 注销 bot 并清理本地 token。
@@ -280,7 +280,7 @@ bot 私聊里用按钮管理 Musegram（状态、插件商城、重启、日志�
        }
    }
    ```
-   保存为 `/etc/nginx/sites-available/telebox-panel` 并链接到
+   保存为 `/etc/nginx/sites-available/musegram-panel` 并链接到
    `sites-enabled/`，执行 `nginx -t && systemctl reload nginx`；
    再执行 `~/.acme.sh/acme.sh --install-cert -d musegram.duckdns.org --ecc --reloadcmd "systemctl reload nginx"`
    使证书续期后自动生效。443 端口空闲时可将 `listen 8443 ssl`
@@ -346,7 +346,7 @@ Enable Musegram drop alerts (watchdog)? [y/N]:
 
 - 输入 `y` 后填告警邮箱（回车可跳过，之后在 Telegram 里再配）；
 - 直接回车或输入 `n` 跳过，之后随时能开；
-- 无交互安装（管道/脚本）：设置环境变量 `TELEBOX_WATCHDOG_EMAIL=你的邮箱`
+- 无交互安装（管道/脚本）：设置环境变量 `MUSEGRAM_WATCHDOG_EMAIL=你的邮箱`
   即开启，不设置则不开启。
 - 安装完成后脚本会用**红字**列出需要你手动做的事（如点 FormSubmit
   Activate 激活链接、装 ntfy App 订阅 topic、填 api_id/api_hash），
@@ -389,129 +389,129 @@ Enable Musegram drop alerts (watchdog)? [y/N]:
 `plugins-available/` 与 `plugins.json` 自动生成，请勿手工编辑计数与条目。
 
 <!-- PLUGIN_LIST -->
-- `aban` v1.0.1
-- `acron` v1.0.0 — 定时发送/转发/复制/置顶/取消置顶/删除消息/执行命令
-- `admin_board` v1.0.0
-- `aff` v1.0.0 — ✈️ 机场Affiliate信息管理
-- `ai` v1.0.1 — 管理 API 配置
-- `aitc` v1.0.0
-- `annualreport` v1.0.1 — 📊 年度报告插件
-- `atadmins` v1.0.0 — 👮 一键 AT 管理员
-- `atall` v1.0.0 — 📢 AtAll
-- `audio_to_voice` v1.0.0 — 🎙️ 音频转语音
-- `autochangename` v1.0.0
-- `autodel` v1.0.0 — 🕒 定时自动删除消息
-- `autodelcmd` v1.0.0 — 🗑️ 自动删除命令消息插件
-- `autorepeat` v1.0.0
-- `banana` v1.0.0 — Nano-Banana 图像编辑插件
-- `bgp` v1.0.1 — 🌐 BGP路由图查询工具
-- `biko` v1.0.0
-- `bin` v1.0.0 — BIN 查询插件
-- `bizhi` v1.0.0 — 高品质壁纸
-- `botmzt` v1.0.0 — 妹子图片插件 - 从 获取各类图片
-- `bs` v1.0.0 — 保送被回复的消息至指定目标
-- `bulk_delete` v1.0.0 — 回复消息并使用 bd, 删除从被回复的消息到当前指令之间的所有消息。或使用 bd ＜数字＞ 删除您最近的消息
-- `calc` v1.0.0 — 🧮 计算器插件
-- `checkapi` v1.0.0 — 🔍 API 检测 v6
-- `checkin` v1.0.0
-- `clean` v1.0.0
-- `clean_member` v1.0.0
-- `clear_sticker` v1.0.0 — 🧹 清理群内贴纸消息
-- `codex_image` v1.0.0 — 通过codex调用gpt-image-2
-- `convert` v1.0.0
-- `copy_sticker_set` v1.0.0 — 📦 复制贴纸包
-- `cosplay` v1.0.0
-- `crazy4` v1.0.0 — 疯狂星期四文案插件
-- `cy` v1.0.1 — 词云
-- `da` v1.0.0 — 群组消息批量删除插件
-- `dbdj` v1.0.0 — 点兵点将
-- `dc` v1.0.0 — 获取指定用户或当前群组/频道的 DC
-- `deepwiki` v1.0.1
-- `diss` v1.0.0 — 🗣️ 儒雅随和版祖安语录
-- `dme` v1.0.1 — 智能防撤回删除插件
-- `duckduckgo` v1.0.1 — DuckDuckGo 搜索（TLS 伪装 + Firecrawl 回退）
-- `eat` v1.0.1 — 表情包插件，智能缓存机制，首次使用自动下载配置
-- `eatgif` v1.0.1 — 生成头像融合动图
-- `encode` v1.0.0 — 编码解码工具插件
-- `epic` v1.0.0 — ⚙️ Epic 限免游戏
-- `fadian` v1.0.1 — 从远程配置随机生成发电语录
-- `fbi` v1.0.0 — FBI 跨群组追踪
-- `getstickers` v1.0.0 — 🧩 贴纸包打包下载
-- `gif` v1.0.0 — GIF 和视频转贴纸插件
-- `git_PR` v1.0.0 — 通过Git API管理PR
-- `goodnight` v1.0.0
-- `google` v1.0.0 — Google 搜索（直抓 + Firecrawl 回退）
-- `gt` v1.0.0
-- `his` v1.0.1 — 消息历史查询插件
-- `hitokoto` v1.0.0
-- `httpcat` v1.0.0 — HTTP猫猫图片
-- `ids` v1.0.0 — 用户信息查询插件
-- `im` v1.0.1
-- `ip` v1.0.0
-- `isalive` v1.0.0 — isalive
-- `javdb` v1.0.1 — JavDB 番号查询
-- `jupai` v1.0.0 — 举牌小人
-- `keyword` v1.0.1 — 关键词回复管理
-- `kkp` v1.0.0 — 🎲 随机色色视频获取
-- `komari` v1.0.0
-- `listusernames` v1.0.0 — 📋 listusernames - 列出公开群组/频道
-- `lottery` v1.0.0
-- `lu_bs` v1.0.0 — 鲁小迅整点报时
-- `manage_admin` v1.0.0 — 管理管理员
-- `mode` v1.0.0 — 📌 消息模式插件
-- `moyu` v1.0.0 — 摸鱼日报
-- `music` v1.0.1 — 🎵 音乐下载助手
-- `music_bot` v1.0.0 — 多音源音乐搜索
-- `netease` v1.0.0 — netease
-- `news` v1.0.1 — 🔧 NEWS
-- `nezha` v1.0.0
-- `nodeseek` v1.0.1 — NodeSeek 论坛每日签到，领取鸡腿
-- `ntp` v1.0.0 — NTP 对时
-- `openlist` v1.0.0 — OpenList 管理
-- `oxost` v1.0.0 — 文件上传到 0x0.st
-- `pangu` v1.0.0 — 📝 Pangu 消息格式化插件
-- `parsehub` v1.0.0 — 链接解析插件状态：初始化状态、忽略消息 ID
-- `pic_to_sticker` v1.0.0 — 图片转贴纸配置
-- `pmcaptcha` v1.0.0
-- `portball` v1.0.0 — 🔇 临时禁言工具 - 回复消息实现XX秒禁言
-- `premium` v1.0.0 — 🎁 群组大会员统计插件
-- `qr` v1.0.0 — 📱 QR 二维码插件
-- `quote` v1.0.0
-- `rate` v1.0.0 — 加密货币汇率查询 & 数量换算
-- `restore_pin` v1.0.0 — 📌 恢复置顶插件
-- `rev` v1.0.0 — 🔄 反转插件
-- `save` v1.0.0
-- `say` v1.0.1
-- `search` v1.0.0 — 强大的多频道资源搜索插件，具备高级功能：
-- `sendat` v1.0.0
-- `service` v1.0.0
-- `shift` v1.0.0 — 智能转发助手 - 自动转发消息到指定目标
-- `soutu` v1.0.0 — 回复图片进行搜图
-- `speedlink` v1.0.1 — ⚡️ 网络速度测试工具 (多服务器)
-- `speedtest` v1.1.1 — ⚡️ 网络速度测试工具 | SpeedTest by Ookla
-- `ssh` v1.0.0 — SSH管理和服务器配置
-- `sticker` v1.0.0
-- `sticker_to_pic` v1.0.0
-- `sub` v1.0.0 — Sub-Store 管理
-- `subinfo` v1.0.0 — 📈 订阅链接多维度查询工具
-- `sum` v1.0.0 — 群消息总结插件
-- `sunremove` v1.0.0 — 一键解除被自己做掉的用户
-- `t` v1.0.0 — 🚀 文字转语音/音乐插件
-- `teletype` v1.0.0
-- `theme` v1.0.1 — 🎨 主题转换 · 四端 + 云端
-- `tmp_admin` v1.0.0 — 临时管理员
-- `trace` v1.0.0 — 自动回应消息。
-- `tts` v1.0.1 — 微软 Azure TTS 配置：Key、Region、语音、风格、语速
-- `uai` v1.0.0
-- `warp` v1.0.1 — Cloudflare WARP 管理
-- `weather` v1.0.0 — 🌡️ 温度: °C
-- `whois` v1.0.1
-- `xmsl` v1.0.0 — 🤢 羡慕死了插件 - 快速赛博乞讨
-- `yinglish` v1.0.0 — 💋 淫语翻译
-- `yt-dlp` v1.0.0
-- `yvlu` v1.0.1 — 生成文字语录贴纸
-- `zhijiao` v1.0.0 — 掷筊
-- `zpr` v1.0.0 — 随机纸片人插件
+- `aban` v1.0.2
+- `acron` v1.0.1 — 定时发送/转发/复制/置顶/取消置顶/删除消息/执行命令
+- `admin_board` v1.0.1
+- `aff` v1.0.1 — ✈️ 机场Affiliate信息管理
+- `ai` v1.0.2 — 管理 API 配置
+- `aitc` v1.0.1
+- `annualreport` v1.0.2 — 📊 年度报告插件
+- `atadmins` v1.0.1 — 👮 一键 AT 管理员
+- `atall` v1.0.1 — 📢 AtAll
+- `audio_to_voice` v1.0.1 — 🎙️ 音频转语音
+- `autochangename` v1.0.1
+- `autodel` v1.0.1 — 🕒 定时自动删除消息
+- `autodelcmd` v1.0.1 — 🗑️ 自动删除命令消息插件
+- `autorepeat` v1.0.1
+- `banana` v1.0.1 — Nano-Banana 图像编辑插件
+- `bgp` v1.0.2 — 🌐 BGP路由图查询工具
+- `biko` v1.0.1
+- `bin` v1.0.1 — BIN 查询插件
+- `bizhi` v1.0.1 — 高品质壁纸
+- `botmzt` v1.0.1 — 妹子图片插件 - 从 获取各类图片
+- `bs` v1.0.1 — 保送被回复的消息至指定目标
+- `bulk_delete` v1.0.1 — 回复消息并使用 bd, 删除从被回复的消息到当前指令之间的所有消息。或使用 bd ＜数字＞ 删除您最近的消息
+- `calc` v1.0.1 — 🧮 计算器插件
+- `checkapi` v1.0.1 — 🔍 API 检测 v6
+- `checkin` v1.0.1
+- `clean` v1.0.1
+- `clean_member` v1.0.1
+- `clear_sticker` v1.0.1 — 🧹 清理群内贴纸消息
+- `codex_image` v1.0.1 — 通过codex调用gpt-image-2
+- `convert` v1.0.1
+- `copy_sticker_set` v1.0.1 — 📦 复制贴纸包
+- `cosplay` v1.0.1
+- `crazy4` v1.0.1 — 疯狂星期四文案插件
+- `cy` v1.0.2 — 词云
+- `da` v1.0.1 — 群组消息批量删除插件
+- `dbdj` v1.0.1 — 点兵点将
+- `dc` v1.0.1 — 获取指定用户或当前群组/频道的 DC
+- `deepwiki` v1.0.2
+- `diss` v1.0.1 — 🗣️ 儒雅随和版祖安语录
+- `dme` v1.0.2 — 智能防撤回删除插件
+- `duckduckgo` v1.0.2 — DuckDuckGo 搜索（TLS 伪装 + Firecrawl 回退）
+- `eat` v1.0.2 — 表情包插件，智能缓存机制，首次使用自动下载配置
+- `eatgif` v1.0.2 — 生成头像融合动图
+- `encode` v1.0.1 — 编码解码工具插件
+- `epic` v1.0.1 — ⚙️ Epic 限免游戏
+- `fadian` v1.0.2 — 从远程配置随机生成发电语录
+- `fbi` v1.0.1 — FBI 跨群组追踪
+- `getstickers` v1.0.1 — 🧩 贴纸包打包下载
+- `gif` v1.0.1 — GIF 和视频转贴纸插件
+- `git_PR` v1.0.1 — 通过Git API管理PR
+- `goodnight` v1.0.1
+- `google` v1.0.1 — Google 搜索（直抓 + Firecrawl 回退）
+- `gt` v1.0.1
+- `his` v1.0.2 — 消息历史查询插件
+- `hitokoto` v1.0.1
+- `httpcat` v1.0.1 — HTTP猫猫图片
+- `ids` v1.0.1 — 用户信息查询插件
+- `im` v1.0.2
+- `ip` v1.0.1
+- `isalive` v1.0.1 — isalive
+- `javdb` v1.0.2 — JavDB 番号查询
+- `jupai` v1.0.1 — 举牌小人
+- `keyword` v1.0.2 — 关键词回复管理
+- `kkp` v1.0.1 — 🎲 随机色色视频获取
+- `komari` v1.0.1
+- `listusernames` v1.0.1 — 📋 listusernames - 列出公开群组/频道
+- `lottery` v1.0.1
+- `lu_bs` v1.0.1 — 鲁小迅整点报时
+- `manage_admin` v1.0.1 — 管理管理员
+- `mode` v1.0.1 — 📌 消息模式插件
+- `moyu` v1.0.1 — 摸鱼日报
+- `music` v1.0.2 — 🎵 音乐下载助手
+- `music_bot` v1.0.1 — 多音源音乐搜索
+- `netease` v1.0.1 — netease
+- `news` v1.0.2 — 🔧 NEWS
+- `nezha` v1.0.1
+- `nodeseek` v1.0.2 — NodeSeek 论坛每日签到，领取鸡腿
+- `ntp` v1.0.1 — NTP 对时
+- `openlist` v1.0.1 — OpenList 管理
+- `oxost` v1.0.1 — 文件上传到 0x0.st
+- `pangu` v1.0.1 — 📝 Pangu 消息格式化插件
+- `parsehub` v1.0.1 — 链接解析插件状态：初始化状态、忽略消息 ID
+- `pic_to_sticker` v1.0.1 — 图片转贴纸配置
+- `pmcaptcha` v1.0.1
+- `portball` v1.0.1 — 🔇 临时禁言工具 - 回复消息实现XX秒禁言
+- `premium` v1.0.1 — 🎁 群组大会员统计插件
+- `qr` v1.0.1 — 📱 QR 二维码插件
+- `quote` v1.0.1
+- `rate` v1.0.1 — 加密货币汇率查询 & 数量换算
+- `restore_pin` v1.0.1 — 📌 恢复置顶插件
+- `rev` v1.0.1 — 🔄 反转插件
+- `save` v1.0.1
+- `say` v1.0.2
+- `search` v1.0.1 — 强大的多频道资源搜索插件，具备高级功能：
+- `sendat` v1.0.1
+- `service` v1.0.1
+- `shift` v1.0.1 — 智能转发助手 - 自动转发消息到指定目标
+- `soutu` v1.0.1 — 回复图片进行搜图
+- `speedlink` v1.0.2 — ⚡️ 网络速度测试工具 (多服务器)
+- `speedtest` v1.1.2 — ⚡️ 网络速度测试工具 | SpeedTest by Ookla
+- `ssh` v1.0.1 — SSH管理和服务器配置
+- `sticker` v1.0.1
+- `sticker_to_pic` v1.0.1
+- `sub` v1.0.1 — Sub-Store 管理
+- `subinfo` v1.0.1 — 📈 订阅链接多维度查询工具
+- `sum` v1.0.1 — 群消息总结插件
+- `sunremove` v1.0.1 — 一键解除被自己做掉的用户
+- `t` v1.0.1 — 🚀 文字转语音/音乐插件
+- `teletype` v1.0.1
+- `theme` v1.0.2 — 🎨 主题转换 · 四端 + 云端
+- `tmp_admin` v1.0.1 — 临时管理员
+- `trace` v1.0.1 — 自动回应消息。
+- `tts` v1.0.2 — 微软 Azure TTS 配置：Key、Region、语音、风格、语速
+- `uai` v1.0.1
+- `warp` v1.0.2 — Cloudflare WARP 管理
+- `weather` v1.0.1 — 🌡️ 温度: °C
+- `whois` v1.0.2
+- `xmsl` v1.0.1 — 🤢 羡慕死了插件 - 快速赛博乞讨
+- `yinglish` v1.0.1 — 💋 淫语翻译
+- `yt-dlp` v1.0.1
+- `yvlu` v1.0.2 — 生成文字语录贴纸
+- `zhijiao` v1.0.1 — 掷筊
+- `zpr` v1.0.1 — 随机纸片人插件
 <!-- /PLUGIN_LIST -->
 
 ## 安全说明

@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Plugin , type PluginRuntimeContext } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import { getPrefixes } from "@utils/pluginManager";
@@ -409,7 +409,7 @@ class DeepWikiMcp {
 
     this.connecting = (async () => {
       const transport = new StreamableHTTPClientTransport(new URL("https://mcp.deepwiki.com/mcp"));
-      const client = new Client({ name: "telebox-deepwiki", version: "1.0.0" });
+      const client = new Client({ name: "musegram-deepwiki", version: "1.0.0" });
       try {
         await client.connect(transport as any);
       } catch (error) {

@@ -1,6 +1,6 @@
-// @telebox-plugin-version: 1.0.0
+// @musegram-plugin-version: 1.0.1
 import { Plugin } from "@utils/pluginBase";
-import { userAgent } from "@utils/teleboxInfoHelper";
+import { userAgent } from "@utils/musegramInfoHelper";
 import { Api } from "teleproto";
 import axios from "axios";
 import Database from "better-sqlite3";

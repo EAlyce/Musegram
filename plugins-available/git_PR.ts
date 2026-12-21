@@ -1,5 +1,4 @@
-// @telebox-plugin-version: 1.0.0
-
+// @musegram-plugin-version: 1.0.1
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import { getPrefixes } from "@utils/pluginManager";
@@ -158,7 +157,7 @@ async function getApi() {
     headers: {
       Authorization: `Bearer ${token}`,
       Accept: "application/vnd.github+json",
-      "User-Agent": "telebox-git-plugin",
+      "User-Agent": "musegram-git-plugin",
       "X-GitHub-Api-Version": "2022-11-28"
     }
   });

@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Plugin } from "@utils/pluginBase";
 import { getPrefixes } from "@utils/pluginManager";
 import { getGlobalClient } from "@utils/runtimeManager";
@@ -2785,7 +2785,7 @@ function genCloudThemeSettingsExport(
   }
 
   const doc = {
-    teleboxExport: "cloud-theme-settings",
+    musegramExport: "cloud-theme-settings",
     version: 1,
     title: meta?.title || "Musegram Theme",
     note: "Unigram / Telegram Web 等无独立主题文件的客户端使用云端 themeSettings。"
@@ -2818,7 +2818,7 @@ function parseCloudSettingsJson(buf: Buffer): ThemeDoc | null {
     const obj = JSON.parse(text);
     if (!obj || typeof obj !== "object") return null;
     let settings: any = null;
-    if (obj.teleboxExport === "cloud-theme-settings" && obj.settings) settings = obj.settings;
+    if (((obj.musegramExport === "cloud-theme-settings" || obj.teleboxExport === "cloud-theme-settings") || obj.teleboxExport === "cloud-theme-settings") && obj.settings) settings = obj.settings;
     else if (hasTlType(obj, "themeSettings") || obj.accentColor != null) settings = obj;
     else if (obj.settings && (hasTlType(obj.settings, "themeSettings") || obj.settings.accentColor != null)) settings = obj.settings;
     if (!settings) return null;
@@ -3155,7 +3155,7 @@ function detectFmt(buf: Buffer): ThemeFormat | null {
       if (typeof obj === "object" && obj !== null && !Array.isArray(obj)) {
         // Our own cloud-settings export or raw themeSettings
         if (
-          obj.teleboxExport === "cloud-theme-settings"
+          (obj.musegramExport === "cloud-theme-settings" || obj.teleboxExport === "cloud-theme-settings")
           || hasTlType(obj.settings, "themeSettings")
           || (hasTlType(obj, "themeSettings") && (obj.accentColor != null || obj.baseTheme))
         ) {

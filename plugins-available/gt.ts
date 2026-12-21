@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @musegram-plugin-version: 1.0.1
 import { Plugin } from "@utils/pluginBase";
 import { Api, TelegramClient } from "teleproto";
 import { safeGetReplyMessage } from "@utils/safeGetMessages";

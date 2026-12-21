@@ -1,6 +1,6 @@
-// @telebox-plugin-version: 1.0.0
+// @musegram-plugin-version: 1.0.1
 import { openStore as JSONFilePreset } from "@utils/lowdbStore";
-import { userAgent } from "@utils/teleboxInfoHelper";
+import { userAgent } from "@utils/musegramInfoHelper";
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import { getGlobalClient } from "@utils/runtimeManager";

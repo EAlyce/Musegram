@@ -5,7 +5,7 @@ import { promisify } from "util";
 import { Api } from "teleproto";
 import { pnpm_install_project_dependencies } from "@utils/pnpm_install";
 import { getGlobalClient } from "@utils/runtimeManager";
-import { readDisplayVersion, userAgent } from "@utils/teleboxInfoHelper";
+import { readDisplayVersion, userAgent } from "@utils/musegramInfoHelper";
 import { executeExit, ensureStatusMessage } from "./reload";
 import { updateAllPlugins } from "./tpm";
 import {
@@ -23,7 +23,7 @@ const mainPrefix = prefixes[0];
 const execFileAsync = promisify(execFile);
 
 // ── Auto-update state ──────────────────────────────────────────────────
-const AUTO_UPDATE_STATE_DIR = path.join(os.homedir(), ".telebox");
+const AUTO_UPDATE_STATE_DIR = path.join(os.homedir(), ".musegram");
 const AUTO_UPDATE_STATE_FILE = path.join(AUTO_UPDATE_STATE_DIR, "auto_update.json");
 
 interface AutoUpdateState {
@@ -53,7 +53,7 @@ function saveAutoUpdateState(state: AutoUpdateState): void {
 // ── Autofix state (cross-restart) ───────────────────────────────────────
 // autofix spans a restart: steps 1-3 (dedupe / reset / restart) run on the
 // OLD process; steps 4-5 (plugin update / summary) run on the NEW process.
-const AUTOFIX_STATE_FILE = path.join(os.homedir(), ".telebox", "autofix.json");
+const AUTOFIX_STATE_FILE = path.join(os.homedir(), ".musegram", "autofix.json");
 
 interface AutofixState {
   chatId: string;
@@ -96,7 +96,7 @@ function clearAutofixState(): void {
 
 // ── Git helpers ────────────────────────────────────────────────────────
 const GIT_USER_NAME = "Musegram Auto-Update";
-const GIT_USER_EMAIL = "telebox@users.noreply.github.com";
+const GIT_USER_EMAIL = "musegram@users.noreply.github.com";
 
 async function gitExec(args: string[]): Promise<{ stdout: string; stderr: string }> {
   // Inject identity so git pull (which may create merge commits) doesn't fail
@@ -546,7 +546,7 @@ async function update(force = false, msg: Api.Message) {
 //    and flush fails with "Cannot find any entity corresponding to ...".
 //    Always persist normalizeChatId(msg) (e.g. -100xxxxxxxx).
 // 2) Prefer ❤ (API form of ❤️); fall back to 👍 if the pack disallows it.
-const PENDING_REACTION_FILE = path.join(os.homedir(), ".telebox", "pending_reactions.json");
+const PENDING_REACTION_FILE = path.join(os.homedir(), ".musegram", "pending_reactions.json");
 /** Prefer ❤️; keep common defaults as fallback for restricted packs. */
 const SUCCESS_REACTION_EMOJIS = ["❤", "❤️", "👍"] as const;
 

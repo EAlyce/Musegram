@@ -20,7 +20,7 @@ const SEMVER_RE = /^\d+\.\d+\.\d+$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const SOURCE_ID_RE = /^[a-z0-9][a-z0-9_-]*$/;
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
-const VERSION_HEADER_RE = /^\/\/ @telebox-plugin-version:\s*(\d+\.\d+\.\d+)\s*$/m;
+const VERSION_HEADER_RE = /^\/\/ @(?:musegram|telebox)-plugin-version:\s*(\d+\.\d+\.\d+)\s*$/m;
 const PERMISSIONS = ["network", "filesystem", "exec", "telegram-admin", "credentials"];
 const MAX_PLUGINS = 500;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -103,8 +103,8 @@ function validateManifest(data, { official }) {
       else for (const p of e.permissions)
         if (!PERMISSIONS.includes(p)) err(`${name}: 未知权限 ${p}`);
     }
-    if (e.minTeleboxVersion && !SEMVER_RE.test(e.minTeleboxVersion))
-      err(`${name}: minTeleboxVersion 不是 SemVer`);
+    if ((e.minMusegramVersion ?? e.minTeleboxVersion) && !SEMVER_RE.test(e.minMusegramVersion ?? e.minTeleboxVersion))
+      err(`${name}: minMusegramVersion 不是 SemVer`);
     if (e.homepage && !isHttps(e.homepage)) err(`${name}: homepage 不是合法 HTTPS 链接`);
   }
   return plugins;
@@ -141,7 +141,7 @@ function validateRepoDir(dir, plugins) {
     if (Buffer.byteLength(content, "utf8") > MAX_FILE_BYTES)
       err(`${name}: 文件超过 2 MB 上限`);
     const header = content.match(VERSION_HEADER_RE);
-    if (!header) err(`${name}: 缺少 @telebox-plugin-version 文件头`);
+    if (!header) err(`${name}: 缺少 @musegram-plugin-version 文件头`);
     else if (entry.version && header[1] !== entry.version)
       err(`${name}: 文件头版本 ${header[1]} 与清单 ${entry.version} 不一致`);
     if (entry.sha256 && sha256(content) !== String(entry.sha256).toLowerCase())

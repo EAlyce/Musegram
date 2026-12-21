@@ -2,7 +2,7 @@ import { TelegramClient, events } from "teleproto";
 import { UpdateConnectionState } from "teleproto/network";
 import { StringSession } from "teleproto/sessions";
 import { getApiConfig } from "./apiConfig";
-import { readDeviceParams } from "./teleboxInfoHelper";
+import { readDeviceParams } from "./musegramInfoHelper";
 import { logger } from "./logger";
 import { initializeClientSession } from "./loginManager";
 

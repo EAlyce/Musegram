@@ -1,4 +1,16 @@
 import "dotenv/config";
+import fs from "fs";
+import os from "os";
+import path from "path";
+
+// One-time state directory migration for the Musegram rename.
+for (const [legacy, current] of [[".telebox", ".musegram"], [".telebox-switch", ".musegram-switch"]] as const) {
+  const from = path.join(os.homedir(), legacy);
+  const to = path.join(os.homedir(), current);
+  try {
+    if (fs.existsSync(from) && !fs.existsSync(to)) fs.renameSync(from, to);
+  } catch { /* keep running; legacy dir remains readable by fallback paths */ }
+}
 import axios from "axios";
 import { logger } from "@utils/logger"; // 引入 logger 以便尽早初始化
 import { startRuntime, shutdownRuntime } from "@utils/runtimeManager";

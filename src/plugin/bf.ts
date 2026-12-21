@@ -147,7 +147,7 @@ function generateBackupName(): string {
     .replace(/\..+/, "")
     .replace("T", "_");
   const randomId = crypto.randomBytes(4).toString("hex");
-  return sanitizeFilename(`telebox_backup_${timestamp}_${randomId}.tar.gz`);
+  return sanitizeFilename(`musegram_backup_${timestamp}_${randomId}.tar.gz`);
 }
 
 function abortError(reason?: unknown): Error {
@@ -180,7 +180,7 @@ async function createBackup(
     os.tmpdir(),
     `backup_${crypto.randomBytes(8).toString("hex")}`
   );
-  const backupDir = path.join(tempDir, "telebox_backup");
+  const backupDir = path.join(tempDir, "musegram_backup");
 
   try {
     // 创建临时目录
@@ -205,7 +205,7 @@ async function createBackup(
             outputPath,
             "-C",
             tempDir,
-            "telebox_backup",
+            "musegram_backup",
           ]), lifecycle, "bf:create-tar");
 
           tar.on("close", (code) => {
@@ -277,7 +277,7 @@ async function extractBackup(archivePath: string, lifecycle: GenerationContext):
 // 恢复备份
 async function restoreBackup(extractPath: string): Promise<void> {
   const programDir = process.cwd();
-  const backupRoot = path.join(extractPath, "telebox_backup");
+  const backupRoot = fs.existsSync(path.join(extractPath, "musegram_backup")) ? path.join(extractPath, "musegram_backup") : path.join(extractPath, "telebox_backup");
 
   if (!fs.existsSync(backupRoot)) {
     throw new Error("无效的备份文件格式");
@@ -626,7 +626,7 @@ class BfPlugin extends Plugin {
         try {
           const backupName = generateBackupName().replace(/[^a-zA-Z0-9]/g, "");
           const tempFiles = fs.readdirSync(os.tmpdir()).filter(
-            (f) => f.includes("telebox_backup") && f.endsWith(".tar.gz")
+            (f) => (f.includes("musegram_backup") || f.includes("telebox_backup")) && f.endsWith(".tar.gz")
           );
           for (const f of tempFiles) {
             fs.unlinkSync(path.join(os.tmpdir(), f));

@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @musegram-plugin-version: 1.0.1
 // zpr Plugin - 随机纸片人插件
 //@ts-nocheck
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";

@@ -46,7 +46,7 @@ interface StoredSecret {
   value: string;
 }
 
-export const DEFAULT_SWITCH_HOME = path.join(os.homedir(), ".telebox-switch");
+export const DEFAULT_SWITCH_HOME = path.join(os.homedir(), ".musegram-switch");
 
 function stateFile(home: string): string {
   return path.join(home, "state.json");

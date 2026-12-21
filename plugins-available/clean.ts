@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @musegram-plugin-version: 1.0.1
 import { safeGetMe } from "@utils/authGuards";
 // file name: clean.ts
 import { Plugin } from "@utils/pluginBase";

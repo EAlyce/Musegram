@@ -164,7 +164,7 @@ const help_text = `⚙️ <b>[插件名]</b>
   - [sysinfo - 系统信息](#sysinfo---系统信息)
   - [update - 更新管理](#update---更新管理)
   - [bf - 备份管理](#bf---备份管理)
-  - [tpm - Musegram插件包管理器](#tpm---telebox插件包管理器)
+  - [tpm - Musegram插件包管理器](#tpm---musegram插件包管理器)
 </details>
 
 <details>
@@ -192,7 +192,7 @@ const help_text = `⚙️ <b>[插件名]</b>
 ### 项目结构
 
 ```
-telebox/
+musegram/
 ├── src/                    # 源代码目录
 │   ├── index.ts           # 程序入口
 │   ├── utils/             # 核心工具模块 (36个文件 + leech/ 子目录8文件)
@@ -274,7 +274,7 @@ run();
 | `conversation.ts` | 对话管理器（仅 teleproto） |
 | `tlRevive.ts` | Telegram实体序列化工具 |
 | `npm_install.ts` | NPM包安装工具 |
-| `teleboxInfoHelper.ts` | 系统信息助手 |
+| `musegramInfoHelper.ts` | 系统信息助手 |
 | `authGuards.ts` | 权限守卫工具 |
 | `safeGetMessages.ts` | 安全消息获取工具 |
 | `telegramFormatter.ts` | Telegram HTML 消息格式化工具 |
@@ -290,7 +290,7 @@ run();
 | `versionSwitchCore.ts` | 版本切换核心流程 |
 | `versionSwitchFs.ts` | 版本切换文件系统操作 |
 | `versionSwitchLogin.ts` | 版本切换登录处理 |
-| `versionSwitchState.ts` | 版本切换状态管理（`~/.telebox-switch/state.json`） |
+| `versionSwitchState.ts` | 版本切换状态管理（`~/.musegram-switch/state.json`） |
 
 **leech/ 子目录**（8文件）：`types.ts`, `json.ts`, `dateRange.ts`, `structuredLogger.ts`, `targetResolver.ts`, `messageSerializer.ts`, `leechDB.ts`, `leechService.ts`
 
@@ -809,7 +809,7 @@ import {
 } from "@utils/pathHelpers";
 
 const dataDir = createDirectoryInAssets("myplugin");
-// 返回: /path/to/telebox/assets/myplugin
+// 返回: /path/to/musegram/assets/myplugin
 ```
 
 ### 群组管理
@@ -877,12 +877,12 @@ import { npm_install } from "@utils/npm_install";
 await npm_install("package-name"); // 安装NPM包
 ```
 
-**teleboxInfoHelper.ts** - 系统信息助手
+**musegramInfoHelper.ts** - 系统信息助手
 
 ```typescript
-import { getTeleboxInfo } from "@utils/teleboxInfoHelper";
+import { getMusegramInfo } from "@utils/musegramInfoHelper";
 
-const info = getTeleboxInfo(); // 获取Musegram系统信息
+const info = getMusegramInfo(); // 获取Musegram系统信息
 ```
 
 ## ⚙️ 环境配置

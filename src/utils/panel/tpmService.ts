@@ -259,7 +259,7 @@ export async function tpmSearch(keyword = ""): Promise<{
         author: info?.author,
         permissions: info?.permissions,
         conflictWithOfficial: !!info?.conflictWithOfficial,
-        minTeleboxVersion: info?.minTeleboxVersion,
+        minMusegramVersion: info?.minMusegramVersion,
         localVersion: state.localVersion,
         remoteVersion: info?.version || null,
         thirdParty: itemThirdParty,

@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @musegram-plugin-version: 1.0.1
 import { Plugin } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -191,7 +191,7 @@ function readAutoupdateState(): Record<string, string> {
 const AUTOUPDATE_SCRIPT_CONTENT = `#!/bin/bash
 set -u
 NODE_DIR=/root/sub-store-node
-STATE_DIR=/root/telebox/assets/sub
+STATE_DIR=${MUSEGRAM_HOME:-$PWD}/assets/sub
 STATE_FILE=\$STATE_DIR/autoupdate.json
 mkdir -p "\$STATE_DIR"
 now() { date '+%Y-%m-%d %H:%M:%S %z'; }

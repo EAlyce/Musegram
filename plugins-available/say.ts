@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 /**
  * Say Plugin - 自动语音合成 (MiMo / 火山引擎豆包)
  * 把你打的字自动转为语音，每个对话独立开关

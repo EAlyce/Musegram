@@ -16,7 +16,7 @@ export class StructuredLeechLogger {
    */
   log(input: LeechActionLogInput): void {
     const payload = {
-      scope: "telebox.leech",
+      scope: "musegram.leech",
       timestamp: new Date().toISOString(),
       actionId: input.actionId,
       jobId: input.jobId ?? null,

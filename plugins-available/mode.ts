@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @musegram-plugin-version: 1.0.1
 /**
  * @file messageMode.ts
  * @description 消息格式化插件（支持 per-chat 模式、全局模式、白名单、黑名单、频道身份）

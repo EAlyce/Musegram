@@ -2,7 +2,7 @@
  * Live progress for `.switch go`.
  *
  * Design (production):
- * - Controller writes progress to ~/.telebox-switch/progress.json (no second MTProto session).
+ * - Controller writes progress to ~/.musegram-switch/progress.json (no second MTProto session).
  * - Source bot polls that file and edits the original message with its live client.
  * - After source PM2 stop, poller dies; target runtimeManager writes the final result.
  * - Long work (clone / pnpm / convert) happens BEFORE stop → user always sees updates.

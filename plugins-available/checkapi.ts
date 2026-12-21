@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @musegram-plugin-version: 1.0.1
 import { Plugin } from "@utils/pluginBase"; import { getPrefixes } from "@utils/pluginManager"; import { Api } from "teleproto"; import * as fs from "fs/promises"; import path from "path"; import axios from "axios"; import { createDirectoryInAssets } from "@utils/pathHelpers";  
 
 const pfx = getPrefixes(); const mp = pfx[0];
@@ -80,7 +80,7 @@ function dp(key: string | undefined, baseUrl?: string): PI {
     const h: Record<string,string> = {};
     // Smart provider detection from hostname
     if (host.includes("openrouter")) {
-      h["HTTP-Referer"] = "https://t.me/telebox_next";
+      h["HTTP-Referer"] = "https://github.com/EAlyce/Musegram";
       return {provider:"openrouter",displayName:`OpenRouter (${host})`,baseUrl:u,chatUrl:jp(u,"/chat/completions"),modelsUrl:jp(u,"/models"),balanceUrl:`${u.replace(/\/api\/v1.*$/,"")}/api/v1/auth/key`,confidence:"high",headers:h,authHeader:`Bearer ${t}`};
     }
     if (host.includes("groq")) return {provider:"groq",displayName:`Groq (${host})`,baseUrl:u,chatUrl:jp(u,"/chat/completions"),modelsUrl:jp(u,"/models"),confidence:"high",headers:{},authHeader:`Bearer ${t}`};
@@ -103,7 +103,7 @@ function dp(key: string | undefined, baseUrl?: string): PI {
 
   // ── Key prefix detection ──
   if (/^sk-ant-/i.test(t)) return {provider:"anthropic",displayName:"Anthropic",baseUrl:"https://api.anthropic.com",chatUrl:"https://api.anthropic.com/v1/messages",modelsUrl:"https://api.anthropic.com/v1/models",confidence:"high",headers:{"x-api-key":t,"anthropic-version":"2023-06-01","content-type":"application/json"},authHeader:""};
-  if (/^sk-or-v1-/i.test(t)) return {provider:"openrouter",displayName:"OpenRouter",baseUrl:"https://openrouter.ai/api/v1",chatUrl:"https://openrouter.ai/api/v1/chat/completions",modelsUrl:"https://openrouter.ai/api/v1/models",balanceUrl:"https://openrouter.ai/api/v1/auth/key",confidence:"high",headers:{"HTTP-Referer":"https://t.me/telebox_next"},authHeader:`Bearer ${t}`};
+  if (/^sk-or-v1-/i.test(t)) return {provider:"openrouter",displayName:"OpenRouter",baseUrl:"https://openrouter.ai/api/v1",chatUrl:"https://openrouter.ai/api/v1/chat/completions",modelsUrl:"https://openrouter.ai/api/v1/models",balanceUrl:"https://openrouter.ai/api/v1/auth/key",confidence:"high",headers:{"HTTP-Referer":"https://github.com/EAlyce/Musegram"},authHeader:`Bearer ${t}`};
   if (/^gsk_/i.test(t)) return {provider:"groq",displayName:"Groq",baseUrl:"https://api.groq.com/openai/v1",chatUrl:"https://api.groq.com/openai/v1/chat/completions",modelsUrl:"https://api.groq.com/openai/v1/models",confidence:"high",headers:{},authHeader:`Bearer ${t}`};
   if (/^tgp_|^together/i.test(t)) return {provider:"together",displayName:"Together AI",baseUrl:"https://api.together.xyz/v1",chatUrl:"https://api.together.xyz/v1/chat/completions",modelsUrl:"https://api.together.xyz/v1/models",confidence:"high",headers:{},authHeader:`Bearer ${t}`};
   if (/^pplx-/i.test(t)) return {provider:"perplexity",displayName:"Perplexity",baseUrl:"https://api.perplexity.ai",chatUrl:"https://api.perplexity.ai/chat/completions",modelsUrl:"https://api.perplexity.ai/models",confidence:"high",headers:{},authHeader:`Bearer ${t}`};
@@ -130,7 +130,7 @@ async function probeApi(baseUrl:string,key:string): Promise<PI>{
     {label:"openai",url:jp(u,"/models"),hdrs:{Authorization:`Bearer ${t}`},fn:(d:any)=>{const arr=Array.isArray(d)?d:d?.data;if(!arr?.length)return null;const ids=arr.map((m:any)=>String(m.id||""));if(ids.some((s:string)=>s.includes("gpt")||s.includes("o1")||s.includes("o3")||s.includes("o4")))return{provider:"openai",displayName:"OpenAI",confidence:"high"};if(ids.some((s:string)=>s.includes("claude")))return{provider:"custom",displayName:"Anthropic 代理",confidence:"medium"};if(ids.some((s:string)=>s.includes("gemini")))return{provider:"custom",displayName:"Gemini 代理",confidence:"medium"};return{provider:"custom",displayName:`OpenAI兼容 (${ids.length}模型)`,confidence:"medium"};}},
     {label:"gemini",url:`${u}/v1beta/models?key=${t}`,hdrs:{},fn:(d:any)=>{if(d?.models?.length){const names=d.models.map((m:any)=>String(m.name||""));if(names.some((s:string)=>s.includes("gemini")))return{provider:"gemini",displayName:"Google Gemini",confidence:"high",chatUrl:`${u}/v1beta/models/gemini-2.5-flash:generateContent`,modelsUrl:`${u}/v1beta/models`,authHeader:""};}return null;}},
     {label:"anthropic",url:jp(u,"/models"),hdrs:{"x-api-key":t,"anthropic-version":"2023-06-01"},fn:(d:any)=>{const arr=Array.isArray(d)?d:d?.data;if(!arr?.length)return null;const ids=arr.map((m:any)=>String(m.id||""));if(ids.every((s:string)=>s.startsWith("claude-")))return{provider:"anthropic",displayName:"Anthropic",confidence:"high",chatUrl:`${u}/v1/messages`,headers:{"x-api-key":t,"anthropic-version":"2023-06-01","content-type":"application/json"},authHeader:""};return null;}},
-    {label:"openrouter",url:`${u.replace(/\/api\/v1.*$/,"")}/api/v1/auth/key`,hdrs:{Authorization:`Bearer ${t}`,"HTTP-Referer":"https://t.me/telebox_next"},fn:(d:any)=>{if(d?.data?.label||d?.label||d?.data?.credits!==undefined)return{provider:"openrouter",displayName:"OpenRouter",confidence:"high",balanceUrl:`${u.replace(/\/api\/v1.*$/,"")}/api/v1/auth/key`,headers:{"HTTP-Referer":"https://t.me/telebox_next"}};return null;}},
+    {label:"openrouter",url:`${u.replace(/\/api\/v1.*$/,"")}/api/v1/auth/key`,hdrs:{Authorization:`Bearer ${t}`,"HTTP-Referer":"https://github.com/EAlyce/Musegram"},fn:(d:any)=>{if(d?.data?.label||d?.label||d?.data?.credits!==undefined)return{provider:"openrouter",displayName:"OpenRouter",confidence:"high",balanceUrl:`${u.replace(/\/api\/v1.*$/,"")}/api/v1/auth/key`,headers:{"HTTP-Referer":"https://github.com/EAlyce/Musegram"}};return null;}},
   ];
   const results=await Promise.allSettled(probes.map(p=>ag(p.url,p.hdrs,8000,0).then(ar=>({...p,ar}))));
   for(const pr of results){
@@ -201,7 +201,7 @@ async function ct(provider:string,key:string|undefined,baseUrl:string,askText?:s
   if(r.ok){const d=r.data as Record<string,unknown>|undefined;const cs=d?.choices as Array<Record<string,unknown>>|undefined;const tx=String((cs?.[0]?.message as Record<string,unknown>|undefined)?.content||cs?.[0]?.text||"");const u=d?.usage as Record<string,number>|undefined;return{ok:true,text:tx.trim(),model:String(d?.model||model),usage:u?{prompt:u.prompt_tokens||0,completion:u.completion_tokens||0,total:u.total_tokens||0}:undefined,elapsedMs:r.elapsedMs,headers:r.headers};}return{ok:false,error:r.error,elapsedMs:r.elapsedMs};}
 
 // ── Balance ──
-async function cb(provider:string,key:string|undefined,baseUrl:string): Promise<string>{const info=dp(key,baseUrl);const hdrs:Record<string,string>={Authorization:`Bearer ${key}`,...(provider==="openrouter"?{"HTTP-Referer":"https://t.me/telebox_next"}:{})};const lines:string[]=[];
+async function cb(provider:string,key:string|undefined,baseUrl:string): Promise<string>{const info=dp(key,baseUrl);const hdrs:Record<string,string>={Authorization:`Bearer ${key}`,...(provider==="openrouter"?{"HTTP-Referer":"https://github.com/EAlyce/Musegram"}:{})};const lines:string[]=[];
   if(provider==="openai"){
     // Subscription + usage + org info
     const sub=await ag(`${info.baseUrl}/v1/dashboard/billing/subscription`,hdrs,10000);

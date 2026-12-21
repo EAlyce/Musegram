@@ -24,7 +24,7 @@ export type MessageEditOptions = {
 
 const PENDING_DELETE_FILE = path.join(
   os.homedir(),
-  ".telebox",
+  ".musegram",
   "pending_status_deletes.json",
 );
 

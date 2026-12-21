@@ -145,7 +145,7 @@ export interface TpmRemotePlugin {
   author?: string;
   permissions?: string[];
   conflictWithOfficial?: boolean;
-  minTeleboxVersion?: string;
+  minMusegramVersion?: string;
   localVersion?: string | null;
   remoteVersion?: string | null;
   thirdParty?: boolean;

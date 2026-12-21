@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @musegram-plugin-version: 1.0.1
 /**
  * UAI 插件 - 引用消息 AI 分析
  * 引用某用户/频道的消息，回复 ${mainPrefix}uai zj/fx 进行总结/分析

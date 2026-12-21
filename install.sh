@@ -3,8 +3,10 @@
 # official plugins in plugins-available/, disabled by default) + pnpm install
 # + config template + pm2
 set -euo pipefail
-REPO_URL="https://github.com/EAlyce/telebox.git"
-INSTALL_DIR="${MUSEGRAM_DIR:-${TELEBOX_DIR:-$HOME/telebox}}"
+REPO_URL="https://github.com/EAlyce/Musegram.git"
+INSTALL_DIR="${MUSEGRAM_DIR:-${TELEBOX_DIR:-$HOME/musegram}}"
+# Upgrade in place when only the legacy install directory exists.
+if [ -z "${MUSEGRAM_DIR:-}" ] && [ -z "${TELEBOX_DIR:-}" ] && [ ! -d "$INSTALL_DIR" ] && [ -d "$HOME/telebox" ]; then INSTALL_DIR="$HOME/telebox"; fi
 
 SESSION_FILE="${MUSEGRAM_SESSION_FILE:-${TELEBOX_SESSION_FILE:-}}"
 SESSION_IMPORTED=0
@@ -23,7 +25,7 @@ while [ $# -gt 0 ]; do
       echo "  --session-file  Import login session from a file: either a"
       echo "                  config.json containing api_id/api_hash/session,"
       echo "                  or a text file containing only the session string."
-      echo "                  Env: TELEBOX_SESSION_FILE, TELEBOX_DIR"
+      echo "                  Env: MUSEGRAM_SESSION_FILE, MUSEGRAM_DIR"
       exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
   esac
@@ -126,7 +128,7 @@ mkdir -p plugins plugins-available plugins-disabled backups/third-party assets t
 
 # --- watchdog drop alert (optional) ---
 # Ask whether to enable drop alerts. Interactive only; Enter/no skips.
-# Non-interactive: set TELEBOX_WATCHDOG_EMAIL to enable with that email.
+# Non-interactive: set MUSEGRAM_WATCHDOG_EMAIL to enable with that email.
 WATCHDOG_EMAIL="${MUSEGRAM_WATCHDOG_EMAIL:-${TELEBOX_WATCHDOG_EMAIL:-}}"
 if [ -z "$WATCHDOG_EMAIL" ] && [ -t 0 ]; then
   printf "Enable Musegram drop alerts (watchdog)? [y/N]: "

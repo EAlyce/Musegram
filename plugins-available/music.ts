@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 /**
  * Music Plugin for Musegram
  * Professional YouTube audio downloader with AI-enhanced search

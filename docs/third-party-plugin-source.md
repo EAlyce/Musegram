@@ -1,6 +1,6 @@
 # Musegram 第三方插件源标准格式与商城排版规范
 
-格式版本：v1。适用范围：EAlyce/telebox 单仓框架、`.tpm` 命令、Bot 面板商城、第三方插件源仓库作者。
+格式版本：v1。适用范围：EAlyce/Musegram 单仓框架、`.tpm` 命令、Bot 面板商城、第三方插件源仓库作者。
 配套文件：`docs/plugin-source.schema.json`（清单 JSON Schema）、`docs/templates/plugin-source-README.md`（源仓库 README 模板）、`scripts/validate-plugin-source.mjs`（校验工具）。
 
 ## 一、现状与目标
@@ -20,7 +20,7 @@ schema 校验，下载不校验哈希，商城列表官方与第三方混排，�
 ## 二、第三方插件源仓库标准结构
 
 ```text
-your-telebox-plugins/
+your-musegram-plugins/
 ├── README.md          # 必备，按第四节模板编写
 ├── LICENSE            # 必备，注明插件许可证
 ├── plugins.json       # 必备，插件清单（标准格式 v1，见第三节）
@@ -45,13 +45,13 @@ your-telebox-plugins/
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/EAlyce/telebox/main/docs/plugin-source.schema.json",
+  "$schema": "https://raw.githubusercontent.com/EAlyce/Musegram/main/docs/plugin-source.schema.json",
   "formatVersion": 1,
   "source": {
     "id": "example-plugins",
     "name": "示例插件源",
     "author": "example",
-    "homepage": "https://github.com/example/your-telebox-plugins",
+    "homepage": "https://github.com/example/your-musegram-plugins",
     "description": "一句话说明本源收录范围"
   },
   "plugins": {
@@ -60,10 +60,10 @@ your-telebox-plugins/
       "desc": "一句话描述插件用途",
       "author": "example",
       "sha256": "<插件文件内容的 SHA-256，64 位小写十六进制>",
-      "url": "https://raw.githubusercontent.com/example/your-telebox-plugins/main/plugins/example.ts",
+      "url": "https://raw.githubusercontent.com/example/your-musegram-plugins/main/plugins/example.ts",
       "license": "MIT",
-      "homepage": "https://github.com/example/your-telebox-plugins",
-      "minTeleboxVersion": "0.3.0",
+      "homepage": "https://github.com/example/your-musegram-plugins",
+      "minMusegramVersion": "0.3.0",
       "permissions": ["network"],
       "commands": [".example"],
       "dependencies": []
@@ -89,7 +89,7 @@ your-telebox-plugins/
 | `plugins.<name>.author` | 否 | 插件作者，缺省用 `source.author` |
 | `plugins.<name>.license` | 否 | SPDX 标识，如 `MIT`、`LGPL-2.1-only` |
 | `plugins.<name>.homepage` | 否 | HTTPS 链接 |
-| `plugins.<name>.minTeleboxVersion` | 否 | SemVer，框架版本不足时商城标注且拒绝安装 |
+| `plugins.<name>.minMusegramVersion` | 否 | SemVer，框架版本不足时商城标注且拒绝安装 |
 | `plugins.<name>.permissions` | 否 | 权限声明数组，取值见 5.3 |
 | `plugins.<name>.commands` | 否 | 插件注册的命令列表，如 `[".example"]` |
 | `plugins.<name>.dependencies` | 否 | 额外 npm 依赖名数组 |
@@ -121,13 +121,13 @@ your-telebox-plugins/
 插件文件首部注释块，版本行为必填，其余推荐：
 
 ```ts
-// @telebox-plugin-version: 1.0.0
-// @telebox-plugin-author: example
-// @telebox-plugin-source: example-plugins
-// @telebox-plugin-desc: 一句话描述插件用途
+// @musegram-plugin-version: 1.0.0
+// @musegram-plugin-author: example
+// @musegram-plugin-source: example-plugins
+// @musegram-plugin-desc: 一句话描述插件用途
 ```
 
-- `@telebox-plugin-version` 必须与清单 `version` 一致，不一致以清单为准并警告。
+- `@musegram-plugin-version` 必须与清单 `version` 一致，不一致以清单为准并警告。
 - 本地文件与清单同名同版本但哈希不一致，判定为本地修改版（第三方），
   更新覆盖前备份（沿用现有规则）。
 

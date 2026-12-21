@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 //@ts-nocheck
 import { safeGetMe } from "@utils/authGuards";
 // YVLU Plugin - 生成文字语录贴纸

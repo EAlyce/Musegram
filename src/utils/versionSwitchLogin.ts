@@ -2,17 +2,17 @@
  * teleproto (gramjs) login helper for version switching — polling mode.
  *
  * Spawned by `.switch login` immediately. It:
- *   1. Reads pendingLogin from ~/.telebox-switch/state.json
+ *   1. Reads pendingLogin from ~/.musegram-switch/state.json
  *   2. Creates a temporary gramjs TelegramClient (empty StringSession)
  *   3. Calls client.start() which triggers auth.sendCode → Telegram sends code
- *   4. The phoneCode callback POLLS ~/.telebox-switch/secrets/ until a code arrives
- *   5. signIn completes → saves StringSession to ~/.telebox-switch/sessions/
+ *   4. The phoneCode callback POLLS ~/.musegram-switch/secrets/ until a code arrives
+ *   5. signIn completes → saves StringSession to ~/.musegram-switch/sessions/
  *   6. Updates state.sessions.teleproto to external → exits
  */
 import { TelegramClient } from "teleproto";
 import { StringSession } from "teleproto/sessions";
 import { getApiConfig } from "./apiConfig";
-import { readDeviceParams } from "./teleboxInfoHelper";
+import { readDeviceParams } from "./musegramInfoHelper";
 import {
   loadSwitchState,
   saveSwitchState,

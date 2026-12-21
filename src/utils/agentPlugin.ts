@@ -110,8 +110,8 @@ function helpText(scope: AgentScope, displayName = "") {
       [`${prefix} ${alias("files", "\u6587\u4EF6")} [<\u9875\u6570>]`, "\u5217\u51FA\u5DE5\u4F5C\u533A\u6587\u4EF6"],
       [`${prefix} ${alias("rm", "\u5220\u9664")} <\u6587\u4EF6>`, "\u5220\u9664\u5DE5\u4F5C\u533A\u6587\u4EF6"],
       [
-        scope === "telebox" ? `${prefix} ${alias("run", "\u8FD0\u884C")} <\u63D2\u4EF6\u547D\u4EE4>` : `${prefix} ${alias("sys", "\u7CFB\u7EDF")} <\u7CFB\u7EDF\u547D\u4EE4>`,
-        scope === "telebox" ? "\u901A\u8FC7 Musegram \u8C03\u7528\u63D2\u4EF6" : "\u76F4\u63A5\u6267\u884C\u7CFB\u7EDF\u547D\u4EE4"
+        scope === "musegram" ? `${prefix} ${alias("run", "\u8FD0\u884C")} <\u63D2\u4EF6\u547D\u4EE4>` : `${prefix} ${alias("sys", "\u7CFB\u7EDF")} <\u7CFB\u7EDF\u547D\u4EE4>`,
+        scope === "musegram" ? "\u901A\u8FC7 Musegram \u8C03\u7528\u63D2\u4EF6" : "\u76F4\u63A5\u6267\u884C\u7CFB\u7EDF\u547D\u4EE4"
       ]
     ]),
     menuSection("\u914D\u7F6E", [
@@ -229,11 +229,11 @@ const AgentPlugin = class extends Plugin {
   cmdHandlers: any;
   constructor() {
     super();
-    this.description = async () => helpText("telebox", getDisplayName(await readConfig()));
+    this.description = async () => helpText("musegram", getDisplayName(await readConfig()));
     this.ignoreEdited = true;
     this.cmdHandlers = {
-      agent: async (msg: any) => await this.handle(msg, "telebox", false),
-      plan: async (msg: any) => await this.handle(msg, "telebox", true),
+      agent: async (msg: any) => await this.handle(msg, "musegram", false),
+      plan: async (msg: any) => await this.handle(msg, "musegram", true),
       sysagent: async (msg: any) => await this.handle(msg, "system", false),
       sysplan: async (msg: any) => await this.handle(msg, "system", true)
     };
@@ -269,7 +269,7 @@ const AgentPlugin = class extends Plugin {
       if (SUBCOMMANDS.workspace.has(mode)) return await this.workspaceCommand(msg, scope, value);
       if (SUBCOMMANDS.files.has(mode)) return await this.listWorkspace(msg, scope, value);
       if (SUBCOMMANDS.deleteFile.has(mode)) return await this.deleteWorkspaceFile(msg, scope, value);
-      if (scope === "telebox" && SUBCOMMANDS.runPlugin.has(mode)) {
+      if (scope === "musegram" && SUBCOMMANDS.runPlugin.has(mode)) {
         if (!value) throw new Error(`\u7528\u6CD5\uFF1A${mainPrefix}agent run <\u63D2\u4EF6\u547D\u4EE4>`);
         const output = await dispatchPluginCaptured(msg, value);
         await showHtmlMessage(
@@ -283,7 +283,7 @@ const AgentPlugin = class extends Plugin {
         await this.runDirectSystemCommand(msg, value);
         return;
       }
-      if (scope === "telebox" && SUBCOMMANDS.runSystem.has(mode)) {
+      if (scope === "musegram" && SUBCOMMANDS.runSystem.has(mode)) {
         await showHtmlMessage(
           msg,
           [
@@ -640,7 +640,7 @@ ${tgBlockquote(`${scopeCommand(scope)} <\u9700\u6C42>`)}`
   async showPermission(msg: any, scope: AgentScope) {
     await showHtmlMessage(
       msg,
-      scope === "telebox" ? [
+      scope === "musegram" ? [
         tgBold("Musegram \u9879\u76EE\u6A21\u5F0F\u6743\u9650"),
         tgBlockquote(
           [

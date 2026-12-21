@@ -15,7 +15,7 @@ const os = require('node:os');
 
 const root = path.join(__dirname, '..');
 const cacheBase = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
-const defaultFile = path.join(cacheBase, 'telebox', 'node-localstorage');
+const defaultFile = path.join(cacheBase, 'musegram', 'node-localstorage');
 const lsFile = process.env.TB_LOCALSTORAGE_FILE || defaultFile;
 
 fs.mkdirSync(path.dirname(lsFile), { recursive: true });

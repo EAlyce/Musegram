@@ -1,5 +1,5 @@
 import { Plugin } from "@utils/pluginBase";
-import { userAgent } from "@utils/teleboxInfoHelper";
+import { userAgent } from "@utils/musegramInfoHelper";
 import { getPrefixes } from "@utils/pluginManager";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { Api } from "teleproto";

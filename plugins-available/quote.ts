@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @musegram-plugin-version: 1.0.1
 import { Api } from "teleproto";
 import { CustomFile } from "teleproto/client/uploads";
 import { utils } from "teleproto";
@@ -912,7 +912,7 @@ async function downloadMediaToBuffer(client: any, target: any): Promise<Buffer |
     console.warn("quote media skipped: declared size too large", declaredSize);
     return undefined;
   }
-  const mediaPath = path.join(os.tmpdir(), `telebox_quote_media_${Date.now()}_${Math.random().toString(16).slice(2)}`);
+  const mediaPath = path.join(os.tmpdir(), `musegram_quote_media_${Date.now()}_${Math.random().toString(16).slice(2)}`);
   try {
     const downloaded = await withTimeout(client.downloadMedia(target, { outputFile: mediaPath }), QUOTE_RPC_TIMEOUT_MS, "downloadMediaToBuffer.downloadMedia");
     let buffer: Buffer | undefined;
@@ -1085,7 +1085,7 @@ async function runWithConcurrency<T, R>(items: T[], limit: number, worker: (item
 }
 
 async function probeAnimatedInfo(buffer: Buffer): Promise<{ fps: number; duration: number }> {
-  const tmpBase = path.join(os.tmpdir(), `telebox_quote_probe_${Date.now()}_${Math.random().toString(16).slice(2)}`);
+  const tmpBase = path.join(os.tmpdir(), `musegram_quote_probe_${Date.now()}_${Math.random().toString(16).slice(2)}`);
   const input = `${tmpBase}.bin`;
   try {
     fs.writeFileSync(input, buffer);
@@ -1129,7 +1129,7 @@ function looksLikeAnimatedEmoji(buffer: Buffer | undefined): boolean {
 }
 
 async function convertAnimatedEmojiToPng(buffer: Buffer): Promise<Buffer | undefined> {
-  const tmpBase = path.join(os.tmpdir(), `telebox_quote_emoji_${Date.now()}_${Math.random().toString(16).slice(2)}`);
+  const tmpBase = path.join(os.tmpdir(), `musegram_quote_emoji_${Date.now()}_${Math.random().toString(16).slice(2)}`);
   const input = `${tmpBase}.bin`;
   const output = `${tmpBase}.png`;
   try {
@@ -1171,7 +1171,7 @@ async function convertAnimatedEmojiToPng(buffer: Buffer): Promise<Buffer | undef
 
 
 async function extractAnimatedFrames(buffer: Buffer, size: number, frameCount: number, fps: number): Promise<Buffer[]> {
-  const tmpBase = path.join(os.tmpdir(), `telebox_quote_anim_${Date.now()}_${Math.random().toString(16).slice(2)}`);
+  const tmpBase = path.join(os.tmpdir(), `musegram_quote_anim_${Date.now()}_${Math.random().toString(16).slice(2)}`);
   const input = `${tmpBase}.bin`;
   const dir = `${tmpBase}_frames`;
   try {
@@ -1275,7 +1275,7 @@ function bufferKind(buffer: Buffer | undefined): string {
 }
 
 async function probeWebmAlpha(buffer: Buffer): Promise<string> {
-  const tmpBase = path.join(os.tmpdir(), `telebox_quote_alpha_${Date.now()}_${Math.random().toString(16).slice(2)}`);
+  const tmpBase = path.join(os.tmpdir(), `musegram_quote_alpha_${Date.now()}_${Math.random().toString(16).slice(2)}`);
   const input = `${tmpBase}.webm`;
   try {
     fs.writeFileSync(input, buffer);
@@ -1329,7 +1329,7 @@ function collectAnimatedMediaMessages(messages: any[]): any[] {
 
 async function encodeFramesToWebm(frames: Buffer[], fps = TG_STICKER_FPS): Promise<Buffer> {
   const t0 = Date.now();
-  const tmpBase = path.join(os.tmpdir(), `telebox_quote_webm_${Date.now()}_${Math.random().toString(16).slice(2)}`);
+  const tmpBase = path.join(os.tmpdir(), `musegram_quote_webm_${Date.now()}_${Math.random().toString(16).slice(2)}`);
   const dir = `${tmpBase}_frames`;
   const outputFor = (crf: number) => `${tmpBase}_${crf}.webm`;
   const outputs: string[] = [];
@@ -1830,7 +1830,7 @@ export class QuotePlugin {
         });
         quoteTiming("main.generate_result", tGenerate, { ext: result.ext, bytes: result.image?.length || 0, hasAnimated });
 
-        const dir = createDirectoryInTemp("telebox_quote");
+        const dir = createDirectoryInTemp("musegram_quote");
         const safeExt = ["webp", "png", "webm"].includes(String(result.ext)) ? String(result.ext) : "webp";
         const output = path.join(dir, `quote_${Date.now()}_${crypto.randomUUID()}.${safeExt}`);
         fs.writeFileSync(output, result.image);

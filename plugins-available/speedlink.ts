@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { openStore as JSONFilePreset } from "@utils/lowdbStore";
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { Api } from "teleproto";
@@ -198,7 +198,7 @@ async function installDependencies(msg: Api.Message): Promise<void> {
       require.resolve("better-sqlite3");
     } catch (e: any) {
       console.log("[INSTALLING] 'better-sqlite3' not found. Installing via pnpm...");
-      await execFileAsync("pnpm", ["add", "better-sqlite3"], { cwd: "/root/telebox" });
+      await execFileAsync("pnpm", ["add", "better-sqlite3"], { cwd: process.cwd() });
       console.log("[SUCCESS] Installed 'better-sqlite3'.");
     }
     try {

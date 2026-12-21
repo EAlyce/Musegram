@@ -68,7 +68,7 @@ async function getDb(): Promise<Store<PanelConfig>> {
       const defaults = DEFAULT_CONFIG as unknown as Record<string, unknown>;
       const data = instance.data as unknown as Record<string, unknown>;
       // Musegram rename: migrate the former default panel display name.
-      if (data.displayName === "TeleBox Panel") {
+      if (data.displayName === "Musegram Panel") {
         data.displayName = DEFAULT_CONFIG.displayName;
         dirty = true;
       }

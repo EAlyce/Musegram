@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @musegram-plugin-version: 1.0.1
 /*自动昵称更新插件 v3*/
 
 import { Plugin } from "@utils/pluginBase";
@@ -1674,7 +1674,7 @@ America/New_York
 
 const plugin = new AutoChangeNamePlugin();
 
-if (process.env.TELEBOX_AUTO_INIT !== 'false') {
+if ((process.env.MUSEGRAM_AUTO_INIT ?? process.env.TELEBOX_AUTO_INIT) !== 'false') {
   (async () => { try { await plugin.init(); } catch (e) {} })();
 }
 

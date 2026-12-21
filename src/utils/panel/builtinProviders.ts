@@ -178,7 +178,7 @@ function registerStatus(): void {
         key: "template",
         label: "状态模板",
         type: "textarea",
-        description: "支持 {cpu} {mem} {musegram}（旧占位符 {telebox} 兼容） 等占位符",
+        description: "支持 {cpu} {mem} {musegram} 等占位符",
       },
     ],
     getValues: async () => {
