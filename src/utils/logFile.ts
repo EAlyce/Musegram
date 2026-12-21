@@ -57,13 +57,10 @@ export function readMergedLog(opts: { limit?: number; level?: string; query?: st
 } {
   const dir = path.join(process.cwd(), "logs");
   const merged = mergedLogPath();
-  const legacyMerged = path.join(dir, "telebox.log");
   let file = "musegram.log";
   let lines: LogLine[] = [];
   if (fs.existsSync(merged) && fs.statSync(merged).size > 0) {
     lines = toLines(readTail(merged));
-  } else if (fs.existsSync(legacyMerged) && fs.statSync(legacyMerged).size > 0) {
-    lines = toLines(readTail(legacyMerged));
   } else {
     const parts: { ts: string; line: LogLine }[] = [];
     for (const name of ["out.log", "error.log"]) {

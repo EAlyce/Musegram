@@ -39,9 +39,7 @@ function readAppName(): string {
   try {
     const rawJson = fs.readFileSync(path.join(process.cwd(), "config.json"), "utf-8");
     const configured = JSON.parse(rawJson).app_name;
-    // Legacy installs may carry the former name; device display follows
-    // the Musegram rename unless the user set a custom name.
-    if (!configured || configured === "TeleBox" || configured === "telebox") return APP_NAME;
+    if (!configured) return APP_NAME;
     return configured;
   } catch {
     return APP_NAME;

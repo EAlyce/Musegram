@@ -22,7 +22,7 @@ const MANIFEST_PATH = path.join(ROOT, "plugins.json");
 const README_PATH = path.join(ROOT, "README.md");
 const RAW_BASE =
   "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available";
-const VERSION_RE = /^\/\/ @(?:musegram|telebox)-plugin-version:\s*(\d+\.\d+\.\d+)\s*$/m;
+const VERSION_RE = /^\/\/ @musegram-plugin-version:\s*(\d+\.\d+\.\d+)\s*$/m;
 const DEFAULT_VERSION = "1.0.0";
 
 function sha256(content) {

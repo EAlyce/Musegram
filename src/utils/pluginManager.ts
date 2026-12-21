@@ -91,7 +91,7 @@ const CACHE_PURGE_EXCLUDE = new Set<string>([
 
 let prefixes = [".", "。", "$"];
 const envPrefixes =
-  (process.env.MUSEGRAM_PREFIX ?? process.env.TB_PREFIX)?.split(/\s+/g).filter((p) => p.length > 0) || [];
+  process.env.MUSEGRAM_PREFIX?.split(/\s+/g).filter((p) => p.length > 0) || [];
 if (envPrefixes.length > 0) {
   prefixes = envPrefixes;
 } else if (process.env.NODE_ENV === "development") {
@@ -714,7 +714,7 @@ async function dealEditedMsgEvent(event: EditedMessageEvent): Promise<void> {
 }
 
 const listenerHandleEdited =
-  (process.env.MUSEGRAM_LISTENER_HANDLE_EDITED ?? process.env.TB_LISTENER_HANDLE_EDITED)?.split(/\s+/g).filter(
+  process.env.MUSEGRAM_LISTENER_HANDLE_EDITED?.split(/\s+/g).filter(
     (p) => p.length > 0
   ) || [];
 

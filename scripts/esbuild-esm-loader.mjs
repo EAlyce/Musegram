@@ -101,7 +101,7 @@ export async function resolve(specifier, context, nextResolve) {
     }
   }
 
-  // 3. Fall back to Node's default resolver (npm packages, built-ins, etc.)
+  // 3. Fall back to Node's default resolver (dependency packages, built-ins, etc.)
   return nextResolve(specifier, context);
 }
 

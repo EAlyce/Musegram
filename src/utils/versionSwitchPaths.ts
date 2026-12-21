@@ -35,16 +35,16 @@ export const PEER_DIR_NAME: Record<MusegramVersion, string> = {
   mtcute: "musegram-next",
 };
 
-/** Legacy folder names still accepted when resolving existing installs. */
+/** Alternate folder names accepted when resolving existing installs. */
 const LEGACY_PEER_DIR_NAMES: Record<MusegramVersion, string[]> = {
-  teleproto: ["telebox-teleproto", "telebox-classic"],
-  mtcute: ["telebox-mtcute", "telebox_mtcute", "Musegram_M", "telebox-next"],
+  teleproto: ["musegram-teleproto"],
+  mtcute: ["musegram-mtcute", "Musegram_M"],
 };
 
 /** Canonical flat directory names for each edition (sibling dirs, not under a runtime home). */
 const FLAT_DIR_NAMES: Record<MusegramVersion, string[]> = {
-  teleproto: ["Musegram", "musegram", "telebox", "musegram-classic", "telebox-classic"],
-  mtcute: ["musegram-next", "telebox-next", "telebox_mtcute"],
+  teleproto: ["Musegram", "musegram", "musegram-classic"],
+  mtcute: ["musegram-next"],
 };
 
 /** Check if a directory name is a flat install name for an edition. */
@@ -884,7 +884,7 @@ export function resolveRepoRoot(
 ): string {
   const envKey =
     version === "teleproto" ? "MUSEGRAM_TELEPROTO_ROOT" : "MUSEGRAM_MTCUTE_ROOT";
-  const fromEnv = (process.env[envKey] ?? process.env[envKey.replace("MUSEGRAM_", "TELEBOX_")])?.trim();
+  const fromEnv = process.env[envKey]?.trim();
   if (fromEnv) {
     const resolved = path.resolve(fromEnv);
     if (!isValidRepo(resolved, version)) {
@@ -1007,7 +1007,7 @@ export function resolvePluginIndexPath(version: MusegramVersion): string | null 
     version === "teleproto"
       ? "MUSEGRAM_TELEPROTO_PLUGINS"
       : "MUSEGRAM_MTCUTE_PLUGINS";
-  const fromEnv = (process.env[envKey] ?? process.env[envKey.replace("MUSEGRAM_", "TELEBOX_")])?.trim();
+  const fromEnv = process.env[envKey]?.trim();
   if (fromEnv) {
     const resolved = path.resolve(fromEnv);
     if (!isPluginIndex(resolved)) {
@@ -1035,14 +1035,11 @@ export function resolvePluginIndexPath(version: MusegramVersion): string | null 
 
   const names =
     version === "teleproto"
-      ? ["Musegram-Plugins", "Musegram_Plugins", "telebox_plugins", "telebox-plugins"]
+      ? ["Musegram-Plugins", "Musegram_Plugins"]
       : [
           "Musegram-Plugins",
           "Musegram_Plugins", // legacy
           "Musegram_M_Plugins",
-          "telebox_m_plugins",
-          "telebox-next_plugins",
-          "telebox-next-plugins",
         ];
 
   const candidates = [
@@ -1178,7 +1175,6 @@ export function pm2StartEdition(
   if (getPm2Process(name)) {
     runPm2(["delete", name], `delete stale ${name}`);
   }
-  // Also drop mis-pointed "telebox" if starting mtcute from old flat cwd, etc.
   const command = "exec node scripts/run-tsx.cjs ./src/index.ts";
   // mtcute: heap=512MB + RSS threshold=768MB → PM2 restart at 768M
   // teleproto: heap=512MB + RSS threshold=512MB → PM2 restart at 512M

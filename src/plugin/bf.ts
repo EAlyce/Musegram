@@ -277,7 +277,7 @@ async function extractBackup(archivePath: string, lifecycle: GenerationContext):
 // 恢复备份
 async function restoreBackup(extractPath: string): Promise<void> {
   const programDir = process.cwd();
-  const backupRoot = fs.existsSync(path.join(extractPath, "musegram_backup")) ? path.join(extractPath, "musegram_backup") : path.join(extractPath, "telebox_backup");
+  const backupRoot = path.join(extractPath, "musegram_backup");
 
   if (!fs.existsSync(backupRoot)) {
     throw new Error("无效的备份文件格式");
@@ -626,7 +626,7 @@ class BfPlugin extends Plugin {
         try {
           const backupName = generateBackupName().replace(/[^a-zA-Z0-9]/g, "");
           const tempFiles = fs.readdirSync(os.tmpdir()).filter(
-            (f) => (f.includes("musegram_backup") || f.includes("telebox_backup")) && f.endsWith(".tar.gz")
+            (f) => f.includes("musegram_backup") && f.endsWith(".tar.gz")
           );
           for (const f of tempFiles) {
             fs.unlinkSync(path.join(os.tmpdir(), f));

@@ -427,11 +427,12 @@ utils/* (工具模块)
 
 ### 版本信息
 
-- **当前版本**: 0.2.9
-- **Node.js要求**: 24.x
-- **TypeScript版本**: ^5.9.2
-- **Telegram 库版本**: teleproto ^1.228.2
-- **协议**: LGPL-2.1-only
+- **框架版本**: 以 `package.json` 的 `version` 为唯一来源（SemVer）
+- **Node.js 要求**: 24.x
+- **包管理器**: pnpm 11.8.0
+- **Telegram 协议层**: musegram-proto（自有维护，包名 `teleproto`，
+  以 GitHub Release tarball 锁定版本，见 README「协议层」一节）
+- **许可证**: LGPL-2.1-only
 
 ## 🔌 插件系统
 
@@ -948,7 +949,7 @@ MUSEGRAM_LISTENER_HANDLE_EDITED="sudo sure"
   },
   "license": "LGPL-2.1-only",
   "dependencies": {
-    "teleproto": "^1.228.2",
+    "teleproto": "https://github.com/EAlyce/musegram-proto/releases/download/v1.237.0-musegram.2/teleproto-1.237.0-musegram.2.tgz",
     "dotenv": "^17.2.2",
     "cron": "^4.3.3",
     "axios": "^1.11.0",
@@ -1010,10 +1011,10 @@ NODE_ENV=development
 **启动方式**：
 ```bash
 # 生产模式
-npm start
+pnpm start
 
 # 开发模式
-npm run dev
+pnpm run dev
 ```
 
 ### 配置文件示例
@@ -3351,7 +3352,11 @@ cmdHandlers = {
 
 ### 客户端库
 
-项目当前统一使用 `teleproto`，开发插件时应优先参考仓库现有代码中的以下导入方式：
+协议层为自有维护的 musegram-proto，包名保持 `teleproto` 不变，
+以 GitHub Release 发布包锁定版本，安装时不运行构建脚本；上游与
+Telegram 官方 schema layer 由 musegram-proto 仓库每日监听，同步与
+发布流程见该仓库 `docs/MAINTENANCE.md`。开发插件时应优先参考仓库
+现有代码中的以下导入方式：
 
 ```ts
 import { Api, TelegramClient } from "teleproto";

@@ -90,8 +90,8 @@ class PrefixPlugin extends Plugin {
         const envPath = path.join(process.cwd(), ".env");
         let content = fs.existsSync(envPath) ? fs.readFileSync(envPath, "utf-8") : "";
         const line = `MUSEGRAM_PREFIX="${value}"`;
-        if (/^[ \t]*(?:MUSEGRAM_PREFIX|TB_PREFIX)\s*=.*$/m.test(content)) {
-          content = content.replace(/^[ \t]*(?:MUSEGRAM_PREFIX|TB_PREFIX)\s*=.*$/m, line);
+        if (/^[ \t]*MUSEGRAM_PREFIX\s*=.*$/m.test(content)) {
+          content = content.replace(/^[ \t]*MUSEGRAM_PREFIX\s*=.*$/m, line);
         } else {
           if (content && !content.endsWith("\n")) content += "\n";
           content += line + "\n";

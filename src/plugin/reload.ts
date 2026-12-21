@@ -384,7 +384,7 @@ class ReloadPlugin extends Plugin {
       await msg.delete({ revoke: false });
       scheduleTrackedTimeout(async () => {
         try {
-          await execFileAsync("pm2", ["restart", "musegram"]).catch(() => execFileAsync("pm2", ["restart", "telebox"]));
+          await execFileAsync("pm2", ["restart", "musegram"]);
         } catch (error) {
           console.error("PM2 restart failed:", error);
         }

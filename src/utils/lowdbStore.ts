@@ -42,11 +42,10 @@ export interface Store<T> {
 }
 
 const REGISTRY = Symbol.for("musegram.lowdbStore.registry");
-const LEGACY_REGISTRY = Symbol.for("telebox.lowdbStore.registry");
 
 function registry(): Map<string, Store<any>> {
   const g = globalThis as any;
-  if (!g[REGISTRY]) g[REGISTRY] = g[LEGACY_REGISTRY] ?? new Map<string, Store<any>>();
+  if (!g[REGISTRY]) g[REGISTRY] = new Map<string, Store<any>>();
   return g[REGISTRY];
 }
 

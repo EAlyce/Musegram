@@ -126,8 +126,8 @@ importers:
         specifier: ^4.16.3
         version: 4.16.3
       teleproto:
-        specifier: ^1.236.0
-        version: 1.236.0
+        specifier: https://github.com/EAlyce/musegram-proto/releases/download/v1.237.0-musegram.2/teleproto-1.237.0-musegram.2.tgz
+        version: https://github.com/EAlyce/musegram-proto/releases/download/v1.237.0-musegram.2/teleproto-1.237.0-musegram.2.tgz
       tsconfig-paths:
         specifier: ^4.2.0
         version: 4.2.0
@@ -1825,8 +1825,9 @@ packages:
     engines: {node: ^12.20.0 || >=14.13.1}
     hasBin: true
 
-  teleproto@1.236.0:
-    resolution: {integrity: sha512-Mb+7GqAiN4kZA3Dj7VeaNze9ObAKMzJaICd+VT8zi6JWnVIJs1Sc7Y10mJ98gr+BNLLR89d9jT478o9Nvgk3qw==}
+  teleproto@https://github.com/EAlyce/musegram-proto/releases/download/v1.237.0-musegram.2/teleproto-1.237.0-musegram.2.tgz:
+    resolution: {integrity: sha512-ydGP16yx1BksRoptXCmg0qt/fTMFfTNgDhRlhQpfJMnlzYQGBm/jXmVsXRjNHksHdLKJ1KE2eb8drJINeIwSzw==, tarball: https://github.com/EAlyce/musegram-proto/releases/download/v1.237.0-musegram.2/teleproto-1.237.0-musegram.2.tgz}
+    version: 1.237.0-musegram.2
     engines: {node: '>=18'}
 
   text-decoder@1.2.7:
@@ -3706,7 +3707,7 @@ snapshots:
       - encoding
       - supports-color
 
-  teleproto@1.236.0:
+  teleproto@https://github.com/EAlyce/musegram-proto/releases/download/v1.237.0-musegram.2/teleproto-1.237.0-musegram.2.tgz:
     dependencies:
       big-integer: 1.6.52
       buffer: 6.0.3

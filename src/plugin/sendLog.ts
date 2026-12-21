@@ -16,32 +16,22 @@ async function findLogFiles(): Promise<{
   errLog: string | null;
 }> {
   const possiblePaths = [
-    // 单流合并日志（ecosystem log_file）优先，旧 out/error 仅作兼容
+    // 单流合并日志（ecosystem log_file）
     path.join(process.cwd(), "logs/musegram.log"),
-    path.join(process.cwd(), "logs/telebox.log"),
-    path.join(process.cwd(), "logs/telebox-out.log"),
-    path.join(process.cwd(), "logs/telebox-error.log"),
-    path.join(process.cwd(), "logs/telebox-combined.log"),
     // PM2_LOG_DIR 自定义路径（同 ecosystem 命名）
     process.env.PM2_LOG_DIR
-      ? path.join(process.env.PM2_LOG_DIR, "telebox-out.log")
+      ? path.join(process.env.PM2_LOG_DIR, "musegram-out.log")
       : null,
     process.env.PM2_LOG_DIR
-      ? path.join(process.env.PM2_LOG_DIR, "telebox-error.log")
+      ? path.join(process.env.PM2_LOG_DIR, "musegram-error.log")
       : null,
     // PM2 默认路径
-    path.join(os.homedir(), ".pm2/logs/telebox-out.log"),
-    path.join(os.homedir(), ".pm2/logs/telebox-error.log"),
-    path.join(os.homedir(), ".pm2/logs/telebox-err.log"),
-    // 项目本地路径（旧约定，向后兼容）
-    path.join(process.cwd(), "logs/out.log"),
-    path.join(process.cwd(), "logs/error.log"),
+    path.join(os.homedir(), ".pm2/logs/musegram-out.log"),
+    path.join(os.homedir(), ".pm2/logs/musegram-error.log"),
+    path.join(os.homedir(), ".pm2/logs/musegram-err.log"),
     // 系统日志路径
-    "/var/log/telebox/out.log",
-    "/var/log/telebox/error.log",
-    // 相对路径
-    "./logs/out.log",
-    "./logs/error.log",
+    "/var/log/musegram/out.log",
+    "/var/log/musegram/error.log",
   ].filter((p): p is string => typeof p === "string");
 
   let outLog: string | null = null;
@@ -52,7 +42,7 @@ async function findLogFiles(): Promise<{
       await fs.access(logPath);
       const fileName = path.basename(logPath).toLowerCase();
 
-      if ((fileName === "musegram.log" || fileName === "telebox.log") && !outLog) {
+      if (fileName === "musegram.log" && !outLog) {
         outLog = logPath; // 合并单文件：发送后不再单独发 error
         errLog = errLog || logPath;
       } else if (fileName.includes("out") && !outLog) {

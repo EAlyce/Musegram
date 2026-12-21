@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Api } from "teleproto";
 import { CustomFile } from "teleproto/client/uploads";
 import { utils } from "teleproto";
@@ -45,7 +45,7 @@ const WEBM_CRF_STEPS = [38, 44, 50, 56];
 
 const QUOTE_PLUGIN_VERSION = "1.12";
 // SECURITY: quote used to download vendor JS from GitHub `main` at runtime
-// and require() it, plus auto-install unpinned npm packages -- any upstream
+// and require() it, plus auto-install unpinned packages -- any upstream
 // compromise or MITM became remote code execution in this process.
 // Now: no runtime downloads and no auto-install at all. The vendor code,
 // assets and fonts must already exist locally (they do: plugins/quote/ and

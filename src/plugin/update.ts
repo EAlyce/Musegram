@@ -790,14 +790,13 @@ void _GITHUB_CHANNEL_ID_LEGACY;
 const GITHUB_BOT_USER_ID = "107550100";
 const GITHUB_BOT_USERNAME = "githubbot";
 
-// Musegram edition only reacts to Musegram repos (not Musegram*).
-// Accept TeleBoxOrg / TeleBoxLabs / bare names. Plugin pattern first.
+// Musegram edition only reacts to the Musegram repo. Plugin pattern first.
 // GitHubBot: "1 new commit to …" / "2 new commits to …" (singular or plural)
 const COMMIT_NOTICE_PATTERN = /\bnew\s+commits?\b/i;
 const MAIN_REPO_PATTERN =
-  /\bnew\s+commits?\b[\s\S]*?\bto\s+(?:(?:EAlyce|TeleBoxOrg|TeleBoxLabs)\/)?(musegram|telebox|TeleBox|TeleBox_M)\s*:\s*main\b/i;
+  /\bnew\s+commits?\b[\s\S]*?\bto\s+(?:EAlyce\/)?(musegram|Musegram)\s*:\s*main\b/i;
 const PLUGIN_REPO_PATTERN =
-  /\bnew\s+commits?\b[\s\S]*?\bto\s+(?:(?:EAlyce|TeleBoxOrg|TeleBoxLabs)\/)?(telebox-plugins|TeleBox-Plugins|TeleBox_Plugins|TeleBox_M_Plugins)\s*:\s*main\b/i;
+  /\bnew\s+commits?\b[\s\S]*?\bto\s+(?:EAlyce\/)?(Musegram-Plugins|Musegram_Plugins)\s*:\s*main\b/i;
 
 function normalizeChatId(msg: Api.Message): string {
   if (msg.chatId != null) return String(msg.chatId);

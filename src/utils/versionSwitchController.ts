@@ -678,17 +678,16 @@ function findSeedConfig(preferVersion?: "teleproto" | "mtcute"): Record<string, 
   for (const root of Object.values(REPO_ROOTS)) {
     candidates.push(path.join(root, "config.json"));
   }
-  // Standalone / legacy locations (before nest)
+  // Standalone locations (before nest)
   const home = path.dirname(REPO_ROOTS.teleproto) === path.dirname(REPO_ROOTS.mtcute)
     ? path.dirname(REPO_ROOTS.teleproto)
     : process.env.HOME || "/root";
   candidates.push(
-    path.join(home, "telebox", "config.json"),
-    path.join(home, "telebox-next", "config.json"),
-    path.join(home, "telebox-classic", "config.json"),
-    path.join(home, "telebox_mtcute", "config.json"),
-    path.join("/root/telebox/config.json"),
-    path.join("/root/telebox-next/config.json"),
+    path.join(home, "musegram", "config.json"),
+    path.join(home, "musegram-next", "config.json"),
+    path.join(home, "musegram-classic", "config.json"),
+    path.join("/root/musegram/config.json"),
+    path.join("/root/musegram-next/config.json"),
   );
 
   const seen = new Set<string>();

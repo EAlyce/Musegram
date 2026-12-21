@@ -386,7 +386,7 @@ function registerEnv(): void {
     ],
     getValues: () => ({
       MUSEGRAM_CMD_IGNORE_EDITED:
-        ((process.env.MUSEGRAM_CMD_IGNORE_EDITED ?? process.env.TB_CMD_IGNORE_EDITED) || "true").toLowerCase() !== "false",
+        (process.env.MUSEGRAM_CMD_IGNORE_EDITED || "true").toLowerCase() !== "false",
       NODE_ENV: process.env.NODE_ENV || "production",
     }),
     setValues: async (patch: Record<string, unknown>) => {

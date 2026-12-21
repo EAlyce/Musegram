@@ -4,15 +4,13 @@
 # + config template + pm2
 set -euo pipefail
 REPO_URL="https://github.com/EAlyce/Musegram.git"
-INSTALL_DIR="${MUSEGRAM_DIR:-${TELEBOX_DIR:-$HOME/musegram}}"
-# Upgrade in place when only the legacy install directory exists.
-if [ -z "${MUSEGRAM_DIR:-}" ] && [ -z "${TELEBOX_DIR:-}" ] && [ ! -d "$INSTALL_DIR" ] && [ -d "$HOME/telebox" ]; then INSTALL_DIR="$HOME/telebox"; fi
+INSTALL_DIR="${MUSEGRAM_DIR:-$HOME/musegram}"
 
-SESSION_FILE="${MUSEGRAM_SESSION_FILE:-${TELEBOX_SESSION_FILE:-}}"
+SESSION_FILE="${MUSEGRAM_SESSION_FILE:-}"
 SESSION_IMPORTED=0
 CONFIG_TEMPLATE=0
 WATCHDOG_ENABLED=0
-WATCHDOG_NTFY="${MUSEGRAM_WATCHDOG_NTFY:-${TELEBOX_WATCHDOG_NTFY:-}}"
+WATCHDOG_NTFY="${MUSEGRAM_WATCHDOG_NTFY:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --session-file)
@@ -67,7 +65,9 @@ if ! command -v pnpm >/dev/null 2>&1; then
     corepack prepare pnpm@11.8.0 --activate 2>/dev/null || true
   fi
   if ! command -v pnpm >/dev/null 2>&1; then
-    npm install -g pnpm@11.8.0
+    echo "pnpm is required but corepack could not provide it." >&2
+    echo "Install pnpm 11.8.0 manually (https://pnpm.io/installation), then re-run this script." >&2
+    exit 1
   fi
 fi
 echo "==> pnpm $(pnpm -v)"
@@ -129,7 +129,7 @@ mkdir -p plugins plugins-available plugins-disabled backups/third-party assets t
 # --- watchdog drop alert (optional) ---
 # Ask whether to enable drop alerts. Interactive only; Enter/no skips.
 # Non-interactive: set MUSEGRAM_WATCHDOG_EMAIL to enable with that email.
-WATCHDOG_EMAIL="${MUSEGRAM_WATCHDOG_EMAIL:-${TELEBOX_WATCHDOG_EMAIL:-}}"
+WATCHDOG_EMAIL="${MUSEGRAM_WATCHDOG_EMAIL:-}"
 if [ -z "$WATCHDOG_EMAIL" ] && [ -t 0 ]; then
   printf "Enable Musegram drop alerts (watchdog)? [y/N]: "
   read -r WD_ANSWER || WD_ANSWER=""

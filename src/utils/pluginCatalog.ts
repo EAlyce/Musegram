@@ -28,7 +28,7 @@ import { userAgent } from "@utils/musegramInfoHelper";
 import { isBuiltinPlugin } from "@utils/builtinPlugins";
 
 export const OFFICIAL_INDEX_URL =
-  process.env.MUSEGRAM_PLUGINS_INDEX_URL || process.env.TELEBOX_PLUGINS_INDEX_URL ||
+  process.env.MUSEGRAM_PLUGINS_INDEX_URL ||
   "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins.json";
 
 export interface CatalogEntry {
@@ -137,7 +137,7 @@ export interface UninstallOutcome {
   movedTo: string;
 }
 
-const VERSION_RE = /^\/\/ @(?:musegram|telebox)-plugin-version:\s*(\d+\.\d+\.\d+)\s*$/m;
+const VERSION_RE = /^\/\/ @musegram-plugin-version:\s*(\d+\.\d+\.\d+)\s*$/m;
 export const SOURCE_FORMAT_VERSION = 1;
 export const MAX_PLUGINS_PER_SOURCE = 500;
 export const MAX_PLUGIN_FILE_BYTES = 2 * 1024 * 1024;
@@ -736,9 +736,9 @@ export function validateSourceManifest(
         typeof raw.license === "string" ? raw.license.slice(0, 40) : undefined,
       homepage: isHttpsUrl(raw.homepage) ? raw.homepage : meta.homepage,
       minMusegramVersion:
-        typeof (raw.minMusegramVersion ?? raw.minTeleboxVersion) === "string" &&
-        SEMVER_RE.test(raw.minMusegramVersion ?? raw.minTeleboxVersion)
-          ? (raw.minMusegramVersion ?? raw.minTeleboxVersion)
+        typeof raw.minMusegramVersion === "string" &&
+        SEMVER_RE.test(raw.minMusegramVersion)
+          ? raw.minMusegramVersion
           : undefined,
       permissions: permissions?.length ? permissions : undefined,
       commands: Array.isArray(raw.commands)
@@ -908,7 +908,7 @@ export function getPluginState(name: string, catalog: PluginCatalog): PluginStat
   // manifest hash once the header is injected, it is the official copy at
   // that version, not a third-party modification.
   const stripHeader = (content: string) =>
-    content.replace(/^\/\/ @(?:musegram|telebox)-plugin-version:\s*\d+\.\d+\.\d+\s*\n/, "");
+    content.replace(/^\/\/ @musegram-plugin-version:\s*\d+\.\d+\.\d+\s*\n/, "");
   let matchesOfficialBody = false;
   if (enabledContent !== null && entry && (!entry.source || entry.source === "official")) {
     if (

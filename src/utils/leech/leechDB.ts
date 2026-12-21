@@ -14,7 +14,7 @@ export class LeechDB {
   private db: Database.Database;
   readonly dbPath: string;
 
-  constructor(dbPath: string = (process.env.MUSEGRAM_LEECH_DB_PATH ?? process.env.TB_LEECH_DB_PATH) || path.join(createDirectoryInAssets("leech"), "leech.db")) {
+  constructor(dbPath: string = process.env.MUSEGRAM_LEECH_DB_PATH || path.join(createDirectoryInAssets("leech"), "leech.db")) {
     this.dbPath = dbPath;
     this.db = new Database(dbPath);
     this.db.pragma("journal_mode = WAL");

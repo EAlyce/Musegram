@@ -24,8 +24,7 @@ interface PanelBotState {
   botGeneration: number;
 }
 const STATE_KEY = Symbol.for("musegram.panelBot.state");
-const LEGACY_STATE_KEY = Symbol.for("telebox.panelBot.state");
-const S: PanelBotState = ((globalThis as Record<symbol, unknown>)[STATE_KEY] ??= (globalThis as Record<symbol, unknown>)[LEGACY_STATE_KEY] ??
+const S: PanelBotState = ((globalThis as Record<symbol, unknown>)[STATE_KEY] ??=
   {
     bot: null,
     botTokenRunning: "",

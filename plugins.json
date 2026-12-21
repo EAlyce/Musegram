@@ -70,9 +70,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/audio_to_voice.ts"
   },
   "autochangename": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "",
-    "sha256": "0a848d6daba98b0f49f273ff0f1dbf6ec118d953422a87399fcf8fa53cbf3b26",
+    "sha256": "29ddcba0c5263238aefb19fd721d4b51c1866374ac73b00f8c4edd2dc299fe83",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/autochangename.ts"
   },
@@ -609,9 +609,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/qr.ts"
   },
   "quote": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "",
-    "sha256": "3b4e68869bc3665f488dc78d4adb4d2cff8b1ffcf6e490b747be6a090f1ca6e8",
+    "sha256": "31caa133fbd92b33be495f4c58ae047fd9d054452040b0ffae811253b9565372",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/quote.ts"
   },
@@ -763,9 +763,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/teletype.ts"
   },
   "theme": {
-    "version": "1.0.3",
+    "version": "1.0.4",
     "desc": "🎨 主题转换 · 四端 + 云端",
-    "sha256": "f62f66dcf8d148c9510d6faa5a69877f07b75436d82514507e4a00f9ee3b47d5",
+    "sha256": "e798b15dad0c949e8f06fb4091c520609d6e16166ff2a4ecc2ec2f1d1f227fca",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/theme.ts"
   },

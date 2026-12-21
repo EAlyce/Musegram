@@ -92,14 +92,14 @@ let cmdIgnoreEdited = true;
 
 export function initPluginBaseConfig(): void {
   try {
-    const raw = (process.env.MUSEGRAM_CMD_IGNORE_EDITED ?? process.env.TB_CMD_IGNORE_EDITED);
+    const raw = process.env.MUSEGRAM_CMD_IGNORE_EDITED;
     if (raw !== undefined && raw !== "") {
       cmdIgnoreEdited = !!JSON.parse(raw);
     }
   } catch {
     console.warn(
       `[CMD_IGNORE_EDITED] 环境变量 MUSEGRAM_CMD_IGNORE_EDITED 不是有效 JSON 值，使用默认值 true。` +
-        `收到的值: "${(process.env.MUSEGRAM_CMD_IGNORE_EDITED ?? process.env.TB_CMD_IGNORE_EDITED)}"`
+        `收到的值: "${process.env.MUSEGRAM_CMD_IGNORE_EDITED}"`
     );
   }
   console.log(

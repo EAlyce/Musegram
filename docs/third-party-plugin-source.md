@@ -5,9 +5,11 @@
 
 ## 一、现状与目标
 
-现状：官方源为单仓 `plugins.json` 清单（129 个插件，`plugins-available/` 下载未启用、
-`plugins/` 已启用）；自定义源仅支持 1 个，配置存 `assets/tpm/source.json`，清单无
-schema 校验，下载不校验哈希，商城列表官方与第三方混排，仅靠红色「第三方」徽章区分。
+现状：官方源为单仓 `plugins.json` 清单（123 个官方功能插件，
+`plugins-available/` 下载未启用、`plugins/` 已启用）；支持注册多个
+第三方源，配置存 `assets/tpm/sources.json`，清单经 schema 校验，
+下载强制校验 SHA-256（清单声明时），商城按源收纳为标签页，
+第三方以红色标识区分。
 
 目标：
 
@@ -34,7 +36,7 @@ your-musegram-plugins/
 - 仓库必须公开可访问，清单与插件文件均通过 HTTPS 拉取。
 - 插件文件为单个 `.ts` 文件，文件名即插件名，命名规则
   `^[A-Za-z0-9][A-Za-z0-9_-]*$`，建议全小写下划线分隔。
-- 一个插件一个文件，不依赖仓库内其他文件；需要的 npm 依赖在 README 与
+- 一个插件一个文件，不依赖仓库内其他文件；需要的 pnpm 依赖在 README 与
   清单 `dependencies` 字段中声明。
 - 不得包含 session、token、密钥、个人配置；配置项通过插件帮助文本说明，
   由使用者填入自己的运行环境。
@@ -92,7 +94,7 @@ your-musegram-plugins/
 | `plugins.<name>.minMusegramVersion` | 否 | SemVer，框架版本不足时商城标注且拒绝安装 |
 | `plugins.<name>.permissions` | 否 | 权限声明数组，取值见 5.3 |
 | `plugins.<name>.commands` | 否 | 插件注册的命令列表，如 `[".example"]` |
-| `plugins.<name>.dependencies` | 否 | 额外 npm 依赖名数组 |
+| `plugins.<name>.dependencies` | 否 | 额外依赖包名数组 |
 
 ### 3.2 兼容格式（旧式平铺清单）
 
