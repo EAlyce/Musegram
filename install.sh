@@ -162,7 +162,7 @@ else
   checkout_version
 fi
 cd "$INSTALL_DIR"
-echo "==> Installing Musegram $(node -p "require('./package.json').version" 2>/dev/null || echo "${VERSION:-latest}")"
+echo "==> Installing Musegram ${VERSION:-$(node -p "require('./package.json').version" 2>/dev/null || echo latest)}"
 
 if ! command -v pnpm >/dev/null 2>&1; then
   echo "==> Installing pnpm (corepack)"
