@@ -135,6 +135,25 @@ function mainKeyboard(baseUrl: string) {
   return Markup.inlineKeyboard(rows as never);
 }
 
+// 输入栏菜单：持久回复键盘（与左下角小程序菜单按钮是两个独立控件）。
+// /start 时下发一次，之后输入栏旁保留键盘切换按钮，点开即菜单。
+function replyMenuKeyboard(baseUrl: string) {
+  const rows: { text: string; web_app?: { url: string } }[][] = [
+    [{ text: "📊 状态" }, { text: "🔄 重启" }],
+    [{ text: "📜 日志" }, { text: "❓ 帮助" }],
+  ];
+  if (baseUrl && /^https:\/\//i.test(baseUrl)) {
+    rows.push([{ text: "🎛️ 打开小程序", web_app: { url: webAppUrl(baseUrl) } }]);
+  }
+  return {
+    reply_markup: {
+      keyboard: rows,
+      resize_keyboard: true,
+      is_persistent: true,
+    },
+  };
+}
+
 
 async function statusText(): Promise<string> {
   const cfg = await readPanelConfig();
@@ -230,7 +249,11 @@ function registerMenuHandlers(instance: Telegraf): void {
   instance.start(async (ctx) => {
     try {
       if (!(await isOwner(ctx.from?.id))) return; // 非主人静默忽略
-      await replyMenu(ctx);
+      const cfg = await readPanelConfig();
+      await ctx.reply(await statusText(), {
+        parse_mode: "HTML",
+        ...replyMenuKeyboard(cfg.publicBaseUrl || cfg.tunnelUrl || ""),
+      });
     } catch (e) {
       logger.error("[panel-bot] /start failed", e);
     }
@@ -256,6 +279,28 @@ function registerMenuHandlers(instance: Telegraf): void {
     await ctx.reply(`userId: ${ctx.from?.id}\nowner: yes`);
   });
   textCmd("restart", async (ctx) => {
+    await ctx.reply("确认重载 Musegram 插件？（不掉登录，约几秒）", {
+      ...Markup.inlineKeyboard([
+        [Markup.button.callback("✅ 确认重载", "panel:restart:confirm"), Markup.button.callback("取消", "panel:restart:cancel")],
+      ]),
+    });
+  });
+
+  // 回复键盘菜单按钮（发送的是普通文本消息）。
+  const hearsCmd = (label: string, fn: (ctx: any) => Promise<void>) => {
+    instance.hears(label, async (ctx) => {
+      try {
+        if (!(await isOwner(ctx.from?.id))) return;
+        await fn(ctx);
+      } catch (e) {
+        logger.error(`[panel-bot] hears ${label} failed`, e);
+      }
+    });
+  };
+  hearsCmd("📊 状态", async (ctx) => replyMenu(ctx, await statusText()));
+  hearsCmd("📜 日志", async (ctx) => replyMenu(ctx, logsText()));
+  hearsCmd("❓ 帮助", async (ctx) => replyMenu(ctx, BOT_HELP));
+  hearsCmd("🔄 重启", async (ctx) => {
     await ctx.reply("确认重载 Musegram 插件？（不掉登录，约几秒）", {
       ...Markup.inlineKeyboard([
         [Markup.button.callback("✅ 确认重载", "panel:restart:confirm"), Markup.button.callback("取消", "panel:restart:cancel")],

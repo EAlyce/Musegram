@@ -71,8 +71,10 @@ export async function applyMenuButton(
     return lastBound;
   }
 
-  // 菜单按钮只留短图标，不显示长名称，避免占用输入框空间。
-  const text = "🎛️";
+  // 菜单按钮最小化：Bot API 拒绝空文本/空格/零宽字符（BUTTON_TEXT_INVALID，
+  // 2026-12-21 实测），单点是能接受的最小文本；按钮底框与客户端图标由
+  // Telegram 客户端绘制，API 无法去掉。
+  const text = "·";
   const url = webAppUrl(cfg.publicBaseUrl);
   if (lastBound.bound && lastBound.url === url && lastBound.text === text) {
     return lastBound; // unchanged: skip Bot API call
