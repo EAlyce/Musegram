@@ -333,7 +333,7 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `his` v1.0.2 — 消息历史查询插件
 - `hitokoto` v1.0.1
 - `httpcat` v1.0.1 — HTTP猫猫图片
-- `ids` v1.0.1 — 用户信息查询插件
+- `ids` v1.0.2 — 用户信息查询插件
 - `im` v1.0.2
 - `ip` v1.0.1
 - `isalive` v1.0.1 — isalive

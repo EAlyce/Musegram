@@ -392,9 +392,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/httpcat.ts"
   },
   "ids": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "用户信息查询插件",
-    "sha256": "0d60a3f53f22d4cb65388b5db0cfa14bcfe678173f8ba562a38caa3943324f8a",
+    "sha256": "6109989cc1dcef5f2fb98e486b55f459568d2fc2f5dd1bb0895852c0b397d93f",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/ids.ts"
   },
