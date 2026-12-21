@@ -357,9 +357,13 @@ body.tg-dark .log-ERROR{color:#ef9a9a}
 .help-go-settings{width:100%;margin-top:4px}
 .cmd-result{text-align:left;white-space:pre-wrap;word-break:break-word;
   font-size:13.5px;line-height:1.6;color:var(--text);background:var(--fill2);
-  border-radius:14px;padding:12px 14px;max-height:55vh;overflow-y:auto;
-  -webkit-overflow-scrolling:touch}
-.modal-card{max-height:calc(100dvh - 48px);overflow-y:auto}
+  border-radius:14px;padding:12px 14px;overflow:visible}
+.modal-card{max-height:calc(100dvh - 40px);overflow-y:auto;
+  -webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+.modal:has(.cmd-result){padding:16px}
+.modal-card:has(.cmd-result){max-width:560px;width:100%}
+.modal-actions{position:sticky;bottom:0;background:var(--card-solid);
+  padding-top:12px}
 
 /* ===== Store card layout: actions never squeeze the text column =====
    Long trailing button groups (size + update + uninstall) used to be

@@ -128,7 +128,14 @@
     const old = btn.textContent;
     btn.disabled = true; btn.classList.add("loading");
     if (label) btn.textContent = label;
-    return () => { doneBtn(); btn.classList.remove("loading"); btn.textContent = old; };
+    let restored = false;
+    return () => {
+      if (restored) return;
+      restored = true;
+      btn.disabled = false;
+      btn.classList.remove("loading");
+      btn.textContent = old;
+    };
   }
   /* 操作后回拉校验：增量加载已同步完成，立即刷新；失败才短重试 */
   async function refreshAfterOp(tab) {
@@ -159,7 +166,7 @@
       btn.textContent = a.label;
       btn.onclick = () => {
         if (a.action) a.action();
-        closeModal();
+        if (!a.keepOpen) closeModal();
       };
       $actions.appendChild(btn);
     });
@@ -970,6 +977,7 @@
   }
 
   async function runHelpCommandUi(btn) {
+    if (btn.disabled) return;
     const name = btn.dataset.runCmd;
     const hint = btn.dataset.argsHint || "";
     const dangerous = btn.dataset.dangerous === "1";
@@ -1006,9 +1014,21 @@
     const done = setBtnLoading(btn, "运行中…");
     try {
       const out = await post("/help/run", { command: name, args, confirm: dangerous });
+      const resultText = out.result || "指令已执行，无输出（结果见收藏夹）";
       modal("指令结果 " + out.text,
-        `<div class="cmd-result">${escape(out.result || "指令已执行，无输出")}</div>`,
-        [{ label: "关闭", primary: true }]);
+        `<div class="cmd-result">${escape(resultText)}</div>`,
+        [
+          { label: "复制输出", primary: false, keepOpen: true, action: async () => {
+              try { await navigator.clipboard.writeText(resultText); toast("✅ 已复制"); }
+              catch {
+                const ta = document.createElement("textarea");
+                ta.value = resultText; document.body.appendChild(ta);
+                ta.select(); document.execCommand("copy"); ta.remove();
+                toast("✅ 已复制");
+              }
+            } },
+          { label: "关闭", primary: true },
+        ]);
       toast("✅ 已运行 " + out.text);
     } catch (e) {
       toast("❌ " + e.message);
