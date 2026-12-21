@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.15
+// @musegram-plugin-version: 1.0.16
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -133,7 +133,7 @@ const K = {
   BL_WORDS:         "auto_blacklist_words",    // 黑名单关键词列表
   PREMIUM:          "auto_premium",            // Premium 用户策略: "allow"|"ban"|"only"|"none"
   NO_GROUP_REJECT:  "reject_no_common_group",  // 无共同群直接拒绝私聊（回复+举报+拉黑）
-  REJECT_BOT:       "reject_bot_users",        // 不接受 bot 类型用户私聊（回复+举报+拉黑，白名单/已验证/有我方历史消息豁免）
+  REJECT_BOT:       "reject_bot_users",        // 不接受 bot 类型用户私聊（回复+举报+拉黑；验证只针对人类账号，bot 不进白名单/已验证，有我方历史消息的常用 bot 仅放行不加白）
   HISTORY_WL:       "auto_history_whitelist",  // 有历史对话加白：历史中存在我方发出的消息则自动加入白名单
   ZEN:              "zen_mode",                 // 禅模式：最高优先级拒绝所有私聊（静音+归档+回复）
   ZEN_ESCALATION:   "zen_escalation",           // 禅模式计数升级开关（超阈值警告/举报拉黑）
@@ -161,7 +161,7 @@ interface FailedRecord   { id: number; name: string; username?: string; time: st
 interface ZenCountRecord { id: number; count: number; lastTime: string; punished?: boolean }
 interface WlAddedRecord { id: number; time: string }
 interface PmLogRecord { id: number; name: string; username?: string; time: string; result: string }
-interface UserInfoCacheRecord { id: number; name: string; username?: string; hasPhoto: boolean; ts: number }
+interface UserInfoCacheRecord { id: number; name: string; username?: string; hasPhoto: boolean; bot?: boolean; ts: number }
 
 const DEFAULT_CONFIG = {
   [K.ENABLED]:         true,
@@ -180,7 +180,7 @@ const DEFAULT_CONFIG = {
   [K.BL_WORDS]:         [] as string[],    // 黑名单关键词列表
   [K.PREMIUM]:          "none" as string,  // Premium 策略: allow|ban|only|none
   [K.NO_GROUP_REJECT]:  false,             // 无共同群拒绝，默认关
-  [K.REJECT_BOT]:       true,              // 不接受 bot 私聊，默认开（常用 bot 靠白名单/历史对话豁免）
+  [K.REJECT_BOT]:       true,              // 不接受 bot 私聊，默认开（有我方历史消息的常用 bot 仅放行，不进白名单/已验证）
   [K.HISTORY_WL]:       true,              // 有历史对话（我方发过消息）自动加白，默认开
   [K.ZEN]:              false,             // 禅模式，默认关
   [K.ZEN_ESCALATION]:   true,              // 禅模式计数升级，默认开
@@ -394,6 +394,8 @@ const cfg = {
 const wl = {
   has:   (id: number) => cfg.whitelist().includes(id),
   add:   (id: number) => {
+    // 验证只针对人类账号：bot 不进白名单
+    if (knownBot(id)) { log(LogLevel.INFO, `Skip whitelist bot ${id}`); return; }
     const list = cfg.whitelist();
     if (!list.includes(id)) {
       list.push(id);
@@ -437,6 +439,8 @@ function addPmLog(userId: number, result: string) {
 
 const rec = {
   addVerified: (id: number, name: string, username?: string) => {
+    // 验证只针对人类账号：bot 不进已验证名单
+    if (knownBot(id)) { log(LogLevel.INFO, `Skip verified bot ${id}`); return; }
     const list = cfg.verified();
     const idx  = list.findIndex(r => r.id === id);
     const entry: VerifiedRecord = { id, name, ...(username ? { username } : {}), time: new Date().toISOString() };
@@ -495,7 +499,7 @@ function loadUserInfoCache(): void {
   for (const r of cfg.userCache()) {
     const id = Number(r?.id);
     if (!(id > 0) || !r?.name) continue;
-    userInfoCache.set(id, { id, name: String(r.name), username: r.username, hasPhoto: !!r.hasPhoto, ts: Number(r.ts) || 0 });
+    userInfoCache.set(id, { id, name: String(r.name), username: r.username, hasPhoto: !!r.hasPhoto, bot: typeof r.bot === "boolean" ? r.bot : undefined, ts: Number(r.ts) || 0 });
     boundedSet(nameCache, id, String(r.name));
     if (r.username) boundedSet(usernameCache, id, String(r.username));
   }
@@ -511,7 +515,7 @@ function persistUserInfoCache(): void {
   (userInfoPersistTimer as any)?.unref?.();
 }
 
-function rememberUserInfo(id: number, name: string, username?: string, hasPhoto?: boolean): void {
+function rememberUserInfo(id: number, name: string, username?: string, hasPhoto?: boolean, bot?: boolean): void {
   if (!(id > 0) || !name || name === "Unknown") return;
   loadUserInfoCache();
   const prev = userInfoCache.get(id);
@@ -519,6 +523,7 @@ function rememberUserInfo(id: number, name: string, username?: string, hasPhoto?
     id, name,
     username: username || prev?.username,
     hasPhoto: hasPhoto === undefined ? !!prev?.hasPhoto : hasPhoto,
+    bot: bot === undefined ? prev?.bot : bot,
     ts: Date.now(),
   };
   if (!userInfoCache.has(id) && userInfoCache.size >= 5000) {
@@ -527,6 +532,38 @@ function rememberUserInfo(id: number, name: string, username?: string, hasPhoto?
   }
   userInfoCache.set(id, rec);
   persistUserInfoCache();
+}
+
+// 已确认的 bot（资料缓存带 bot 标记）：不进白名单/已验证，历史记录清理
+function knownBot(id: number): boolean {
+  loadUserInfoCache();
+  return userInfoCache.get(id)?.bot === true;
+}
+
+/** 清理白名单/已验证里的历史 bot 记录，返回删除条数 */
+function purgeBotRecords(): number {
+  loadUserInfoCache();
+  const botIds = new Set([...userInfoCache.values()].filter(r => r.bot === true).map(r => r.id));
+  if (!botIds.size) return 0;
+  const wlBefore = cfg.whitelist();
+  const vBefore = cfg.verified();
+  const wlAfter = wlBefore.filter(id => !botIds.has(Number(id)));
+  const vAfter = vBefore.filter(r => !botIds.has(Number(r.id)));
+  const removed = (wlBefore.length - wlAfter.length) + (vBefore.length - vAfter.length);
+  if (wlAfter.length !== wlBefore.length) {
+    set(D.WHITELIST, wlAfter);
+    set(D.WL_ADDED, cfg.wlAdded().filter(r => !botIds.has(Number(r?.id))));
+  }
+  if (vAfter.length !== vBefore.length) set(D.VERIFIED, vAfter);
+  if (removed) log(LogLevel.INFO, `Purged ${removed} bot record(s) from whitelist/verified (human-only)`);
+  return removed;
+}
+
+/** 批量解析白名单/已验证用户资料后清理其中的 bot 记录 */
+async function resolveAndPurgeBotRecords(client: TelegramClient): Promise<number> {
+  const ids = [...cfg.whitelist(), ...cfg.verified().map(r => Number(r.id))];
+  if (ids.length) await batchResolveUsers(client, ids);
+  return purgeBotRecords();
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -545,7 +582,7 @@ async function batchResolveUsers(client: TelegramClient, ids: number[]): Promise
   const need = [...new Set(ids)].filter(id => {
     if (!(id > 0)) return false;
     const rec = userInfoCache.get(id);
-    if (rec && now - rec.ts < 7 * 24 * 3600_000) return false;
+    if (rec && rec.bot !== undefined && now - rec.ts < 7 * 24 * 3600_000) return false;
     const attempted = userResolveAttempted.get(id) || 0;
     return now - attempted > 10 * 60_000;
   });
@@ -662,7 +699,7 @@ function cacheUserFromSender(sender: any): void {
   const username = sender.username as string | undefined;
   boundedSet(nameCache, id, name);
   if (username) boundedSet(usernameCache, id, username);
-  rememberUserInfo(id, name, username, sender.photo === undefined ? undefined : !!sender.photo);
+  rememberUserInfo(id, name, username, sender.photo === undefined ? undefined : !!sender.photo, "bot" in sender ? !!sender.bot : undefined);
 
   // A new private sender may not be in teleproto's entity cache yet. Preserve the
   // access hash carried by the update so replies/actions can address that user.
@@ -1940,12 +1977,25 @@ async function messageListener(message: Api.Message) {
           log(LogLevel.INFO, `Skip auto-verify ${targetId}: captcha pending`);
           return;
         }
+        if (knownBot(targetId)) {
+          // 验证只针对人类账号：主动聊过的 bot 不加白，顺带清历史记录
+          purgeBotRecords();
+          log(LogLevel.INFO, `Skip auto-whitelist bot ${targetId} (we initiated chat)`);
+          return;
+        }
         const alreadyVerified = cfg.verified().some(r => r.id === targetId);
         if (!alreadyVerified && !wl.has(targetId)) {
-          const sender = (message as any).sender ?? (message as any)._sender;
-          if (sender) cacheUserFromSender(sender);
-          wl.add(targetId);
-          log(LogLevel.INFO, `Auto-whitelist ${targetId} (we initiated chat)`);
+          // 先确认对方是人类账号再加白；查不到资料不加白，对方回复时走历史对话规则
+          const peer = await fetchUserInfo(client, targetId);
+          if (peer?.bot) {
+            purgeBotRecords();
+            log(LogLevel.INFO, `Skip auto-whitelist bot ${targetId} (we initiated chat)`);
+          } else if (peer) {
+            wl.add(targetId);
+            log(LogLevel.INFO, `Auto-whitelist ${targetId} (we initiated chat)`);
+          } else {
+            log(LogLevel.INFO, `Skip auto-whitelist ${targetId}: peer info unavailable`);
+          }
         }
       }
       return;
@@ -1969,14 +2019,14 @@ async function messageListener(message: Api.Message) {
 
     const botFlag = sender ? isBotFromSender(sender) : await isBot(client, userId);
     if (botFlag) {
-      // 不接受 bot 类型用户私聊：禅模式仍跳过 bot（防误伤面板 bot 等系统 bot）；
-      // 白名单/已验证/有我方历史消息（主动聊过的常用 bot）豁免并加白，其余回复拒绝后举报拉黑。
+      // 验证只针对人类账号：bot 不进白名单/已验证，历史记录顺带清理；
+      // 不接受 bot 私聊：禅模式仍跳过 bot（防误伤面板 bot 等系统 bot）；
+      // 有我方历史消息的常用 bot 仅放行不加白，其余回复拒绝后举报拉黑。
+      purgeBotRecords();
       if (cfg.zen() || !cfg.rejectBot()) { addPmLog(userId, "bot 私聊（未拦截）"); return; }
-      if (wl.has(userId) || cfg.verified().some(r => r.id === userId)) { addPmLog(userId, "bot 放行（白名单/已验证）"); return; }
       if (cfg.historyWhitelist() && await hasOutgoingHistory(client, userId, message.id)) {
-        wl.add(userId);
-        log(LogLevel.INFO, `Auto-whitelist bot ${userId} by outgoing history`);
-        addPmLog(userId, "bot 历史对话自动加白放行");
+        log(LogLevel.INFO, `Bot pass by outgoing history (not whitelisted) ${userId}`);
+        addPmLog(userId, "bot 放行（有我方历史消息，未加白）");
         return;
       }
       log(LogLevel.INFO, `Reject bot user ${userId}`);
@@ -2359,9 +2409,9 @@ const pmcaptcha = async (message: Api.Message) => {
           `• 黑名单词：${cfg.blWords().length} 个\n` +
           `• Premium策略：${PREMIUM_LABEL[cfg.premium()]}\n\n` +
           `<b>统计信息</b>\n` +
-          `• 白名单：${htmlEscape(cfg.whitelist().length)} 人\n` +
+          `• 白名单：${htmlEscape(cfg.whitelist().filter(id => !knownBot(Number(id))).length)} 人\n` +
           `• 待验证：${htmlEscape(states.size)} 人\n` +
-          `• 通过记录：${htmlEscape(cfg.verified().length)}\n` +
+          `• 通过记录：${htmlEscape(cfg.verified().filter(r => !knownBot(Number(r.id))).length)}\n` +
           `• 失败记录：${htmlEscape(cfg.failed().length)}\n` +
           `• 数据文件：${codeTag(path.join(dataDir, "pmcaptcha_data.json"))}`
         );
@@ -2736,7 +2786,7 @@ const pmcaptcha = async (message: Api.Message) => {
               await edit(
                 `当前设置：${cfg.rejectBot() ? "✅ 启用" : "❌ 禁用"}\n\n` +
                 `用法：<code>${mainPrefix}pmc set reject-bot on/off</code>\n\n` +
-                `说明：启用后，bot 类型用户私聊将收到拒绝回复，随后被举报并拉黑；白名单、已验证及有我方历史消息的常用 bot 豁免`
+                `说明：启用后，bot 类型用户私聊将收到拒绝回复，随后被举报并拉黑；验证只针对人类账号，bot 不进白名单/已验证，有我方历史消息的常用 bot 仅放行不加白`
               );
               break;
             }
@@ -2975,6 +3025,7 @@ const pmcaptcha = async (message: Api.Message) => {
           if (!args[2]) { await edit(`❌ 用法：<code>${mainPrefix}pmc wl pass &lt;ID/@user&gt;</code>`); break; }
           const tid = await resolveUser(client, args[2]);
           if (!tid || tid <= 0) { await edit("❌ 无法解析目标用户"); break; }
+          if (await isBot(client, tid)) { await edit("❌ 验证只针对人类账号，无法将机器人标记通过"); break; }
           const st = removeCaptchaState(tid);
           if (st) await cleanupCaptchaMessages(client, tid, st);
           wl.add(tid);
@@ -3017,7 +3068,8 @@ const pmcaptcha = async (message: Api.Message) => {
 
         // record（无子命令）：摘要
         if (!sub) {
-          const vList = cfg.verified();
+          purgeBotRecords();
+          const vList = cfg.verified().filter(r => !knownBot(Number(r.id)));
           const fList = cfg.failed();
           await edit(
             `📋 <b>验证记录摘要</b>\n\n` +
@@ -3134,6 +3186,16 @@ class PMCaptchaPlugin extends Plugin {
   setup(context: PluginRuntimeContext): void {
     runtimeLifecycle = context.lifecycle;
     runtimeGeneration = context.generation;
+    // 启动后批量解析并清理白名单/已验证里的历史 bot 记录（验证只针对人类账号）
+    context.lifecycle.setTimeout(() => {
+      void context.lifecycle.runTask(async () => {
+        if (!(await waitDb())) return;
+        try {
+          const client = await getGlobalClient();
+          await resolveAndPurgeBotRecords(client);
+        } catch (e) { log(LogLevel.WARN, "bot record purge on setup failed", e); }
+      });
+    }, 3000, { label: "pmcaptcha-bot-purge" });
     context.lifecycle.trackDisposable(() => {
       drainCaptchaStates();
       if (runtimeGeneration === context.generation) {
@@ -3216,7 +3278,7 @@ class PMCaptchaPlugin extends Plugin {
       { disabledWhen: { key: K.ZEN_ANTIBURST, equals: false, hint: "防爆破未开启，此功能临时失效" }, key: K.ZEN_ANTIBURST_AT, label: "防爆破触发起点（30 秒内用户数）", type: "number", min: 100, max: 10000, default: 100, description: "30 秒内同时私聊的不同用户数达到该值触发防爆破；最低 100" },
       { key: "pm_log_users", label: "最近私聊日志", type: "user-list", userListReadonly: true, userListCountUnit: "条", description: "最近私聊记录：头像 / 昵称 / 用户名 / ID / 时间 / 处置结果；无头像显示 Musegram 图标；点刷新实时拉取" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_ENABLED, label: "启用验证", type: "boolean", description: "陌生人私聊时发送验证题" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.REJECT_BOT, label: "不接受bot私聊", type: "boolean", description: "bot 类型用户私聊回复拒绝后举报并拉黑；白名单、已验证及有我方历史消息的常用 bot 豁免加白" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.REJECT_BOT, label: "不接受bot私聊", type: "boolean", description: "bot 类型用户私聊回复拒绝后举报并拉黑；验证只针对人类账号，bot 不进白名单/已验证，有我方历史消息的常用 bot 仅放行不加白" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.NO_GROUP_REJECT, label: "无共同群直接拒绝", type: "boolean", description: "无共同群的陌生人回复拒绝说明后举报并拉黑，不走验证；查不到共同群数时不误伤" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_MODE, label: "验证方式", type: "select", description: "只保留表情与个位算数两种", options: [
         { value: CaptchaMode.EMOJI, label: "表情验证（任意贴纸或表情 emoji）" },
@@ -3233,9 +3295,9 @@ class PMCaptchaPlugin extends Plugin {
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "pass_unmute", label: "通过动作：取消静音", type: "boolean", description: "验证通过后取消静音" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "pass_unarchive", label: "通过动作：取消归档", type: "boolean", description: "验证通过后取消归档" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "pass_wl", label: "通过动作：加入白名单", type: "boolean", description: "验证通过后加入白名单，下次免验证" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.INITIATIVE, label: "主动发出的消息加白", type: "boolean", description: "我方主动发出消息时，对方自动加入白名单放行" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.HISTORY_WL, label: "有历史对话加白", type: "boolean", description: "历史对话中存在我方发出的消息（主动发过/聊过）时自动加入白名单放行" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "whitelist_users", label: "白名单列表", type: "user-list", description: "白名单与已验证用户合并显示（标注来源）：头像 / 昵称 / 用户名 / ID / 时间 / 来源；无头像显示 Musegram 图标；点刷新实时拉取，点 × 移除同时删白名单与已验证记录，下次私聊重新走验证" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.INITIATIVE, label: "主动发出的消息加白", type: "boolean", description: "我方主动发出消息时，人类账号对方自动加入白名单放行（bot 不加白）" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.HISTORY_WL, label: "有历史对话加白", type: "boolean", description: "历史对话中存在我方发出的消息（主动发过/聊过）时，人类账号自动加入白名单放行（bot 仅放行不加白）" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "whitelist_users", label: "白名单列表", type: "user-list", description: "白名单与已验证用户合并显示（标注来源，仅人类账号，bot 记录自动清理）：头像 / 昵称 / 用户名 / ID / 时间 / 来源；无头像显示 Musegram 图标；点刷新实时拉取，点 × 移除同时删白名单与已验证记录，下次私聊重新走验证" },
       { key: "blacklist_users", label: "黑名单列表", type: "user-list", description: "被拦截/拉黑用户：头像 / 昵称 / 用户名 / ID / 时间 / 原因；无头像显示 Musegram 图标；点刷新实时拉取，点 × 移除并解除拉黑" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.HISTORY_COUNT, label: "聊天记录过白阈值", type: "number", min: -1, max: 1000, default: -1, description: "历史消息数达到该值自动通过；-1 = 禁用" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.GROUPS_IN_COMMON, label: "共同群过白阈值", type: "number", min: -1, max: 10000, default: -1, description: "共同群达到该值自动通过；-1 = 禁用" },
@@ -3258,10 +3320,10 @@ class PMCaptchaPlugin extends Plugin {
       loadUserInfoCache();
       // 白名单与已验证是两份独立放行名单，面板合并显示并标注来源；
       // 只显示白名单时，已验证用户删不掉、删了也仍放行（测试无效的根因）
-      const wlOnlyIds = cfg.whitelist().filter(id => id > 0);
-      const verifiedById = new Map(cfg.verified().filter((r: any) => Number(r?.id) > 0).map((r: any) => [Number(r.id), r]));
-      const wlIds = [...new Set([...wlOnlyIds, ...verifiedById.keys()])].slice(-500);
-      const addedById = new Map(cfg.wlAdded().filter(r => r && Number(r.id) > 0).map(r => [Number(r.id), r.time]));
+      let wlOnlyIds = cfg.whitelist().filter(id => id > 0);
+      let verifiedById = new Map(cfg.verified().filter((r: any) => Number(r?.id) > 0).map((r: any) => [Number(r.id), r]));
+      let wlIds = [...new Set([...wlOnlyIds, ...verifiedById.keys()])].slice(-500);
+      let addedById = new Map(cfg.wlAdded().filter(r => r && Number(r.id) > 0).map(r => [Number(r.id), r.time]));
       const pmLogEntries = cfg.pmLog().filter(r => r && Number(r.id) > 0).slice(-50).reverse()
         .map(r => ({ id: Number(r.id), name: r.name, username: r.username, time: r.time, result: r.result }));
       const failReasonLabel: Record<string, string> = {
@@ -3280,6 +3342,12 @@ class PMCaptchaPlugin extends Plugin {
           if (r && Number(r.id) > 0 && !addedById.get(Number(r.id))) addedById.set(Number(r.id), r.time);
         }
       }
+      // 验证只针对人类账号：批量解析后清理白名单/已验证里的 bot 记录再组装列表
+      purgeBotRecords();
+      wlOnlyIds = cfg.whitelist().filter(id => id > 0 && !knownBot(id));
+      verifiedById = new Map(cfg.verified().filter((r: any) => Number(r?.id) > 0 && !knownBot(Number(r.id))).map((r: any) => [Number(r.id), r]));
+      wlIds = [...new Set([...wlOnlyIds, ...verifiedById.keys()])].slice(-500);
+      addedById = new Map(cfg.wlAdded().filter(r => r && Number(r.id) > 0).map(r => [Number(r.id), r.time]));
       const cachedAvatar = (id: number): string | undefined => {
         const hit = wlAvatarCache.get(id);
         return hit && Date.now() - hit.ts < 3600_000 ? (hit.url || undefined) : undefined;
@@ -3420,7 +3488,7 @@ class PMCaptchaPlugin extends Plugin {
         const current = new Set([...cfg.whitelist(),
           ...cfg.verified().map(r => Number(r.id)).filter(id => id > 0)]);
         const keep = (patch["whitelist_users"] as unknown[])
-          .map(v => Number(v)).filter(id => Number.isInteger(id) && id > 0 && current.has(id));
+          .map(v => Number(v)).filter(id => Number.isInteger(id) && id > 0 && current.has(id) && !knownBot(id));
         const keepSet = new Set(keep);
         set(D.WHITELIST, cfg.whitelist().filter(id => keepSet.has(id)).slice(0, 10000));
         set(D.WL_ADDED, cfg.wlAdded().filter(r => keepSet.has(Number(r?.id))));
