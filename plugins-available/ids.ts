@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.2
+// @musegram-plugin-version: 1.0.3
 import { Plugin } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -39,12 +39,31 @@ const CACHE_MAX = 100;
 class IdsPlugin extends Plugin {
   description: string = `用户信息查询插件\n\n${help_text}`;
 
-  private readonly ID_DATA_POINTS: [number, number][] = [
-    [0, 1376438400], [50000000, 1400000000], [150000000, 1451606400],
-    [350000000, 1483228800], [500000000, 1514764800], [900000000, 1559347200],
-    [1100000000, 1585699200], [1450000000, 1609459200], [2150000000, 1640995200],
-    [5100000000, 1654041600], [5600000000, 1672531200], [6800000000, 1704067200],
-    [7800000000, 1735689600], [8500000000, 1767225600]
+  // 注册日期参考点：tdage（2013-11~2021-10，43 点）+ CreationDate（2021-12~2025-11，16 点）
+  // 合并集 59 点，两项目均为 MIT License，合并表见 agedsocials.com（署名复用）；
+  // 末点 8790033675=2026-03 为 2026-12 公开实测补入（账号当月已在使用）。
+  // ID 大致按序发放但非严格单调，估算只给区间，不给精确日期。
+  private readonly ID_DATA_POINTS: [number, string][] = [
+    [2768409, "2013-11"], [7679610, "2013-12"], [11538514, "2014-01"],
+    [15835244, "2014-02"], [23646077, "2014-02"], [38015510, "2014-03"],
+    [44634663, "2014-05"], [46145305, "2014-05"], [54845238, "2014-09"],
+    [63263518, "2014-10"], [101260938, "2015-03"], [101323197, "2015-03"],
+    [103151531, "2015-06"], [103258382, "2015-06"], [109393468, "2015-08"],
+    [111220210, "2015-08"], [112594714, "2015-08"], [116812045, "2015-08"],
+    [122600695, "2015-08"], [124872445, "2015-08"], [125828524, "2015-10"],
+    [130029930, "2015-10"], [133909606, "2015-10"], [143445125, "2015-12"],
+    [148670295, "2016-01"], [152079341, "2016-01"], [157242073, "2016-01"],
+    [171295414, "2016-03"], [181783990, "2016-04"], [222021233, "2016-06"],
+    [225034354, "2016-06"], [278941742, "2016-09"], [285253072, "2016-10"],
+    [294851037, "2016-11"], [297621225, "2016-12"], [328594461, "2016-12"],
+    [337808429, "2017-02"], [341546272, "2017-02"], [352940995, "2017-02"],
+    [369669043, "2017-03"], [400169472, "2017-07"], [805158066, "2019-07"],
+    [1974255900, "2021-10"], [5027000000, "2021-12"], [5170000000, "2022-02"],
+    [5351000000, "2022-05"], [5469000000, "2022-08"], [5720000000, "2022-11"],
+    [5870000000, "2023-02"], [6001000000, "2023-05"], [6523000000, "2023-08"],
+    [6647000000, "2023-11"], [6718000000, "2024-02"], [7095000000, "2024-05"],
+    [7358000000, "2024-08"], [7665000000, "2024-11"], [7908000000, "2025-03"],
+    [8190000000, "2025-08"], [8355000000, "2025-11"], [8790033675, "2026-03"],
   ];
 
   // 短时缓存：同一目标 60 秒内重复查询不再打接口，上限 100 条防无界增长
@@ -128,20 +147,37 @@ class IdsPlugin extends Plugin {
     return m;
   }
 
-  private getPreciseRegDate(userId: number): string {
-    if (userId < 0) return "频道/群组";
+  private monthLabel(ym: string): string {
+    const [y, m] = ym.split("-").map(Number);
+    return `${y}年${m}月`;
+  }
+  private monthTs(ym: string): number {
+    const [y, m] = ym.split("-").map(Number);
+    return Date.UTC(y, m - 1, 15) / 1000;
+  }
+  // 返回估算月份与误差区间（相邻参考点月份）；区间宽说明该段数据稀疏
+  private estimateRegDate(userId: number): string {
     const pts = this.ID_DATA_POINTS;
-    let lower = pts[0], upper = pts[pts.length - 1];
-    if (userId <= pts[0][0]) { lower = pts[0]; upper = pts[1]; }
-    else if (userId >= pts[pts.length - 1][0]) { lower = pts[pts.length - 2]; upper = pts[pts.length - 1]; }
-    else {
-      for (let i = 0; i < pts.length - 1; i++) {
-        if (userId >= pts[i][0] && userId <= pts[i + 1][0]) { lower = pts[i]; upper = pts[i + 1]; break; }
+    if (userId <= pts[0][0]) return `${this.monthLabel(pts[0][1])}之前（估算）`;
+    const last = pts[pts.length - 1];
+    if (userId > last[0]) {
+      const prev = pts[pts.length - 2];
+      const slope = (this.monthTs(last[1]) - this.monthTs(prev[1])) / (last[0] - prev[0]);
+      const d = new Date((this.monthTs(last[1]) + (userId - last[0]) * slope) * 1000);
+      return `约${d.getUTCFullYear()}年${d.getUTCMonth() + 1}月（${this.monthLabel(last[1])}之后，估算）`;
+    }
+    for (let i = 0; i < pts.length - 1; i++) {
+      if (userId >= pts[i][0] && userId <= pts[i + 1][0]) {
+        const [loId, loYm] = pts[i], [hiId, hiYm] = pts[i + 1];
+        const ts = hiId === loId ? this.monthTs(loYm)
+          : this.monthTs(loYm) + (userId - loId) * (this.monthTs(hiYm) - this.monthTs(loYm)) / (hiId - loId);
+        const d = new Date(ts * 1000);
+        const est = `${d.getUTCFullYear()}年${d.getUTCMonth() + 1}月`;
+        return loYm === hiYm ? `约${est}（估算）`
+          : `约${est}（${this.monthLabel(loYm)}~${this.monthLabel(hiYm)}，估算）`;
       }
     }
-    const ts = lower[1] + (userId - lower[0]) * (upper[1] - lower[1]) / (upper[0] - lower[0]);
-    const d = new Date(ts * 1000);
-    return `${d.getFullYear()}年${d.getMonth() + 1}月`;
+    return "未知";
   }
 
   private getUsernames(e: any): string[] {
@@ -233,10 +269,16 @@ class IdsPlugin extends Plugin {
       bio: full?.fullUser?.about ?? null,
       commonChats: full?.fullUser ? (full.fullUser.commonChatsCount ?? 0) : null,
       blocked: full?.fullUser?.blocked ?? null,
-      regDate: this.getPreciseRegDate(userId), joinedDate,
+      regDate: this.officialRegMonth(full) ?? this.estimateRegDate(userId), joinedDate,
     };
   }
 
+  // 官方注册年月：peerSettings.registrationMonth（MM.YYYY），陌生人首聊时下发，可选字段
+  private officialRegMonth(full: any): string | null {
+    const rm = full?.fullUser?.settings?.registrationMonth;
+    const m = typeof rm === "string" && rm.match(/^(\d{1,2})\.(\d{4})$/);
+    return m ? `${m[2]}年${Number(m[1])}月（官方）` : null;
+  }
   private statusText(status: any): string | null {
     if (!status) return null;
     switch (status.className) {
@@ -277,7 +319,7 @@ class IdsPlugin extends Plugin {
     r += `• 类型：${codeTag(info.isBot ? "机器人" : "用户")}\n`;
     r += `• 用户名：${codeTag(usernameInfo)}\n`;
     r += `• 用户ID：${codeTag(info.id)}\n`;
-    r += `• 注册时间：${codeTag(`${info.regDate} (±2月)`)}\n`;
+    r += `• 注册时间：${codeTag(info.regDate)}\n`;
     if (info.joinedDate) r += `• 入群时间：${codeTag(info.joinedDate)}\n`;
     r += `• DC：${codeTag(info.dc)}\n`;
     r += `• 共同群：${codeTag(info.commonChats === null ? "未知" : `${info.commonChats} 个`)}\n`;
