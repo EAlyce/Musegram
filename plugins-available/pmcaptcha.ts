@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.4
+// @musegram-plugin-version: 1.0.5
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -134,6 +134,10 @@ const K = {
   PREMIUM:          "auto_premium",            // Premium 用户策略: "allow"|"ban"|"only"|"none"
   NO_GROUP_REJECT:  "reject_no_common_group",  // 无共同群直接拒绝私聊（回复+举报+拉黑）
   ZEN:              "zen_mode",                 // 禅模式：最高优先级拒绝所有私聊（静音+归档+回复）
+  ZEN_ESCALATION:   "zen_escalation",           // 禅模式计数升级开关（超阈值警告/举报拉黑）
+  ZEN_WARN_AFTER:   "zen_warn_after",           // 禅模式自动回复超过该条数发警告
+  ZEN_BLOCK_AFTER:  "zen_block_after",          // 禅模式自动回复超过该条数举报骚扰并拉黑
+  ZEN_RESET_HOURS:  "zen_reset_hours",          // 禅模式计数无消息重置小时数（0=不自动重置）
 } as const;
 
 const D = {
@@ -141,10 +145,12 @@ const D = {
   VERIFIED:  "verified_users",
   FAILED:    "failed_users",
   REPORTED:  "reported_users",
+  ZEN_COUNTS: "zen_counts",          // 禅模式按用户自动回复计数（持久化）
 } as const;
 
 interface VerifiedRecord { id: number; name: string; username?: string; time: string }
 interface FailedRecord   { id: number; name: string; username?: string; time: string; reason: "timeout" | "max_tries" | "auto_block" }
+interface ZenCountRecord { id: number; count: number; lastTime: string; punished?: boolean }
 
 const DEFAULT_CONFIG = {
   [K.ENABLED]:         true,
@@ -164,6 +170,10 @@ const DEFAULT_CONFIG = {
   [K.PREMIUM]:          "none" as string,  // Premium 策略: allow|ban|only|none
   [K.NO_GROUP_REJECT]:  false,             // 无共同群拒绝，默认关
   [K.ZEN]:              false,             // 禅模式，默认关
+  [K.ZEN_ESCALATION]:   true,              // 禅模式计数升级，默认开
+  [K.ZEN_WARN_AFTER]:   10,                // 超过 10 条发警告
+  [K.ZEN_BLOCK_AFTER]:  20,                // 超过 20 条举报骚扰并拉黑
+  [K.ZEN_RESET_HOURS]:  24,                // 24 小时无消息计数重置
 };
 
 /** Premium 用户策略枚举 */
@@ -182,6 +192,7 @@ const DEFAULT_DATA = {
   [D.VERIFIED]:  [] as VerifiedRecord[],
   [D.FAILED]:    [] as FailedRecord[],
   [D.REPORTED]:  [] as number[],
+  [D.ZEN_COUNTS]: [] as ZenCountRecord[],
 };
 
 // ─── 数据库 ───────────────────────────────────────────────────────────────────
@@ -325,6 +336,22 @@ const cfg = {
   blWords:         () => get<string[]>(K.BL_WORDS, []),
   noGroupReject:   () => get<boolean>(K.NO_GROUP_REJECT, false),
   zen:             () => get<boolean>(K.ZEN, false),
+  zenEscalation:   () => get<boolean>(K.ZEN_ESCALATION, true),
+  zenWarnAfter:    () => {
+    const n = Number(get<number>(K.ZEN_WARN_AFTER, 10));
+    return Number.isFinite(n) ? Math.min(1000, Math.max(1, Math.floor(n))) : 10;
+  },
+  zenBlockAfter:   () => {
+    const n = Number(get<number>(K.ZEN_BLOCK_AFTER, 20));
+    const v = Number.isFinite(n) ? Math.min(1000, Math.max(2, Math.floor(n))) : 20;
+    // 拉黑阈值必须大于警告阈值，避免配置交叉时跳过警告直接拉黑
+    return Math.max(cfg.zenWarnAfter() + 1, v);
+  },
+  zenResetHours:   () => {
+    const n = Number(get<number>(K.ZEN_RESET_HOURS, 24));
+    return Number.isFinite(n) ? Math.min(8760, Math.max(0, Math.floor(n))) : 24;
+  },
+  zenCounts:       () => get<ZenCountRecord[]>(D.ZEN_COUNTS, []),
   premium:         (): PremiumStrategy => {
     const v = get<string>(K.PREMIUM, "none");
     return PREMIUM_STRATEGIES.includes(v as PremiumStrategy) ? v as PremiumStrategy : "none";
@@ -1238,22 +1265,124 @@ async function executeBlockActions(client: TelegramClient, userId: number) {
 // 优先级最高，覆盖白名单/已验证/自动过白/验证/无共同群等全部规则：
 // 所有私聊直接静音归档，并回复提示在共同群中联系。
 const ZEN_REPLY = "该用户已静音归档您的消息，请在共同群中联系";
-const zenInFlight = new Set<number>();
+const zenWarnReply = (count: number, blockAfter: number) =>
+  `警告：您已连续发送 ${count} 条消息，该用户已静音归档您的消息，请在共同群中联系。继续发送超过 ${blockAfter} 条将被举报骚扰并拉黑。`;
+const zenBlockReply = (blockAfter: number) =>
+  `您发送的消息已超过 ${blockAfter} 条，已举报骚扰并拉黑。`;
+
+// 计数持久化在 dataDb（zen_counts）：按用户累计禅模式自动回复条数。
+// 重置口径：超过 zen_reset_hours 小时无新消息自动重置（默认 24，0=不重置）；
+// 关闭禅模式或手动清零（命令/面板）立即清零。重启不丢计数。
+function zenCountList(): ZenCountRecord[] {
+  return cfg.zenCounts().filter(r =>
+    r && typeof r === "object" && Number.isFinite(Number(r.id)) && Number(r.id) > 0 &&
+    Number.isFinite(Number(r.count)));
+}
+
+function bumpZenCount(userId: number): ZenCountRecord {
+  const now = Date.now();
+  const list = zenCountList();
+  let rec = list.find(r => Number(r.id) === userId);
+  const resetHours = cfg.zenResetHours();
+  if (rec && resetHours > 0) {
+    const last = Date.parse(rec.lastTime);
+    if (Number.isFinite(last) && now - last > resetHours * 3600_000) {
+      rec.count = 0;
+      rec.punished = false;
+    }
+  }
+  if (!rec) {
+    rec = { id: userId, count: 0, lastTime: new Date(now).toISOString() };
+    list.push(rec);
+  }
+  rec.count = Math.max(0, Math.floor(Number(rec.count) || 0)) + 1;
+  rec.lastTime = new Date(now).toISOString();
+  // 上限 5000 人，超限按最近活跃保留
+  const kept = list.length > 5000
+    ? [...list].sort((a, b) => Date.parse(b.lastTime) - Date.parse(a.lastTime)).slice(0, 5000)
+    : list;
+  set(D.ZEN_COUNTS, kept);
+  return rec;
+}
+
+function markZenPunished(userId: number) {
+  const list = zenCountList();
+  const rec = list.find(r => Number(r.id) === userId);
+  if (rec && !rec.punished) {
+    rec.punished = true;
+    set(D.ZEN_COUNTS, list);
+  }
+}
+
+function clearZenCounts() {
+  set(D.ZEN_COUNTS, []);
+}
 
 async function handleZenMode(client: TelegramClient, userId: number) {
-  if (zenInFlight.has(userId)) return;
-  zenInFlight.add(userId);
-  try {
-    removeCaptchaState(userId);
+  removeCaptchaState(userId);
+  if (!cfg.zenEscalation()) {
     try {
       await client.sendMessage(peerTarget(userId), { message: ZEN_REPLY });
     } catch (e) { log(LogLevel.WARN, `zen reply failed ${userId}`, e); }
     await muteChat(client, userId);
     await archiveChat(client, userId);
     log(LogLevel.INFO, `Zen mode: muted+archived private chat ${userId}`);
-  } finally {
-    zenInFlight.delete(userId);
+    return;
   }
+  const warnAfter = cfg.zenWarnAfter();
+  const blockAfter = cfg.zenBlockAfter();
+  const { count } = bumpZenCount(userId);
+  if (count > blockAfter) {
+    // 超过拉黑阈值：先提示（拉黑后可能发不出），再按固定顺序举报→拉黑
+    try {
+      await client.sendMessage(peerTarget(userId), { message: zenBlockReply(blockAfter) });
+    } catch (e) { log(LogLevel.WARN, `zen block reply failed ${userId}`, e); }
+    await reportSpam(client, userId);
+    await blockUser(client, userId);
+    markZenPunished(userId);
+    await muteChat(client, userId);
+    await archiveChat(client, userId);
+    log(LogLevel.INFO, `Zen mode: count ${count} > ${blockAfter}, reported spam and blocked ${userId}`);
+    return;
+  }
+  const message = count > warnAfter ? zenWarnReply(count, blockAfter) : ZEN_REPLY;
+  try {
+    await client.sendMessage(peerTarget(userId), { message });
+  } catch (e) { log(LogLevel.WARN, `zen reply failed ${userId}`, e); }
+  await muteChat(client, userId);
+  await archiveChat(client, userId);
+  log(LogLevel.INFO, `Zen mode: muted+archived private chat ${userId} (count ${count}/${blockAfter})`);
+}
+
+// 按用户串行队列：连发消息逐条计数回复，不再因 in-flight 丢弃导致漏计。
+// 单用户待处理上限 50，超出只计数不回复，防止刷屏把队列撑爆。
+const zenQueues = new Map<number, Promise<void>>();
+const zenPending = new Map<number, number>();
+
+function enqueueZenMode(client: TelegramClient, userId: number): Promise<void> {
+  const pending = zenPending.get(userId) ?? 0;
+  if (pending >= 50) {
+    if (cfg.zenEscalation()) bumpZenCount(userId);
+    return Promise.resolve();
+  }
+  zenPending.set(userId, pending + 1);
+  const prev = zenQueues.get(userId) ?? Promise.resolve();
+  const next = prev.catch(() => {}).then(async () => {
+    try {
+      await handleZenMode(client, userId);
+    } catch (e) {
+      log(LogLevel.ERROR, `zen mode failed ${userId}`, e);
+    } finally {
+      const left = (zenPending.get(userId) ?? 1) - 1;
+      if (left <= 0) zenPending.delete(userId);
+      else zenPending.set(userId, left);
+    }
+  });
+  zenQueues.set(userId, next);
+  void next.finally(() => {
+    if (zenQueues.get(userId) === next) zenQueues.delete(userId);
+  });
+  return next;
 }
 
 // ─── 消息监听 ─────────────────────────────────────────────────────────────────
@@ -1324,7 +1453,7 @@ async function messageListener(message: Api.Message) {
 
     // 禅模式最高优先级：包括白名单在内所有私聊一律静音归档并回复
     if (cfg.zen()) {
-      await handleZenMode(client, userId);
+      await enqueueZenMode(client, userId);
       return;
     }
 
@@ -1465,7 +1594,8 @@ function helpText(section?: string): string {
 • <code>${p}pmc set bl-words &lt;词1 词2…&gt;</code> — 黑名单关键词
 • <code>${p}pmc set premium allow/ban/only/none</code> — Premium 策略
 • <code>${p}pmc set nogroup on/off</code> — 无共同群拒绝私聊（回复+举报+拉黑）
-• <code>${p}pmc zen on/off</code> — 禅模式（最高优先级，拒绝所有私聊含白名单，静音归档并回复）</blockquote>
+• <code>${p}pmc zen on/off</code> — 禅模式（最高优先级，拒绝所有私聊含白名单，静音归档并回复；超过 10 条警告，超过 20 条举报骚扰并拉黑）
+• <code>${p}pmc zen reset</code> — 清零禅模式计数</blockquote>
 
 <b>ℹ️ 使用说明：</b>
 • 验证失败默认执行静音+归档
@@ -1653,7 +1783,8 @@ const pmcaptcha = async (message: Api.Message) => {
           `📊 <b>PMCaptcha v${PLUGIN_VERSION}</b>\n\n` +
           `<b>核心设置</b>\n` +
           `• 插件：${cfg.pluginOn() ? "✅ 启用" : "🚫 禁用"}\n` +
-          `• 禅模式：${cfg.zen() ? "🧘 开启（拒绝所有私聊）" : "❌ 关闭"}\n` +
+          `• 禅模式：${cfg.zen() ? "🧘 开启（拒绝所有私聊）" : "❌ 关闭"}` +
+          `${cfg.zenEscalation() ? `（计数升级：>${cfg.zenWarnAfter()} 条警告，>${cfg.zenBlockAfter()} 条举报拉黑，${cfg.zenResetHours() > 0 ? cfg.zenResetHours() + " 小时无消息重置" : "不自动重置"}，已计数 ${zenCountList().length} 人）` : "（计数升级关）"}\n` +
           `• 验证：${cfg.captchaOn() ? "✅ 开启" : "❌ 关闭（默认）"}\n` +
           `• 模式：${htmlEscape(modeLabel(cfg.mode()))}${modeInvalid ? " ⚠️ 原设置无效已自动降级" : ""}\n` +
           `• 超时：${htmlEscape(cfg.timeout() > 0 ? cfg.timeout() + " 秒" : "不限")}\n` +
@@ -1687,14 +1818,22 @@ const pmcaptcha = async (message: Api.Message) => {
         const sub = args[1]?.toLowerCase();
         if (sub === "on" || sub === "off") {
           set(K.ZEN, sub === "on");
+          if (sub === "off") clearZenCounts();
           await edit(sub === "on"
-            ? "🧘 禅模式已开启：拒绝所有私聊（含白名单），静音归档并回复"
-            : "❌ 禅模式已关闭");
+            ? `🧘 禅模式已开启：拒绝所有私聊（含白名单），静音归档并回复；自动回复超过 ${cfg.zenWarnAfter()} 条警告，超过 ${cfg.zenBlockAfter()} 条举报骚扰并拉黑`
+            : "❌ 禅模式已关闭，计数已清零");
+          break;
+        }
+        if (sub === "reset") {
+          clearZenCounts();
+          await edit("🧘 禅模式计数已清零");
           break;
         }
         await edit(
-          `禅模式：${cfg.zen() ? "🧘 开启" : "❌ 关闭"}\n\n` +
-          `<code>${mainPrefix}pmc zen on/off</code> — 开关禅模式\n` +
+          `禅模式：${cfg.zen() ? "🧘 开启" : "❌ 关闭"}\n` +
+          `计数升级：${cfg.zenEscalation() ? `✅ 超过 ${cfg.zenWarnAfter()} 条警告，超过 ${cfg.zenBlockAfter()} 条举报骚扰并拉黑，${cfg.zenResetHours() > 0 ? cfg.zenResetHours() + " 小时无消息重置" : "不自动重置"}，已计数 ${zenCountList().length} 人` : "❌ 关闭"}\n\n` +
+          `<code>${mainPrefix}pmc zen on/off</code> — 开关禅模式（关闭清零计数）\n` +
+          `<code>${mainPrefix}pmc zen reset</code> — 清零全部计数\n` +
           `最高优先级覆盖全部规则，所有私聊静音归档并回复「${ZEN_REPLY}」`
         );
         break;
@@ -1991,7 +2130,8 @@ const pmcaptcha = async (message: Api.Message) => {
               break;
             }
             set(K.ZEN, v === "on");
-            await edit(`✅ 禅模式：${v === "on" ? "🧘 已启用" : "❌ 已禁用"}`);
+            if (v === "off") clearZenCounts();
+            await edit(`✅ 禅模式：${v === "on" ? "🧘 已启用" : "❌ 已禁用，计数已清零"}`);
             break;
           }
 
@@ -2381,7 +2521,8 @@ class PMCaptchaPlugin extends Plugin {
       `• <code>${p}pmc captcha on/off</code> - 开启/关闭验证`,
       `• <code>${p}pmc captcha math</code> - 个位算数验证`,
       `• <code>${p}pmc captcha emoji</code> - 表情验证（任意贴纸或表情 emoji）`,
-      `• <code>${p}pmc zen on/off</code> - 禅模式（最高优先级拒绝所有私聊）`,
+      `• <code>${p}pmc zen on/off</code> - 禅模式（最高优先级拒绝所有私聊，超过 10 条警告，超过 20 条举报拉黑）`,
+      `• <code>${p}pmc zen reset</code> - 清零禅模式计数`,
       ``,
       `<b>⚙️ 参数设置:</b>`,
       `• <code>${p}pmc set time &lt;秒&gt;</code> - 验证超时（默认30秒）`,
@@ -2415,12 +2556,17 @@ class PMCaptchaPlugin extends Plugin {
   panelAdapter: PanelSettingsAdapter = {
     id: "pmcaptcha",
     title: "pmcaptcha 私聊验证",
-    description: "陌生人私聊验证：禅模式、表情 / 个位算数、自动过白规则、失败与通过动作",
+    description: "陌生人私聊验证：禅模式（计数警告/举报拉黑）、表情 / 个位算数、自动过白规则、失败与通过动作",
     category: "插件配置",
     icon: "🛡️",
     getSchema: (): PanelSettingField[] => [
       { key: K.ENABLED, label: "启用插件", type: "boolean", description: "关闭时验证设置保留，下次启用自动恢复" },
-      { key: K.ZEN, label: "禅模式", type: "boolean", description: "优先级最高，覆盖全部规则：拒绝所有私聊（含白名单），静音归档并回复在共同群中联系" },
+      { key: K.ZEN, label: "禅模式", type: "boolean", description: "优先级最高，覆盖全部规则：拒绝所有私聊（含白名单），静音归档并回复在共同群中联系；关闭时清零计数" },
+      { key: K.ZEN_ESCALATION, label: "禅模式计数升级", type: "boolean", description: "按用户累计自动回复条数：超过警告阈值发警告，超过拉黑阈值举报骚扰并拉黑并提示" },
+      { key: K.ZEN_WARN_AFTER, label: "禅模式警告阈值（条）", type: "number", min: 1, max: 1000, default: 10, description: "自动回复超过该条数发出警告" },
+      { key: K.ZEN_BLOCK_AFTER, label: "禅模式拉黑阈值（条）", type: "number", min: 2, max: 1000, default: 20, description: "自动回复超过该条数举报骚扰并拉黑；必须大于警告阈值" },
+      { key: K.ZEN_RESET_HOURS, label: "禅模式计数重置（小时）", type: "number", min: 0, max: 8760, default: 24, description: "无新消息超过该时长计数重置；0 = 不自动重置" },
+      { key: "zen_reset_counts", label: "立即清零禅模式计数", type: "boolean", description: "打开即清零全部用户计数并自动复位" },
       { key: K.CAP_ENABLED, label: "启用验证", type: "boolean", description: "陌生人私聊时发送验证题" },
       { key: K.NO_GROUP_REJECT, label: "无共同群直接拒绝", type: "boolean", description: "无共同群的陌生人回复拒绝说明后举报并拉黑，不走验证；查不到共同群数时不误伤" },
       { key: K.CAP_MODE, label: "验证方式", type: "select", description: "只保留表情与个位算数两种", options: [
@@ -2457,6 +2603,11 @@ class PMCaptchaPlugin extends Plugin {
       return {
         [K.ENABLED]: cfg.pluginOn(),
         [K.ZEN]: cfg.zen(),
+        [K.ZEN_ESCALATION]: cfg.zenEscalation(),
+        [K.ZEN_WARN_AFTER]: cfg.zenWarnAfter(),
+        [K.ZEN_BLOCK_AFTER]: cfg.zenBlockAfter(),
+        [K.ZEN_RESET_HOURS]: cfg.zenResetHours(),
+        zen_reset_counts: false,
         [K.CAP_ENABLED]: cfg.captchaOn(),
         [K.NO_GROUP_REJECT]: cfg.noGroupReject(),
         [K.CAP_MODE]: cfg.mode(),
@@ -2481,10 +2632,12 @@ class PMCaptchaPlugin extends Plugin {
     },
     setValues: async (patch: Record<string, unknown>): Promise<void> => {
       await waitDb();
-      const boolKeys = [K.ENABLED, K.ZEN, K.CAP_ENABLED, K.NO_GROUP_REJECT, K.INITIATIVE] as const;
+      const boolKeys = [K.ENABLED, K.ZEN, K.ZEN_ESCALATION, K.CAP_ENABLED, K.NO_GROUP_REJECT, K.INITIATIVE] as const;
       for (const k of boolKeys) {
         if (typeof patch[k] === "boolean") set(k, patch[k]);
       }
+      if (patch[K.ZEN] === false) clearZenCounts();
+      if (patch["zen_reset_counts"] === true) clearZenCounts();
       const patchedMode = normalizeCaptchaMode(patch[K.CAP_MODE]);
       if (patchedMode) set(K.CAP_MODE, patchedMode);
       const num = (key: string, min: number, max: number) => {
@@ -2492,6 +2645,9 @@ class PMCaptchaPlugin extends Plugin {
         const n = Number(patch[key]);
         if (Number.isFinite(n)) set(key, Math.min(max, Math.max(min, Math.floor(n))));
       };
+      num(K.ZEN_WARN_AFTER, 1, 1000);
+      num(K.ZEN_BLOCK_AFTER, 2, 1000);
+      num(K.ZEN_RESET_HOURS, 0, 8760);
       num(K.CAP_TIMEOUT, 0, 86400);
       num(K.CAP_TRIES, 0, 100);
       num(K.HISTORY_COUNT, -1, 1000);
