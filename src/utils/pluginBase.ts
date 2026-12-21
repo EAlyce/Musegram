@@ -92,6 +92,13 @@ export interface PanelSettingField {
   userListClearable?: boolean;
   /** For user-list clear dialog: consequence text shown before confirming. */
   userListClearHint?: string;
+  /**
+   * For user-list: refresh click PUTs { __avatar_refresh: key } so the
+   * provider force-rechecks avatars of members without one (bypassing
+   * negative cache) and returns values.avatar_refresh_stats
+   * { field, checked, hit, missing, pending, floodWaitSec } for the toast.
+   */
+  userListAvatarCheck?: boolean;
 }
 
 /** Supported field types */

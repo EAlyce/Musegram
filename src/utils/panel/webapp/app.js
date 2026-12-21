@@ -2430,7 +2430,10 @@
      Value shape: [{ id, name, username, avatar, time }] from getValues;
      avatar is a data URL (absent -> Musegram official icon), time is the
      earliest private-chat / whitelist-added ISO time. Remove PUTs
-     { [key]: remainingIds } and the provider applies it. */
+     { [key]: remainingIds } and the provider applies it. Fields with
+     userListAvatarCheck PUT { __avatar_refresh: key } on refresh instead
+     of GET: backend force-rechecks avatars of members without one and
+     returns values.avatar_refresh_stats for the hit-count toast. */
   function userListTime(iso) {
     if (!iso) return "";
     const d = new Date(iso);
@@ -2483,10 +2486,20 @@
       refreshBtn.disabled = true;
       refreshBtn.classList.add("spinning");
       try {
-        const data = await get("/settings/" + encodeURIComponent(id));
+        const data = field.userListAvatarCheck
+          ? await put("/settings/" + encodeURIComponent(id), { __avatar_refresh: field.key })
+          : await get("/settings/" + encodeURIComponent(id));
         const users = Array.isArray(data.values?.[field.key]) ? data.values[field.key] : [];
         applyUsers(users);
-        toast("✅ " + field.label + " 已刷新（" + users.length + " " + unit + "）", 1600);
+        const s = data.values?.avatar_refresh_stats;
+        if (field.userListAvatarCheck && s && s.field === field.key) {
+          let msg = "✅ 头像检测 " + s.checked + " 人，命中 " + s.hit + "，仍缺失 " + s.missing;
+          if (s.pending > 0) msg += "，" + s.pending + " 人后台继续检测";
+          if (s.floodWaitSec > 0) msg += "（限流冷却 " + s.floodWaitSec + " 秒，已停）";
+          toast(msg, 4500);
+        } else {
+          toast("✅ " + field.label + " 已刷新（" + users.length + " " + unit + "）", 1600);
+        }
         try { tg?.HapticFeedback?.notificationOccurred("success"); } catch {}
       } catch (e) {
         toast("❌ 刷新失败：" + e.message, 4000);

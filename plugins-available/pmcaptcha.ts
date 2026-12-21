@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.5
+// @musegram-plugin-version: 1.1.6
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -524,6 +524,15 @@ let userInfoCacheLoaded = false;
 let userInfoPersistTimer: ReturnType<typeof setTimeout> | null = null;
 let userResolveCooldownUntil = 0;
 let userListRefreshInFlight: Promise<void> | null = null;
+// 面板点刷新 = 强制头像检测：setValues 收到 __avatar_refresh 标记后，
+// 紧随其后的 getValues 对该列表无头像成员绕过负缓存逐个多路重试，
+// 统计随 values.avatar_refresh_stats 回前端 toast，日志同步计数。
+interface AvatarCheckStats {
+  field: string; checked: number; hit: number; missing: number;
+  pending: number; floodWaitSec: number;
+}
+let pendingAvatarForce: { field: string; at: number } | null = null;
+let lastAvatarCheckStats: (AvatarCheckStats & { at: number }) | null = null;
 const userResolveAttempted = new Map<number, number>();
 
 function loadUserInfoCache(): void {
@@ -750,13 +759,17 @@ function withTimeout<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
 }
 
 // 批量解析用户资料：每 100 人一次 users.GetUsers；返回本次拿到的 user 对象（供头像下载）
-async function batchResolveUsers(client: TelegramClient, ids: number[]): Promise<Map<number, any>> {
+async function batchResolveUsers(
+  client: TelegramClient, ids: number[], forceIds?: Set<number>,
+): Promise<Map<number, any>> {
   const found = new Map<number, any>();
   loadUserInfoCache();
   const now = Date.now();
   if (now < userResolveCooldownUntil) return found;
   const need = [...new Set(ids)].filter(id => {
     if (!(id > 0)) return false;
+    // 强制头像检测：无头像成员不受资料新鲜/10 分钟尝试节流限制，重新批量解析拿实体
+    if (forceIds?.has(id) && !avatarHasFreshAvatar(id)) return true;
     const rec = userInfoCache.get(id);
     if (rec && rec.bot !== undefined && now - rec.ts < 7 * 24 * 3600_000) return false;
     const attempted = userResolveAttempted.get(id) || 0;
@@ -797,41 +810,102 @@ async function batchResolveUsers(client: TelegramClient, ids: number[]): Promise
 // 头像下载限流：并发上限 3，单个 4 秒超时
 let avatarActive = 0;
 const avatarWaiters: Array<() => void> = [];
-async function downloadAvatarLimited(client: TelegramClient, userId: number, user: any): Promise<string> {
+async function downloadAvatarLimited(
+  client: TelegramClient, userId: number, user: any, force = false,
+): Promise<string> {
   if (avatarActive >= 3) await new Promise<void>(r => avatarWaiters.push(r));
   avatarActive++;
   try {
     // 多路获取（实体解析 + 直下 + GetUserPhotos）单人预算 20 秒，面板接口
     // 只等 2.5 秒先返回缓存，本任务在后台继续，刷新即可补齐。
-    return await withTimeout(wlAvatarDataUrl(client, userId, user), 20000, "timeout");
+    return await withTimeout(wlAvatarDataUrl(client, userId, user, force), 20000, "timeout");
   } finally {
     avatarActive--;
     avatarWaiters.shift()?.();
   }
 }
 
-// 后台刷新列表数据：批量解析 + 头像限流下载 + 白名单最早私聊时间回填（并发 2）
+// 后台刷新列表数据：批量解析 + 头像限流下载 + 白名单最早私聊时间回填（并发 2）。
+// force（面板点刷新）时对指定列表无头像成员强制检测：绕过失败负缓存与
+// 确认无头像缓存逐个多路重试，已有头像的成功缓存复用不重下；同步等结果
+// 回报命中数（总预算 40 秒，超时未完后台继续、pending 如实回报），
+// 触发 FLOOD_WAIT 冷却则停剩余尝试并在统计里带 floodWaitSec。
 async function refreshUserListData(
   client: TelegramClient, ids: number[], wlMissingTimeIds: number[],
-): Promise<void> {
-  if (userListRefreshInFlight) return userListRefreshInFlight;
+  force?: { field: string; ids: number[] },
+): Promise<AvatarCheckStats | null> {
+  if (userListRefreshInFlight) {
+    if (!force) { await userListRefreshInFlight.catch(() => {}); return null; }
+    // 强制检测不能并入正在跑的普通刷新（它会跳过负缓存成员）：等它结束单独跑一轮
+    await userListRefreshInFlight.catch(() => {});
+    return refreshUserListData(client, ids, wlMissingTimeIds, force);
+  }
+  let stats: AvatarCheckStats | null = null;
   userListRefreshInFlight = (async () => {
-    const users = await batchResolveUsers(client, ids);
+    const forceIds = new Set((force?.ids || []).filter(id => id > 0));
+    const users = await batchResolveUsers(client, ids, forceIds);
     // 头像对名单内全部成员尝试获取，不只限本轮批量解析返回的人：
     // 资料缓存新鲜（7 天内）时 batchResolveUsers 会跳过，旧实现因此在
     // 重启后（头像内存缓存为空）永远不下头像。现按头像缓存本身判缺。
     const needAvatar = [...new Set(ids)].filter(id => id > 0 && !avatarCacheFresh(id));
-    if (needAvatar.length) {
-      await collectAvatarEntities(client, needAvatar, users);
-      const results = await Promise.all(
-        needAvatar.map(id => downloadAvatarLimited(client, id, users.get(id))));
-      const tally: Record<string, number> = {};
-      for (const r of results) tally[r] = (tally[r] || 0) + 1;
+    const forceCheck = [...forceIds].filter(id => !avatarHasFreshAvatar(id));
+    const attemptIds = [...new Set([...needAvatar, ...forceCheck])];
+    if (attemptIds.length) {
+      // 强制检测时批量实体来源（对话/拉黑/联系人）本轮重跑，不受 10 分钟节流；
+      // FLOOD 冷却中 collectAvatarEntities 内部仍会直接返回。
+      if (forceCheck.length) avatarBulkCollectAt = 0;
+      await collectAvatarEntities(client, attemptIds, users);
+      const results = new Map<number, string>();
+      const tasks = attemptIds.map(id =>
+        downloadAvatarLimited(client, id, users.get(id), forceIds.has(id))
+          .then(r => { results.set(id, r); return r; }));
+      if (force) {
+        await withTimeout(Promise.all(tasks), 40000, null);
+        const doneIds = forceCheck.filter(id => results.has(id));
+        const hit = doneIds.filter(id => (results.get(id) || "").startsWith("ok:")).length;
+        const pending = forceCheck.length - doneIds.length;
+        const floodWaitSec = Math.max(0, Math.ceil((userResolveCooldownUntil - Date.now()) / 1000));
+        stats = {
+          field: force.field, checked: forceCheck.length, hit,
+          missing: forceCheck.length - hit - pending, pending, floodWaitSec,
+        };
+        lastAvatarCheckStats = { ...stats, at: Date.now() };
+        const tally: Record<string, number> = {};
+        for (const id of doneIds) {
+          const r = results.get(id)!;
+          tally[r] = (tally[r] || 0) + 1;
+        }
+        log(LogLevel.INFO,
+          `Avatar refresh (forced ${force.field}): checked ${stats.checked}, hit ${hit}, ` +
+          `missing ${stats.missing}, pending ${pending}` +
+          (floodWaitSec > 0 ? `, flood cooldown ${floodWaitSec}s` : "") +
+          (doneIds.length ? `; ` + Object.entries(tally).map(([k, v]) => `${k}=${v}`).join(", ") : ""));
+        if (pending > 0) {
+          void Promise.all(tasks).then(() => {
+            const finalHit = forceCheck.filter(id => (results.get(id) || "").startsWith("ok:")).length;
+            log(LogLevel.INFO,
+              `Avatar refresh (forced ${force.field}) background done: checked ${forceCheck.length}, ` +
+              `hit ${finalHit}, missing ${forceCheck.length - finalHit}`);
+          }).catch(() => {});
+        }
+      } else {
+        const rs = await Promise.all(tasks);
+        const tally: Record<string, number> = {};
+        for (const r of rs) tally[r] = (tally[r] || 0) + 1;
+        log(LogLevel.INFO,
+          `Avatar refresh: ${attemptIds.length} attempted, ` +
+          Object.entries(tally).map(([k, v]) => `${k}=${v}`).join(", "));
+      }
+    } else if (force) {
+      const floodWaitSec = Math.max(0, Math.ceil((userResolveCooldownUntil - Date.now()) / 1000));
+      stats = { field: force.field, checked: 0, hit: 0, missing: 0, pending: 0, floodWaitSec };
+      lastAvatarCheckStats = { ...stats, at: Date.now() };
       log(LogLevel.INFO,
-        `Avatar refresh: ${needAvatar.length} attempted, ` +
-        Object.entries(tally).map(([k, v]) => `${k}=${v}`).join(", "));
+        `Avatar refresh (forced ${force.field}): checked 0, hit 0, missing 0 (all have avatars)`);
     }
-    // 白名单旧记录无加白时间：查最早一条私聊回填；限流并发 2 + 超时 + FLOOD 冷却
+    // 白名单旧记录无加白时间：查最早一条私聊回填；限流并发 2 + 超时 + FLOOD 冷却。
+    // 强制头像检测轮次不等待回填（后台跑），避免拖慢命中数回报。
+    const backfill = (async () => {
     if (wlMissingTimeIds.length && Date.now() >= userResolveCooldownUntil) {
       const addedById = new Map(cfg.wlAdded().filter(r => r && Number(r.id) > 0).map(r => [Number(r.id), r.time]));
       let backfilled = false;
@@ -863,9 +937,12 @@ async function refreshUserListData(
           .map(([id, time]) => ({ id, time })).slice(-10000));
       }
     }
+    })().catch(e => log(LogLevel.WARN, "refreshUserListData backfill failed", e));
+    if (!force) await backfill;
   })().catch(e => log(LogLevel.WARN, "refreshUserListData failed", e))
     .finally(() => { userListRefreshInFlight = null; });
-  return userListRefreshInFlight;
+  await userListRefreshInFlight;
+  return stats;
 }
 
 
@@ -2240,12 +2317,20 @@ function noteZenBurstArrival(client: TelegramClient, userId: number): boolean {
 //       → photos.GetUserPhotos 取首张尺寸直下 → downloadProfilePhoto 兜底。
 // 成功/确认无头像缓存 1 小时；获取失败负缓存 10 分钟，刷新可重试，
 // 不再一失败就空一小时。并发上限 3（downloadAvatarLimited），FLOOD 即冷却。
-const wlAvatarCache = new Map<number, { url: string; ts: number; ttl: number }>();
+const wlAvatarCache = new Map<number, {
+  url: string; ts: number; ttl: number; state: "ok" | "no-photo" | "failed";
+}>();
 let avatarBulkCollectAt = 0;
 
 function avatarCacheFresh(userId: number): boolean {
   const hit = wlAvatarCache.get(userId);
   return !!hit && Date.now() - hit.ts < hit.ttl;
+}
+
+/** 当前是否已有可显示头像（成功缓存新鲜）；强制检测只查其余成员 */
+function avatarHasFreshAvatar(userId: number): boolean {
+  const hit = wlAvatarCache.get(userId);
+  return !!hit && !!hit.url && Date.now() - hit.ts < hit.ttl;
 }
 
 function inputPeerOf(userId: number, entity?: any): Api.TypeInputPeer | null {
@@ -2453,8 +2538,17 @@ async function downloadAvatarViaUserPhotos(
  * 多路获取名单成员头像并缓存 data URL。
  * 返回状态：ok:<路径> / no-photo（确认无头像）/ failed / cooldown。
  */
-async function wlAvatarDataUrl(client: TelegramClient, userId: number, user: any): Promise<string> {
-  if (avatarCacheFresh(userId)) return wlAvatarCache.get(userId)!.url ? "ok:cache" : "no-photo";
+async function wlAvatarDataUrl(
+  client: TelegramClient, userId: number, user: any, force = false,
+): Promise<string> {
+  if (avatarCacheFresh(userId)) {
+    const hit = wlAvatarCache.get(userId)!;
+    if (hit.url) return "ok:cache";
+    // 普通刷新尊重负缓存/确认无头像缓存；面板点刷新强制检测时绕过重试
+    if (!force) return hit.state === "failed" ? "failed" : "no-photo";
+  }
+  // 强制检测遇 FLOOD 冷却立即停，不再发请求，统计里如实回报
+  if (force && Date.now() < userResolveCooldownUntil) return "cooldown";
   const entity = await resolveAvatarEntity(client, userId, user);
   let buf: Buffer | null = null;
   let via = "";
@@ -2477,16 +2571,16 @@ async function wlAvatarDataUrl(client: TelegramClient, userId: number, user: any
   }
   if (buf && buf.length <= 512 * 1024) {
     const url = `data:image/jpeg;base64,${buf.toString("base64")}`;
-    boundedSet(wlAvatarCache, userId, { url, ts: Date.now(), ttl: 3600_000 }, 500);
+    boundedSet(wlAvatarCache, userId, { url, ts: Date.now(), ttl: 3600_000, state: "ok" }, 500);
     log(LogLevel.INFO, `Avatar fetched ${userId} via ${via} (${buf.length} bytes)`);
     return `ok:${via}`;
   }
   if (confirmedNoPhoto) {
-    boundedSet(wlAvatarCache, userId, { url: "", ts: Date.now(), ttl: 3600_000 }, 500);
+    boundedSet(wlAvatarCache, userId, { url: "", ts: Date.now(), ttl: 3600_000, state: "no-photo" }, 500);
     return "no-photo";
   }
   // 获取失败（实体查不到/下载失败/限流）：负缓存 10 分钟后可重试
-  boundedSet(wlAvatarCache, userId, { url: "", ts: Date.now(), ttl: 10 * 60_000 }, 500);
+  boundedSet(wlAvatarCache, userId, { url: "", ts: Date.now(), ttl: 10 * 60_000, state: "failed" }, 500);
   log(LogLevel.WARN, `Avatar fetch failed ${userId} (entity=${entity ? "found" : "none"}, photo=${entity ? hasProfilePhoto(entity) : "unknown"})`);
   return Date.now() < userResolveCooldownUntil ? "cooldown" : "failed";
 }
@@ -3873,7 +3967,7 @@ class PMCaptchaPlugin extends Plugin {
       { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: "zen_reset_counts", label: "立即清零禅模式计数", type: "boolean", description: "打开即清零全部用户计数并自动复位" },
       { key: K.ZEN_ANTIBURST, label: "防爆破", type: "boolean", description: "独立开关，不依附禅模式：30 秒内私聊用户数达到触发起点时，逐一归档→举报→拉黑→双方删除；遇操作限制间隔排队等待，不丢队列" },
       { disabledWhen: { key: K.ZEN_ANTIBURST, equals: false, hint: "防爆破未开启，此功能临时失效" }, collapseWhen: { key: K.ZEN_ANTIBURST, equals: false }, key: K.ZEN_ANTIBURST_AT, label: "防爆破触发起点（30 秒内用户数）", type: "number", min: 100, max: 10000, default: 100, description: "30 秒内同时私聊的不同用户数达到该值触发防爆破；最低 100" },
-      { key: "pm_log_users", label: "最近私聊日志", type: "user-list", userListReadonly: true, userListCountUnit: "条", description: "最近私聊记录：头像 / 昵称 / 用户名 / ID / 时间 / 处置结果；无头像显示 Musegram 图标；点刷新实时拉取" },
+      { key: "pm_log_users", label: "最近私聊日志", type: "user-list", userListReadonly: true, userListAvatarCheck: true, userListCountUnit: "条", description: "最近私聊记录：头像 / 昵称 / 用户名 / ID / 时间 / 处置结果；无头像显示 Musegram 图标；点刷新实时拉取并强制检测无头像成员头像（绕过失败缓存重试，回报检测/命中/仍缺失数）" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_ENABLED, label: "启用验证", type: "boolean", description: "陌生人私聊时发送验证题" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.REJECT_BOT, label: "不接受bot私聊", type: "boolean", description: "bot 类型用户私聊回复拒绝后举报并拉黑；验证只针对人类账号，bot 不进白名单/已验证，有我方历史消息的常用 bot 仅放行不加白" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.NO_GROUP_REJECT, label: "无共同群直接拒绝", type: "boolean", description: "无共同群的陌生人回复拒绝说明后等同验证失败，按失败动作开关处置（屏蔽/举报/双方删除/静音/归档），不走验证；查不到共同群数时不误伤" },
@@ -3894,8 +3988,8 @@ class PMCaptchaPlugin extends Plugin {
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "pass_wl", label: "通过动作：加入白名单", type: "boolean", description: "验证通过后加入白名单，下次免验证" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.INITIATIVE, label: "主动发出的消息加白", type: "boolean", description: "我方主动发出消息时，人类账号对方自动加入白名单放行（bot 不加白）" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.HISTORY_WL, label: "有历史对话加白", type: "boolean", description: "历史对话中存在我方发出的消息（主动发过/聊过）时，人类账号自动加入白名单放行（bot 仅放行不加白）" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "whitelist_users", label: "白名单列表", type: "user-list", userListClearable: true, userListClearHint: "白名单与已验证记录将全部删除，这些用户下次私聊需重新走验证。", description: "白名单与已验证用户合并显示（标注来源，仅人类账号，bot 记录自动清理）：头像 / 昵称 / 用户名 / ID / 时间 / 来源；无头像显示 Musegram 图标；点刷新实时拉取，点 × 移除同时删白名单与已验证记录，一键清空同口径批量删除，下次私聊重新走验证" },
-      { key: "blacklist_users", label: "黑名单列表", type: "user-list", userListClearable: true, userListClearHint: "黑名单记录将全部删除，并逐个解除拉黑（限流时排队等待，不丢）；解除后这些用户可再次私聊。", description: "被拦截/拉黑用户（bot 账号标注 bot 并保留拉黑）：头像 / 昵称 / 用户名 / ID / 时间 / 原因；无头像显示 Musegram 图标；点刷新实时拉取，点 × 移除并解除拉黑，一键清空同口径批量执行" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "whitelist_users", label: "白名单列表", type: "user-list", userListClearable: true, userListAvatarCheck: true, userListClearHint: "白名单与已验证记录将全部删除，这些用户下次私聊需重新走验证。", description: "白名单与已验证用户合并显示（标注来源，仅人类账号，bot 记录自动清理）：头像 / 昵称 / 用户名 / ID / 时间 / 来源；无头像显示 Musegram 图标；点刷新实时拉取并强制检测无头像成员头像（绕过失败缓存重试，回报检测/命中/仍缺失数），点 × 移除同时删白名单与已验证记录，一键清空同口径批量删除，下次私聊重新走验证" },
+      { key: "blacklist_users", label: "黑名单列表", type: "user-list", userListClearable: true, userListAvatarCheck: true, userListClearHint: "黑名单记录将全部删除，并逐个解除拉黑（限流时排队等待，不丢）；解除后这些用户可再次私聊。", description: "被拦截/拉黑用户（bot 账号标注 bot 并保留拉黑）：头像 / 昵称 / 用户名 / ID / 时间 / 原因；无头像显示 Musegram 图标；点刷新实时拉取并强制检测无头像成员头像（绕过失败缓存重试，回报检测/命中/仍缺失数），点 × 移除并解除拉黑，一键清空同口径批量执行" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.HISTORY_COUNT, label: "聊天记录过白阈值", type: "number", min: -1, max: 1000, default: -1, description: "历史消息数达到该值自动通过；-1 = 禁用" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.GROUPS_IN_COMMON, label: "共同群过白阈值", type: "number", min: -1, max: 10000, default: -1, description: "共同群达到该值自动通过；-1 = 禁用" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.WL_WORDS, label: "白名单关键词", type: "tag-list", tagPlaceholder: "添加关键词", description: "首条消息包含任一关键词自动通过" },
@@ -3945,16 +4039,61 @@ class PMCaptchaPlugin extends Plugin {
           const result = userInfoCache.get(Number(r.id))?.bot === true ? `${base} · bot` : base;
           return { id: Number(r.id), name: r.name, username: r.username, time: r.time, result };
         });
+      // 面板点刷新强制头像检测：setValues 的 __avatar_refresh 标记在此消费，
+      // 对该列表无头像成员绕过负缓存重试，统计随 values 返回前端 toast。
+      const forceReq = pendingAvatarForce && Date.now() - pendingAvatarForce.at < 60000
+        ? pendingAvatarForce : null;
+      pendingAvatarForce = null;
+      const forceFieldIds = !forceReq ? []
+        : forceReq.field === "whitelist_users" ? wlIds
+        : forceReq.field === "pm_log_users" ? pmLogEntries.map(e => e.id)
+        : blacklistEntries.map(e => e.id);
+      const forceMissingBefore = [...new Set(forceFieldIds)]
+        .filter(id => id > 0 && !avatarHasFreshAvatar(id));
+      let avatarStats: AvatarCheckStats | null = null;
       let client: TelegramClient | null = null;
       try { client = await getGlobalClient(); } catch {}
       if (client) {
         const allIds = [...wlIds, ...pmLogEntries.map(e => e.id), ...blacklistEntries.map(e => e.id)];
         const wlMissingTime = wlOnlyIds.filter(id => !addedById.get(id));
-        await withTimeout(refreshUserListData(client, allIds, wlMissingTime), 2500, undefined);
+        if (forceReq) {
+          avatarStats = await withTimeout(
+            refreshUserListData(client, allIds, wlMissingTime,
+              { field: forceReq.field, ids: forceFieldIds }),
+            75000, null);
+          if (!avatarStats && lastAvatarCheckStats &&
+              lastAvatarCheckStats.field === forceReq.field &&
+              lastAvatarCheckStats.at >= forceReq.at) {
+            const { at: _at, ...rest } = lastAvatarCheckStats;
+            avatarStats = rest;
+          }
+          if (!avatarStats) {
+            // 极端超时兜底：按当前缓存实数回报，未完的算 pending，不假装检测完
+            const hitNow = forceMissingBefore.filter(id => avatarHasFreshAvatar(id)).length;
+            avatarStats = {
+              field: forceReq.field, checked: forceMissingBefore.length, hit: hitNow,
+              missing: 0, pending: forceMissingBefore.length - hitNow,
+              floodWaitSec: Math.max(0, Math.ceil((userResolveCooldownUntil - Date.now()) / 1000)),
+            };
+            log(LogLevel.WARN,
+              `Avatar refresh (forced ${forceReq.field}) panel wait timeout: ` +
+              `checked ${avatarStats.checked}, hit ${hitNow}, pending ${avatarStats.pending}`);
+          }
+        } else {
+          await withTimeout(refreshUserListData(client, allIds, wlMissingTime), 2500, undefined);
+        }
         // 后台回填可能已写入加白时间，重新读取
         for (const r of cfg.wlAdded()) {
           if (r && Number(r.id) > 0 && !addedById.get(Number(r.id))) addedById.set(Number(r.id), r.time);
         }
+      } else if (forceReq) {
+        avatarStats = {
+          field: forceReq.field, checked: forceMissingBefore.length, hit: 0,
+          missing: forceMissingBefore.length, pending: 0, floodWaitSec: 0,
+        };
+        log(LogLevel.WARN,
+          `Avatar refresh (forced ${forceReq.field}): client unavailable, ` +
+          `checked ${avatarStats.checked}, hit 0, missing ${avatarStats.missing}`);
       }
       // 验证只针对人类账号：批量解析后清理白名单/已验证里的 bot 记录再组装列表
       purgeBotRecords();
@@ -4028,10 +4167,18 @@ class PMCaptchaPlugin extends Plugin {
         whitelist_users: whitelistUsers,
         pm_log_users: pmLogUsers,
         blacklist_users: blacklistUsers,
+        ...(avatarStats ? { avatar_refresh_stats: avatarStats } : {}),
       };
     },
     setValues: async (patch: Record<string, unknown>): Promise<void> => {
       await waitDb();
+      // 面板点刷新标记：记录待强制头像检测的列表，紧随的 getValues 消费并回报命中数
+      if (typeof patch["__avatar_refresh"] === "string" &&
+          ["whitelist_users", "pm_log_users", "blacklist_users"]
+            .includes(patch["__avatar_refresh"] as string)) {
+        pendingAvatarForce = { field: patch["__avatar_refresh"] as string, at: Date.now() };
+      }
+      delete patch["__avatar_refresh"];
       // 禅模式开启时其余功能临时失效：面板变灰禁用，后端同步忽略对失效项的写入
       const zenEffective = typeof patch[K.ZEN] === "boolean" ? patch[K.ZEN] : cfg.zen();
       // 防爆破独立开关：禅模式开/关都可操作；触发起点仅防爆破开启时可写（关时变灰）
