@@ -752,27 +752,56 @@ export async function executeCommandFromPanel(
   const client: any = await getGlobalClient();
   if (!client) throw new Error("Telegram 客户端未连接");
   const sent: any = await client.sendMessage("me", { message: text });
-  const run = dealCommandPluginWithMessage({ cmd, msg: sent });
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<"timeout">((resolve) => {
-    timer = setTimeout(() => resolve("timeout"), timeoutMs);
-  });
-  const outcome = await Promise.race([
-    run.then(() => "done" as const),
-    timeout,
-  ]).finally(() => clearTimeout(timer));
-  let result = "";
+  // Handlers edit the command message into the result and usually
+  // auto-delete it seconds later, so poll while running and keep the
+  // latest captured text instead of reading once at the end.
+  let captured = "";
+  let stopped = false;
+  const poll = (async () => {
+    while (!stopped) {
+      try {
+        const msgs = await client.getMessages("me", { ids: [sent.id] });
+        const t = msgs?.[0]?.message || "";
+        if (t && t !== text) captured = t;
+      } catch { /* message may have been auto-deleted by the handler */ }
+      await new Promise((r) => setTimeout(r, 400));
+    }
+  })();
+  let outcome: "done" | "timeout";
   try {
-    const msgs = await client.getMessages("me", { ids: [sent.id] });
-    result = msgs?.[0]?.message || "";
-  } catch { /* message may have been auto-deleted by the handler */ }
-  if (outcome === "timeout") {
-    result = result && result !== text
-      ? result
-      : "指令已发送到收藏夹执行，超时未返回结果，请到收藏夹查看";
-  } else if (!result || result === text) {
-    result = "指令已执行，结果见收藏夹";
+    outcome = await Promise.race([
+      dealCommandPluginWithMessage({ cmd, msg: sent }).then(
+        () => "done" as const,
+      ),
+      new Promise<"timeout">((resolve) =>
+        setTimeout(() => resolve("timeout"), timeoutMs),
+      ),
+    ]);
+    // Grace polls: some handlers edit/send the result just after the
+    // dispatch promise resolves.
+    for (let i = 0; i < 3 && !captured; i++) {
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    if (!captured) {
+      // Some handlers reply with a new message instead of editing.
+      try {
+        const recent = await client.getMessages("me", { limit: 5 });
+        const follow = (recent || [])
+          .filter((m: any) => m && m.id > sent.id && m.message)
+          .sort((a: any, b: any) => a.id - b.id)
+          .map((m: any) => m.message);
+        if (follow.length) captured = follow.join("\n\n");
+      } catch { /* ignore */ }
+    }
+  } finally {
+    stopped = true;
+    void poll;
   }
+  const result = captured
+    ? captured
+    : outcome === "timeout"
+      ? "指令已发送到收藏夹执行，超时未返回结果，请到收藏夹查看"
+      : "指令已执行，无输出（结果见收藏夹）";
   return { command: cmd, result, messageId: sent.id };
 }
 

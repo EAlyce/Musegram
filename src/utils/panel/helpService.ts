@@ -8,6 +8,7 @@ import {
   getPluginEntry,
   listCommands,
   getPrefixes,
+  executeCommandFromPanel,
 } from "@utils/pluginManager";
 import { AliasDB } from "@utils/aliasDB";
 import { readDisplayVersion } from "@utils/teleboxInfoHelper";
@@ -239,6 +240,8 @@ export interface HelpPluginGroup {
   commands: HelpRunnableCommand[];
   hasCron: boolean;
   hasSettings: boolean;
+  /** Settings provider id when this plugin is configurable in 设置. */
+  settingsId?: string;
 }
 
 export function parseRunnableCommands(
@@ -296,6 +299,7 @@ export async function helpAll(): Promise<{
     commands: parseRunnableCommands(p.commands, p.description, prefix),
     hasCron: p.hasCron,
     hasSettings: p.hasSettings,
+    settingsId: p.hasSettings ? p.name : undefined,
   }));
   return { version: readDisplayVersion(), prefix, groups };
 }
@@ -325,7 +329,12 @@ export async function runHelpCommand(input: {
     throw new Error("危险指令需要二次确认");
   }
   const text = `${prefix}${name}${args ? " " + args : ""}`;
-  const { executeCommandFromPanel } = await import("@utils/pluginManager");
+  // NOTE: must stay a static import. A dynamic import() here goes through
+  // the ESM loader and returns a second CJS instance of pluginManager
+  // whose named exports are not detected (executeCommandFromPanel was
+  // undefined -> "is not a function", 2026-12-21) and whose plugin
+  // registry is empty. pluginManager is excluded from reload cache
+  // purge, so the static binding is the single live instance.
   const out = await executeCommandFromPanel(text);
   return { command: name, text, result: out.result };
 }

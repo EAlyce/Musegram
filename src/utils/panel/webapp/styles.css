@@ -351,3 +351,12 @@ input[type=checkbox]:checked::after{left:22px}
 .log-ERROR{color:#c62828;font-weight:600}
 body.tg-dark .log-WARN{color:#ffb74d}
 body.tg-dark .log-ERROR{color:#ef9a9a}
+
+/* Help: settings-duplicated plugins + command output */
+.help-settings-note{font-size:13px;color:var(--text2);line-height:1.55;margin-top:2px}
+.help-go-settings{width:100%;margin-top:4px}
+.cmd-result{text-align:left;white-space:pre-wrap;word-break:break-word;
+  font-size:13.5px;line-height:1.6;color:var(--text);background:var(--fill2);
+  border-radius:14px;padding:12px 14px;max-height:55vh;overflow-y:auto;
+  -webkit-overflow-scrolling:touch}
+.modal-card{max-height:calc(100dvh - 48px);overflow-y:auto}

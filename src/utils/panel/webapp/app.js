@@ -882,7 +882,16 @@
         : '<span class="badge warn">用户</span>');
       if (g.hasSettings) badges.push('<span class="badge ok">可设置</span>');
       if (g.hasCron) badges.push('<span class="badge">⏱ 定时</span>');
-      const cmdRows = (g.commands || []).map((c) => `
+      // Plugins configurable in 设置 are not duplicated here: help shows
+      // the command text only, operations go through the settings page.
+      const cmdRows = g.hasSettings
+        ? (g.commands || []).map((c) => `
+        <div class="help-cmd-row">
+          <div class="grow"><code>${escape(c.usage)}</code></div>
+        </div>`).join("") +
+          `<div class="help-settings-note">该插件可在「设置」中操作，帮助页只显示指令文案。</div>
+           <button class="btn filled help-go-settings" data-go-settings="${escape(g.settingsId || g.name)}">去设置</button>`
+        : (g.commands || []).map((c) => `
         <div class="help-cmd-row">
           <div class="grow">
             <code>${escape(c.usage)}</code>
@@ -922,6 +931,15 @@
     });
     $$("[data-run-cmd]").forEach((btn) => {
       btn.onclick = () => runHelpCommandUi(btn);
+    });
+    $$("[data-go-settings]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        haptic();
+        $$(".nav-item").forEach((n) =>
+          n.classList.toggle("active", n.dataset.go === "settings"));
+        loadSettingsDetail(btn.dataset.goSettings);
+      };
     });
     animateListIn(list, 0);
   }
@@ -964,7 +982,7 @@
     try {
       const out = await post("/help/run", { command: name, args, confirm: dangerous });
       modal("指令结果 " + out.text,
-        `<div class="plugin-helptext">${escape(out.result || "已执行")}</div>`,
+        `<div class="cmd-result">${escape(out.result || "指令已执行，无输出")}</div>`,
         [{ label: "关闭", primary: true }]);
       toast("✅ 已运行 " + out.text);
     } catch (e) {
