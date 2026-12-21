@@ -66,3 +66,5 @@ plugins/*.ts
 plugins-disabled/*.ts
 !plugins-disabled/.gitkeep
 backups/
+
+.compile-cache/
