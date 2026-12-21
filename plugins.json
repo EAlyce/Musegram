@@ -721,9 +721,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/sticker_to_pic.ts"
   },
   "sub": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "Sub-Store 管理",
-    "sha256": "b3fdc852087d566bf998b6dfdbae0896f49706daf9658f6f2f21f8fa49ca8ea2",
+    "sha256": "67fdf081fc757165b3a91528b11866a22bc08e16c28a24cc7bbefab70f0592a5",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/sub.ts"
   },

@@ -492,7 +492,7 @@ Enable Musegram drop alerts (watchdog)? [y/N]:
 - `ssh` v1.0.1 — SSH管理和服务器配置
 - `sticker` v1.0.1
 - `sticker_to_pic` v1.0.1
-- `sub` v1.0.1 — Sub-Store 管理
+- `sub` v1.0.2 — Sub-Store 管理
 - `subinfo` v1.0.1 — 📈 订阅链接多维度查询工具
 - `sum` v1.0.1 — 群消息总结插件
 - `sunremove` v1.0.1 — 一键解除被自己做掉的用户
