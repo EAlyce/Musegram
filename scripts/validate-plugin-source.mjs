@@ -121,11 +121,11 @@ function validateRepoDir(dir, plugins) {
   }
   if (!fs.existsSync(path.join(dir, "LICENSE"))) warn("缺少 LICENSE 文件");
 
-  const pluginDirs = ["plugins", "plugins-available"]
+  const pluginDirs = ["plugins", "src/plugin/official"]
     .map((d) => path.join(dir, d))
     .filter((d) => fs.existsSync(d));
   if (!pluginDirs.length) {
-    warn("未找到 plugins/ 或 plugins-available/ 目录，跳过本地文件校验");
+    warn("未找到 plugins/ 目录，跳过本地文件校验");
     return;
   }
   const localFiles = new Map();

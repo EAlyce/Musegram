@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # TeleBox one-click install: Node 24 + pnpm + clone (single repo, includes all
-# official plugins in plugins-available/, disabled by default) + pnpm install
+# official plugins built in under src/plugin/official/, disabled by default) + pnpm install
 # + config template + pm2
 set -euo pipefail
 REPO_URL="https://github.com/EAlyce/telebox.git"
@@ -121,7 +121,7 @@ JSON
   echo "==> Created config.json template. Fill in api_id/api_hash from https://my.telegram.org"
 fi
 [ -f .env ] || cp .env-sample .env 2>/dev/null || true
-mkdir -p plugins plugins-available backups/third-party assets temp logs
+mkdir -p plugins backups/third-party assets temp logs
 
 
 # --- watchdog drop alert (optional) ---
@@ -160,7 +160,7 @@ fi
 
 echo "==> Done. Start with: cd $INSTALL_DIR && pnpm start"
 echo "    Or with pm2:  pnpm add -g pm2 && pm2 start ecosystem.config.js"
-echo "    Plugins: all official plugins are in plugins-available/ (disabled by default)."
+echo "    Plugins: all official plugins are built in (src/plugin/official/, disabled by default)."
 echo "             Enable with .tpm i <name> in Telegram or the panel store."
 
 # --- manual steps the user must do (red, only for enabled features) ---
@@ -174,7 +174,7 @@ fi
 if [ "$WATCHDOG_ENABLED" -eq 1 ] && [ -n "$WATCHDOG_EMAIL" ]; then
   TODO+=("Watchdog email: open your mailbox ($WATCHDOG_EMAIL) and click the Activate link in the FormSubmit activation email. Check the spam folder too. Alert emails will NOT be delivered until you activate.")
 fi
-TODO+=("Plugins are NOT enabled by default: all official plugins ship in plugins-available/. Enable the ones you want with .tpm i <name> in Telegram (or the panel store); .tpm update checks remote versions first. Third-party plugins are marked [third-party]; updating over one backs it up to backups/third-party/ and reports the path.")
+TODO+=("Official plugins are built in and NOT enabled by default: switch on the ones you want in panel Settings -> Built-in plugins. The store only lists third-party sources. Third-party plugins are marked [third-party]; updating over one backs it up to backups/third-party/ and reports the path.")
 TODO+=("Bot panel: after telebox is logged in, send .panel in any chat. TeleBox will automatically apply to @BotFather for a panel bot and reply with its link - open the bot and send /start to manage telebox with buttons. No manual bot creation, public domain or port forwarding needed - the mini-app entry is auto-provisioned via a free Cloudflare quick tunnel and the menu button is bound automatically. Optional fixed domain entry: see README section on custom domain setup (DuckDNS + acme.sh + reverse proxy, then .panel url + .panel tunnel manual).")
 if [ "$WATCHDOG_ENABLED" -eq 1 ] && [ -n "$WATCHDOG_NTFY" ]; then
   TODO+=("Watchdog ntfy: install the ntfy app and subscribe to topic: $WATCHDOG_NTFY")

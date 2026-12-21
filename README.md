@@ -3,8 +3,9 @@
 # TeleBox
 
 TeleBox 是个人维护的 Telegram userbot 框架。框架与全部官方插件位于同一仓库：
-安装时官方插件随仓库一并下载至 `plugins-available/`，默认不启用，用户按需
-通过 `.tpm` 命令或面板商城启用。当前官方插件共
+官方插件全部随框架内置（`src/plugin/official/`），默认不启用，用户按需
+在面板设置页「内置插件」中逐个开关；商城只列第三方插件源，官方内置
+在商城「官方内置」栏只读展示，不能安装或卸载。当前官方插件共
 <!-- PLUGIN_COUNT -->123<!-- /PLUGIN_COUNT --> 个，清单见文末「插件清单」，
 由脚本自动生成。
 
@@ -78,8 +79,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/EAlyce/telebox/main/install.
 模板手动填写。
 
 脚本流程：检查/安装 Node 24 与 pnpm → 克隆本仓库（已在仓库内运行时跳过
-克隆；单仓克隆即带全部官方插件，位于 `plugins-available/`，默认未启用）
-→ `pnpm install` → 创建 `plugins/`、`plugins-available/`、`backups/`、
+克隆；单仓克隆即带全部官方内置插件，位于 `src/plugin/official/`，
+默认未启用）→ `pnpm install` → 创建 `plugins/`、`backups/`、
 `assets/`、`temp/`、`logs/` 目录 → 生成 `config.json` 模板（需填自己的
 api_id / api_hash）→ 可选启用掉线看门狗。脚本结尾以红字列明需要手动完成
 的事项，包括插件默认未启用、面板 bot 申请、看门狗激活等。脚本不含任何
@@ -97,19 +98,17 @@ cp .env-sample .env   # 按需改命令前缀等
 pnpm start             # 首次运行按提示登录 Telegram
 ```
 
-已安装旧双仓版本的用户：`git pull` 或重跑一键安装脚本即可，`.tpm` 与面板
-商城的插件源自动切换至本仓库单仓清单，已启用插件文件不受影响；
-`plugins-available/` 与本地清单随仓库补齐。远程清单拉取失败时依次回退
-旧插件仓清单与本地 `plugins.json`。
+已安装旧版本的用户：`git pull` 或 `.update` 即可。官方插件已全部收进
+内置：此前已启用的官方插件会自动迁移为内置开启状态，旧副本移入
+`backups/official-builtin-migration/` 备份；未启用的保持关闭。
 
 ## 目录结构
 
 - `src/` 核心源码（插件管理器、工具库、面板）
-- `src/plugin/` 内置系统插件
+- `src/plugin/` 内置系统插件；`src/plugin/official/` 全部官方功能插件（内置，默认不启用）
 - `plugins/` 已启用用户插件（运行时目录，仓库内仅保留 `.gitkeep`，
   `plugins/*.ts` 不入库）
-- `plugins-available/` 全部官方插件（默认下载、不启用）
-- `plugins.json` 官方插件清单（名称、版本、描述、哈希、来源、下载地址）
+- `plugins.json` 官方内置插件索引（名称、版本、描述、哈希，由脚本生成）
 - `backups/third-party/` 第三方插件备份（不入库，可手动清理）
 - `scripts/` 启动与工具脚本（含 `plugin-manifest.mjs` 清单工具）
 - `assets/` 运行时数据（不入库；插件数据位于 `assets/<插件名>/`）
@@ -117,28 +116,21 @@ pnpm start             # 首次运行按提示登录 Telegram
 
 ## 插件启用、更新与卸载
 
-启用即把插件文件放入 `plugins/` 并增量加载，禁用即移出。推荐通过 `.tpm`
-命令或面板商城操作，两者逻辑一致；也可手动复制 `plugins-available/` 中的
-`.ts` 文件到 `plugins/` 后发送 `.reload`。
+官方插件全部内置，默认不启用，在面板设置页「内置插件」中逐个开关，
+保存后重载生效；商城「官方内置」栏只读展示，不能安装或卸载。
+`.tpm i <官方插件名>` 会提示已内置。官方插件随框架版本一并更新，
+不单独下载。
 
-`.tpm i <插件名>` 启用插件时先拉取远程清单并比较版本：远程版本较新时
-下载远程文件启用，并同步刷新 `plugins-available/` 副本与本地清单；版本
-相同时直接复制本地 `plugins-available/` 副本启用，不下载文件本体；本地
-版本高于远程时不覆盖，启用本地副本并在结果中说明。结果消息写明来源
-（本地启用/远程更新）与版本号。
-
-`.tpm update`（可带插件名更新单个）逐个比较远程与本地版本，有新版才
-下载覆盖 `plugins/` 与 `plugins-available/` 并增量重载，无新版跳过并汇总
-报告。`.tpm update -f` 为强制更新，覆盖第三方或本地修改版本。
-
-`.tpm rm <插件名>` 卸载时不直接删除文件：官方插件移回
-`plugins-available/`，第三方插件移入 `backups/third-party/` 并告知路径。
+第三方插件通过 `.tpm` 命令或面板商城从已注册的第三方源安装，启用即
+把文件放入 `plugins/` 并增量加载。`.tpm update` 逐个比较远程与本地
+版本，有新版才下载覆盖并增量重载，无新版跳过并汇总报告；
+`.tpm update -f` 为强制更新。`.tpm rm <插件名>` 卸载第三方插件时不
+直接删除文件，移入 `backups/third-party/` 并告知路径。
 
 ### 第三方插件标记与备份
 
-满足任一条件即判定为第三方插件：`plugins/` 中存在但官方清单无此名称；
-名称在清单中但本地文件哈希与清单不一致且文件头版本与清单相同或缺失
-（本地修改或换装）；来源为自定义插件源。面板商城中第三方插件卡片显示
+第三方插件即来自已注册第三方源或本地放入 `plugins/` 的插件。
+第三方源中与官方内置同名的条目会被剔除，不能覆盖内置插件。面板商城中第三方插件卡片显示
 红色「第三方」徽章，并同时显示本地与远程版本及「有更新」徽章；`.tpm`
 列表与搜索中名称后标注 `[第三方]`，更新结果中单独成段报告。
 
@@ -309,16 +301,16 @@ bot 私聊里用按钮管理 telebox（状态、插件商城、重启、日志�
 
 ## 内置插件与帮助栏
 
-系统级插件随框架内置（`src/plugin/`），不出现在商城远程与已安装
+全部官方插件随框架内置：系统级插件位于 `src/plugin/`，官方功能
+插件位于 `src/plugin/official/`。内置插件不出现在商城远程与已安装
 列表中，第三方源同名条目会被剔除；商城「官方内置」栏可只读查看
 全部内置插件（名称、描述、指令与启用状态），不能安装或卸载。
 核心插件 help、panel、tpm、prefix、alias、reload、update 始终启用；
 agent、bf、debug、exec、kitt、leech、loglevel、memory、ping、re、
-sendLog、sudo、sure、switch、watchdog 默认启用，可在面板设置页
-「内置插件」中逐个开关，保存后重载生效。collectbot、dig、
-keep_online、music_hub 为自用内置插件，不进官方插件清单，默认
-关闭，需要时在设置页「内置插件」中开启。普通功能插件仍在商城
-按官方源/第三方源标签页收纳安装。
+sendLog、sudo、sure、switch、watchdog 默认启用；官方功能插件与自用
+插件 collectbot、dig、keep_online 默认关闭。以上均可在面板设置页
+「内置插件」中逐个开关，保存后重载生效。商城只按第三方源标签页
+收纳第三方插件。
 
 面板帮助页按插件收纳分组展示全部插件（含内置）的完整指令文案，
 可搜索、可折叠。每条指令可点击运行：无参数直接执行，有参数弹出
@@ -388,7 +380,7 @@ Enable telebox drop alerts (watchdog)? [y/N]:
 ## 插件清单（<!-- PLUGIN_COUNT -->123<!-- /PLUGIN_COUNT -->）
 
 以下清单由 `node scripts/plugin-manifest.mjs generate` 根据
-`plugins-available/` 与 `plugins.json` 自动生成，请勿手工编辑计数与条目。
+`src/plugin/official/` 与 `plugins.json` 自动生成，请勿手工编辑计数与条目。
 
 <!-- PLUGIN_LIST -->
 - `aban` v1.0.0

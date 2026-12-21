@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
- * TeleBox official plugin manifest tool.
+ * TeleBox official built-in plugin index tool.
  *
  *   node scripts/plugin-manifest.mjs generate
  *   node scripts/plugin-manifest.mjs check
  *   node scripts/plugin-manifest.mjs bump <name> [patch|minor|major]
  *
- * Source of truth: plugins-available/*.ts (each file carries a
+ * Source of truth: src/plugin/official/*.ts (each file carries a
  * `// @telebox-plugin-version: x.y.z` header) + plugins.json
  * (version / desc / sha256 / source / url per plugin).
  * `generate` also refreshes the README plugin count/list markers.
@@ -17,11 +17,11 @@ import { createHash } from "crypto";
 import { fileURLToPath } from "url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const AVAILABLE_DIR = path.join(ROOT, "plugins-available");
+const AVAILABLE_DIR = path.join(ROOT, "src", "plugin", "official");
 const MANIFEST_PATH = path.join(ROOT, "plugins.json");
 const README_PATH = path.join(ROOT, "README.md");
 const RAW_BASE =
-  "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available";
+  "https://raw.githubusercontent.com/EAlyce/telebox/main/src/plugin/official";
 const VERSION_RE = /^\/\/ @telebox-plugin-version:\s*(\d+\.\d+\.\d+)\s*$/m;
 const DEFAULT_VERSION = "1.0.0";
 
@@ -209,7 +209,7 @@ function check() {
   }
   for (const name of manifestNames) {
     if (!names.includes(name))
-      errors.push(`${name}: in plugins.json but plugins-available/${name}.ts missing`);
+      errors.push(`${name}: in plugins.json but src/plugin/official/${name}.ts missing`);
   }
   if (fs.existsSync(README_PATH)) {
     const readme = fs.readFileSync(README_PATH, "utf8");
@@ -220,7 +220,7 @@ function check() {
     if (listMatch) {
       const listed = [...listMatch[1].matchAll(/^- `([^`]+)`/gm)].map((m) => m[1]);
       if (JSON.stringify(listed) !== JSON.stringify(names))
-        errors.push("README plugin list does not match plugins-available/ (run generate)");
+        errors.push("README plugin list does not match src/plugin/official/ (run generate)");
     }
   }
 
@@ -243,7 +243,7 @@ function bump(name, level = "patch") {
   }
   const file = pluginFile(name);
   if (!fs.existsSync(file)) {
-    console.error(`Plugin not found: plugins-available/${name}.ts`);
+    console.error(`Plugin not found: src/plugin/official/${name}.ts`);
     process.exit(1);
   }
   const manifest = readManifest();
