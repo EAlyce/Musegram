@@ -1,11 +1,23 @@
 /**
- * Shared plugin catalog logic for TPM (`.tpm`) and the panel store.
+ * Shared official-plugin catalog logic for TPM (`.tpm`) and the panel store.
  *
- * Official plugins are built-in (src/plugin/official/, default off,
- * toggled in panel Settings) and never listed for install. This catalog
- * only merges registered third-party sources; same-name entries that
- * claim a built-in/official name are dropped during validation.
- * plugins.json is the built-in official index (version/desc/sha256).
+ * Single-repo layout:
+ *   plugins-available/<name>.ts  official plugins, downloaded but not enabled
+ *   plugins/<name>.ts            enabled plugins (loader scans this directory)
+ *   plugins.json                 local copy of the official manifest
+ *   backups/third-party/         third-party / locally modified copies kept
+ *                                before an update overwrites them, and on
+ *                                uninstall of a third-party plugin
+ *
+ * Remote manifest: EAlyce/telebox main/plugins.json; the local
+ * plugins.json is the offline fallback.
+ *
+ * Third-party sources follow docs/third-party-plugin-source.md (format v1):
+ * an envelope manifest ({ formatVersion, source, plugins }) or the legacy
+ * flat plugin map. Multiple sources may be registered; later sources win
+ * name conflicts, third-party sources win over the official source, and
+ * every third-party entry stays marked third-party. Downloads are
+ * SHA-256 verified whenever the manifest declares a hash.
  */
 import fs from "fs";
 import path from "path";
@@ -81,7 +93,7 @@ export interface PluginState {
   /** Local copy registers listener/cron/timer/setup automation. */
   auto: boolean;
   autoKinds: string[];
-  /** Present as built-in official copy. */
+  /** Present in plugins-available/ (downloaded, not enabled). */
   available: boolean;
   /** Version of the enabled copy, else of the available copy. */
   localVersion: string | null;
@@ -147,7 +159,7 @@ export function pluginsDir(): string {
   return path.join(process.cwd(), "plugins");
 }
 export function availableDir(): string {
-  return path.join(process.cwd(), "src", "plugin", "official");
+  return path.join(process.cwd(), "plugins-available");
 }
 /**
  * Installed-but-not-enabled user plugins. Auto side-effect third-party
@@ -769,14 +781,51 @@ export async function fetchAndValidateSource(
  * that fails to fetch is reported in `sources` and does not affect others.
  */
 export async function getPluginCatalog(): Promise<CatalogResult> {
-  // Official plugins are built-in (src/plugin/official/) and never enter
-  // the store; the catalog only merges registered third-party sources.
-  // Same-name entries claiming an official/built-in name are dropped in
-  // validateSourceManifest, so they cannot shadow built-ins.
   const sources: PluginSourceInfo[] = [];
   const bySource: Record<string, PluginCatalog> = {};
   const merged: PluginCatalog = {};
-  const origin: CatalogResult["origin"] = "none";
+
+  let officialData = await fetchIndex(OFFICIAL_INDEX_URL);
+  let origin: CatalogResult["origin"] = "official";
+  if (!officialData) {
+    const local = readLocalManifest();
+    if (Object.keys(local).length > 0) {
+      officialData = local;
+      origin = "local";
+    }
+  }
+  if (officialData) {
+    const parsed = validateSourceManifest(officialData, {
+      url: OFFICIAL_INDEX_URL,
+      official: true,
+    });
+    bySource["official"] = parsed.plugins;
+    for (const [name, entry] of Object.entries(parsed.plugins)) {
+      merged[name] = entry;
+    }
+    sources.push({
+      ...parsed.meta,
+      url: OFFICIAL_INDEX_URL,
+      pluginCount: Object.keys(parsed.plugins).length,
+      error: parsed.errors.length ? parsed.errors.join("；") : undefined,
+    });
+  } else {
+    origin = "none";
+    bySource["official"] = {};
+    sources.push({
+      id: "official",
+      name: "官方源",
+      author: "EAlyce",
+      url: OFFICIAL_INDEX_URL,
+      official: true,
+      legacy: true,
+      formatVersion: 0,
+      pluginCount: 0,
+      error: "官方清单拉取失败且无本地清单",
+      warnings: [],
+    });
+  }
+  const officialNames = new Set(Object.keys(bySource["official"]));
 
   const registered = await getRegisteredSources();
   for (const reg of registered) {
@@ -802,9 +851,13 @@ export async function getPluginCatalog(): Promise<CatalogResult> {
     }
     const parsed = validateSourceManifest(data, { url: reg.url });
     const id = parsed.meta.id;
+    // Two registered sources resolving to the same id: keep both listed,
+    // entries merge under that id with the later source winning.
     bySource[id] = { ...(bySource[id] || {}), ...parsed.plugins };
     for (const [name, entry] of Object.entries(parsed.plugins)) {
-      merged[name] = entry;
+      merged[name] = officialNames.has(name)
+        ? { ...entry, conflictWithOfficial: true }
+        : entry;
     }
     sources.push({
       ...parsed.meta,
@@ -1007,12 +1060,11 @@ export async function downloadVerifiedPlugin(
 }
 
 /**
- * Install one plugin with version comparison:
- * - remote newer than local: download; a third-party enabled copy is
- *   backed up first.
- * - same version: use the local copy (no download).
- * - local newer: keep the local copy, never overwrite it.
- * Legacy catalogs without versions fall back to: local copy if present,
+ * Install / enable one plugin with version comparison:
+ * - remote newer than local: download, enable, refresh plugins-available/
+ *   and the local manifest; a third-party enabled copy is backed up first.
+ * - same version: enable the local plugins-available/ copy (no download).
+ * - local newer: keep and enable the local copy, never overwrite it. * Legacy catalogs without versions fall back to: local copy if present,
  * otherwise download.
  *
  * Auto side-effect rule: a plugin that registers a message listener,
@@ -1054,7 +1106,7 @@ export async function installPluginByName(
     if (!landDisabled && fs.existsSync(disabledPath)) {
       fs.unlinkSync(disabledPath);
     }
-    // Official copies also refresh the built-in copy + local manifest.
+    // Official copies also refresh plugins-available/ + local manifest.
     if (!entry.source || entry.source === "official") {
       fs.writeFileSync(availablePath, res.data, "utf8");
       syncLocalManifestEntry(name, {
@@ -1142,7 +1194,7 @@ export async function installPluginByName(
   if (remoteVersion && state.localVersion) {
     const cmp = compareVersions(remoteVersion, state.localVersion);
     if (cmp > 0) {
-      // The local copy is already at the remote
+      // The local plugins-available/ copy is already at the remote
       // version (and matches the manifest hash): enable it locally
       // instead of downloading the same file again.
       const availableContent = readFileOrNull(availablePath);
@@ -1265,13 +1317,22 @@ export function enablePluginByName(name: string): {
 } {
   if (!isValidPluginName(name)) throw new Error(`非法插件名: ${name}`);
   if (isBuiltinPlugin(name)) {
-    throw new Error(`插件 ${name} 为官方内置，在设置页「内置插件」开关`);
+    throw new Error(`插件 ${name} 为内置插件，在设置页「内置插件」开关`);
   }
   ensureDirs();
   const src = disabledPluginPath(name);
   const dest = enabledPluginPath(name);
   if (fs.existsSync(dest)) return { name, alreadyEnabled: true };
   if (!fs.existsSync(src)) {
+    // Explicit enable of an official feature plugin that is only
+    // downloaded (plugins-available/): copy it into plugins/. This is
+    // a deliberate user command, so auto side-effect plugins may be
+    // enabled this way; installing alone never enables them.
+    const avail = availablePluginPath(name);
+    if (fs.existsSync(avail)) {
+      fs.copyFileSync(avail, dest);
+      return { name, alreadyEnabled: false };
+    }
     throw new Error(`插件 ${name} 未安装，先用 .tpm i ${name} 安装`);
   }
   fs.renameSync(src, dest);
@@ -1285,7 +1346,7 @@ export function disablePluginByName(name: string): {
 } {
   if (!isValidPluginName(name)) throw new Error(`非法插件名: ${name}`);
   if (isBuiltinPlugin(name)) {
-    throw new Error(`插件 ${name} 为官方内置，在设置页「内置插件」开关`);
+    throw new Error(`插件 ${name} 为内置插件，在设置页「内置插件」开关`);
   }
   ensureDirs();
   const src = enabledPluginPath(name);
@@ -1369,7 +1430,7 @@ export async function updatePluginByName(
 }
 
 /**
- * Uninstall (third-party only; built-ins are toggled in Settings):
+ * Uninstall: official plugins move back to plugins-available/, third-party
  * plugins move into backups/third-party/ with a timestamp. Files are never
  * deleted outright.
  */
@@ -1378,9 +1439,6 @@ export function uninstallPluginByName(
   catalog: PluginCatalog,
 ): UninstallOutcome {
   if (!isValidPluginName(name)) throw new Error(`非法插件名: ${name}`);
-  if (isBuiltinPlugin(name)) {
-    throw new Error(`插件 ${name} 为官方内置，不能卸载（设置页「内置插件」可开关）`);
-  }
   const state = getPluginState(name, catalog);
   const src = fs.existsSync(enabledPluginPath(name))
     ? enabledPluginPath(name)
@@ -1406,7 +1464,7 @@ export function uninstallPluginByName(
   if (existing !== null) {
     const existingVersion = parseVersionHeader(existing);
     const enabledVersion = parseVersionHeader(enabledContent);
-    // Keep the newer copy.
+    // Keep the newer official copy in plugins-available/.
     if (compareVersions(existingVersion, enabledVersion) > 0) {
       fs.unlinkSync(src);
       return {

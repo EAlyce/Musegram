@@ -17,7 +17,7 @@ import {
   tryGetCurrentRuntime,
 } from "./runtimeAccess";
 import type { GenerationContext } from "./generationContext";
-import { builtinPluginInfo, getDisabledBuiltins, isBuiltinPlugin, setBuiltinEnabled } from "./builtinPlugins";
+import { getDisabledBuiltins, isBuiltinPlugin } from "./builtinPlugins";
 
 type ClientEventBuilder = NonNullable<Parameters<TeleBoxRuntime["client"]["removeEventHandler"]>[1]>;
 
@@ -211,52 +211,61 @@ function readAliasList(): Array<{ original: string; final: string }> {
 }
 
 /**
- * One-time migration: official plugins used to be enabled by copying
- * them into plugins/. They are built-in now (src/plugin/official/),
- * default off. Any same-name file still in plugins/ means the user had
- * it enabled: switch the built-in on and move the copy to backups/ so
- * it cannot shadow the built-in. Idempotent.
+ * Reverse migration for installs that went through the short-lived
+ * "all official plugins built-in" layout: feature plugins the user had
+ * switched on in Settings (assets/builtin/config.json `enabled`) are
+ * restored as installed+enabled user plugins (plugins/<name>.ts copied
+ * from plugins-available/), so their enabled set is unchanged. Names
+ * that are still built-in are left alone. Idempotent: migrated names
+ * are removed from the built-in config.
  */
-function migrateOfficialUserPlugins(): void {
+function migrateOfficialBuiltinBackToStore(): void {
   try {
-    if (!fs.existsSync(USER_PLUGIN_PATH)) return;
-    for (const file of fs.readdirSync(USER_PLUGIN_PATH)) {
-      if (!file.endsWith(".ts")) continue;
-      const name = path.basename(file, ".ts");
-      if (!builtinPluginInfo(name)?.official) continue;
-      setBuiltinEnabled(name, true);
-      const dir = path.join(process.cwd(), "backups", "official-builtin-migration");
-      fs.mkdirSync(dir, { recursive: true });
-      let dest = path.join(dir, file);
-      let n = 1;
-      while (fs.existsSync(dest)) dest = path.join(dir, name + "." + n++ + ".ts");
-      fs.renameSync(path.join(USER_PLUGIN_PATH, file), dest);
-      console.log("[PLUGIN] 官方插件 " + name + " 已收进内置并保持开启，旧副本移至 " + path.relative(process.cwd(), dest));
+    const cfgFile = path.join(process.cwd(), "assets", "builtin", "config.json");
+    if (!fs.existsSync(cfgFile)) return;
+    const cfg = JSON.parse(fs.readFileSync(cfgFile, "utf8"));
+    if (!Array.isArray(cfg.enabled)) return;
+    const availDir = path.join(process.cwd(), "plugins-available");
+    const keep: string[] = [];
+    let changed = false;
+    for (const name of cfg.enabled) {
+      const avail = path.join(availDir, `${name}.ts`);
+      if (typeof name !== "string" || isBuiltinPlugin(name) || !fs.existsSync(avail)) {
+        keep.push(name);
+        continue;
+      }
+      const dest = path.join(USER_PLUGIN_PATH, `${name}.ts`);
+      fs.mkdirSync(USER_PLUGIN_PATH, { recursive: true });
+      if (!fs.existsSync(dest)) fs.copyFileSync(avail, dest);
+      changed = true;
+      console.log(`[PLUGIN] 官方功能插件 ${name} 已恢复为远程插件并保持开启`);
+    }
+    if (changed) {
+      cfg.enabled = keep;
+      if (Array.isArray(cfg.disabled)) {
+        cfg.disabled = cfg.disabled.filter(
+          (n: unknown) => typeof n !== "string" || isBuiltinPlugin(n) || !fs.existsSync(path.join(availDir, `${n}.ts`)),
+        );
+      }
+      fs.writeFileSync(cfgFile, JSON.stringify(cfg, null, 2) + "\n", "utf8");
     }
   } catch (e) {
-    console.error("[PLUGIN] official built-in migration failed", e);
+    console.error("[PLUGIN] official store migration failed", e);
   }
 }
 
 async function setPlugins(basePath: string, runtime: TeleBoxRuntime) {
-  const isBuiltinDir = basePath === DEFAUTL_PLUGIN_PATH;
-  // Built-in dir scans one level of subdirectories too
-  // (src/plugin/official/*.ts); user plugins stay flat.
-  const files: string[] = [];
-  for (const entry of fs.readdirSync(basePath, { withFileTypes: true })) {
-    if (entry.isFile() && entry.name.endsWith(".ts")) files.push(entry.name);
-    else if (isBuiltinDir && entry.isDirectory()) {
-      for (const sub of fs.readdirSync(path.join(basePath, entry.name))) {
-        if (sub.endsWith(".ts")) files.push(path.join(entry.name, sub));
-      }
-    }
-  }
+  const files = fs
+    .readdirSync(basePath)
+    .filter((file) => file.endsWith(".ts"));
   const aliasList = readAliasList();
 
-  const disabledBuiltins = isBuiltinDir ? getDisabledBuiltins() : new Set<string>();
+  const disabledBuiltins =
+    basePath === DEFAUTL_PLUGIN_PATH ? getDisabledBuiltins() : new Set<string>();
   for (const file of files) {
     const pluginName = path.basename(file, ".ts");
     if (disabledBuiltins.has(pluginName)) {
+      console.log(`[PLUGIN] 内置插件 ${pluginName} 已在设置中关闭，跳过加载`);
       continue;
     }
     const pluginPath = path.resolve(basePath, file);
@@ -268,7 +277,7 @@ async function setPlugins(basePath: string, runtime: TeleBoxRuntime) {
     const record: PluginRecord = {
       plugin,
       file: normalizePath(pluginPath),
-      builtin: isBuiltinDir,
+      builtin: basePath === DEFAUTL_PLUGIN_PATH,
       context: runtime.context.createChild(),
     };
     pluginRecords.set(record.file, record);
@@ -621,7 +630,7 @@ async function unloadPluginsForRuntime(runtime: TeleBoxRuntime) {
 async function loadPluginsForRuntime(runtime: TeleBoxRuntime) {
   pluginLoadDepth++;
   try {
-    migrateOfficialUserPlugins();
+    migrateOfficialBuiltinBackToStore();
     await setPlugins(USER_PLUGIN_PATH, runtime);
     await setPlugins(DEFAUTL_PLUGIN_PATH, runtime);
   } finally {

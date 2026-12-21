@@ -78,7 +78,7 @@ function descFromLocalFile(name: string): string {
   try {
     let fp = path.join(PLUGIN_PATH, `${name}.ts`);
     if (!fs.existsSync(fp)) {
-      fp = path.join(process.cwd(), "src", "plugin", "official", `${name}.ts`);
+      fp = path.join(process.cwd(), "plugins-available", `${name}.ts`);
     }
     if (!fs.existsSync(fp)) {
       fp = path.join(process.cwd(), "src", "plugin", `${name}.ts`);
@@ -200,7 +200,7 @@ export async function tpmSearch(keyword = ""): Promise<{
   items: TpmRemotePlugin[];
   customSource: string | null;
   origin: string;
-  /** Source tabs for the store: third-party sources, then local. Official built-ins have their own read-only tab. */
+  /** Source tabs for the store: official first, then third-party, then local. */
   sources: TpmPluginSource[];
 }> {
   const [{ catalog, customSource, origin, sources, bySource }, db] =

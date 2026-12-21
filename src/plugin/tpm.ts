@@ -349,8 +349,8 @@ async function lifecycleDelay(ms: number, label: string): Promise<void> {
 async function installRemotePlugin(plugin: string, msg: Api.Message) {
   const statusMsg = await sendOrEditMessage(msg, `正在安装插件 ${plugin}...`);
   const { catalog, origin } = await getPluginCatalog();
-  if (Object.keys(catalog).length === 0 && !fs.existsSync(path.join(process.cwd(), "src", "plugin", "official", `${plugin}.ts`))) {
-    await sendOrEditMessage(statusMsg, "无可用第三方插件源（官方插件已内置，设置页「内置插件」开关）");
+  if (Object.keys(catalog).length === 0 && !fs.existsSync(path.join(process.cwd(), "plugins-available", `${plugin}.ts`))) {
+    await sendOrEditMessage(statusMsg, "无法获取远程插件库（官方和自定义源均失败）");
     return;
   }
   try {
@@ -378,7 +378,7 @@ async function installAllPlugins(msg: Api.Message) {
     const { catalog } = await getPluginCatalog();
     const plugins = Object.keys(catalog);
     if (plugins.length === 0) {
-      await sendOrEditMessage(statusMsg, "❌ 无可用第三方插件源（官方插件已内置，设置页「内置插件」开关）");
+      await sendOrEditMessage(statusMsg, "❌ 无法获取远程插件库（官方和自定义源均失败）");
       return;
     }
     await installPluginBatch(plugins, catalog, statusMsg);
@@ -688,7 +688,7 @@ async function uninstallAllPlugins(msg: Api.Message) {
     }
     let text =
       `✅ 已卸载全部插件并刷新缓存\n\n` +
-      `📦 移回内置目录: ${movedOfficial}\n` +
+      `📦 官方插件移回 plugins-available/: ${movedOfficial}\n` +
       `🗄 [第三方] 插件移入备份: ${thirdPartyBackups.length}`;
     if (thirdPartyBackups.length) {
       text += `\n• ${thirdPartyBackups.slice(0, 10).map(htmlEscape).join("\n• ")}`;
@@ -880,7 +880,7 @@ async function search(msg: Api.Message) {
       `• <code>${mainPrefix}tpm update</code> 更新已装\n` +
       `• <code>${mainPrefix}tpm ls</code> 查看记录\n` +
       `• <code>${mainPrefix}tpm rm [名称]</code> 卸载\n` +
-      `• <code>${mainPrefix}tpm rm all</code> 卸载全部第三方插件（移入备份；官方内置不受影响）`;
+      `• <code>${mainPrefix}tpm rm all</code> 卸载全部（官方移回 plugins-available，第三方移入备份）`;
 
     const repoLink = `\n🔗 <b>插件仓库:</b> <a href="${REPO_LINK}">TeleBox</a>`;
 
@@ -1348,7 +1348,7 @@ class TpmPlugin extends Plugin {
 • <code>${mainPrefix}tpm i [插件名1] [插件名2]</code> - 安装多个插件
 • <code>${mainPrefix}tpm i all</code> - 一键安装全部远程插件
 • <code>${mainPrefix}tpm i</code> (回复插件文件) - 安装本地插件文件
-• <code>${mainPrefix}tpm enable [插件名]</code> - 启用插件（自动监听/定时类插件安装后默认关闭，必须用此指令或面板按钮启用；官方内置同样适用）
+• <code>${mainPrefix}tpm enable [插件名]</code> - 启用插件（自动监听/定时类插件安装后默认关闭，必须用此指令或面板按钮启用；内置插件同样适用）
 • <code>${mainPrefix}tpm disable [插件名]</code> - 停用插件（文件保留）
 
 <b>🔄 更新插件:</b>
@@ -1357,7 +1357,7 @@ class TpmPlugin extends Plugin {
 • <code>${mainPrefix}tpm update -f</code> - 强制更新（覆盖 [第三方]/本地修改版本，覆盖前备份到 backups/third-party/ 并告知路径）
 
 <b>🗑️ 卸载插件:</b>
-• <code>${mainPrefix}tpm rm [插件名]</code> (别名: <code>remove</code>, <code>uninstall</code>, <code>un</code>) - 卸载单个第三方插件（移入 backups/ 并告知路径，不直接删除；官方内置在设置页开关）
+• <code>${mainPrefix}tpm rm [插件名]</code> (别名: <code>remove</code>, <code>uninstall</code>, <code>un</code>) - 卸载单个插件（官方移回 plugins-available/，[第三方] 移入 backups/ 并告知路径，不直接删除）
 • <code>${mainPrefix}tpm rm [插件名1] [插件名2]</code> - 卸载多个插件
 • <code>${mainPrefix}tpm rm all</code> - 卸载全部插件并刷新本地缓存
 

@@ -5,7 +5,7 @@
 
 ## 一、现状与目标
 
-现状：官方插件全部内置（`src/plugin/official/`，默认未启用，设置页开关），商城只列第三方源；`plugins.json` 为官方内置索引（
+现状：官方源为单仓 `plugins.json` 清单（129 个插件，`plugins-available/` 下载未启用、
 `plugins/` 已启用）；自定义源仅支持 1 个，配置存 `assets/tpm/source.json`，清单无
 schema 校验，下载不校验哈希，商城列表官方与第三方混排，仅靠红色「第三方」徽章区分。
 
@@ -24,7 +24,7 @@ your-telebox-plugins/
 ├── README.md          # 必备，按第四节模板编写
 ├── LICENSE            # 必备，注明插件许可证
 ├── plugins.json       # 必备，插件清单（标准格式 v1，见第三节）
-└── plugins/           # 插件文件目录
+└── plugins/           # 插件文件目录（推荐名；也可用 plugins-available/）
     ├── example.ts
     └── another.ts
 ```
@@ -188,7 +188,7 @@ your-telebox-plugins/
   跳过并在结果中注明「未校验哈希」）。
 - 仅 HTTPS；URL 含凭据、重定向到非 HTTPS 时拒绝。
 - 更新覆盖第三方/本地修改版前备份到 `backups/third-party/` 并告知路径（现有）。
-- 卸载不直接删除：第三方移入备份；官方内置不能卸载，设置页开关。
+- 卸载不直接删除：官方移回 `plugins-available/`，第三方移入备份（现有）。
 
 ### 5.3 权限声明与提示
 

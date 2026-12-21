@@ -648,7 +648,7 @@
     $$("[data-tpm-uninstall]").forEach((btn) => {
       btn.onclick = () => {
         const name = btn.dataset.tpmUninstall;
-        modal("卸载插件", `确定卸载 <b>${escape(name)}</b>？第三方插件移入 backups 备份，不直接删除；官方内置在设置页开关。`, [
+        modal("卸载插件", `确定卸载 <b>${escape(name)}</b>？官方插件移回 plugins-available，第三方插件移入 backups 备份，不直接删除。`, [
           { label: "取消", primary: false },
           { label: "卸载", primary: true, action: async () => {
             const done = setBtnLoading(btn, "卸载中…");
