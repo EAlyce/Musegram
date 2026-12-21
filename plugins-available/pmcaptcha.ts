@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.8
+// @musegram-plugin-version: 1.0.9
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -133,6 +133,8 @@ const K = {
   BL_WORDS:         "auto_blacklist_words",    // 黑名单关键词列表
   PREMIUM:          "auto_premium",            // Premium 用户策略: "allow"|"ban"|"only"|"none"
   NO_GROUP_REJECT:  "reject_no_common_group",  // 无共同群直接拒绝私聊（回复+举报+拉黑）
+  REJECT_BOT:       "reject_bot_users",        // 不接受 bot 类型用户私聊（回复+举报+拉黑，白名单/已验证/有我方历史消息豁免）
+  HISTORY_WL:       "auto_history_whitelist",  // 有历史对话加白：历史中存在我方发出的消息则自动加入白名单
   ZEN:              "zen_mode",                 // 禅模式：最高优先级拒绝所有私聊（静音+归档+回复）
   ZEN_ESCALATION:   "zen_escalation",           // 禅模式计数升级开关（超阈值警告/举报拉黑）
   ZEN_WARN_AFTER:   "zen_warn_after",           // 禅模式自动回复超过该条数发警告
@@ -172,6 +174,8 @@ const DEFAULT_CONFIG = {
   [K.BL_WORDS]:         [] as string[],    // 黑名单关键词列表
   [K.PREMIUM]:          "none" as string,  // Premium 策略: allow|ban|only|none
   [K.NO_GROUP_REJECT]:  false,             // 无共同群拒绝，默认关
+  [K.REJECT_BOT]:       true,              // 不接受 bot 私聊，默认开（常用 bot 靠白名单/历史对话豁免）
+  [K.HISTORY_WL]:       true,              // 有历史对话（我方发过消息）自动加白，默认开
   [K.ZEN]:              false,             // 禅模式，默认关
   [K.ZEN_ESCALATION]:   true,              // 禅模式计数升级，默认开
   [K.ZEN_WARN_AFTER]:   10,                // 超过 10 条发警告
@@ -341,6 +345,8 @@ const cfg = {
   wlWords:         () => get<string[]>(K.WL_WORDS, []),
   blWords:         () => get<string[]>(K.BL_WORDS, []),
   noGroupReject:   () => get<boolean>(K.NO_GROUP_REJECT, false),
+  rejectBot:       () => get<boolean>(K.REJECT_BOT, true),
+  historyWhitelist:() => get<boolean>(K.HISTORY_WL, true),
   zen:             () => get<boolean>(K.ZEN, false),
   zenEscalation:   () => get<boolean>(K.ZEN_ESCALATION, true),
   zenWarnAfter:    () => {
@@ -1047,6 +1053,31 @@ type AutoRuleResult = "pass" | "block" | "skip";
  *    实际逻辑在 messageListener 的 message.out 分支中。
  */
 
+/** 历史对话中是否存在我方发出的消息（主动对话过）；查不到按无处理，不误伤 */
+async function hasOutgoingHistory(client: TelegramClient, userId: number, currentMsgId: number): Promise<boolean> {
+  try {
+    const messages = await client.getMessages(peerTarget(userId), { limit: 50 });
+    return messages.some((m: any) => m.id !== currentMsgId && m.out);
+  } catch (e) {
+    log(LogLevel.WARN, `hasOutgoingHistory failed for ${userId}`, e);
+    return false;
+  }
+}
+
+/**
+ * 1.5 有历史对话加白 (history_whitelist)
+ *    历史对话中存在我方发出的消息（主动发过/聊过）→ 自动加入白名单放行。
+ */
+async function checkHistoryWhitelist(client: TelegramClient, userId: number, currentMsgId: number): Promise<AutoRuleResult> {
+  if (!cfg.historyWhitelist()) return "skip";
+  if (await hasOutgoingHistory(client, userId, currentMsgId)) {
+    wl.add(userId);
+    log(LogLevel.INFO, `Auto-whitelist user ${userId} by outgoing history`);
+    return "pass";
+  }
+  return "skip";
+}
+
 /**
  * 2. 聊天记录过白 (chat_history)
  *    用户历史消息数 >= N 时自动通过
@@ -1197,6 +1228,9 @@ async function checkPremium(client: TelegramClient, userId: number, message: Api
  */
 async function runAutoRules(client: TelegramClient, userId: number, message: Api.Message): Promise<boolean> {
   // 规则 1: initiative 已在 message.out 分支中处理
+
+  // 规则 1.5: 有历史对话加白（我方发过消息）
+  if (await checkHistoryWhitelist(client, userId, message.id) === "pass") return true;
 
   // 规则 2: 聊天记录过白
   const historyResult = await checkChatHistory(client, userId, message.id);
@@ -1663,9 +1697,8 @@ async function messageListener(message: Api.Message) {
         if (!alreadyVerified && !wl.has(targetId)) {
           const sender = (message as any).sender ?? (message as any)._sender;
           if (sender) cacheUserFromSender(sender);
-          const name = await getDisplayName(client, targetId).catch(() => String(targetId));
-          rec.addVerified(targetId, name, usernameCache.get(targetId));
-          log(LogLevel.INFO, `Auto-verified ${targetId} (we initiated chat)`);
+          wl.add(targetId);
+          log(LogLevel.INFO, `Auto-whitelist ${targetId} (we initiated chat)`);
         }
       }
       return;
@@ -1688,7 +1721,28 @@ async function messageListener(message: Api.Message) {
     await cachePeerFromMessage(message, userId);
 
     const botFlag = sender ? isBotFromSender(sender) : await isBot(client, userId);
-    if (botFlag) return;
+    if (botFlag) {
+      // 不接受 bot 类型用户私聊：禅模式仍跳过 bot（防误伤面板 bot 等系统 bot）；
+      // 白名单/已验证/有我方历史消息（主动聊过的常用 bot）豁免并加白，其余回复拒绝后举报拉黑。
+      if (cfg.zen() || !cfg.rejectBot()) return;
+      if (wl.has(userId) || cfg.verified().some(r => r.id === userId)) return;
+      if (cfg.historyWhitelist() && await hasOutgoingHistory(client, userId, message.id)) {
+        wl.add(userId);
+        log(LogLevel.INFO, `Auto-whitelist bot ${userId} by outgoing history`);
+        return;
+      }
+      log(LogLevel.INFO, `Reject bot user ${userId}`);
+      try {
+        await client.sendMessage(peerTarget(userId), {
+          message: "该用户不接受机器人私聊。",
+        });
+      } catch (e) { log(LogLevel.WARN, `bot reject reply failed ${userId}`, e); }
+      await reportSpam(client, userId);
+      await blockUser(client, userId);
+      const botName = await getDisplayName(client, userId).catch(() => String(userId));
+      rec.addFailed(userId, botName, "auto_block", usernameCache.get(userId));
+      return;
+    }
 
     // 禅模式最高优先级：包括白名单在内所有私聊一律静音归档并回复；
     // 防爆破触发/处理中则改走批量处置队列（归档→举报→拉黑→双方删除）
@@ -2016,6 +2070,8 @@ const pmcaptcha = async (message: Api.Message) => {
         // 自动过白规则状态
         const autoRulesStatus = [
           cfg.initiative() ? "✅ 主动对话" : undefined,
+          cfg.historyWhitelist() ? "✅ 历史对话加白" : undefined,
+          cfg.rejectBot() ? "✅ 不接受bot" : undefined,
           cfg.historyCount() > 0 ? `✅ 聊天记录(${cfg.historyCount()})` : undefined,
           cfg.groupsInCommon() > 0 ? `✅ 共同群(${cfg.groupsInCommon()})` : undefined,
           cfg.wlWords().length > 0 ? `✅ 白词(${cfg.wlWords().length})` : undefined,
@@ -2040,6 +2096,8 @@ const pmcaptcha = async (message: Api.Message) => {
           `<b>自动过白规则</b>\n` +
           `${autoRulesStatus || "（全部禁用）"}\n` +
           `• 主动对话：${cfg.initiative() ? "✅" : "❌"}\n` +
+          `• 历史对话加白：${cfg.historyWhitelist() ? "✅" : "❌"}\n` +
+          `• 不接受bot私聊：${cfg.rejectBot() ? "✅" : "❌"}\n` +
           `• 聊天记录：${cfg.historyCount() > 0 ? `✅ ≥${cfg.historyCount()}条` : "❌"}\n` +
           `• 共同群：${cfg.groupsInCommon() > 0 ? `✅ ≥${cfg.groupsInCommon()}个` : "❌"}\n` +
           `• 白名单词：${cfg.wlWords().length} 个\n` +
@@ -2387,6 +2445,38 @@ const pmcaptcha = async (message: Api.Message) => {
             }
             set(K.NO_GROUP_REJECT, v === "on");
             await edit(`✅ 无共同群拒绝：${v === "on" ? "✅ 已启用" : "❌ 已禁用"}`);
+            break;
+          }
+
+          // ── 不接受 bot 私聊 ─────────────────────────────────────────────
+          case "reject-bot": case "reject_bot": case "bot": {
+            const v = args[2]?.toLowerCase();
+            if (!v || !["on", "off"].includes(v)) {
+              await edit(
+                `当前设置：${cfg.rejectBot() ? "✅ 启用" : "❌ 禁用"}\n\n` +
+                `用法：<code>${mainPrefix}pmc set reject-bot on/off</code>\n\n` +
+                `说明：启用后，bot 类型用户私聊将收到拒绝回复，随后被举报并拉黑；白名单、已验证及有我方历史消息的常用 bot 豁免`
+              );
+              break;
+            }
+            set(K.REJECT_BOT, v === "on");
+            await edit(`✅ 不接受bot私聊：${v === "on" ? "✅ 已启用" : "❌ 已禁用"}`);
+            break;
+          }
+
+          // ── 有历史对话加白 ───────────────────────────────────────────────
+          case "history-wl": case "history_wl": {
+            const v = args[2]?.toLowerCase();
+            if (!v || !["on", "off"].includes(v)) {
+              await edit(
+                `当前设置：${cfg.historyWhitelist() ? "✅ 启用" : "❌ 禁用"}\n\n` +
+                `用法：<code>${mainPrefix}pmc set history-wl on/off</code>\n\n` +
+                `说明：启用后，历史对话中存在我方发出的消息（主动发过/聊过）的用户自动加入白名单放行`
+              );
+              break;
+            }
+            set(K.HISTORY_WL, v === "on");
+            await edit(`✅ 历史对话加白：${v === "on" ? "✅ 已启用" : "❌ 已禁用"}`);
             break;
           }
 
@@ -2844,6 +2934,7 @@ class PMCaptchaPlugin extends Plugin {
       { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: K.ZEN_ANTIBURST, label: "禅模式防爆破", type: "boolean", description: "30 秒内私聊用户数达到触发起点时，逐一归档→举报→拉黑→双方删除；遇操作限制间隔排队等待，不丢队列" },
       { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: K.ZEN_ANTIBURST_AT, label: "防爆破触发起点（30 秒内用户数）", type: "number", min: 100, max: 10000, default: 100, description: "30 秒内同时私聊的不同用户数达到该值触发防爆破；最低 100" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_ENABLED, label: "启用验证", type: "boolean", description: "陌生人私聊时发送验证题" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.REJECT_BOT, label: "不接受bot私聊", type: "boolean", description: "bot 类型用户私聊回复拒绝后举报并拉黑；白名单、已验证及有我方历史消息的常用 bot 豁免加白" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.NO_GROUP_REJECT, label: "无共同群直接拒绝", type: "boolean", description: "无共同群的陌生人回复拒绝说明后举报并拉黑，不走验证；查不到共同群数时不误伤" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_MODE, label: "验证方式", type: "select", description: "只保留表情与个位算数两种", options: [
         { value: CaptchaMode.EMOJI, label: "表情验证（任意贴纸或表情 emoji）" },
@@ -2860,7 +2951,8 @@ class PMCaptchaPlugin extends Plugin {
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "pass_unmute", label: "通过动作：取消静音", type: "boolean", description: "验证通过后取消静音" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "pass_unarchive", label: "通过动作：取消归档", type: "boolean", description: "验证通过后取消归档" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "pass_wl", label: "通过动作：加入白名单", type: "boolean", description: "验证通过后加入白名单，下次免验证" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.INITIATIVE, label: "主动对话过白", type: "boolean", description: "我方主动发起私聊时对方自动通过" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.INITIATIVE, label: "主动发出的消息加白", type: "boolean", description: "我方主动发出消息时，对方自动加入白名单放行" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.HISTORY_WL, label: "有历史对话加白", type: "boolean", description: "历史对话中存在我方发出的消息（主动发过/聊过）时自动加入白名单放行" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.HISTORY_COUNT, label: "聊天记录过白阈值", type: "number", min: -1, max: 1000, default: -1, description: "历史消息数达到该值自动通过；-1 = 禁用" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.GROUPS_IN_COMMON, label: "共同群过白阈值", type: "number", min: -1, max: 10000, default: -1, description: "共同群达到该值自动通过；-1 = 禁用" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.WL_WORDS, label: "白名单关键词", type: "tag-list", tagPlaceholder: "添加关键词", description: "首条消息包含任一关键词自动通过" },
@@ -2888,6 +2980,8 @@ class PMCaptchaPlugin extends Plugin {
         [K.ZEN_ANTIBURST_AT]: cfg.zenAntiburstAt(),
         [K.CAP_ENABLED]: cfg.captchaOn(),
         [K.NO_GROUP_REJECT]: cfg.noGroupReject(),
+        [K.REJECT_BOT]: cfg.rejectBot(),
+        [K.HISTORY_WL]: cfg.historyWhitelist(),
         [K.CAP_MODE]: cfg.mode(),
         [K.CAP_TIMEOUT]: cfg.timeout(),
         [K.CAP_TRIES]: cfg.maxTries(),
@@ -2922,7 +3016,7 @@ class PMCaptchaPlugin extends Plugin {
           K.ZEN_BLOCK_AFTER, K.ZEN_RESET_HOURS, "zen_reset_counts", K.ZEN_ANTIBURST, K.ZEN_ANTIBURST_AT]);
         patch = Object.fromEntries(Object.entries(patch).filter(([k]) => !zenSubKeys.has(k)));
       }
-      const boolKeys = [K.ENABLED, K.ZEN, K.ZEN_ESCALATION, K.ZEN_ANTIBURST, K.CAP_ENABLED, K.NO_GROUP_REJECT, K.INITIATIVE] as const;
+      const boolKeys = [K.ENABLED, K.ZEN, K.ZEN_ESCALATION, K.ZEN_ANTIBURST, K.CAP_ENABLED, K.NO_GROUP_REJECT, K.REJECT_BOT, K.HISTORY_WL, K.INITIATIVE] as const;
       for (const k of boolKeys) {
         if (typeof patch[k] === "boolean") set(k, patch[k]);
       }
