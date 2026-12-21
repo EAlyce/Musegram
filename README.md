@@ -500,7 +500,7 @@ Enable Musegram drop alerts (watchdog)? [y/N]:
 - `sunremove` v1.0.1 — 一键解除被自己做掉的用户
 - `t` v1.0.1 — 🚀 文字转语音/音乐插件
 - `teletype` v1.0.1
-- `theme` v1.0.2 — 🎨 主题转换 · 四端 + 云端
+- `theme` v1.0.3 — 🎨 主题转换 · 四端 + 云端
 - `tmp_admin` v1.0.1 — 临时管理员
 - `trace` v1.0.1 — 自动回应消息。
 - `tts` v1.0.2 — 微软 Azure TTS 配置：Key、Region、语音、风格、语速

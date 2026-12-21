@@ -36,7 +36,6 @@ async function findLogFiles(): Promise<{
     // 项目本地路径（旧约定，向后兼容）
     path.join(process.cwd(), "logs/out.log"),
     path.join(process.cwd(), "logs/error.log"),
-    path.join(process.cwd(), "logs/telebox.log"),
     // 系统日志路径
     "/var/log/telebox/out.log",
     "/var/log/telebox/error.log",

@@ -6,7 +6,7 @@
  * the parent argv flag — so this sets NODE_OPTIONS (merged with any existing).
  *
  * Only applies the flag on Node.js 22+, as it causes errors on earlier versions.
- * Override file path with TB_LOCALSTORAGE_FILE.
+ * Override file path with MUSEGRAM_LOCALSTORAGE_FILE (legacy TB_LOCALSTORAGE_FILE still accepted).
  */
 const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -16,7 +16,7 @@ const os = require('node:os');
 const root = path.join(__dirname, '..');
 const cacheBase = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
 const defaultFile = path.join(cacheBase, 'musegram', 'node-localstorage');
-const lsFile = process.env.TB_LOCALSTORAGE_FILE || defaultFile;
+const lsFile = process.env.MUSEGRAM_LOCALSTORAGE_FILE || process.env.TB_LOCALSTORAGE_FILE || defaultFile;
 
 fs.mkdirSync(path.dirname(lsFile), { recursive: true });
 

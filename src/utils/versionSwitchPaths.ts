@@ -509,7 +509,7 @@ export function completePendingNest(
  * Convert nested layout to flat layout.
  * Moves edition subdirs (home/musegram-classic, home/musegram-next) up one level
  * to become sibling dirs under home's parent.
- * e.g. ~/musegram/telebox-classic + ~/telebox/telebox-next
+ * e.g. ~/musegram/musegram-classic + ~/musegram/musegram-next
  *      → ~/musegram-classic + ~/musegram-next (or ~/musegram + ~/musegram-next)
  * Must run when no process is using the nested dirs as cwd (after pm2 stop).
  */
@@ -625,7 +625,7 @@ export function convertNestedToFlat(home: string): EditionLayout {
  * No pendingNest is set for flat — no restructuring needed.
  *
  * Nested layout (legacy): editions are subdirs under home.
- *   e.g. ~/musegram/telebox-classic + ~/telebox/telebox-next
+ *   e.g. ~/musegram/musegram-classic + ~/musegram/musegram-next
  * If the current install is still flat at home root, pendingNest is set
  * and completePendingNest() moves it into a subdir after PM2 stop.
  */

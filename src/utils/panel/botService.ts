@@ -429,7 +429,7 @@ async function startPanelBotInternal(): Promise<void> {
   });
   void registerPresetCommands(instance);
   // Musegram rename: sync the bot display name (username is immutable
-  // on Telegram; existing bots keep their telebox_* username).
+  // on Telegram; existing bots keep their original username).
   void instance.telegram
     .setMyName(cfg.displayName || "Musegram Panel")
     .catch(() => undefined);

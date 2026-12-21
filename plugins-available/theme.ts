@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.2
+// @musegram-plugin-version: 1.0.3
 import { Plugin } from "@utils/pluginBase";
 import { getPrefixes } from "@utils/pluginManager";
 import { getGlobalClient } from "@utils/runtimeManager";
@@ -2818,7 +2818,7 @@ function parseCloudSettingsJson(buf: Buffer): ThemeDoc | null {
     const obj = JSON.parse(text);
     if (!obj || typeof obj !== "object") return null;
     let settings: any = null;
-    if (((obj.musegramExport === "cloud-theme-settings" || obj.teleboxExport === "cloud-theme-settings") || obj.teleboxExport === "cloud-theme-settings") && obj.settings) settings = obj.settings;
+    if ((obj.musegramExport === "cloud-theme-settings" || obj.teleboxExport === "cloud-theme-settings") && obj.settings) settings = obj.settings;
     else if (hasTlType(obj, "themeSettings") || obj.accentColor != null) settings = obj;
     else if (obj.settings && (hasTlType(obj.settings, "themeSettings") || obj.settings.accentColor != null)) settings = obj.settings;
     if (!settings) return null;

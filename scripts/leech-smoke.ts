@@ -196,7 +196,7 @@ async function runPluginSmoke(): Promise<void> {
   const dbPath = path.join(process.cwd(), "temp", "leech-plugin-smoke.db");
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   cleanupDb(dbPath);
-  process.env.TB_LEECH_DB_PATH = dbPath;
+  process.env.MUSEGRAM_LEECH_DB_PATH = dbPath;
 
   const fakeClient = createFakeClient(createFakeMessages());
   installFakeGlobalClient(fakeClient);
@@ -241,7 +241,7 @@ async function runPluginSmoke(): Promise<void> {
     });
   } finally {
     sqlite.close();
-    delete process.env.TB_LEECH_DB_PATH;
+    delete process.env.MUSEGRAM_LEECH_DB_PATH;
   }
 }
 

@@ -763,9 +763,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/teletype.ts"
   },
   "theme": {
-    "version": "1.0.2",
+    "version": "1.0.3",
     "desc": "🎨 主题转换 · 四端 + 云端",
-    "sha256": "69e0db2dacb7c9edfaa41536f269b446eb7f12c46994e917aa7cd983018b508c",
+    "sha256": "f62f66dcf8d148c9510d6faa5a69877f07b75436d82514507e4a00f9ee3b47d5",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/theme.ts"
   },

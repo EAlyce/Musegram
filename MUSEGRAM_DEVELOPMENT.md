@@ -555,7 +555,7 @@ function isValidPlugin(obj: any): obj is Plugin {
 
 **字段说明**：
 - `name` - 插件名称，不填则自动使用文件名
-- `ignoreEdited` - 命令是否忽略编辑消息，默认从 `TB_CMD_IGNORE_EDITED` 环境变量读取
+- `ignoreEdited` - 命令是否忽略编辑消息，默认从 `MUSEGRAM_CMD_IGNORE_EDITED` 环境变量读取
 - `description` - 插件描述，可以是字符串或函数
 - `cmdHandlers` - 命令处理器，必须实现
 - `listenMessageHandler` - 消息监听器，可选
@@ -620,7 +620,7 @@ await setPlugins(DEFAUTL_PLUGIN_PATH);
 - 仅当消息以配置的前缀开头时触发
 - 默认前缀：`.` `。` `$`
 - 开发环境前缀：`!` `！`
-- 通过 `TB_PREFIX` 环境变量自定义
+- 通过 `MUSEGRAM_PREFIX` 环境变量自定义
 
 **示例**：
 ```typescript
@@ -917,16 +917,16 @@ const info = getMusegramInfo(); // 获取Musegram系统信息
 
 ```bash
 # 命令前缀（空格分隔多个前缀）
-TB_PREFIX=". 。"
+MUSEGRAM_PREFIX=". 。"
 
 # Sudo命令前缀（可选）
-TB_SUDO_PREFIX="# $"
+MUSEGRAM_SUDO_PREFIX="# $"
 
 # 全局设置命令是否忽略编辑的消息
-TB_CMD_IGNORE_EDITED=false
+MUSEGRAM_CMD_IGNORE_EDITED=false
 
 # 设置哪些插件的监听不忽略编辑的消息（空格分隔）
-TB_LISTENER_HANDLE_EDITED="sudo sure"
+MUSEGRAM_LISTENER_HANDLE_EDITED="sudo sure"
 ```
 
 #### package.json - 项目配置
@@ -974,10 +974,10 @@ TB_LISTENER_HANDLE_EDITED="sudo sure"
 
 ```bash
 # 生产环境命令前缀
-TB_PREFIX=". 。"
+MUSEGRAM_PREFIX=". 。"
 
 # Sudo命令前缀（管理员专用）
-TB_SUDO_PREFIX="# $"
+MUSEGRAM_SUDO_PREFIX="# $"
 ```
 
 **说明**：
@@ -989,15 +989,15 @@ TB_SUDO_PREFIX="# $"
 
 ```bash
 # 全局设置命令是否忽略编辑的消息
-TB_CMD_IGNORE_EDITED=false
+MUSEGRAM_CMD_IGNORE_EDITED=false
 
 # 设置哪些插件的监听不忽略编辑的消息
-TB_LISTENER_HANDLE_EDITED="sudo sure"
+MUSEGRAM_LISTENER_HANDLE_EDITED="sudo sure"
 ```
 
 **说明**：
-- `TB_CMD_IGNORE_EDITED` - 控制命令处理器是否响应编辑后的消息
-- `TB_LISTENER_HANDLE_EDITED` - 指定哪些插件的监听器处理编辑消息
+- `MUSEGRAM_CMD_IGNORE_EDITED` - 控制命令处理器是否响应编辑后的消息
+- `MUSEGRAM_LISTENER_HANDLE_EDITED` - 指定哪些插件的监听器处理编辑消息
 - 用空格分隔多个插件名
 
 #### 开发模式配置
@@ -1022,12 +1022,12 @@ npm run dev
 
 ```bash
 # 命令前缀配置
-TB_PREFIX=". 。"
-TB_SUDO_PREFIX="# $"
+MUSEGRAM_PREFIX=". 。"
+MUSEGRAM_SUDO_PREFIX="# $"
 
 # 插件行为配置
-TB_CMD_IGNORE_EDITED=false
-TB_LISTENER_HANDLE_EDITED="sudo sure"
+MUSEGRAM_CMD_IGNORE_EDITED=false
+MUSEGRAM_LISTENER_HANDLE_EDITED="sudo sure"
 
 # 开发模式（可选）
 # NODE_ENV=development
@@ -2255,7 +2255,7 @@ const caption = MessageFormatter.buildHtml([
    - 在 `index.ts` 中通过 `import "./hook/patches/telegram.patch"` 加载
 
 3. **环境变量默认值**
-   - `TB_CMD_IGNORE_EDITED` 默认为 "true"
+   - `MUSEGRAM_CMD_IGNORE_EDITED` 默认为 "true"
    - `listenMessageHandlerIgnoreEdited` 默认为 true
    - 大部分插件默认忽略编辑消息
 
@@ -2953,9 +2953,9 @@ class SchedulePlugin extends Plugin {
       description: "每日报告",
       handler: async (client: any) => {
         const cmdIgnoreEdited = !!JSON.parse(
-          process.env.TB_CMD_IGNORE_EDITED || "true"  // 默认为true，忽略编辑消息
+          process.env.MUSEGRAM_CMD_IGNORE_EDITED || "true"  // 默认为true，忽略编辑消息
         );
-        const chatId = process.env.TB_REPORT_CHAT || "me";
+        const chatId = process.env.MUSEGRAM_REPORT_CHAT || "me";
         await client.sendMessage(chatId, {
           message: "📅 每日报告\n\n今天是新的一天，加油！"
         });
