@@ -48,32 +48,8 @@ type IntervalHandle = ReturnType<typeof setInterval>;
 
 const DEFAULT_DRAIN_TIMEOUT_MS = 15_000;
 
-// FinalizationRegistry 兜底：若 drain() 未被显式调用，GC 时自动尝试清理
-const FinalizationRegistryCtor = (globalThis as any).FinalizationRegistry;
-// held value must NOT be the same as target (Node 24+ throws: "target and holdings must not be same")
-// Use a lightweight holder object instead of `this`
-const finalizationRegistry = new FinalizationRegistryCtor((holder: { ctx: GenerationContext; gen: number }) => {
-  const ctx = holder.ctx;
-  if (ctx["lifecycleState"] !== "disposed") {
-    console.warn(`[GEN ${holder.gen}] FinalizationRegistry triggered — generation was not properly disposed, cleaning up...`);
-    // 同步清理：只能清理同步资源，异步资源无法 await
-    const disposables = ctx["disposables"] as Set<DisposableEntry>;
-    const tasks = ctx["tasks"] as Set<TaskEntry>;
-    for (const entry of disposables) {
-      try {
-        const result = entry.dispose();
-        if (result && typeof (result as Promise<void>).then === "function") {
-          // 异步清理无法 await，只能 fire-and-forget
-          (result as Promise<void>).catch((e) => console.error(`[GEN ${holder.gen}] Late async disposable failed:`, e));
-        }
-      } catch (e) {
-        console.error(`[GEN ${holder.gen}] Late disposable failed:`, e);
-      }
-    }
-    disposables.clear();
-    tasks.clear();
-  }
-});
+// 注：不使用 FinalizationRegistry 兜底。held value 若引用 ctx 本身会形成强引用环，
+// ctx 永不被 GC（2026-12-21 内存排查）；清理统一走显式 drain/dispose。
 
 function toError(reason: unknown): Error {
   if (reason instanceof Error) return reason;
@@ -99,18 +75,10 @@ export class GenerationContext {
   private abortCause: unknown;
   private readonly children = new Set<GenerationContext>();
   private parent: GenerationContext | null = null;
-  // FinalizationRegistry unregister token (holder object passed as 3rd arg to register)
-  private readonly _frHolder: { ctx: GenerationContext; gen: number };
 
   constructor(generation: number) {
     this.generation = generation;
     this.createdAt = Date.now();
-    // 注册 FinalizationRegistry 兜底清理
-    // held value must NOT be the same as target (Node 24+ throws)
-    // Use a lightweight holder object with ctx reference and gen number
-    const holder = { ctx: this, gen: generation };
-    this._frHolder = holder;
-    finalizationRegistry.register(this, holder, holder);
   }
 
   get signal(): AbortSignal {
@@ -147,7 +115,13 @@ export class GenerationContext {
     if (this.signal.aborted) {
       child.abort(this.abortCause);
     } else {
-      this.signal.addEventListener("abort", () => child.abort(this.abortCause), { once: true });
+      const onAbort = () => child.abort(this.abortCause);
+      this.signal.addEventListener("abort", onAbort, { once: true });
+      // 子作用域 dispose 后摘掉父 signal 上的监听，否则每次单插件
+      // 装卸都在父 signal 上留一个引用 child 的闭包，累积泄漏。
+      child.trackDisposable(() => this.signal.removeEventListener("abort", onAbort), {
+        label: "child-abort-link",
+      });
     }
     return child;
   }
@@ -415,10 +389,6 @@ export class GenerationContext {
       : this.tasks.size;
 
     this.parent?.children.delete(this);
-
-    // 从 FinalizationRegistry 注销，避免重复清理
-    // Use holder as unregister token (same object passed as 3rd arg to register)
-    finalizationRegistry.unregister(this._frHolder);
 
     return {
       completed: !timedOut && errors.length === 0,

@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @telebox-plugin-version: 1.0.1
 import { Plugin } from "@utils/pluginBase";
 import { getCurrentGenerationContext } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -1073,6 +1073,10 @@ class BanManager {
       const peer = await this.resolveParticipant(client, userId, participant);
       if (!(await tgReportSpam(client, peer, "骚扰广告"))) throw new Error("report failed");
       this.reportedIds.add(userId);
+      // 去重集上限：超 1000 按插入序淘汰最旧，防长期运行无界增长
+      if (this.reportedIds.size > 1000) {
+        for (const old of this.reportedIds) { this.reportedIds.delete(old); if (this.reportedIds.size <= 800) break; }
+      }
       console.log('[aban] Reported ' + userId);
       return true;
     } catch (error: any) {

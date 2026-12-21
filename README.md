@@ -389,7 +389,7 @@ Enable Musegram drop alerts (watchdog)? [y/N]:
 `plugins-available/` 与 `plugins.json` 自动生成，请勿手工编辑计数与条目。
 
 <!-- PLUGIN_LIST -->
-- `aban` v1.0.0
+- `aban` v1.0.1
 - `acron` v1.0.0 — 定时发送/转发/复制/置顶/取消置顶/删除消息/执行命令
 - `admin_board` v1.0.0
 - `aff` v1.0.0 — ✈️ 机场Affiliate信息管理

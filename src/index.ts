@@ -4,6 +4,7 @@ import { logger } from "@utils/logger"; // 引入 logger 以便尽早初始化
 import { startRuntime, shutdownRuntime } from "@utils/runtimeManager";
 import { initPluginBaseConfig } from "@utils/pluginBase";
 import { cleanCoreDumps } from "@utils/coreDumpCleaner";
+import { startMemoryMonitor } from "@utils/memoryMonitor";
 import "./hook/patches/telegram.patch";
 
 initPluginBaseConfig();
@@ -47,6 +48,7 @@ if (httpProxy || httpsProxy) {
 
 // 启动时自动清理工作目录下的 core dump 文件
 cleanCoreDumps();
+startMemoryMonitor();
 
 // Global error handlers to prevent unhandled rejections and exceptions
 // from crashing the process silently. These log the error for debugging.

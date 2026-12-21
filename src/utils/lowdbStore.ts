@@ -201,10 +201,22 @@ export async function openStore<T extends object>(file: string, init: T): Promis
       }
     }
   }
+  // ops 无界累积防护：插件只改 data 不 write 时 ops/overlay 会一直涨。
+  // 超阈值自动落盘（异步，不阻塞赋值路径）。
+  let flushScheduled = false;
+  const maybeAutoFlush = () => {
+    if (ops.length < 5000 || flushScheduled) return;
+    flushScheduled = true;
+    queueMicrotask(() => {
+      flushScheduled = false;
+      void store.write().catch((e) => console.error("[lowdbStore] auto-flush failed:", e));
+    });
+  };
   const rec = recording(resolve, ensureSpine, ops);
   const data = rec.view;
   const store: Store<T> = {
     get data() {
+      maybeAutoFlush();
       return data;
     },
     set data(next: T) {

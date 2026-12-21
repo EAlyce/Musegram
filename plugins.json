@@ -1,8 +1,8 @@
 {
   "aban": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "7dafc8a860341ca5a923da2baa0dc0e90336a25f757e6092b67f78ae5164f5a0",
+    "sha256": "2dcab6b3cd7d62e393df1621d597f905955fda5a39b9edae393a58bfc99e1904",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/aban.ts"
   },
