@@ -2032,26 +2032,27 @@
     return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) +
       " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
   }
-  function userListRows(users) {
+  function userListRows(users, readonly) {
     if (!Array.isArray(users) || !users.length) {
       return `<div class="user-list-empty">列表为空</div>`;
     }
     return users.map((u) => {
       const name = u.name || String(u.id);
-      const sub = [u.username ? "@" + u.username : "", "ID " + u.id, userListTime(u.time)].filter(Boolean).join(" · ");
+      const sub = [u.username ? "@" + u.username : "", "ID " + u.id, userListTime(u.time), u.result || ""].filter(Boolean).join(" · ");
       const avatar = typeof u.avatar === "string" && u.avatar.startsWith("data:image/") ? u.avatar : "/logo-circle.png";
       return `<div class="user-list-row" data-user-id="${escape(String(u.id))}">
         <img class="user-list-avatar" src="${escape(avatar)}" alt="" loading="lazy" onerror="this.onerror=null;this.src='/logo-circle.png'" />
         <div class="user-list-main"><div class="user-list-name">${escape(name)}</div><div class="user-list-sub">${escape(sub)}</div></div>
-        <button type="button" class="btn sm text remove-user" title="移除"><span class="material-icons-round">close</span></button>
+        ${readonly ? "" : `<button type="button" class="btn sm text remove-user" title="移除"><span class="material-icons-round">close</span></button>`}
       </div>`;
     }).join("");
   }
   function renderUserListEditor(values, field) {
     const users = Array.isArray(values[field.key]) ? values[field.key] : [];
+    const unit = field.userListCountUnit || "人";
     return `<div class="user-list-editor" data-field-key="${escape(field.key)}">
-      <div class="user-list-head"><span class="user-list-count">共 ${users.length} 人</span><button type="button" class="btn sm filled refresh-user-list"><span class="material-icons-round">refresh</span>刷新</button></div>
-      <div class="user-list-rows">${userListRows(users)}</div>
+      <div class="user-list-head"><span class="user-list-count">共 ${users.length} ${escape(unit)}</span><button type="button" class="btn sm filled refresh-user-list"><span class="material-icons-round">refresh</span>刷新</button></div>
+      <div class="user-list-rows">${userListRows(users, field.userListReadonly)}</div>
     </div>`;
   }
   function wireUserListEditor(id, form, field) {
@@ -2061,9 +2062,10 @@
     const rowsEl = container.querySelector(".user-list-rows");
     const countEl = container.querySelector(".user-list-count");
     const refreshBtn = container.querySelector(".refresh-user-list");
+    const unit = field.userListCountUnit || "人";
     const applyUsers = (users) => {
-      rowsEl.innerHTML = userListRows(users);
-      countEl.textContent = "共 " + users.length + " 人";
+      rowsEl.innerHTML = userListRows(users, field.userListReadonly);
+      countEl.textContent = "共 " + users.length + " " + unit;
     };
     refreshBtn.addEventListener("click", async () => {
       if (refreshBtn.disabled) return;
@@ -2073,7 +2075,7 @@
         const data = await get("/settings/" + encodeURIComponent(id));
         const users = Array.isArray(data.values?.[field.key]) ? data.values[field.key] : [];
         applyUsers(users);
-        toast("✅ " + field.label + " 已刷新（" + users.length + " 人）", 1600);
+        toast("✅ " + field.label + " 已刷新（" + users.length + " " + unit + "）", 1600);
         try { tg?.HapticFeedback?.notificationOccurred("success"); } catch {}
       } catch (e) {
         toast("❌ 刷新失败：" + e.message, 4000);
@@ -2095,8 +2097,8 @@
       if (ok) {
         row.remove();
         const n = rowsEl.querySelectorAll(".user-list-row").length;
-        countEl.textContent = "共 " + n + " 人";
-        if (!n) rowsEl.innerHTML = userListRows([]);
+        countEl.textContent = "共 " + n + " " + unit;
+        if (!n) rowsEl.innerHTML = userListRows([], field.userListReadonly);
       } else {
         rm.disabled = false;
       }

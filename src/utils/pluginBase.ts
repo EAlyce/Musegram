@@ -70,6 +70,10 @@ export interface PanelSettingField {
   tagAllowDuplicates?: boolean;
   /** Grey out + disable this field while another field equals a value (temporarily inactive). */
   disabledWhen?: { key: string; equals?: unknown; hint?: string };
+  /** For user-list: hide per-item remove (read-only list, e.g. recent PM log). */
+  userListReadonly?: boolean;
+  /** For user-list: count unit label (default 人, e.g. 条 for logs). */
+  userListCountUnit?: string;
 }
 
 /** Supported field types */

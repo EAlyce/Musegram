@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.11
+// @musegram-plugin-version: 1.0.12
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -152,12 +152,14 @@ const D = {
   ZEN_COUNTS: "zen_counts",          // 禅模式按用户自动回复计数（持久化）
   ZEN_BURST_QUEUE: "zen_burst_queue", // 防爆破待处理队列（持久化，重启不丢）
   WL_ADDED: "whitelist_added",        // 白名单加白时间记录 [{id,time}]（面板列表显示最早私聊/加白时间）
+  PM_LOG: "pm_log",                   // 最近私聊日志 [{id,name,username,time,result}]（面板可视化，上限 200 条）
 } as const;
 
 interface VerifiedRecord { id: number; name: string; username?: string; time: string }
 interface FailedRecord   { id: number; name: string; username?: string; time: string; reason: "timeout" | "max_tries" | "auto_block" }
 interface ZenCountRecord { id: number; count: number; lastTime: string; punished?: boolean }
 interface WlAddedRecord { id: number; time: string }
+interface PmLogRecord { id: number; name: string; username?: string; time: string; result: string }
 
 const DEFAULT_CONFIG = {
   [K.ENABLED]:         true,
@@ -206,6 +208,7 @@ const DEFAULT_DATA = {
   [D.ZEN_COUNTS]: [] as ZenCountRecord[],
   [D.ZEN_BURST_QUEUE]: [] as number[],
   [D.WL_ADDED]: [] as WlAddedRecord[],
+  [D.PM_LOG]: [] as PmLogRecord[],
 };
 
 // ─── 数据库 ───────────────────────────────────────────────────────────────────
@@ -375,6 +378,7 @@ const cfg = {
   },
   zenBurstQueue:   () => get<number[]>(D.ZEN_BURST_QUEUE, []),
   wlAdded:         () => get<WlAddedRecord[]>(D.WL_ADDED, []),
+  pmLog:           () => get<PmLogRecord[]>(D.PM_LOG, []),
   premium:         (): PremiumStrategy => {
     const v = get<string>(K.PREMIUM, "none");
     return PREMIUM_STRATEGIES.includes(v as PremiumStrategy) ? v as PremiumStrategy : "none";
@@ -405,6 +409,22 @@ const wl = {
   },
   clear: ()           => { set(D.WHITELIST, []); set(D.WL_ADDED, []); }
 };
+
+// ─── 最近私聊日志（面板可视化：头像/昵称/用户名/ID/时间/处置结果）────────────
+// 每条进来的私聊记一条，处置结果随分支落定；上限 200 条，面板显示最近 50 条。
+function addPmLog(userId: number, result: string) {
+  if (!dbReady || !(userId > 0)) return;
+  const entry: PmLogRecord = {
+    id: userId,
+    name: nameCache.get(userId) || String(userId),
+    ...(usernameCache.get(userId) ? { username: usernameCache.get(userId) } : {}),
+    time: new Date().toISOString(),
+    result,
+  };
+  const list = cfg.pmLog().filter(r => r && Number(r.id) > 0);
+  list.push(entry);
+  set(D.PM_LOG, list.slice(-200));
+}
 
 // ─── 验证记录 ─────────────────────────────────────────────────────────────────
 
@@ -613,6 +633,18 @@ async function blockUser(client: TelegramClient, userId: number): Promise<boolea
   } catch (e) {
     log(LogLevel.ERROR, `block failed after retries ${userId}`, e);
     await notifySelf(client, `❌ PMCaptcha 拉黑失败：${userId}\n${htmlEscape(String((e as any)?.message ?? e))}`);
+    return false;
+  }
+}
+
+async function unblockUser(client: TelegramClient, userId: number): Promise<boolean> {
+  try {
+    const peer = await resolveInputPeer(client, userId);
+    await client.invoke(new Api.contacts.Unblock({ id: peer }));
+    log(LogLevel.INFO, `Unblocked ${userId}`);
+    return true;
+  } catch (e) {
+    log(LogLevel.WARN, `unblock failed ${userId}`, e);
     return false;
   }
 }
@@ -966,6 +998,7 @@ async function sendCaptcha(client: TelegramClient, userId: number): Promise<void
           if (!isStateCurrent(state)) return;
           rec.addFailed(userId, name, "timeout", usernameCache.get(userId));
           rec.delVerified(userId);
+          addPmLog(userId, "验证超时，已执行失败动作");
           await cleanupCaptchaMessages(client, userId, st);
           if (!isStateCurrent(state)) return;
           try {
@@ -994,13 +1027,14 @@ async function handleReply(client: TelegramClient, userId: number, input: string
   if (!state || !isStateCurrent(state)) return;
 
   const isEmojiMode = normalizeCaptchaMode(state.mode) === CaptchaMode.EMOJI;
-  if (!input.trim() && !emojiReply) return;
+  if (!input.trim() && !emojiReply) { addPmLog(userId, "验证回复（非文字）"); return; }
 
   if (incomingMsgId && state.msgIds.length < 200) state.msgIds.push(incomingMsgId);
 
   if (!state.answer) {
     log(LogLevel.WARN, `handleReply: empty answer for user ${userId}`);
     removeCaptchaState(userId);
+    addPmLog(userId, "验证状态异常");
     await cleanupCaptchaMessages(client, userId, state);
     try { await client.sendMessage(peerTarget(userId), { message: "❌ 验证状态异常，请联系对方重置。", parseMode: "html" }); } catch {}
     return;
@@ -1017,6 +1051,7 @@ async function handleReply(client: TelegramClient, userId: number, input: string
     if (!isStateCurrent(state)) return;
     rec.addVerified(userId, name, usernameCache.get(userId));
     rec.delFailed(userId);
+    addPmLog(userId, "验证通过");
     log(LogLevel.INFO, `User ${userId} passed captcha`);
     await runPassActions(client, userId);
     if (!isStateCurrent(state)) return;
@@ -1037,6 +1072,7 @@ async function handleReply(client: TelegramClient, userId: number, input: string
     if (!isStateCurrent(state)) return;
     rec.addFailed(userId, name, "max_tries", usernameCache.get(userId));
     rec.delVerified(userId);
+    addPmLog(userId, "验证失败（次数用完），已执行失败动作");
     log(LogLevel.INFO, `User ${userId} failed captcha (max tries)`);
     try {
       await client.sendMessage(peerTarget(userId), { message: "❌ 验证失败次数过多，对话已被限制。", parseMode: "html" });
@@ -1044,6 +1080,7 @@ async function handleReply(client: TelegramClient, userId: number, input: string
     if (!isStateCurrent(state)) return;
     await runFailActions(client, userId);
   } else {
+    addPmLog(userId, "验证答错");
     const hint = remaining === Infinity ? "请重试。" : `请重试（剩余次数：${remaining}）`;
     try {
       const wrongText = isEmojiMode ? `❌ 请发送任意贴纸或表情 emoji，${htmlEscape(hint)}` : `❌ 答案错误，${htmlEscape(hint)}`;
@@ -1236,21 +1273,21 @@ async function checkPremium(client: TelegramClient, userId: number, message: Api
 
 /**
  * 执行所有自动过白规则（按优先级顺序）
- * 返回 true 表示已处理（通过或拦截），messageListener 应直接返回
- * 返回 false 表示继续走验证码流程
+ * 返回处置结果文案表示已处理（通过或拦截），messageListener 记录私聊日志后返回
+ * 返回 null 表示继续走验证码流程
  */
-async function runAutoRules(client: TelegramClient, userId: number, message: Api.Message): Promise<boolean> {
+async function runAutoRules(client: TelegramClient, userId: number, message: Api.Message): Promise<string | null> {
   // 规则 1: initiative 已在 message.out 分支中处理
 
   // 规则 1.5: 有历史对话加白（我方发过消息）
-  if (await checkHistoryWhitelist(client, userId, message.id) === "pass") return true;
+  if (await checkHistoryWhitelist(client, userId, message.id) === "pass") return "历史对话自动加白放行";
 
   // 规则 2: 聊天记录过白
   const historyResult = await checkChatHistory(client, userId, message.id);
-  if (historyResult === "pass") return true;
+  if (historyResult === "pass") return "聊天记录达阈值自动放行";
   if (historyResult === "block") {
     await executeBlockActions(client, userId);
-    return true;
+    return "自动拦截处置";
   }
 
   // 规则 2.5: 无共同群直接拒绝（回复说明 → 举报 → 拉黑，不走验证）
@@ -1271,7 +1308,7 @@ async function runAutoRules(client: TelegramClient, userId: number, message: Api
         await blockUser(client, userId);
         const name = await getDisplayName(client, userId).catch(() => String(userId));
         rec.addFailed(userId, name, "auto_block", usernameCache.get(userId));
-        return true;
+        return "无共同群拒绝，举报并拉黑";
       }
     } catch (e) {
       // 查不到共同群数时不误伤，放行到后续规则/验证
@@ -1281,29 +1318,29 @@ async function runAutoRules(client: TelegramClient, userId: number, message: Api
 
   // 规则 3: 共同群过白
   const groupsResult = await checkGroupsInCommon(client, userId);
-  if (groupsResult === "pass") return true;
+  if (groupsResult === "pass") return "共同群达阈值自动放行";
   if (groupsResult === "block") {
     await executeBlockActions(client, userId);
-    return true;
+    return "自动拦截处置";
   }
 
   // 规则 4: 关键词过白 / 黑名单拦截
   const wordResult = await checkWordFilter(client, userId, message);
-  if (wordResult === "pass") return true;
+  if (wordResult === "pass") return "白名单关键词自动放行";
   if (wordResult === "block") {
     await executeBlockActions(client, userId);
-    return true;
+    return "黑名单关键词拦截处置";
   }
 
   // 规则 5: Premium 用户策略
   const premiumResult = await checkPremium(client, userId, message);
-  if (premiumResult === "pass") return true;
+  if (premiumResult === "pass") return "Premium 策略自动放行";
   if (premiumResult === "block") {
     await executeBlockActions(client, userId);
-    return true;
+    return "Premium 策略拦截处置";
   }
 
-  return false; // 所有规则都未触发，继续正常验证流程
+  return null; // 所有规则都未触发，继续正常验证流程
 }
 
 /**
@@ -1753,11 +1790,12 @@ async function messageListener(message: Api.Message) {
     if (botFlag) {
       // 不接受 bot 类型用户私聊：禅模式仍跳过 bot（防误伤面板 bot 等系统 bot）；
       // 白名单/已验证/有我方历史消息（主动聊过的常用 bot）豁免并加白，其余回复拒绝后举报拉黑。
-      if (cfg.zen() || !cfg.rejectBot()) return;
-      if (wl.has(userId) || cfg.verified().some(r => r.id === userId)) return;
+      if (cfg.zen() || !cfg.rejectBot()) { addPmLog(userId, "bot 私聊（未拦截）"); return; }
+      if (wl.has(userId) || cfg.verified().some(r => r.id === userId)) { addPmLog(userId, "bot 放行（白名单/已验证）"); return; }
       if (cfg.historyWhitelist() && await hasOutgoingHistory(client, userId, message.id)) {
         wl.add(userId);
         log(LogLevel.INFO, `Auto-whitelist bot ${userId} by outgoing history`);
+        addPmLog(userId, "bot 历史对话自动加白放行");
         return;
       }
       log(LogLevel.INFO, `Reject bot user ${userId}`);
@@ -1770,35 +1808,41 @@ async function messageListener(message: Api.Message) {
       await blockUser(client, userId);
       const botName = await getDisplayName(client, userId).catch(() => String(userId));
       rec.addFailed(userId, botName, "auto_block", usernameCache.get(userId));
+      addPmLog(userId, "bot 拒绝，举报并拉黑");
       return;
     }
 
     // 防爆破独立判定（不依附禅模式）：30 秒内私聊用户数达触发起点即批量处置，
     // 触发/处理中接管全部私聊（含白名单）；未触发走正常流程。
-    if (noteZenBurstArrival(client, userId)) return;
+    if (noteZenBurstArrival(client, userId)) { addPmLog(userId, "防爆破接管处置"); return; }
 
     // 禅模式最高优先级：包括白名单在内所有私聊一律静音归档并回复
     if (cfg.zen()) {
+      addPmLog(userId, "禅模式静音归档");
       await enqueueZenMode(client, userId);
       return;
     }
 
-    if (wl.has(userId)) return;
+    if (wl.has(userId)) { addPmLog(userId, "白名单放行"); return; }
 
     if (states.has(userId)) {
       await handleReply(client, userId, message.text || "", message.id, isEmojiMessage(message));
       return;
     }
 
-    if (cfg.verified().some(r => r.id === userId)) return;
+    if (cfg.verified().some(r => r.id === userId)) { addPmLog(userId, "已验证放行"); return; }
 
     // ── 运行自动过白规则 ──
-    if (await runAutoRules(client, userId, message)) return;
+    const autoResult = await runAutoRules(client, userId, message);
+    if (autoResult) { addPmLog(userId, autoResult); return; }
 
     await archiveChat(client, userId);
     await muteChat(client, userId);
     if (cfg.captchaOn()) {
+      addPmLog(userId, "陌生人私聊，已发送验证");
       await sendCaptcha(client, userId);
+    } else {
+      addPmLog(userId, "陌生人私聊，静音归档（未开验证）");
     }
   } catch (e) {
     log(LogLevel.ERROR, "Listener error", e);
@@ -2989,6 +3033,7 @@ class PMCaptchaPlugin extends Plugin {
       { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: "zen_reset_counts", label: "立即清零禅模式计数", type: "boolean", description: "打开即清零全部用户计数并自动复位" },
       { key: K.ZEN_ANTIBURST, label: "防爆破", type: "boolean", description: "独立开关，不依附禅模式：30 秒内私聊用户数达到触发起点时，逐一归档→举报→拉黑→双方删除；遇操作限制间隔排队等待，不丢队列" },
       { disabledWhen: { key: K.ZEN_ANTIBURST, equals: false, hint: "防爆破未开启，此功能临时失效" }, key: K.ZEN_ANTIBURST_AT, label: "防爆破触发起点（30 秒内用户数）", type: "number", min: 100, max: 10000, default: 100, description: "30 秒内同时私聊的不同用户数达到该值触发防爆破；最低 100" },
+      { key: "pm_log_users", label: "最近私聊日志", type: "user-list", userListReadonly: true, userListCountUnit: "条", description: "最近私聊记录：头像 / 昵称 / 用户名 / ID / 时间 / 处置结果；无头像显示 Musegram 图标；点刷新实时拉取" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_ENABLED, label: "启用验证", type: "boolean", description: "陌生人私聊时发送验证题" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.REJECT_BOT, label: "不接受bot私聊", type: "boolean", description: "bot 类型用户私聊回复拒绝后举报并拉黑；白名单、已验证及有我方历史消息的常用 bot 豁免加白" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.NO_GROUP_REJECT, label: "无共同群直接拒绝", type: "boolean", description: "无共同群的陌生人回复拒绝说明后举报并拉黑，不走验证；查不到共同群数时不误伤" },
@@ -3010,6 +3055,7 @@ class PMCaptchaPlugin extends Plugin {
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.INITIATIVE, label: "主动发出的消息加白", type: "boolean", description: "我方主动发出消息时，对方自动加入白名单放行" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.HISTORY_WL, label: "有历史对话加白", type: "boolean", description: "历史对话中存在我方发出的消息（主动发过/聊过）时自动加入白名单放行" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "whitelist_users", label: "白名单列表", type: "user-list", description: "头像 / 昵称 / 用户名 / ID / 最早私聊时间（加白时间）；无头像显示 Musegram 图标；点刷新实时拉取，点 × 移除单项" },
+      { key: "blacklist_users", label: "黑名单列表", type: "user-list", description: "被拦截/拉黑用户：头像 / 昵称 / 用户名 / ID / 时间 / 原因；无头像显示 Musegram 图标；点刷新实时拉取，点 × 移除并解除拉黑" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.HISTORY_COUNT, label: "聊天记录过白阈值", type: "number", min: -1, max: 1000, default: -1, description: "历史消息数达到该值自动通过；-1 = 禁用" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.GROUPS_IN_COMMON, label: "共同群过白阈值", type: "number", min: -1, max: 10000, default: -1, description: "共同群达到该值自动通过；-1 = 禁用" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.WL_WORDS, label: "白名单关键词", type: "tag-list", tagPlaceholder: "添加关键词", description: "首条消息包含任一关键词自动通过" },
@@ -3081,6 +3127,47 @@ class PMCaptchaPlugin extends Plugin {
         }
         return rows;
       })();
+      // 最近私聊日志 + 黑名单列表：与白名单同格式（头像/昵称/用户名/ID/时间/结果）
+      const buildUserRows = async (entries: Array<{ id: number; name?: string; username?: string; time?: string; result?: string }>) => {
+        let client: TelegramClient | null = null;
+        try { client = await getGlobalClient(); } catch {}
+        const rows: Array<{ id: number; name: string; username?: string; avatar?: string; time?: string; result?: string }> = [];
+        for (let i = 0; i < entries.length; i += 10) {
+          const batch = entries.slice(i, i + 10);
+          const resolved = await Promise.all(batch.map(async (e) => {
+            let name = e.name && e.name !== String(e.id) ? e.name : nameCache.get(e.id);
+            let username = e.username || usernameCache.get(e.id);
+            let user: any = null;
+            if (client) {
+              user = await fetchUserInfo(client, e.id).catch(() => null);
+              if (user) {
+                name = [user.firstName, user.lastName].filter(Boolean).join(" ").trim() || name;
+                username = user.username || username;
+              }
+            }
+            const avatar = client && user?.photo ? await wlAvatarDataUrl(client, e.id, user).catch(() => undefined) : undefined;
+            return {
+              id: e.id,
+              name: name || String(e.id),
+              username: username || undefined,
+              ...(avatar ? { avatar } : {}),
+              ...(e.time ? { time: e.time } : {}),
+              ...(e.result ? { result: e.result } : {}),
+            };
+          }));
+          rows.push(...resolved);
+        }
+        return rows;
+      };
+      const pmLogUsers = await buildUserRows(
+        cfg.pmLog().filter(r => r && Number(r.id) > 0).slice(-50).reverse()
+          .map(r => ({ id: Number(r.id), name: r.name, username: r.username, time: r.time, result: r.result })));
+      const failReasonLabel: Record<string, string> = {
+        auto_block: "自动拦截拉黑", max_tries: "验证失败拉黑", timeout: "验证超时拉黑",
+      };
+      const blacklistUsers = await buildUserRows(
+        cfg.failed().filter(r => r && Number(r.id) > 0).slice(-500).reverse()
+          .map(r => ({ id: Number(r.id), name: r.name, username: r.username, time: r.time, result: failReasonLabel[r.reason] || r.reason })));
       const fail = cfg.failActions();
       const pass = cfg.passActions();
       return {
@@ -3116,6 +3203,8 @@ class PMCaptchaPlugin extends Plugin {
         [K.BL_WORDS]: cfg.blWords().join(" "),
         [K.PREMIUM]: cfg.premium(),
         whitelist_users: whitelistUsers,
+        pm_log_users: pmLogUsers,
+        blacklist_users: blacklistUsers,
       };
     },
     setValues: async (patch: Record<string, unknown>): Promise<void> => {
@@ -3126,7 +3215,7 @@ class PMCaptchaPlugin extends Plugin {
       const burstEffective = typeof patch[K.ZEN_ANTIBURST] === "boolean" ? patch[K.ZEN_ANTIBURST] : cfg.zenAntiburst();
       if (zenEffective) {
         const zenKeys = new Set<string>([K.ENABLED, K.ZEN, K.ZEN_ESCALATION, K.ZEN_WARN_AFTER,
-          K.ZEN_BLOCK_AFTER, K.ZEN_RESET_HOURS, "zen_reset_counts", K.ZEN_ANTIBURST, K.ZEN_ANTIBURST_AT]);
+          K.ZEN_BLOCK_AFTER, K.ZEN_RESET_HOURS, "zen_reset_counts", K.ZEN_ANTIBURST, K.ZEN_ANTIBURST_AT, "blacklist_users"]);
         patch = Object.fromEntries(Object.entries(patch).filter(([k]) => zenKeys.has(k)));
       } else {
         // 禅模式关闭时其相关功能临时失效：面板变灰禁用，后端同步忽略对禅模式子项的写入（禅模式开关本身可操作）
@@ -3194,6 +3283,23 @@ class PMCaptchaPlugin extends Plugin {
         const keepSet = new Set(keep);
         set(D.WHITELIST, [...keepSet].slice(0, 10000));
         set(D.WL_ADDED, cfg.wlAdded().filter(r => keepSet.has(Number(r?.id))));
+      }
+      if (Array.isArray(patch["blacklist_users"])) {
+        // 面板黑名单列表移除单项：前端回传剩余 ID，被移除者删失败记录并解除拉黑
+        const current = new Set(cfg.failed().map(r => Number(r.id)).filter(id => id > 0));
+        const keep = new Set((patch["blacklist_users"] as unknown[])
+          .map(v => Number(v)).filter(id => Number.isInteger(id) && id > 0 && current.has(id)));
+        const removed = [...current].filter(id => !keep.has(id));
+        if (removed.length) {
+          set(D.FAILED, cfg.failed().filter(r => keep.has(Number(r.id))));
+          set(D.REPORTED, cfg.reported().filter(id => !removed.includes(id)));
+          void (async () => {
+            try {
+              const client = await getGlobalClient();
+              for (const id of removed) await unblockUser(client, id);
+            } catch (e) { log(LogLevel.WARN, "blacklist unblock failed", e); }
+          })();
+        }
       }
       if (typeof patch[K.PREMIUM] === "string" &&
           PREMIUM_STRATEGIES.includes(patch[K.PREMIUM] as PremiumStrategy)) {
