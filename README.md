@@ -48,8 +48,20 @@ bash <(wget -qO- https://raw.githubusercontent.com/EAlyce/Musegram/main/install.
 bash <(curl -fsSL https://raw.githubusercontent.com/EAlyce/Musegram/main/install.sh) --session-file /path/to/config.json
 ```
 
-不带参数时脚本交互提示输入 session 文件路径，直接回车跳过则生成配置
-模板手动填写。脚本流程：检查并安装 Node.js 24 与 pnpm（经 corepack，
+指定版本安装（不指定默认最新版）：
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/EAlyce/Musegram/main/install.sh) --version 0.3.0
+```
+
+`--version` 接受 `x.x.x` 形式（可带 `v` 前缀，如 `v0.3.0`），也可经
+环境变量 `MUSEGRAM_VERSION` 指定。不带 `--version` 的交互安装会先从
+GitHub Releases 拉取可选版本列表并标注最新版，回车装最新版，输入序号
+选列表中的版本，也可直接手动输入 `x.x.x`；带 `--version` 时跳过该
+交互。`--version` 与 `--session-file` 可同时使用。
+
+不带参数时脚本交互提示选择版本、输入 session 文件路径，直接回车跳过
+则生成配置模板手动填写。脚本流程：检查并安装 Node.js 24 与 pnpm（经 corepack，
 pnpm 版本锁定 11.8.0）→ 克隆本仓库 → `pnpm install` → 创建运行目录
 → 生成 `config.json` 模板（api_id / api_hash 由用户自行填写）→ 可选
 启用掉线看门狗。脚本结尾以红字列明需要用户手动完成的事项。脚本不含

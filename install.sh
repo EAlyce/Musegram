@@ -7,6 +7,7 @@ REPO_URL="https://github.com/EAlyce/Musegram.git"
 INSTALL_DIR="${MUSEGRAM_DIR:-$HOME/musegram}"
 
 SESSION_FILE="${MUSEGRAM_SESSION_FILE:-}"
+VERSION="${MUSEGRAM_VERSION:-}"
 SESSION_IMPORTED=0
 CONFIG_TEMPLATE=0
 WATCHDOG_ENABLED=0
@@ -18,16 +19,95 @@ while [ $# -gt 0 ]; do
       SESSION_FILE="$2"; shift 2 ;;
     --session-file=*)
       SESSION_FILE="${1#--session-file=}"; shift ;;
+    --version)
+      [ $# -ge 2 ] || { echo "--version needs a version (x.x.x)" >&2; exit 1; }
+      VERSION="$2"; shift 2 ;;
+    --version=*)
+      VERSION="${1#--version=}"; shift ;;
     -h|--help)
-      echo "Usage: install.sh [--session-file <path>]"
+      echo "Usage: install.sh [--session-file <path>] [--version <x.x.x>]"
       echo "  --session-file  Import login session from a file: either a"
       echo "                  config.json containing api_id/api_hash/session,"
       echo "                  or a text file containing only the session string."
-      echo "                  Env: MUSEGRAM_SESSION_FILE, MUSEGRAM_DIR"
+      echo "  --version       Install a specific release version (x.x.x, e.g."
+      echo "                  0.3.0; a leading v is accepted). Default: latest."
+      echo "                  Without --version, interactive installs list the"
+      echo "                  available releases and let you pick one."
+      echo "                  Env: MUSEGRAM_SESSION_FILE, MUSEGRAM_VERSION,"
+      echo "                       MUSEGRAM_DIR"
       exit 0 ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
   esac
 done
+
+# Normalize + validate the requested version (empty = latest).
+normalize_version() {
+  local v="${1#v}"
+  if ! printf '%s' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+    echo "Invalid version: $1 (expected x.x.x, e.g. 0.3.0)" >&2
+    exit 1
+  fi
+  printf '%s' "$v"
+}
+if [ -n "$VERSION" ]; then
+  VERSION="$(normalize_version "$VERSION")"
+fi
+
+# Interactive version picker: only when no --version / MUSEGRAM_VERSION was
+# given and stdin is a terminal. Lists GitHub Releases (newest first, the
+# first entry is the latest), Enter picks latest, a number picks from the
+# list, or type a version x.x.x manually.
+if [ -z "$VERSION" ] && [ -t 0 ]; then
+  RELEASE_TAGS=""
+  if command -v curl >/dev/null 2>&1; then
+    RELEASE_TAGS="$(curl -fsSL -m 15 \
+      "https://api.github.com/repos/EAlyce/Musegram/releases?per_page=10" \
+      2>/dev/null | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"v[0-9][^"]*"' \
+      | sed -E 's/.*"(v[0-9][^"]*)"/\1/' || true)"
+  fi
+  if [ -n "$RELEASE_TAGS" ]; then
+    echo "Available Musegram versions (GitHub Releases):"
+    IDX=0
+    while IFS= read -r TAG; do
+      [ -n "$TAG" ] || continue
+      IDX=$((IDX + 1))
+      if [ "$IDX" -eq 1 ]; then
+        echo "  $IDX) ${TAG#v} (latest)"
+      else
+        echo "  $IDX) ${TAG#v}"
+      fi
+    done <<EOF_TAGS
+$RELEASE_TAGS
+EOF_TAGS
+    printf "Select version [Enter = latest, number from list, or type x.x.x]: "
+    read -r VERSION_ANSWER || VERSION_ANSWER=""
+    VERSION_ANSWER="$(printf '%s' "$VERSION_ANSWER" | tr -d '[:space:]')"
+    if [ -n "$VERSION_ANSWER" ]; then
+      if printf '%s' "$VERSION_ANSWER" | grep -Eq '^[0-9]+$'; then
+        PICKED="$(printf '%s\n' "$RELEASE_TAGS" | sed -n "${VERSION_ANSWER}p")"
+        if [ -z "$PICKED" ]; then
+          echo "No such entry in the version list: $VERSION_ANSWER" >&2
+          exit 1
+        fi
+        VERSION="$(normalize_version "$PICKED")"
+      else
+        VERSION="$(normalize_version "$VERSION_ANSWER")"
+      fi
+    fi
+  else
+    printf "Version to install [Enter = latest, or type x.x.x]: "
+    read -r VERSION_ANSWER || VERSION_ANSWER=""
+    VERSION_ANSWER="$(printf '%s' "$VERSION_ANSWER" | tr -d '[:space:]')"
+    if [ -n "$VERSION_ANSWER" ]; then
+      VERSION="$(normalize_version "$VERSION_ANSWER")"
+    fi
+  fi
+fi
+if [ -n "$VERSION" ]; then
+  echo "==> Version: $VERSION"
+else
+  echo "==> Version: latest"
+fi
 
 need_node() {
   if ! command -v node >/dev/null 2>&1; then return 0; fi
@@ -46,17 +126,43 @@ if need_node; then
 fi
 echo "==> Node $(node -v)"
 
+# Check out the requested release tag inside $INSTALL_DIR (empty = latest,
+# i.e. stay on / fast-forward the default branch).
+checkout_version() {
+  if [ -z "$VERSION" ]; then
+    return 0
+  fi
+  git -C "$INSTALL_DIR" fetch --tags --quiet origin || true
+  if ! git -C "$INSTALL_DIR" rev-parse -q --verify "refs/tags/v$VERSION^{commit}" >/dev/null; then
+    echo "Version v$VERSION not found. Available releases:" >&2
+    git -C "$INSTALL_DIR" tag --sort=-v:refname | head -10 >&2
+    exit 1
+  fi
+  echo "==> Checking out v$VERSION"
+  git -C "$INSTALL_DIR" checkout -q "v$VERSION"
+}
+
 if [ -f "./package.json" ] && grep -q '"name": "musegram"' ./package.json; then
   INSTALL_DIR="$(pwd)"
   echo "==> Already in Musegram repo: $INSTALL_DIR"
+  checkout_version
 elif [ -d "$INSTALL_DIR/.git" ]; then
   echo "==> Updating $INSTALL_DIR"
-  git -C "$INSTALL_DIR" pull --ff-only || true
+  if [ -n "$VERSION" ]; then
+    checkout_version
+  else
+    # Back on the default branch when a previous pinned install left a
+    # detached HEAD, then fast-forward to latest.
+    git -C "$INSTALL_DIR" checkout -q main 2>/dev/null || true
+    git -C "$INSTALL_DIR" pull --ff-only || true
+  fi
 else
   echo "==> Cloning $REPO_URL -> $INSTALL_DIR"
   git clone "$REPO_URL" "$INSTALL_DIR"
+  checkout_version
 fi
 cd "$INSTALL_DIR"
+echo "==> Installing Musegram $(node -p "require('./package.json').version" 2>/dev/null || echo "${VERSION:-latest}")"
 
 if ! command -v pnpm >/dev/null 2>&1; then
   echo "==> Installing pnpm (corepack)"
