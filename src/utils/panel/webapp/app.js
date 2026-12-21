@@ -2457,8 +2457,10 @@
   function renderUserListEditor(values, field) {
     const users = Array.isArray(values[field.key]) ? values[field.key] : [];
     const unit = field.userListCountUnit || "人";
+    const clearBtn = field.userListClearable && !field.userListReadonly
+      ? `<button type="button" class="btn sm text clear-user-list" ${users.length ? "" : "disabled"}><span class="material-icons-round">delete_sweep</span>一键清空</button>` : "";
     return `<div class="user-list-editor" data-field-key="${escape(field.key)}">
-      <div class="user-list-head"><span class="user-list-count">共 ${users.length} ${escape(unit)}</span><button type="button" class="btn sm filled refresh-user-list"><span class="material-icons-round">refresh</span>刷新</button></div>
+      <div class="user-list-head"><span class="user-list-count">共 ${users.length} ${escape(unit)}</span><span class="user-list-actions">${clearBtn}<button type="button" class="btn sm filled refresh-user-list"><span class="material-icons-round">refresh</span>刷新</button></span></div>
       <div class="user-list-rows">${userListRows(users, field.userListReadonly)}</div>
     </div>`;
   }
@@ -2469,10 +2471,12 @@
     const rowsEl = container.querySelector(".user-list-rows");
     const countEl = container.querySelector(".user-list-count");
     const refreshBtn = container.querySelector(".refresh-user-list");
+    const clearBtn = container.querySelector(".clear-user-list");
     const unit = field.userListCountUnit || "人";
     const applyUsers = (users) => {
       rowsEl.innerHTML = userListRows(users, field.userListReadonly);
       countEl.textContent = "共 " + users.length + " " + unit;
+      if (clearBtn) clearBtn.disabled = !users.length;
     };
     refreshBtn.addEventListener("click", async () => {
       if (refreshBtn.disabled) return;
@@ -2491,6 +2495,28 @@
         refreshBtn.classList.remove("spinning");
       }
     });
+    if (clearBtn) clearBtn.addEventListener("click", () => {
+      if (clearBtn.disabled) return;
+      const n = rowsEl.querySelectorAll(".user-list-row").length;
+      if (!n) return;
+      const hint = field.userListClearHint || "清空后列表记录全部删除。";
+      modal("清空" + field.label,
+        `确定一键清空 <b>${escape(field.label)}</b>？共 <b>${n} ${escape(unit)}</b>。<br>${escape(hint)}`,
+        [
+          { label: "取消", primary: false },
+          { label: "清空", primary: true, action: async () => {
+            clearBtn.disabled = true;
+            const labelEl = clearBtn.lastChild;
+            const prevLabel = labelEl ? labelEl.textContent : "";
+            if (labelEl) labelEl.textContent = "清空中…";
+            const ok = await hotSave(id, { [field.key]: [] }, container,
+              field.label + " 已清空（" + n + " " + unit + "）");
+            if (labelEl) labelEl.textContent = prevLabel;
+            if (ok) applyUsers([]);
+            else clearBtn.disabled = false;
+          }},
+        ]);
+    });
     container.addEventListener("click", async (e) => {
       const rm = e.target.closest(".remove-user");
       if (!rm || rm.disabled) return;
@@ -2505,6 +2531,7 @@
         row.remove();
         const n = rowsEl.querySelectorAll(".user-list-row").length;
         countEl.textContent = "共 " + n + " " + unit;
+        if (clearBtn) clearBtn.disabled = !n;
         if (!n) rowsEl.innerHTML = userListRows([], field.userListReadonly);
       } else {
         rm.disabled = false;

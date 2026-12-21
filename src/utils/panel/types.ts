@@ -103,6 +103,10 @@ export interface PanelSettingField {
   userListReadonly?: boolean;
   /** For user-list: count unit label. */
   userListCountUnit?: string;
+  /** For user-list: show a clear-all button (confirm dialog, PUTs empty list). */
+  userListClearable?: boolean;
+  /** For user-list clear dialog: consequence text shown before confirming. */
+  userListClearHint?: string;
 }
 
 export interface PanelSettingsProvider {

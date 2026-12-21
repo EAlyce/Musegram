@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.1
+// @musegram-plugin-version: 1.1.2
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -590,72 +590,147 @@ function purgeBotRecords(): number {
 }
 
 /**
- * 解析白名单/已验证用户资料后清理其中的 bot 记录。
- * 批量 GetUsers（accessHash=0）解析不到的历史用户，再按用户名
- * ResolveUsername / getEntity 兜底（并发 3，FLOOD_WAIT 即停并冷却）。
+ * 解析黑白名单用户资料做 bot/非人类判定：
+ * 白名单/已验证中的 bot 记录清理（验证只针对人类账号），黑名单中的 bot
+ * 标注并保留拉黑（删记录会解除拉黑，不能清）。未解析到的如实计数保留，
+ * 不误删人类。解析路径依次：批量 GetUsers → 对话列表（主+归档）实体 →
+ * 拉黑列表 GetBlocked → 联系人 GetContacts → ResolveUsername/fetchUserInfo
+ * → 按记录昵称 contacts.Search（只认 ID 精确命中）。全程只查资料不发消息，
+ * FLOOD_WAIT 即停并冷却。
  */
 async function resolveAndPurgeBotRecords(client: TelegramClient): Promise<number> {
-  const ids = [...new Set([...cfg.whitelist(), ...cfg.verified().map(r => Number(r.id))])]
+  const wlIds = [...new Set([...cfg.whitelist(), ...cfg.verified().map(r => Number(r.id))])]
     .filter(id => id > 0);
+  const blIds = [...new Set(cfg.failed().map(r => Number(r.id)))].filter(id => id > 0);
+  const ids = [...new Set([...wlIds, ...blIds])];
   if (!ids.length) return 0;
   await batchResolveUsers(client, ids);
   loadUserInfoCache();
   const usernameById = new Map<number, string>();
-  for (const r of cfg.verified()) {
+  const nameById = new Map<number, string>();
+  for (const r of [...cfg.verified(), ...cfg.failed()]) {
     if (r?.username) usernameById.set(Number(r.id), String(r.username));
+    if (r?.name) nameById.set(Number(r.id), String(r.name));
   }
+  const unresolvedOf = () => ids.filter(id => userInfoCache.get(id)?.bot === undefined);
+  const cacheWanted = (users: any[] | undefined, want: Set<number>) => {
+    for (const u of users || []) {
+      const uid = Number(u?.id);
+      if (u && want.has(uid) && !(u instanceof Api.UserEmpty)) cacheUserFromSender(u);
+    }
+  };
+  const noteFlood = (label: string, e: any): boolean => {
+    const wait = floodWaitSeconds(e);
+    if (wait > 0) {
+      userResolveCooldownUntil = Date.now() + wait * 1000;
+      log(LogLevel.WARN, `${label} FLOOD_WAIT ${wait}s, cooldown`);
+      return true;
+    }
+    log(LogLevel.WARN, `${label} failed`, e);
+    return false;
+  };
   // 对话列表实体带 bot 标记：无用户名历史用户靠它解析
-  let unresolved = ids.filter(id => userInfoCache.get(id)?.bot === undefined);
-  if (unresolved.length && Date.now() >= userResolveCooldownUntil) {
+  if (unresolvedOf().length && Date.now() >= userResolveCooldownUntil) {
     try {
       // 主列表 + 归档列表（验证流程会归档陌生人对话，历史用户多在归档里）
       const [dialogsMain, dialogsArchived]: any[] = await Promise.all([
         withTimeout(client.getDialogs({ limit: 1000 } as any) as Promise<any>, 15000, null),
         withTimeout(client.getDialogs({ folder: 1, limit: 1000 } as any) as Promise<any>, 15000, null),
       ]);
-      const want = new Set(unresolved);
+      const want = new Set(unresolvedOf());
       for (const d of [...(dialogsMain || []), ...(dialogsArchived || [])]) {
         const entity = d?.entity;
         const eid = Number(entity?.id);
         if (entity && want.has(eid)) cacheUserFromSender(entity);
       }
-    } catch (e) {
-      const wait = floodWaitSeconds(e);
-      if (wait > 0) userResolveCooldownUntil = Date.now() + wait * 1000;
-      else log(LogLevel.WARN, "resolveAndPurgeBotRecords getDialogs failed", e);
-    }
-    unresolved = ids.filter(id => userInfoCache.get(id)?.bot === undefined);
+    } catch (e) { noteFlood("resolveAndPurgeBotRecords getDialogs", e); }
   }
-  let cursor = 0;
-  const workers = Array.from({ length: Math.min(3, unresolved.length) }, async () => {
-    while (cursor < unresolved.length) {
-      if (Date.now() < userResolveCooldownUntil) return;
-      const id = unresolved[cursor++];
-      try {
-        const username = usernameById.get(id) || usernameCache.get(id);
-        if (username) {
-          const res = await withTimeout(
-            client.invoke(new Api.contacts.ResolveUsername({ username })) as Promise<any>, 4000, null);
-          const user = res?.users?.find((u: any) => Number(u?.id) === id);
-          if (user && !(user instanceof Api.UserEmpty)) { cacheUserFromSender(user); continue; }
-        }
-        await withTimeout(fetchUserInfo(client, id), 4000, null);
-      } catch (e) {
-        const wait = floodWaitSeconds(e);
-        if (wait > 0) {
-          userResolveCooldownUntil = Date.now() + wait * 1000;
-          log(LogLevel.WARN, `resolveAndPurgeBotRecords FLOOD_WAIT ${wait}s, cooldown`);
-          return;
+  // 拉黑列表实体带 bot 标记与 accessHash：黑名单用户主要靠它解析
+  if (unresolvedOf().length && Date.now() >= userResolveCooldownUntil) {
+    try {
+      let offset = 0;
+      for (let page = 0; page < 20; page++) {
+        const res: any = await withTimeout(
+          client.invoke(new Api.contacts.GetBlocked({ offset, limit: 100 })) as Promise<any>, 8000, null);
+        const users = res?.users || [];
+        if (!users.length) break;
+        cacheWanted(users, new Set(unresolvedOf()));
+        offset += users.length;
+        if (users.length < 100) break;
+        if (!unresolvedOf().length) break;
+      }
+    } catch (e) { noteFlood("resolveAndPurgeBotRecords GetBlocked", e); }
+  }
+  // 联系人列表实体同样带 bot 标记
+  if (unresolvedOf().length && Date.now() >= userResolveCooldownUntil) {
+    try {
+      const res: any = await withTimeout(
+        client.invoke(new Api.contacts.GetContacts({ hash: bigInt.zero })) as Promise<any>, 8000, null);
+      cacheWanted(res?.users, new Set(unresolvedOf()));
+    } catch (e) { noteFlood("resolveAndPurgeBotRecords GetContacts", e); }
+  }
+  // 逐个兜底：ResolveUsername（有用户名）/ fetchUserInfo，并发 3
+  {
+    const unresolved = unresolvedOf();
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(3, unresolved.length) }, async () => {
+      while (cursor < unresolved.length) {
+        if (Date.now() < userResolveCooldownUntil) return;
+        const id = unresolved[cursor++];
+        try {
+          const username = usernameById.get(id) || usernameCache.get(id);
+          if (username) {
+            const res = await withTimeout(
+              client.invoke(new Api.contacts.ResolveUsername({ username })) as Promise<any>, 4000, null);
+            const user = res?.users?.find((u: any) => Number(u?.id) === id);
+            if (user && !(user instanceof Api.UserEmpty)) { cacheUserFromSender(user); continue; }
+          }
+          await withTimeout(fetchUserInfo(client, id), 4000, null);
+        } catch (e) {
+          if (noteFlood("resolveAndPurgeBotRecords resolve", e)) return;
         }
       }
-    }
+    });
+    await Promise.all(workers);
+  }
+  // 最后按记录昵称搜索，只认 ID 精确命中（防同名误判），并发 2
+  {
+    const unresolved = unresolvedOf().filter(id => {
+      const n = nameById.get(id);
+      return n && n !== "Unknown" && n !== String(id);
+    });
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(2, unresolved.length) }, async () => {
+      while (cursor < unresolved.length) {
+        if (Date.now() < userResolveCooldownUntil) return;
+        const id = unresolved[cursor++];
+        try {
+          const res: any = await withTimeout(
+            client.invoke(new Api.contacts.Search({ q: nameById.get(id)!.slice(0, 64), limit: 20 })) as Promise<any>,
+            6000, null);
+          const user = res?.users?.find((u: any) => Number(u?.id) === id);
+          if (user && !(user instanceof Api.UserEmpty)) cacheUserFromSender(user);
+        } catch (e) {
+          if (noteFlood("resolveAndPurgeBotRecords contacts.Search", e)) return;
+        }
+      }
+    });
+    await Promise.all(workers);
+  }
+  const classify = (list: number[]) => ({
+    total: list.length,
+    bot: list.filter(id => userInfoCache.get(id)?.bot === true).length,
+    human: list.filter(id => userInfoCache.get(id)?.bot === false).length,
+    unresolved: list.filter(id => userInfoCache.get(id)?.bot === undefined).length,
   });
-  await Promise.all(workers);
+  const wlCls = classify(wlIds);
+  const blCls = classify(blIds);
   const removed = purgeBotRecords();
-  const stillUnknown = ids.filter(id =>
-    (cfg.whitelist().includes(id) || cfg.verified().some(r => Number(r.id) === id)) &&
-    userInfoCache.get(id)?.bot === undefined).length;
-  log(LogLevel.INFO, `Bot record purge check: ${ids.length} record(s), purged ${removed}, unresolved ${stillUnknown}`);
+  log(LogLevel.INFO,
+    `Bot check whitelist/verified: total ${wlCls.total}, bot ${wlCls.bot} (purged ${removed}), ` +
+    `human ${wlCls.human}, unresolved ${wlCls.unresolved}; ` +
+    `blacklist: total ${blCls.total}, bot ${blCls.bot} (annotated, retained), ` +
+    `human ${blCls.human}, unresolved ${blCls.unresolved}`);
   return removed;
 }
 
@@ -3537,8 +3612,8 @@ class PMCaptchaPlugin extends Plugin {
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "pass_wl", label: "通过动作：加入白名单", type: "boolean", description: "验证通过后加入白名单，下次免验证" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.INITIATIVE, label: "主动发出的消息加白", type: "boolean", description: "我方主动发出消息时，人类账号对方自动加入白名单放行（bot 不加白）" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.HISTORY_WL, label: "有历史对话加白", type: "boolean", description: "历史对话中存在我方发出的消息（主动发过/聊过）时，人类账号自动加入白名单放行（bot 仅放行不加白）" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "whitelist_users", label: "白名单列表", type: "user-list", description: "白名单与已验证用户合并显示（标注来源，仅人类账号，bot 记录自动清理）：头像 / 昵称 / 用户名 / ID / 时间 / 来源；无头像显示 Musegram 图标；点刷新实时拉取，点 × 移除同时删白名单与已验证记录，下次私聊重新走验证" },
-      { key: "blacklist_users", label: "黑名单列表", type: "user-list", description: "被拦截/拉黑用户：头像 / 昵称 / 用户名 / ID / 时间 / 原因；无头像显示 Musegram 图标；点刷新实时拉取，点 × 移除并解除拉黑" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "whitelist_users", label: "白名单列表", type: "user-list", userListClearable: true, userListClearHint: "白名单与已验证记录将全部删除，这些用户下次私聊需重新走验证。", description: "白名单与已验证用户合并显示（标注来源，仅人类账号，bot 记录自动清理）：头像 / 昵称 / 用户名 / ID / 时间 / 来源；无头像显示 Musegram 图标；点刷新实时拉取，点 × 移除同时删白名单与已验证记录，一键清空同口径批量删除，下次私聊重新走验证" },
+      { key: "blacklist_users", label: "黑名单列表", type: "user-list", userListClearable: true, userListClearHint: "黑名单记录将全部删除，并逐个解除拉黑（限流时排队等待，不丢）；解除后这些用户可再次私聊。", description: "被拦截/拉黑用户（bot 账号标注 bot 并保留拉黑）：头像 / 昵称 / 用户名 / ID / 时间 / 原因；无头像显示 Musegram 图标；点刷新实时拉取，点 × 移除并解除拉黑，一键清空同口径批量执行" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.HISTORY_COUNT, label: "聊天记录过白阈值", type: "number", min: -1, max: 1000, default: -1, description: "历史消息数达到该值自动通过；-1 = 禁用" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.GROUPS_IN_COMMON, label: "共同群过白阈值", type: "number", min: -1, max: 10000, default: -1, description: "共同群达到该值自动通过；-1 = 禁用" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.WL_WORDS, label: "白名单关键词", type: "tag-list", tagPlaceholder: "添加关键词", description: "首条消息包含任一关键词自动通过" },
@@ -3582,7 +3657,12 @@ class PMCaptchaPlugin extends Plugin {
         auto_block: "自动拦截拉黑", max_tries: "验证失败拉黑", timeout: "验证超时拉黑",
       };
       const blacklistEntries = cfg.failed().filter(r => r && Number(r.id) > 0).slice(-500).reverse()
-        .map(r => ({ id: Number(r.id), name: r.name, username: r.username, time: r.time, result: failReasonLabel[r.reason] || r.reason }));
+        .map(r => {
+          const base = failReasonLabel[r.reason] || r.reason || "已拦截";
+          // bot 标注：已确认 bot 的黑名单记录保留拉黑，仅在列表标注类型
+          const result = userInfoCache.get(Number(r.id))?.bot === true ? `${base} · bot` : base;
+          return { id: Number(r.id), name: r.name, username: r.username, time: r.time, result };
+        });
       let client: TelegramClient | null = null;
       try { client = await getGlobalClient(); } catch {}
       if (client) {
@@ -3769,10 +3849,40 @@ class PMCaptchaPlugin extends Plugin {
           set(D.FAILED, cfg.failed().filter(r => keep.has(Number(r.id))));
           set(D.REPORTED, cfg.reported().filter(id => !removed.includes(id)));
           void (async () => {
+            // 批量解除拉黑（一键清空同口径）：逐个执行，FLOOD_WAIT 等满再重试，
+            // 限流慢慢等不丢；单个最终失败只记日志并汇总通知，不中断其余人
+            let okCount = 0;
+            const failedIds: number[] = [];
             try {
               const client = await getGlobalClient();
-              for (const id of removed) await unblockUser(client, id);
+              for (const id of removed) {
+                let done = false;
+                for (let attempt = 1; attempt <= 5 && !done; attempt++) {
+                  try {
+                    const peer = await resolveInputPeer(client, id);
+                    await client.invoke(new Api.contacts.Unblock({ id: peer }));
+                    done = true; okCount++;
+                  } catch (e) {
+                    const wait = floodWaitSeconds(e);
+                    if (wait > 0 && attempt < 5) {
+                      log(LogLevel.WARN, `blacklist unblock ${id} FLOOD_WAIT ${wait}s, retry ${attempt}/5`);
+                      await new Promise(r => setTimeout(r, (wait + 1) * 1000));
+                    } else {
+                      log(LogLevel.WARN, `blacklist unblock failed ${id}`, e);
+                    }
+                  }
+                }
+                if (!done) failedIds.push(id);
+                if (removed.length > 1) await new Promise(r => setTimeout(r, 300));
+              }
             } catch (e) { log(LogLevel.WARN, "blacklist unblock failed", e); }
+            log(LogLevel.INFO, `Blacklist removal unblock done: ${okCount}/${removed.length} ok, ${failedIds.length} failed`);
+            if (failedIds.length) {
+              try {
+                const client = await getGlobalClient();
+                await notifySelf(client, `⚠️ PMCaptcha 黑名单解除拉黑未全部完成：成功 ${okCount}/${removed.length}，失败 ID：${failedIds.join(", ")}（记录已删，Telegram 侧可能仍处于拉黑状态）`);
+              } catch {}
+            }
           })();
         }
       }
