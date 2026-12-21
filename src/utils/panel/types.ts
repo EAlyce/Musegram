@@ -38,6 +38,8 @@ export interface PanelConfig {
   provisionedAt: number;
   /** Last BotFather provisioning attempt (ms epoch, rate limit). */
   lastProvisionAttemptAt: number;
+  /** Reply-keyboard layout version already pushed to the owner chat (0 = never). */
+  replyKeyboardVersion: number;
 }
 
 export type PanelFieldType =

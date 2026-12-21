@@ -5,7 +5,7 @@
 
 import { Telegraf, Markup } from "telegraf";
 import { logger } from "@utils/logger";
-import { readPanelConfig } from "./configStore";
+import { readPanelConfig, updatePanelConfig } from "./configStore";
 import { getOwnerId } from "./owner";
 import { webAppUrl } from "./menuButton";
 import { systemResourceLines } from "./systemResources";
@@ -135,8 +135,13 @@ function mainKeyboard(baseUrl: string) {
   return Markup.inlineKeyboard(rows as never);
 }
 
-// 输入栏菜单：持久回复键盘（与左下角小程序菜单按钮是两个独立控件）。
-// /start 时下发一次，之后输入栏旁保留键盘切换按钮，点开即菜单。
+// 输入栏菜单：回复键盘（与左下角小程序菜单按钮是两个独立控件）。
+// 关键参数（2026-12-21 对齐 Ar 截图的四宫格按钮）：
+// is_persistent 必须为 false。true 表示普通键盘收起时也常驻展开
+// 自定义键盘，客户端便不显示输入栏右侧的四宫格切换按钮；
+// false 时键盘可收起，输入栏右侧出现四宫格按钮，点开即菜单。
+// one_time_keyboard 为 false：点一次菜单项后键盘不失效，
+// 四宫格按钮长期保留。
 function replyMenuKeyboard(baseUrl: string) {
   const rows: { text: string; web_app?: { url: string } }[][] = [
     [{ text: "📊 状态" }, { text: "🔄 重启" }],
@@ -149,7 +154,10 @@ function replyMenuKeyboard(baseUrl: string) {
     reply_markup: {
       keyboard: rows,
       resize_keyboard: true,
-      is_persistent: true,
+      is_persistent: false,
+      one_time_keyboard: false,
+      selective: false,
+      input_field_placeholder: "输入消息",
     },
   };
 }
@@ -448,6 +456,29 @@ async function registerPresetCommands(instance: Telegraf): Promise<void> {
   }
 }
 
+// 回复键盘布局版本：改键盘结构/参数时递增，启动后给主人私聊
+// 主动下发一次（带新键盘的消息），不用等主人手动 /start 才出现
+// 输入栏四宫格按钮。下发成功才记版本，失败下次启动重试。
+const REPLY_KEYBOARD_VERSION = 2;
+
+async function ensureReplyKeyboardPushed(instance: Telegraf): Promise<void> {
+  try {
+    const cfg = await readPanelConfig();
+    if ((cfg.replyKeyboardVersion || 0) >= REPLY_KEYBOARD_VERSION) return;
+    const ownerId = await getOwnerId();
+    if (!ownerId) return;
+    await instance.telegram.sendMessage(
+      ownerId,
+      "⌨️ 菜单已更新：点输入栏右侧四宫格按钮打开菜单（状态/重启/日志/帮助/打开小程序）。",
+      replyMenuKeyboard(cfg.publicBaseUrl || cfg.tunnelUrl || ""),
+    );
+    await updatePanelConfig({ replyKeyboardVersion: REPLY_KEYBOARD_VERSION });
+    logger.info("[panel-bot] reply keyboard (four-grid toggle) pushed to owner");
+  } catch (e) {
+    logger.warn("[panel-bot] push reply keyboard failed", e);
+  }
+}
+
 async function startPanelBotInternal(): Promise<void> {
   const cfg = await readPanelConfig();
   if (!cfg.enabled || !cfg.botToken) {
@@ -459,6 +490,7 @@ async function startPanelBotInternal(): Promise<void> {
   }
   if (S.bot && S.botTokenRunning === cfg.botToken) {
     void registerPresetCommands(S.bot);
+    void ensureReplyKeyboardPushed(S.bot);
     return;
   }
   await stopPanelBotInternal();
@@ -472,6 +504,7 @@ async function startPanelBotInternal(): Promise<void> {
     logger.error("[panel-bot] telegraf error", err);
   });
   void registerPresetCommands(instance);
+  void ensureReplyKeyboardPushed(instance);
   // Musegram rename: sync the bot display name (username is immutable
   // on Telegram; existing bots keep their original username).
   void instance.telegram
