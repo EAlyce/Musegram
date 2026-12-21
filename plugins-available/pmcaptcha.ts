@@ -1,7 +1,6 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
-import { CustomFile } from "teleproto/client/uploads";
 import path from "path";
 import fs from "fs";
 import { randomInt } from "crypto";
@@ -40,10 +39,8 @@ function log(level: LogLevel, message: string, data?: any) {
 // ─── 枚举 ─────────────────────────────────────────────────────────────────────
 
 enum CaptchaMode {
-  MATH       = "math",        // 数学计算题（纯文字）
-  TEXT       = "text",        // 文字关键词回复
-  IMG_DIGIT  = "img_digit",   // 图片验证码（纯数字）
-  IMG_MIXED  = "img_mixed",   // 图片验证码（字母+数字混合）
+  MATH    = "math",     // 个位算数（纯文字）
+  STICKER = "sticker",  // 贴纸验证（发送指定表情的贴纸）
 }
 
 enum FailAction {
@@ -118,7 +115,6 @@ const K = {
   CAP_TIMEOUT:      "captcha_timeout",
   CAP_TRIES:        "captcha_max_tries",
   CAP_ACTIONS:      "captcha_fail_actions",
-  CAP_KEYWORD:      "captcha_text_keyword",
   CAP_PROMPT:       "captcha_prompt",
   CAP_PASS_ACTIONS: "captcha_pass_actions",
   // ── 自动过白规则 ──
@@ -148,7 +144,6 @@ const DEFAULT_CONFIG = {
   [K.CAP_TIMEOUT]:     30,
   [K.CAP_TRIES]:       3,
   [K.CAP_ACTIONS]:     [] as FailAction[],
-  [K.CAP_KEYWORD]:     "我同意",
   [K.CAP_PROMPT]:      "",
   [K.CAP_PASS_ACTIONS]: [] as PassAction[],
   // ── 自动过白规则默认值 ──
@@ -303,7 +298,6 @@ const cfg = {
     return Number.isFinite(n) ? Math.min(100, Math.max(0, Math.floor(n))) : 3;
   },
   failActions: () => get<FailAction[]>(K.CAP_ACTIONS, []),
-  keyword:     () => get(K.CAP_KEYWORD, "我同意"),
   prompt:      () => get(K.CAP_PROMPT, ""),
   whitelist:   () => get<number[]>(D.WHITELIST, []),
   verified:    () => get<VerifiedRecord[]>(D.VERIFIED, []),
@@ -644,136 +638,13 @@ async function runPassActions(client: TelegramClient, userId: number) {
   }
 }
 
-// ─── 图片验证码生成 ───────────────────────────────────────────────────────────
-
-let _canvas: any = null;
-let _canvasLoadFailed = false;
-
-async function tryGetCanvas(): Promise<any> {
-  if (_canvas !== null) return _canvas;
-  if (_canvasLoadFailed) return false;
-  try {
-    _canvas = await import("canvas");
-    log(LogLevel.INFO, "canvas module loaded");
-    return _canvas;
-  } catch (e) {
-    // Never auto-install at runtime: a synchronous `pnpm install` blocks the
-    // whole plugin (event loop) for minutes and pulls unpinned code.
-    // Image captcha falls back to math; install manually to enable it.
-    _canvasLoadFailed = true;
-    log(LogLevel.ERROR, "canvas module unavailable; image captcha will fall back to math. Install manually: pnpm add canvas", e);
-    return false;
-  }
-}
-
-async function generateImageCaptcha(
-  digitOnly: boolean
-): Promise<{ buffer: Buffer; answer: string } | null> {
-  const cv = await tryGetCanvas();
-  if (!cv) return null;
-
-  const CHARSET_DIGIT = "0123456789";
-  const CHARSET_MIXED = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-
-  const charset = digitOnly ? CHARSET_DIGIT : CHARSET_MIXED;
-  const LENGTH  = 5;
-
-  let answer = "";
-  for (let i = 0; i < LENGTH; i++) {
-    answer += charset[randomInt(charset.length)];
-  }
-
-  const W = 240, H = 90;
-  const canvas = cv.createCanvas(W, H);
-  const ctx    = canvas.getContext("2d") as CanvasRenderingContext2D;
-
-  const rnd  = () => Math.random();
-  const rndI = (min: number, max: number) => Math.floor(rnd() * (max - min + 1)) + min;
-
-  for (let i = 0; i < 12; i++) {
-    ctx.fillStyle = `hsla(${rndI(0,360)},30%,${rndI(85,97)}%,0.9)`;
-    ctx.fillRect(rndI(0, W), rndI(0, H), rndI(20, 80), rndI(20, 60));
-  }
-
-  ctx.strokeStyle = `rgba(180,180,200,0.35)`;
-  ctx.lineWidth = 0.8;
-  for (let x = 0; x < W; x += rndI(18, 28)) {
-    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
-  }
-  for (let y = 0; y < H; y += rndI(18, 28)) {
-    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
-  }
-
-  for (let i = 0; i < 8; i++) {
-    ctx.beginPath();
-    ctx.moveTo(0, rnd() * H);
-    ctx.bezierCurveTo(W * 0.25, rnd() * H, W * 0.75, rnd() * H, W, rnd() * H);
-    ctx.strokeStyle = `hsla(${rndI(0,360)},55%,45%,${0.3 + rnd() * 0.3})`;
-    ctx.lineWidth   = 1 + rnd();
-    ctx.stroke();
-  }
-
-  for (let i = 0; i < 180; i++) {
-    ctx.beginPath();
-    ctx.arc(rnd() * W, rnd() * H, 0.8 + rnd() * 1.5, 0, Math.PI * 2);
-    ctx.fillStyle = `hsla(${rndI(0,360)},50%,35%,${0.4 + rnd() * 0.4})`;
-    ctx.fill();
-  }
-
-  for (let i = 0; i < 8; i++) {
-    ctx.fillStyle = `hsla(${rndI(0,360)},60%,60%,0.15)`;
-    ctx.fillRect(rnd() * W, rnd() * H, rndI(8, 30), rndI(4, 16));
-  }
-
-  const STEP = (W - 24) / LENGTH;
-  for (let i = 0; i < LENGTH; i++) {
-    const ch  = answer[i];
-    const x   = 14 + i * STEP + STEP * 0.35;
-    const y   = H / 2 + (rnd() - 0.5) * 18;
-    const rot = (rnd() - 0.5) * 0.65;
-    const sz  = 32 + rndI(0, 10);
-
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(rot);
-    ctx.font         = `bold ${sz}px monospace`;
-    ctx.textAlign    = "center";
-    ctx.textBaseline = "middle";
-
-    ctx.shadowColor   = `hsla(${rndI(0,360)},80%,50%,0.6)`;
-    ctx.shadowBlur    = 4;
-    ctx.strokeStyle   = `hsla(${rndI(0,360)},35%,85%,0.9)`;
-    ctx.lineWidth     = 4;
-    ctx.strokeText(ch, 0, 0);
-
-    ctx.shadowBlur  = 0;
-    ctx.fillStyle   = `hsl(${rndI(0,360)},70%,20%)`;
-    ctx.fillText(ch, 0, 0);
-
-    if (rnd() > 0.5) {
-      ctx.strokeStyle = `hsla(${rndI(0,360)},60%,40%,0.5)`;
-      ctx.lineWidth   = 1.5;
-      const hw = sz * 0.35;
-      ctx.beginPath();
-      ctx.moveTo(-hw, (rnd() - 0.5) * sz * 0.4);
-      ctx.lineTo( hw, (rnd() - 0.5) * sz * 0.4);
-      ctx.stroke();
-    }
-
-    ctx.restore();
-  }
-
-  return { buffer: canvas.toBuffer("image/png"), answer };
-}
-
 // ─── 验证状态 ─────────────────────────────────────────────────────────────────
 
 type CaptchaTimer = ReturnType<GenerationContext["setTimeout"]>;
 
 interface CaptchaState {
   answer:   string;                             // 正确答案
-  question: string;                             // 题目 / 关键词（用于刷新消息）
-  isQA:     boolean;                            // TEXT 模式：是否为随机问答（false = keyword 模式）
+  question: string;                             // 题目 / 贴纸表情（用于刷新消息）
   tries:    number;                             // 已尝试次数
   timer:    CaptchaTimer | null;
   msgIds:   number[];                           // 所有验证消息 ID
@@ -860,58 +731,29 @@ function rebuildCaptchaText(state: CaptchaState): string {
         ? htmlEscape(custom).replace("{question}", htmlEscape(state.question))
         : `🔒 <b>人机验证</b>\n\n请回复以下算式的答案：\n\n${codeTag(`${state.question} = ?`)}${footer}`;
     }
-    case CaptchaMode.TEXT: {
+    case CaptchaMode.STICKER: {
       const footer = buildFooter();
-      if (state.isQA) {
-        return `🔒 <b>人机验证</b>\n\n请回答以下问题：\n\n<b>${htmlEscape(state.question)}</b>${footer}`;
-      } else {
-        const kw = state.question;
-        return custom
-          ? htmlEscape(custom).replace("{keyword}", htmlEscape(kw))
-          : `🔒 <b>人机验证</b>\n\n请回复以下关键词以证明你不是机器人：\n\n${codeTag(kw)}${footer}`;
-      }
+      return custom
+        ? htmlEscape(custom).replace("{question}", htmlEscape(state.question))
+        : `🔒 <b>人机验证</b>\n\n请发送一张表情为 ${htmlEscape(state.question)} 的贴纸以证明你不是机器人${footer}`;
     }
     default:
       return "";
   }
 }
 
-/** 重建图片验证码的 caption 文本 */
-function rebuildImgCaption(state: CaptchaState): string {
-  const timeout    = cfg.timeout();
-  const maxTries   = cfg.maxTries();
-  const actions    = cfg.failActions();
-  const actionDesc = actions.length
-    ? actions.map(a => FAIL_ACTION_LABEL[a] ?? a).join("、")
-    : "仅归档并静音";
-  const digitOnly  = state.mode === CaptchaMode.IMG_DIGIT;
-  const desc       = digitOnly ? "5 位数字验证码" : "5 位验证码（字母与数字均为大写）";
-
-  const lines: string[] = [`🔒 人机验证\n\n请输入图片中的${desc}`];
-    if (timeout > 0) lines.push(`⏱ 验证时间：${htmlEscape(timeout)} 秒`);
-  if (maxTries > 0) lines.push(`🔢 剩余次数：${htmlEscape(maxTries)} 次`);
-  lines.push(`⚠️ 验证失败将会：${htmlEscape(actionDesc)}`);
-  return lines.join("\n");
-}
-
 /**
  * 刷新所有正在进行中的验证消息（在超时/次数/失败操作变更后调用）。
- * 图片模式更新 caption，文字模式更新消息正文。
+ * 更新验证消息正文。
  */
 async function refreshActiveCaptchas(client: TelegramClient): Promise<void> {
   for (const [userId, state] of states.entries()) {
     const promptMsgId = state.msgIds[0];
     if (!promptMsgId) continue;
     try {
-      const isImg = state.mode === CaptchaMode.IMG_DIGIT || state.mode === CaptchaMode.IMG_MIXED;
-      if (isImg) {
-        const newCaption = rebuildImgCaption(state);
-        await client.editMessage(peerTarget(userId), { message: promptMsgId, text: newCaption });
-      } else {
-        const newText = rebuildCaptchaText(state);
-        if (newText) {
-          await client.editMessage(peerTarget(userId), { message: promptMsgId, text: newText, parseMode: "html" });
-        }
+      const newText = rebuildCaptchaText(state);
+      if (newText) {
+        await client.editMessage(peerTarget(userId), { message: promptMsgId, text: newText, parseMode: "html" });
       }
     } catch (e) {
       log(LogLevel.WARN, `refreshActiveCaptchas: failed to update msg for ${userId}`, e);
@@ -923,62 +765,46 @@ async function refreshActiveCaptchas(client: TelegramClient): Promise<void> {
 
 function modeLabel(m: CaptchaMode): string {
   return {
-    [CaptchaMode.MATH]:       "算术验证",
-    [CaptchaMode.TEXT]:       "关键词验证",
-    [CaptchaMode.IMG_DIGIT]:  "图片验证（纯数字）",
-    [CaptchaMode.IMG_MIXED]:  "图片验证（字母+数字）",
+    [CaptchaMode.MATH]:    "个位算数验证",
+    [CaptchaMode.STICKER]: "贴纸验证",
   }[m] ?? m;
 }
 
 function mathQuestion(): { question: string; answer: string } {
-  const rand  = (min: number, max: number) => randomInt(min, max + 1);
-  const type  = rand(0, 5);
-
-  if (type === 0) {
-    const a = rand(10, 99), b = rand(10, 99);
-    return { question: `${a} + ${b}`, answer: String(a + b) };
-  }
+  // 个位算数：两个一位数（0-9）的加、减、乘，减法保证非负
+  const rand = (min: number, max: number) => randomInt(min, max + 1);
+  const type = rand(0, 2);
+  const a = rand(0, 9), b = rand(0, 9);
+  if (type === 0) return { question: `${a} + ${b}`, answer: String(a + b) };
   if (type === 1) {
-    const b = rand(10, 60), a = rand(b + 1, b + 60);
-    return { question: `${a} - ${b}`, answer: String(a - b) };
+    const hi = Math.max(a, b), lo = Math.min(a, b);
+    return { question: `${hi} - ${lo}`, answer: String(hi - lo) };
   }
-  if (type === 2) {
-    const a = rand(2, 9), b = rand(11, 25);
-    return { question: `${a} × ${b}`, answer: String(a * b) };
-  }
-  if (type === 3) {
-    const divisor = rand(2, 12), quotient = rand(3, 15);
-    const dividend = divisor * quotient;
-    return { question: `${dividend} ÷ ${divisor}`, answer: String(quotient) };
-  }
-  if (type === 4) {
-    const a = rand(2, 9), b = rand(2, 9), c = rand(1, 20);
-    return { question: `${a} × ${b} + ${c}`, answer: String(a * b + c) };
-  }
-  const a = rand(2, 12);
-  return { question: `${a}²`, answer: String(a * a) };
+  return { question: `${a} × ${b}`, answer: String(a * b) };
 }
 
-const TEXT_QA: { question: string; answer: string }[] = [
-  { question: "天空是什么颜色？（中文）",           answer: "蓝色"   },
-  { question: "一周有几天？（数字）",               answer: "7"      },
-  { question: "一年有几个月？（数字）",             answer: "12"     },
-  { question: "猫叫声是？（中文拟声词）",           answer: "喵"     },
-  { question: "水的化学式是？",                    answer: "h2o"    },
-  { question: "太阳从哪边升起？（东/西/南/北）",    answer: "东"     },
-  { question: "地球上最大的洋是？（中文）",         answer: "太平洋" },
-  { question: "1 + 1 等于几？（数字）",            answer: "2"      },
-  { question: "中国的首都是哪个城市？（中文）",     answer: "北京"   },
-  { question: "一天有多少小时？（数字）",           answer: "24"     },
-  { question: "人有几根手指？（数字）",             answer: "10"     },
-  { question: "苹果是什么颜色的？（中文，常见色）", answer: "红色"   },
-  { question: "冰是什么状态的水？（固/液/气）",     answer: "固"     },
-  { question: "地球围绕什么转？（中文）",           answer: "太阳"   },
-  { question: "键盘上字母共有几个？（数字）",       answer: "26"     },
-];
+const STICKER_EMOJIS = ["😀", "😂", "🥰", "😎", "🤔", "👍", "❤️", "🔥", "🎉", "🐱", "🐶", "🌸", "🍎", "⭐", "🎈"];
 
-function textQuestion(): { question: string; answer: string } {
-  return TEXT_QA[randomInt(TEXT_QA.length)];
+function stickerQuestion(): { question: string; answer: string } {
+  const emoji = STICKER_EMOJIS[randomInt(STICKER_EMOJIS.length)];
+  return { question: emoji, answer: emoji };
+}
+
+/** 从消息中提取贴纸的关联表情（非贴纸消息返回 null） */
+function stickerAltOf(message: Api.Message): string | null {
+  const media: any = (message as any).media;
+  const doc: any = media?.document;
+  if (!doc || !Array.isArray(doc.attributes)) return null;
+  for (const attr of doc.attributes) {
+    if (attr instanceof Api.DocumentAttributeSticker) {
+      return typeof attr.alt === "string" && attr.alt ? attr.alt : "";
+    }
+  }
+  return null;
+}
+
+function normalizeEmoji(v: string): string {
+  return v.replace(/\uFE0F/g, "").trim();
 }
 
 async function sendCaptcha(client: TelegramClient, userId: number): Promise<void> {
@@ -1010,7 +836,6 @@ async function sendCaptcha(client: TelegramClient, userId: number): Promise<void
 
   let answer   = "";
   let question = "";
-  let isQA     = false;
   const msgIds: number[] = [];
 
   try {
@@ -1029,67 +854,16 @@ async function sendCaptcha(client: TelegramClient, userId: number): Promise<void
         break;
       }
 
-      case CaptchaMode.TEXT: {
-        const kw     = cfg.keyword();
+      case CaptchaMode.STICKER: {
+        const { question: q, answer: ans } = stickerQuestion();
+        answer   = ans;
+        question = q;
         const footer = buildFooter();
-        if (kw === "我同意" && !custom) {
-          const qa = textQuestion();
-          answer   = qa.answer;
-          question = qa.question;
-          isQA     = true;
-          const text = `🔒 <b>人机验证</b>\n\n请回答以下问题：\n\n<b>${htmlEscape(qa.question)}</b>${footer}`;
-          const m = await client.sendMessage(peerTarget(userId), { message: text, parseMode: "html" });
-          msgIds.push(m.id);
-        } else {
-          answer   = kw;
-          question = kw;
-          isQA     = false;
-          const text = custom
-            ? htmlEscape(custom).replace("{keyword}", htmlEscape(kw))
-            : `🔒 <b>人机验证</b>\n\n请回复以下关键词以证明你不是机器人：\n\n${codeTag(kw)}${footer}`;
-          const m = await client.sendMessage(peerTarget(userId), { message: text, parseMode: "html" });
-          msgIds.push(m.id);
-        }
-        break;
-      }
-
-      case CaptchaMode.IMG_DIGIT:
-      case CaptchaMode.IMG_MIXED: {
-        const digitOnly = mode === CaptchaMode.IMG_DIGIT;
-        const img = await generateImageCaptcha(digitOnly);
-
-        if (!img) {
-          // canvas missing: fall back to a math question instead of leaving
-          // the user muted/archived with no way to verify.
-          log(LogLevel.WARN, `canvas unavailable for user ${userId}, falling back to math captcha`);
-          const { question: q, answer: ans } = mathQuestion();
-          answer = ans;
-          question = q;
-          const footer = buildFooter();
-          const text = `🔒 <b>人机验证</b>\n\n请回复以下算式的答案：\n\n${codeTag(`${q} = ?`)}${footer}`;
-          const m = await client.sendMessage(peerTarget(userId), { message: text, parseMode: "html" });
-          msgIds.push(m.id);
-          break;
-        }
-
-        answer   = img.answer;
-        question = img.answer; // 图片模式不展示 question，存答案即可
-        const desc = digitOnly ? "5 位数字验证码" : "5 位验证码（字母与数字均为大写）";
-
-        function buildImgCaption(): string {
-          const lines: string[] = [`🔒 人机验证\n\n请输入图片中的${desc}`];
-          if (timeout > 0) lines.push(`⏱ 验证时间：${htmlEscape(timeout)} 秒`);
-          if (tries   > 0) lines.push(`🔢 剩余次数：${htmlEscape(tries)} 次`);
-          lines.push(`⚠️ 验证失败将会：${htmlEscape(actionDesc)}`);
-          return lines.join("\n");
-        }
-
-        const caption = custom ? htmlEscape(custom) : buildImgCaption();
-        const photoMsg = await client.sendMessage(peerTarget(userId), {
-          message: caption,
-          file: new CustomFile("captcha.png", img.buffer.length, "", img.buffer)
-        });
-        msgIds.push(photoMsg.id);
+        const text = custom
+          ? htmlEscape(custom).replace("{question}", htmlEscape(q))
+          : `🔒 <b>人机验证</b>\n\n请发送一张表情为 ${htmlEscape(q)} 的贴纸以证明你不是机器人${footer}`;
+        const m = await client.sendMessage(peerTarget(userId), { message: text, parseMode: "html" });
+        msgIds.push(m.id);
         break;
       }
     }
@@ -1108,7 +882,7 @@ async function sendCaptcha(client: TelegramClient, userId: number): Promise<void
 
     if (lifecycle.signal.aborted || lifecycle.generation !== getCurrentGeneration()) return;
 
-    const state: CaptchaState = { answer, question, isQA, tries: 0, timer: null, msgIds, mode, generation: lifecycle.generation };
+    const state: CaptchaState = { answer, question, tries: 0, timer: null, msgIds, mode, generation: lifecycle.generation };
 
     if (timeout > 0) {
       state.timer = lifecycle.setTimeout(() => {
@@ -1145,25 +919,12 @@ async function sendCaptcha(client: TelegramClient, userId: number): Promise<void
 
 // ─── 处理验证回复 ─────────────────────────────────────────────────────────────
 
-function levenshtein(a: string, b: string): number {
-  const m = a.length, n = b.length;
-  const dp: number[][] = Array.from({ length: m + 1 }, (_, i) => [i, ...new Array(n).fill(0)]);
-  for (let j = 0; j <= n; j++) dp[0][j] = j;
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      dp[i][j] = a[i - 1] === b[j - 1]
-        ? dp[i - 1][j - 1]
-        : 1 + Math.min(dp[i - 1][j], dp[i][j - 1], dp[i - 1][j - 1]);
-    }
-  }
-  return dp[m][n];
-}
-
-async function handleReply(client: TelegramClient, userId: number, input: string, incomingMsgId: number): Promise<void> {
+async function handleReply(client: TelegramClient, userId: number, input: string, incomingMsgId: number, stickerAlt: string | null = null): Promise<void> {
   const state = states.get(userId);
   if (!state || !isStateCurrent(state)) return;
 
-  if (!input.trim()) return;
+  const isStickerMode = state.mode === CaptchaMode.STICKER;
+  if (!input.trim() && stickerAlt === null) return;
 
   if (incomingMsgId && state.msgIds.length < 200) state.msgIds.push(incomingMsgId);
 
@@ -1175,15 +936,9 @@ async function handleReply(client: TelegramClient, userId: number, input: string
     return;
   }
 
-  const isImgMode  = state.mode === CaptchaMode.IMG_DIGIT || state.mode === CaptchaMode.IMG_MIXED;
-  const inputNorm  = input.trim().toUpperCase();
-  const answerNorm = state.answer.trim().toUpperCase();
-
-  const correct = inputNorm.length > 64
-    ? false
-    : isImgMode
-      ? levenshtein(inputNorm, answerNorm) <= 1
-      : inputNorm === answerNorm;
+  const correct = isStickerMode
+    ? stickerAlt !== null && normalizeEmoji(stickerAlt) === normalizeEmoji(state.answer)
+    : input.trim().length <= 64 && input.trim() === state.answer.trim();
 
   if (correct) {
     removeCaptchaState(userId);
@@ -1221,7 +976,8 @@ async function handleReply(client: TelegramClient, userId: number, input: string
   } else {
     const hint = remaining === Infinity ? "请重试。" : `请重试（剩余次数：${remaining}）`;
     try {
-      const hintMsg = await client.sendMessage(peerTarget(userId), { message: `❌ 答案错误，${htmlEscape(hint)}`, parseMode: "html" });
+      const wrongText = isStickerMode ? `❌ 贴纸表情不对，请发送表情为 ${htmlEscape(state.question)} 的贴纸，${htmlEscape(hint)}` : `❌ 答案错误，${htmlEscape(hint)}`;
+      const hintMsg = await client.sendMessage(peerTarget(userId), { message: wrongText, parseMode: "html" });
       if (!isStateCurrent(state)) return;
       state.msgIds.push(hintMsg.id);
     } catch {}
@@ -1535,7 +1291,7 @@ async function messageListener(message: Api.Message) {
     if (wl.has(userId)) return;
 
     if (states.has(userId)) {
-      await handleReply(client, userId, message.text || "", message.id);
+      await handleReply(client, userId, message.text || "", message.id, stickerAltOf(message));
       return;
     }
 
@@ -1607,25 +1363,18 @@ function helpText(section?: string): string {
 <blockquote expandable>• <code>${p}pmc captcha on</code> / <code>off</code>
   开启或关闭验证功能
 • <code>${p}pmc captcha math</code>
-  算术验证（默认，随机四则运算/幂运算，无需额外依赖）
-• <code>${p}pmc captcha text</code>
-  关键词验证（需回复指定词，或内置随机问答）
-• <code>${p}pmc captcha img_digit</code>
-  图片验证码（5位纯数字，需已安装 canvas，缺失时自动降级为算术验证）
-• <code>${p}pmc captcha img_mixed</code>
-  图片验证码（5位字母+数字，需已安装 canvas，缺失时自动降级为算术验证）</blockquote>
+  个位算数验证（默认，两个一位数的加/减/乘）
+• <code>${p}pmc captcha sticker</code>
+  贴纸验证（发送指定表情的贴纸）</blockquote>
 
 <b>⚙️ 参数设置：</b>
 <blockquote expandable>• <code>${p}pmc set time <秒></code>
   验证超时（0 = 不限时，默认 30）
 • <code>${p}pmc set tries <次></code>
   最大尝试次数（0 = 不限，默认 3）
-• <code>${p}pmc set keyword <关键词></code>
-  文字模式关键词（默认"我同意"）
 • <code>${p}pmc set prompt <文本></code>
   自定义验证提示（留空恢复默认）
-  └ math 模式：{question} → 题目占位符
-  └ text 模式：{keyword} → 关键词占位符
+  └ {question} → 题目/贴纸表情占位符
 • <code>${p}pmc set fail 屏蔽/删除/举报/静音/归档/无</code>
   失败后动作（可多选，空格分隔）
   示例：<code>${p}pmc set fail 屏蔽 举报</code>
@@ -1701,13 +1450,9 @@ function helpText(section?: string): string {
 
 <b>模式</b>
 • <code>${p}pmc captcha math</code>
-  算术验证（默认，随机四则运算/幂运算，无需额外依赖）
-• <code>${p}pmc captcha text</code>
-  关键词验证（需回复指定词，或内置随机问答）
-• <code>${p}pmc captcha img_digit</code>
-  图片验证码（5位纯数字，需已安装 canvas，缺失时自动降级为算术验证）
-• <code>${p}pmc captcha img_mixed</code>
-  图片验证码（5位字母+数字，需已安装 canvas，缺失时自动降级为算术验证）</blockquote>`,
+  个位算数验证（默认，两个一位数的加/减/乘）
+• <code>${p}pmc captcha sticker</code>
+  贴纸验证（发送指定表情的贴纸）</blockquote>`,
 
     set: `<b>⚙️ 参数设置</b>
 
@@ -1716,12 +1461,9 @@ function helpText(section?: string): string {
   验证超时（0 = 不限时，默认 30）
 • <code>${p}pmc set tries &lt;次&gt;</code>
   最大尝试次数（0 = 不限，默认 3）
-• <code>${p}pmc set keyword &lt;关键词&gt;</code>
-  文字模式关键词（默认"我同意"）
 • <code>${p}pmc set prompt &lt;文本&gt;</code>
   自定义验证提示（留空恢复默认）
-  └ math 模式：<code>{question}</code> → 题目占位符
-  └ text 模式：<code>{keyword}</code> → 关键词占位符
+  └ <code>{question}</code> → 题目/贴纸表情占位符
 
 <b>失败/通过操作</b>（可复选，空格分隔）
 • <code>${p}pmc set fail block</code> / <code>屏蔽</code> — 屏蔽用户
@@ -1877,7 +1619,6 @@ const pmcaptcha = async (message: Api.Message) => {
           `<b>动作配置</b>\n` +
           `• 失败操作：${htmlEscape(fa.length ? fa.map(a => FAIL_ACTION_LABEL[a] ?? a).join("、") : "仅归档静音")}\n` +
           `• 通过操作：${htmlEscape(pa.length ? pa.map(a => PASS_ACTION_LABEL[a] ?? a).join("、") : "无")}\n` +
-          `• 文字关键词：${codeTag(cfg.keyword())}\n\n` +
           `<b>自动过白规则</b>\n` +
           `${autoRulesStatus || "（全部禁用）"}\n` +
           `• 主动对话：${cfg.initiative() ? "✅" : "❌"}\n` +
@@ -1910,7 +1651,7 @@ const pmcaptcha = async (message: Api.Message) => {
           break;
         }
 
-        // 直接用模式名作为三级命令（math / text / img_digit / img_mixed）
+        // 直接用模式名作为三级命令（math / sticker）
         const validModes = Object.values(CaptchaMode) as string[];
         if (sub && validModes.includes(sub)) {
           set(K.CAP_MODE, sub);
@@ -1926,10 +1667,8 @@ const pmcaptcha = async (message: Api.Message) => {
             await edit(
               `当前模式：<b>${htmlEscape(modeLabel(current))}</b>（${codeTag(current)}）\n\n` +
               `可用模式：\n` +
-              `<code>math</code>      — 算术验证（默认）\n` +
-              `<code>text</code>      — 关键词验证\n` +
-              `<code>img_digit</code> — 图片验证（纯数字）\n` +
-              `<code>img_mixed</code> — 图片验证（字母+数字）\n\n` +
+              `<code>math</code>    — 个位算数验证（默认）\n` +
+              `<code>sticker</code> — 贴纸验证（发送指定表情的贴纸）\n\n` +
               `用法：<code>${mainPrefix}pmc captcha &lt;模式&gt;</code>`
             );
             break;
@@ -1944,10 +1683,8 @@ const pmcaptcha = async (message: Api.Message) => {
           `验证功能：${cfg.captchaOn() ? "✅ 开启" : "❌ 关闭"}\n` +
           `当前模式：<b>${htmlEscape(modeLabel(cfg.mode()))}</b>\n\n` +
           `<code>${mainPrefix}pmc captcha on/off</code>           — 开关验证\n` +
-          `<code>${mainPrefix}pmc captcha math</code>             — 算术验证\n` +
-          `<code>${mainPrefix}pmc captcha text</code>             — 关键词验证\n` +
-          `<code>${mainPrefix}pmc captcha img_digit</code>        — 图片验证（纯数字）\n` +
-          `<code>${mainPrefix}pmc captcha img_mixed</code>        — 图片验证（字母+数字）\n\n` +
+          `<code>${mainPrefix}pmc captcha math</code>    — 个位算数验证\n` +
+          `<code>${mainPrefix}pmc captcha sticker</code> — 贴纸验证\n\n` +
           ``
         );
         break;
@@ -1967,7 +1704,6 @@ const pmcaptcha = async (message: Api.Message) => {
             `<b>验证参数</b>\n` +
             `<code>time</code>     — 验证超时秒数（0=不限，默认 30）\n` +
             `<code>tries</code>    — 最大尝试次数（0=不限，默认 3）\n` +
-            `<code>keyword</code>  — 文字模式关键词\n` +
             `<code>prompt</code>   — 自定义提示语（留空恢复默认）\n` +
             `<code>fail</code>     — 失败操作（支持中文，如：屏蔽/删除/举报/静音/归档）\n` +
             `<code>pass</code>     — 通过操作（支持中文，如：取消静音/取消归档/白名单）\n\n` +
@@ -1977,7 +1713,8 @@ const pmcaptcha = async (message: Api.Message) => {
             `<code>groups</code>     — 共同群过白 (数字 或 -1禁用)\n` +
             `<code>wl-words</code>   — 白名单关键词 (空格分隔 或 none清空)\n` +
             `<code>bl-words</code>   — 黑名单关键词 (空格分隔 或 none清空)\n` +
-            `<code>premium</code>    — Premium用户策略 (allow/ban/only/none)\n\n` +
+            `<code>premium</code>    — Premium用户策略 (allow/ban/only/none)\n` +
+            `<code>nogroup</code>    — 无共同群拒绝私聊 (on/off)\n\n` +
             ``
           );
           break;
@@ -2013,23 +1750,12 @@ const pmcaptcha = async (message: Api.Message) => {
             break;
           }
 
-          // ── keyword ────────────────────────────────────────────────────────
-          case "keyword": {
-            if (!val || val.length > 64) {
-              await edit(`❌ 用法：<code>${mainPrefix}pmc set keyword &lt;关键词&gt;</code>（上限 64 字）`);
-              break;
-            }
-            set(K.CAP_KEYWORD, val);
-            await edit(`✅ 文字关键词：${codeTag(val)}`);
-            break;
-          }
-
           // ── prompt ─────────────────────────────────────────────────────────
           case "prompt": {
             if (val.length > 1000) { await edit("❌ 提示语过长（上限 1000 字）"); break; }
             set(K.CAP_PROMPT, val);
             await edit(val
-              ? `✅ 自定义提示语已设置\n占位符：math 模式用 <code>{question}</code>，text 模式用 <code>{keyword}</code>`
+              ? `✅ 自定义提示语已设置\n占位符：<code>{question}</code> 为题目/贴纸表情`
               : "✅ 提示语已恢复默认");
             break;
           }
@@ -2278,8 +2004,8 @@ const pmcaptcha = async (message: Api.Message) => {
           default:
             await edit(
               `❌ 未知三级命令：${codeTag(param)}\n\n` +
-              `验证：<code>time</code>、<code>tries</code>、<code>keyword</code>、<code>prompt</code>、<code>fail</code>、<code>pass</code>\n` +
-              `规则：<code>initiative</code>、<code>history</code>、<code>groups</code>、<code>wl-words</code>、<code>bl-words</code>、<code>premium</code>\n\n` +
+              `验证：<code>time</code>、<code>tries</code>、<code>prompt</code>、<code>fail</code>、<code>pass</code>\n` +
+              `规则：<code>initiative</code>、<code>history</code>、<code>groups</code>、<code>wl-words</code>、<code>bl-words</code>、<code>premium</code>、<code>nogroup</code>\n\n` +
               ``
             );
         }
@@ -2577,15 +2303,12 @@ class PMCaptchaPlugin extends Plugin {
       ``,
       `<b>🔐 验证设置:</b>`,
       `• <code>${p}pmc captcha on/off</code> - 开启/关闭验证`,
-      `• <code>${p}pmc captcha math</code> - 算术验证`,
-      `• <code>${p}pmc captcha text</code> - 关键词验证`,
-      `• <code>${p}pmc captcha img_digit</code> - 图片验证码（纯数字）`,
-      `• <code>${p}pmc captcha img_mixed</code> - 图片验证码（字母+数字）`,
+      `• <code>${p}pmc captcha math</code> - 个位算数验证`,
+      `• <code>${p}pmc captcha sticker</code> - 贴纸验证`,
       ``,
       `<b>⚙️ 参数设置:</b>`,
       `• <code>${p}pmc set time &lt;秒&gt;</code> - 验证超时（默认30秒）`,
       `• <code>${p}pmc set tries &lt;次&gt;</code> - 最大尝试次数（默认3次）`,
-      `• <code>${p}pmc set keyword &lt;关键词&gt;</code> - 文字模式关键词`,
       `• <code>${p}pmc set prompt &lt;文本&gt;</code> - 自定义验证提示`,
       `• <code>${p}pmc set fail 屏蔽/删除/举报/静音/归档</code> - 失败后动作`,
       `• <code>${p}pmc set pass 取消静音/取消归档/白名单</code> - 通过后动作`,
@@ -2611,113 +2334,123 @@ class PMCaptchaPlugin extends Plugin {
   cmdHandlers = { pmc, pmcaptcha };
   listenMessageHandler = messageListener;
 
-  // Panel Settings Adapter
+  // Panel Settings Adapter：全部功能可视化（开关 / 判断框 / 选择 / 词表）
   panelAdapter: PanelSettingsAdapter = {
     id: "pmcaptcha",
-    title: "pmcaptcha",
-    description: "私聊验证码配置",
+    title: "pmcaptcha 私聊验证",
+    description: "陌生人私聊验证：贴纸 / 个位算数、自动过白规则、失败与通过动作",
     category: "插件配置",
     icon: "🛡️",
     getSchema: (): PanelSettingField[] => [
-      {
-            "key": "plugin_enabled",
-            "label": "启用插件",
-            "type": "boolean",
-            "description": "是否启用私聊验证码插件"
-      },
-      {
-            "key": "captcha_enabled",
-            "label": "启用验证码",
-            "type": "boolean",
-            "description": "新用户私聊时触发验证码"
-      },
-      {
-            "key": "captcha_mode",
-            "label": "验证码模式",
-            "type": "select",
-            "options": [
-                  {
-                        "value": "math",
-                        "label": "数学计算"
-                  },
-                  {
-                        "value": "text",
-                        "label": "文字关键词"
-                  },
-                  {
-                        "value": "img_digit",
-                        "label": "图片数字"
-                  },
-                  {
-                        "value": "img_mixed",
-                        "label": "图片字母数字混合"
-                  }
-            ],
-            "description": "验证码的生成方式"
-      },
-      {
-            "key": "captcha_timeout",
-            "label": "验证超时 (秒)",
-            "type": "number",
-            "min": 10,
-            "max": 300,
-            "default": 30,
-            "description": "验证码过期时间"
-      },
-      {
-            "key": "captcha_max_tries",
-            "label": "最大尝试次数",
-            "type": "number",
-            "min": 1,
-            "max": 10,
-            "default": 3,
-            "description": "验证码允许的最大尝试次数"
-      },
-      {
-            "key": "captcha_text_keyword",
-            "label": "文字验证关键词",
-            "type": "string",
-            "default": "我同意",
-            "description": "文字模式下的验证关键词"
-      },
-      {
-            "key": "captcha_prompt",
-            "label": "自定义提示",
-            "type": "textarea",
-            "description": "验证码触发时的自定义提示消息"
-      }
-],
+      { key: K.ENABLED, label: "启用插件", type: "boolean", description: "关闭时验证设置保留，下次启用自动恢复" },
+      { key: K.CAP_ENABLED, label: "启用验证", type: "boolean", description: "陌生人私聊时发送验证题" },
+      { key: K.NO_GROUP_REJECT, label: "无共同群直接拒绝", type: "boolean", description: "无共同群的陌生人回复拒绝说明后举报并拉黑，不走验证；查不到共同群数时不误伤" },
+      { key: K.CAP_MODE, label: "验证方式", type: "select", description: "只保留贴纸与个位算数两种", options: [
+        { value: CaptchaMode.STICKER, label: "贴纸验证（发送指定表情的贴纸）" },
+        { value: CaptchaMode.MATH, label: "个位算数（两个一位数加/减/乘）" },
+      ] },
+      { key: K.CAP_TIMEOUT, label: "验证超时（秒）", type: "number", min: 0, max: 86400, default: 30, description: "0 = 不限时" },
+      { key: K.CAP_TRIES, label: "最大尝试次数", type: "number", min: 0, max: 100, default: 3, description: "0 = 不限次数" },
+      { key: K.CAP_PROMPT, label: "自定义验证提示", type: "textarea", description: "留空恢复默认；{question} 为题目/贴纸表情占位符" },
+      { key: "fail_block", label: "失败动作：屏蔽", type: "boolean", description: "验证失败/超时后屏蔽用户" },
+      { key: "fail_report", label: "失败动作：举报", type: "boolean", description: "举报陌生人骚扰诈骗（固定顺序：举报→拉黑→删对话）" },
+      { key: "fail_delete", label: "失败动作：删除对话", type: "boolean", description: "双方撤回全部对话" },
+      { key: "fail_mute", label: "失败动作：永久静音", type: "boolean", description: "默认已静音，此开关为额外确认执行" },
+      { key: "fail_archive", label: "失败动作：归档", type: "boolean", description: "默认已归档，此开关为额外确认执行" },
+      { key: "pass_unmute", label: "通过动作：取消静音", type: "boolean", description: "验证通过后取消静音" },
+      { key: "pass_unarchive", label: "通过动作：取消归档", type: "boolean", description: "验证通过后取消归档" },
+      { key: "pass_wl", label: "通过动作：加入白名单", type: "boolean", description: "验证通过后加入白名单，下次免验证" },
+      { key: K.INITIATIVE, label: "主动对话过白", type: "boolean", description: "我方主动发起私聊时对方自动通过" },
+      { key: K.HISTORY_COUNT, label: "聊天记录过白阈值", type: "number", min: -1, max: 1000, default: -1, description: "历史消息数达到该值自动通过；-1 = 禁用" },
+      { key: K.GROUPS_IN_COMMON, label: "共同群过白阈值", type: "number", min: -1, max: 10000, default: -1, description: "共同群达到该值自动通过；-1 = 禁用" },
+      { key: K.WL_WORDS, label: "白名单关键词", type: "tag-list", tagPlaceholder: "添加关键词", description: "首条消息包含任一关键词自动通过" },
+      { key: K.BL_WORDS, label: "黑名单关键词", type: "tag-list", tagPlaceholder: "添加关键词", description: "首条消息包含任一关键词自动拦截并执行失败动作" },
+      { key: K.PREMIUM, label: "Premium 用户策略", type: "select", description: "对 Telegram Premium 用户的判断方式", options: [
+        { value: "none", label: "无（不做特殊处理）" },
+        { value: "allow", label: "允许（Premium 自动通过）" },
+        { value: "ban", label: "封禁（拒绝 Premium）" },
+        { value: "only", label: "仅限（仅允许 Premium）" },
+      ] },
+    ],
     getValues: async (): Promise<Record<string, unknown>> => {
       await waitDb();
+      const fail = cfg.failActions();
+      const pass = cfg.passActions();
       return {
         [K.ENABLED]: cfg.pluginOn(),
         [K.CAP_ENABLED]: cfg.captchaOn(),
+        [K.NO_GROUP_REJECT]: cfg.noGroupReject(),
         [K.CAP_MODE]: cfg.mode(),
         [K.CAP_TIMEOUT]: cfg.timeout(),
         [K.CAP_TRIES]: cfg.maxTries(),
-        [K.CAP_KEYWORD]: cfg.keyword(),
         [K.CAP_PROMPT]: cfg.prompt(),
+        fail_block: fail.includes(FailAction.BLOCK),
+        fail_report: fail.includes(FailAction.REPORT),
+        fail_delete: fail.includes(FailAction.DELETE),
+        fail_mute: fail.includes(FailAction.MUTE),
+        fail_archive: fail.includes(FailAction.ARCHIVE),
+        pass_unmute: pass.includes(PassAction.UNMUTE),
+        pass_unarchive: pass.includes(PassAction.UNARCHIVE),
+        pass_wl: pass.includes(PassAction.WL),
+        [K.INITIATIVE]: cfg.initiative(),
+        [K.HISTORY_COUNT]: cfg.historyCount(),
+        [K.GROUPS_IN_COMMON]: cfg.groupsInCommon(),
+        [K.WL_WORDS]: cfg.wlWords().join(" "),
+        [K.BL_WORDS]: cfg.blWords().join(" "),
+        [K.PREMIUM]: cfg.premium(),
       };
     },
     setValues: async (patch: Record<string, unknown>): Promise<void> => {
       await waitDb();
-      if (typeof patch[K.ENABLED] === "boolean") set(K.ENABLED, patch[K.ENABLED]);
-      if (typeof patch[K.CAP_ENABLED] === "boolean") set(K.CAP_ENABLED, patch[K.CAP_ENABLED]);
+      const boolKeys = [K.ENABLED, K.CAP_ENABLED, K.NO_GROUP_REJECT, K.INITIATIVE] as const;
+      for (const k of boolKeys) {
+        if (typeof patch[k] === "boolean") set(k, patch[k]);
+      }
       if (typeof patch[K.CAP_MODE] === "string" &&
           (Object.values(CaptchaMode) as string[]).includes(patch[K.CAP_MODE] as string)) {
         set(K.CAP_MODE, patch[K.CAP_MODE]);
       }
-      if (Number.isFinite(Number(patch[K.CAP_TIMEOUT]))) {
-        set(K.CAP_TIMEOUT, Math.min(300, Math.max(10, Math.floor(Number(patch[K.CAP_TIMEOUT])))));
-      }
-      if (Number.isFinite(Number(patch[K.CAP_TRIES]))) {
-        set(K.CAP_TRIES, Math.min(10, Math.max(1, Math.floor(Number(patch[K.CAP_TRIES])))));
-      }
-      if (typeof patch[K.CAP_KEYWORD] === "string" && patch[K.CAP_KEYWORD]) {
-        set(K.CAP_KEYWORD, (patch[K.CAP_KEYWORD] as string).slice(0, 64));
-      }
+      const num = (key: string, min: number, max: number) => {
+        if (patch[key] === undefined || patch[key] === null || patch[key] === "") return;
+        const n = Number(patch[key]);
+        if (Number.isFinite(n)) set(key, Math.min(max, Math.max(min, Math.floor(n))));
+      };
+      num(K.CAP_TIMEOUT, 0, 86400);
+      num(K.CAP_TRIES, 0, 100);
+      num(K.HISTORY_COUNT, -1, 1000);
+      num(K.GROUPS_IN_COMMON, -1, 10000);
       if (typeof patch[K.CAP_PROMPT] === "string") {
         set(K.CAP_PROMPT, (patch[K.CAP_PROMPT] as string).slice(0, 1000));
+      }
+      const failMap: Record<string, FailAction> = {
+        fail_block: FailAction.BLOCK, fail_report: FailAction.REPORT,
+        fail_delete: FailAction.DELETE, fail_mute: FailAction.MUTE,
+        fail_archive: FailAction.ARCHIVE,
+      };
+      if (Object.keys(failMap).some(k => typeof patch[k] === "boolean")) {
+        // 保留面板未覆盖的旧动作（如 kick/ban），只按开关增删五项
+        const kept = cfg.failActions().filter(a => !Object.values(failMap).includes(a));
+        const next = [...kept, ...Object.entries(failMap).filter(([k]) => patch[k] === true).map(([, v]) => v)];
+        set(K.CAP_ACTIONS, next);
+      }
+      const passMap: Record<string, PassAction> = {
+        pass_unmute: PassAction.UNMUTE, pass_unarchive: PassAction.UNARCHIVE, pass_wl: PassAction.WL,
+      };
+      if (Object.keys(passMap).some(k => typeof patch[k] === "boolean")) {
+        set(K.CAP_PASS_ACTIONS,
+          Object.entries(passMap).filter(([k]) => patch[k] === true).map(([, v]) => v));
+      }
+      const words = (key: string) => {
+        const v = patch[key];
+        const list = Array.isArray(v) ? v.map(String)
+          : typeof v === "string" ? v.split(/\s+/) : null;
+        if (list) set(key, list.map(w => w.trim().slice(0, 64)).filter(Boolean).slice(0, 100));
+      };
+      words(K.WL_WORDS);
+      words(K.BL_WORDS);
+      if (typeof patch[K.PREMIUM] === "string" &&
+          PREMIUM_STRATEGIES.includes(patch[K.PREMIUM] as PremiumStrategy)) {
+        set(K.PREMIUM, patch[K.PREMIUM]);
       }
     },
   };
