@@ -204,6 +204,12 @@ node scripts/validate-plugin-source.mjs <源仓库目录>
 
 小程序默认自动隧道模式：Musegram 自动下载 cloudflared，免注册建立
 Cloudflare quick tunnel 并绑定 bot 菜单按钮，地址变化时自动更新。
+隧道保活：cloudflared 进程由 Musegram 守护，意外退出自动重启（短退避）；
+每 60 秒探活隧道地址，连续两次不通判定失效并自动重建、新地址自动重绑
+菜单按钮。主隧道（Cloudflare）失效自动切备选隧道（localhost.run），备选
+失效切回主隧道；Cloudflare 限流（429）时按分钟级退避并落盘，不反复冲击。
+免注册隧道本身无可用性保证、地址会变，保活保证的是失效后自动恢复入口；
+需要固定地址仍建议自有域名。
 面板 HTTP 仅监听 127.0.0.1，访问经 initData 验签且仅认主人。希望
 入口地址固定的用户可改走自有域名：领取子域名并指向服务器，以 acme.sh
 签发证书，nginx 反向代理至面板本机端口（默认 8787），再发送

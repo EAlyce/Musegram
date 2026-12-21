@@ -18,6 +18,16 @@ let intentionalStop = false;
 let restartAttempts = 0;
 let restartTimeout: NodeJS.Timeout | null = null;
 let urlListener: ((url: string) => void) | null = null;
+type TunnelKind = "cloudflare" | "fallback";
+let activeKind: TunnelKind | null = null;
+let healthTimer: NodeJS.Timeout | null = null;
+let healthFailures = 0;
+let rebuilding = false;
+let suppressExitRestart = false;
+let lastHealthOkAt = 0;
+const HEALTH_INTERVAL_MS = 60000;
+const HEALTH_TIMEOUT_MS = 10000;
+const HEALTH_FAIL_THRESHOLD = 2;
 
 /** 隧道地址变化（含自动重启后新地址）时回调，controller 据此持久化并重绑菜单按钮。 */
 export function setTunnelUrlListener(fn: ((url: string) => void) | null): void {
@@ -191,28 +201,84 @@ async function ensureCloudflared(): Promise<string> {
   return downloadCloudflared();
 }
 
-function scheduleRestart(port: number): void {
-  if (restartTimeout) {
-    clearTimeout(restartTimeout);
-  }
-  if (restartAttempts >= MAX_RESTART_ATTEMPTS) {
-    logger.error(`[panel-tunnel] Max restart attempts (${MAX_RESTART_ATTEMPTS}) reached, giving up`);
-    capturedUrl = null;
-    return;
-  }
+function scheduleRestart(port: number, rateLimited = false): void {
+  if (restartTimeout) clearTimeout(restartTimeout);
   restartAttempts++;
-  const delay = Math.min(BASE_RESTART_DELAY_MS * Math.pow(2, restartAttempts - 1), MAX_RESTART_DELAY_MS) + Math.floor(Math.random()*15000); rateLimitedUntil = Date.now()+delay; saveState();
-  logger.info(`[panel-tunnel] Scheduling restart attempt ${restartAttempts}/${MAX_RESTART_ATTEMPTS} in ${delay}ms`);
+  // 429：分钟级指数退避 1/2/4/8/16/30 封顶并落盘，不刷 Cloudflare。
+  // 普通崩溃/探活失效：5 秒起短退避封顶 60 秒，无次数上限，守护到底。
+  const delay = rateLimited
+    ? Math.min(BASE_RESTART_DELAY_MS * Math.pow(2, restartAttempts - 1), MAX_RESTART_DELAY_MS) + Math.floor(Math.random() * 15000)
+    : Math.min(5000 * Math.pow(2, Math.min(restartAttempts - 1, 4)), 60000);
+  if (rateLimited) { rateLimitedUntil = Date.now() + delay; saveState(); }
+  logger.info(`[panel-tunnel] Scheduling restart attempt ${restartAttempts} in ${delay}ms${rateLimited ? " (429 cooldown)" : ""}`);
   restartTimeout = setTimeout(() => {
     restartTimeout = null;
     if (!intentionalStop) {
-      logger.info(`[panel-tunnel] Attempting auto-restart...`);
-      startTunnel(port).catch((err) => {
-        logger.error("[panel-tunnel] Auto-restart failed:", err);
-        // scheduleRestart will be called again from the exit handler
-      });
+      startTunnel(port).catch((err) => logger.error("[panel-tunnel] Auto-restart failed:", err));
     }
   }, delay);
+  restartTimeout.unref?.();
+}
+
+function probeTunnelHealth(url: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    try {
+      const https = require("https");
+      const req = https.get(`${url}/api/health`, { timeout: HEALTH_TIMEOUT_MS }, (res: any) => {
+        let body = "";
+        res.on("data", (c: Buffer) => { body += c.toString(); });
+        res.on("end", () => resolve(res.statusCode === 200 && body.includes("\"ok\":true")));
+      });
+      req.on("timeout", () => { req.destroy(); resolve(false); });
+      req.on("error", () => resolve(false));
+    } catch { resolve(false); }
+  });
+}
+
+/** 健康探活：每 60 秒请求隧道 URL，连续失败达阈值判定失效，自动重建并切备/切主，
+ *  新地址经 urlListener 持久化并重绑菜单。进程假死（不退出但不通）也靠此自愈。 */
+function startHealthMonitor(): void {
+  if (healthTimer) return;
+  healthTimer = setInterval(() => {
+    void (async () => {
+      if (intentionalStop || rebuilding || starting) return;
+      const url = capturedUrl;
+      if (!url || !tunnelProc || tunnelProc.killed) return;
+      const ok = await probeTunnelHealth(url);
+      if (intentionalStop || capturedUrl !== url) return;
+      if (ok) {
+        if (healthFailures > 0) logger.info("[panel-tunnel] health probe recovered");
+        healthFailures = 0;
+        lastHealthOkAt = Date.now();
+        restartAttempts = 0;
+        return;
+      }
+      healthFailures++;
+      logger.warn(`[panel-tunnel] health probe failed (${healthFailures}/${HEALTH_FAIL_THRESHOLD}) kind=${activeKind} url=${url}`);
+      if (healthFailures < HEALTH_FAIL_THRESHOLD) return;
+      healthFailures = 0;
+      rebuilding = true;
+      const failedKind = activeKind;
+      logger.warn(`[panel-tunnel] tunnel unhealthy, rebuilding (failed=${failedKind}, switching to ${failedKind === "cloudflare" ? "fallback" : "cloudflare"})`);
+      suppressExitRestart = true;
+      try { tunnelProc?.kill("SIGTERM"); } catch { /* ignore */ }
+      tunnelProc = null;
+      capturedUrl = null;
+      activeKind = null;
+      suppressExitRestart = false;
+      try {
+        // 主失效切备；备失效切主（429 冷却中 startTunnel 内部自动走备）。
+        if (failedKind === "cloudflare") await startFallbackTunnel(lastPort);
+        else await startTunnel(lastPort);
+      } catch (e) {
+        logger.warn(`[panel-tunnel] rebuild failed: ${e instanceof Error ? e.message : String(e)}`);
+        scheduleRestart(lastPort);
+      } finally {
+        rebuilding = false;
+      }
+    })();
+  }, HEALTH_INTERVAL_MS);
+  healthTimer.unref?.();
 }
 
 export async function startTunnel(port: number): Promise<string> {
@@ -241,20 +307,22 @@ export async function startTunnel(port: number): Promise<string> {
   killOrphanedCloudflared();
   if (Date.now() < rateLimitedUntil) {
     logger.warn(`[panel-tunnel] cloudflare cooling down until ${new Date(rateLimitedUntil).toISOString()}, using fallback tunnel`);
-    try { const u = await startFallbackTunnel(port); starting=false; return u; }
-    catch (e) { starting=false; scheduleRestart(port); throw e; }
+    try { const u = await startFallbackTunnel(port); starting=false; startHealthMonitor(); return u; }
+    catch (e) { starting=false; scheduleRestart(port, true); throw e; }
   }
   try {
     const bin = await ensureCloudflared();
     logger.info(`[panel-tunnel] starting cloudflared on port ${port} via ${bin}`);
     const url = await startTunnelOnce(bin, port);
     starting = false; restartAttempts = 0; rateLimitedUntil = 0; saveState();
+    activeKind = "cloudflare";
+    startHealthMonitor();
     return url;
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
     logger.warn(`[panel-tunnel] cloudflare failed: ${msg}; trying fallback tunnel`);
-    try { const u = await startFallbackTunnel(port); starting=false; return u; }
-    catch (e2) { starting=false; scheduleRestart(port); throw e2; }
+    try { const u = await startFallbackTunnel(port); starting=false; startHealthMonitor(); return u; }
+    catch (e2) { starting=false; scheduleRestart(port, /429|rate limited/i.test(msg)); throw e2; }
   }
 }
 
@@ -363,8 +431,10 @@ async function startTunnelOnce(bin: string, port: number): Promise<string> {
         }
       });
 
+      const thisProc = tunnelProc;
       tunnelProc.on("exit", (code, signal) => {
         logger.warn(`[panel-tunnel] process exited: code=${code} signal=${signal}`);
+        if (tunnelProc !== thisProc) return; // 已被新隧道接管，旧进程退出不干预
         // If process exited but we didn't get URL, check buffers one more time
         if (!urlCaptured) {
           // 全量 buffer 只进 debug 且截断尾部，避免 429 时 WARN 刷屏进 error.log。
@@ -374,13 +444,15 @@ async function startTunnelOnce(bin: string, port: number): Promise<string> {
           checkAndCapture(stderrBuffer, "stderr");
         }
         tunnelProc = null;
-        if (!capturedUrl && urlResolve) {
+        const hadUrl = !!capturedUrl;
+        capturedUrl = null;
+        activeKind = null;
+        if (!hadUrl && urlResolve) {
           urlResolve = null;
           reject(new Error(`cloudflared exited with code ${code}`));
         }
-
-        // Auto-restart on unexpected exit (not intentional stop)
-        if (!intentionalStop && capturedUrl) {
+        // 守护：意外退出自动重启（短退避）；探活重建主动 kill 时不重复调度。
+        if (!intentionalStop && hadUrl && !suppressExitRestart) {
           scheduleRestart(port);
         }
       });
@@ -446,10 +518,12 @@ async function startFallbackTunnel(port: number): Promise<string> {
       const m = buf.match(/https:\/\/[a-z0-9]+\.app\.lhr\.life/);
       if (m && !done) {
         done = true;
+        activeKind = "fallback";
         const changed = capturedUrl !== m[0];
         capturedUrl = m[0];
         if (changed && urlListener) { try { urlListener(m[0]); } catch {} }
         logger.info(`[panel-tunnel] fallback tunnel ready: ${m[0]}`);
+        startHealthMonitor();
         resolve(m[0]);
       }
     };
@@ -458,9 +532,13 @@ async function startFallbackTunnel(port: number): Promise<string> {
     proc.on("error", (err) => { if (!done) { done=true; reject(err); } });
     proc.on("exit", (code) => {
       logger.warn(`[panel-tunnel] fallback tunnel exited code=${code}`);
-      if (tunnelProc === proc) tunnelProc = null;
+      if (tunnelProc !== proc) return;
+      tunnelProc = null;
+      const hadUrl = !!capturedUrl;
+      capturedUrl = null;
+      activeKind = null;
       if (!done) { done=true; reject(new Error(`fallback tunnel exited ${code}`)); }
-      else if (!intentionalStop) scheduleRestart(lastPort);
+      else if (!intentionalStop && hadUrl && !suppressExitRestart) scheduleRestart(lastPort);
     });
     setTimeout(() => { if (!done) { done=true; try{proc.kill("SIGTERM");}catch{} reject(new Error("fallback tunnel timeout")); } }, 30000);
   });
@@ -468,6 +546,9 @@ async function startFallbackTunnel(port: number): Promise<string> {
 
 export function stopTunnel(): void {
   intentionalStop = true;
+  if (healthTimer) { clearInterval(healthTimer); healthTimer = null; }
+  healthFailures = 0;
+  activeKind = null;
   if (restartTimeout) {
     clearTimeout(restartTimeout);
     restartTimeout = null;
@@ -493,6 +574,6 @@ export function isTunnelRunning(): boolean {
   return !!tunnelProc && !tunnelProc.killed && !!capturedUrl;
 }
 
-export function getTunnelStatus(): { running: boolean; url: string | null } {
-  return { running: isTunnelRunning(), url: capturedUrl };
+export function getTunnelStatus(): { running: boolean; url: string | null; kind: TunnelKind | null; lastHealthOkAt: number } {
+  return { running: isTunnelRunning(), url: capturedUrl, kind: activeKind, lastHealthOkAt };
 }
