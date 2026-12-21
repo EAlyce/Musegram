@@ -1468,24 +1468,82 @@
   }
 
   /* disabledWhen: grey out + disable fields while a controlling field matches
-     (e.g. pmcaptcha zen mode on -> verification settings temporarily inactive). */
+     (e.g. pmcaptcha zen mode on -> verification settings temporarily inactive).
+     collapseWhen: fold the field away (animated) while a controlling field
+     matches — numeric sub-settings whose feature is off stay out of the way
+     and expand when the feature turns on. Array = fold on any match.
+     Folding is presentational only; values are kept and still submitted. */
   function fieldControlValue(form, key) {
     const el = form.elements[key];
     if (!el) return undefined;
     return el.type === "checkbox" ? el.checked : el.value;
   }
+  function conditionMatches(form, cond) {
+    if (!cond) return false;
+    const equals = cond.equals === undefined ? true : cond.equals;
+    return fieldControlValue(form, cond.key) === equals;
+  }
+  function setFieldFolded(group, folded) {
+    const prev = group.dataset.collapsed; // "1" folded, "0" shown, undefined = first paint
+    const want = folded ? "1" : "0";
+    if (prev === want) return;
+    group.dataset.collapsed = want;
+    group.setAttribute("aria-hidden", folded ? "true" : "false");
+    const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    if (prev === undefined || reduceMotion) {
+      group.style.display = folded ? "none" : "";
+      group.style.height = "";
+      group.style.opacity = "";
+      group.classList.remove("field-collapsing");
+      return;
+    }
+    // Animate height + opacity; display:none at the end so the form gap closes.
+    group.classList.add("field-collapsing");
+    if (folded) {
+      group.style.height = group.scrollHeight + "px";
+      group.style.opacity = "1";
+      void group.offsetHeight; // reflow so the transition runs
+      group.style.height = "0px";
+      group.style.opacity = "0";
+    } else {
+      group.style.display = "";
+      group.style.height = "0px";
+      group.style.opacity = "0";
+      void group.offsetHeight;
+      group.style.height = group.scrollHeight + "px";
+      group.style.opacity = "1";
+    }
+    const finish = () => {
+      if (group.dataset.collapsed !== want) return; // superseded mid-animation
+      group.classList.remove("field-collapsing");
+      group.style.height = "";
+      group.style.opacity = "";
+      group.style.display = folded ? "none" : "";
+    };
+    group.addEventListener("transitionend", function onEnd(e) {
+      if (e.propertyName !== "height") return;
+      group.removeEventListener("transitionend", onEnd);
+      finish();
+    });
+    setTimeout(finish, 400); // fallback if transitionend never fires
+  }
   function applyDisabledState(schema, form) {
     schema.forEach((f) => {
-      if (!f.disabledWhen) return;
+      if (!f.disabledWhen && !f.collapseWhen) return;
       const group = form.querySelector(`.field-group[data-field-key="${f.key}"]`);
       if (!group) return;
-      const equals = f.disabledWhen.equals === undefined ? true : f.disabledWhen.equals;
-      const off = fieldControlValue(form, f.disabledWhen.key) === equals;
-      group.classList.toggle("field-disabled", off);
-      group.setAttribute("aria-disabled", off ? "true" : "false");
-      group.querySelectorAll("input,select,textarea,button").forEach((el) => { el.disabled = off; });
+      const off = f.disabledWhen ? conditionMatches(form, f.disabledWhen) : false;
+      const conds = Array.isArray(f.collapseWhen) ? f.collapseWhen
+        : f.collapseWhen ? [f.collapseWhen] : [];
+      const folded = conds.some((c) => conditionMatches(form, c));
+      group.classList.toggle("field-disabled", off && !folded);
+      group.setAttribute("aria-disabled", off || folded ? "true" : "false");
+      group.querySelectorAll("input,select,textarea,button").forEach((el) => {
+        el.disabled = off || folded;
+        if (folded && document.activeElement === el) el.blur();
+      });
       let note = group.querySelector(".field-disabled-note");
-      if (off && f.disabledWhen.hint) {
+      if (off && !folded && f.disabledWhen.hint) {
         if (!note) {
           note = document.createElement("div");
           note.className = "hint field-disabled-note";
@@ -1493,10 +1551,11 @@
         }
         note.textContent = f.disabledWhen.hint;
       } else if (note) note.remove();
+      if (conds.length) setFieldFolded(group, folded);
     });
   }
   function wireDisabledState(schema, form) {
-    if (!schema.some((f) => f.disabledWhen)) return;
+    if (!schema.some((f) => f.disabledWhen || f.collapseWhen)) return;
     applyDisabledState(schema, form);
     form.addEventListener("change", () => applyDisabledState(schema, form));
     form.addEventListener("input", () => applyDisabledState(schema, form));

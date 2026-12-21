@@ -441,7 +441,9 @@ body.tg-dark .log-ERROR{color:#ef9a9a}
 @media (prefers-reduced-motion:reduce){.hot-saving::after{animation:none!important}}
 
 /* Temporarily inactive fields (disabledWhen, e.g. zen mode overrides) */
-.field-group{transition:opacity .25s ease,filter .25s ease}
+.field-group{transition:opacity .25s ease,filter .25s ease,height .28s ease}
+/* Folded numeric sub-settings (collapseWhen): animate height, then display:none */
+.field-group.field-collapsing{overflow:hidden;pointer-events:none}
 .field-group.field-disabled{opacity:.42;filter:grayscale(1)}
 .field-group.field-disabled input,.field-group.field-disabled select,
 .field-group.field-disabled textarea,.field-group.field-disabled button{cursor:not-allowed}

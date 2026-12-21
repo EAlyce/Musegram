@@ -70,6 +70,13 @@ export interface PanelSettingField {
   tagAllowDuplicates?: boolean;
   /** Grey out + disable this field while another field equals a value (temporarily inactive). */
   disabledWhen?: { key: string; equals?: unknown; hint?: string };
+  /**
+   * Collapse (fold away with animation) this field while a controlling field
+   * equals a value — for numeric sub-settings whose feature is off. An array
+   * folds when any condition matches. Purely presentational: the backend
+   * write policy stays whatever the provider's setValues implements.
+   */
+  collapseWhen?: { key: string; equals?: unknown } | Array<{ key: string; equals?: unknown }>;
   /** For user-list: hide per-item remove (read-only list, e.g. recent PM log). */
   userListReadonly?: boolean;
   /** For user-list: count unit label (default 人, e.g. 条 for logs). */

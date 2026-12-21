@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.19
+// @musegram-plugin-version: 1.1.0
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -132,6 +132,8 @@ const K = {
   WL_WORDS:         "auto_whitelist_words",    // 白名单关键词列表
   BL_WORDS:         "auto_blacklist_words",    // 黑名单关键词列表
   PREMIUM:          "auto_premium",            // Premium 用户策略: "allow"|"ban"|"only"|"none"
+  NO_AVATAR:        "auto_no_avatar",          // 无头像用户策略: "none"|"allow"|"verify"|"ban"
+  NO_USERNAME:      "auto_no_username",        // 无用户名用户策略: "none"|"allow"|"verify"|"ban"
   NO_GROUP_REJECT:  "reject_no_common_group",  // 无共同群直接拒绝私聊（回复+举报+拉黑）
   REJECT_BOT:       "reject_bot_users",        // 不接受 bot 类型用户私聊（回复+举报+拉黑；验证只针对人类账号，bot 不进白名单/已验证，有我方历史消息的常用 bot 仅放行不加白）
   HISTORY_WL:       "auto_history_whitelist",  // 有历史对话加白：历史中存在我方发出的消息则自动加入白名单
@@ -179,6 +181,8 @@ const DEFAULT_CONFIG = {
   [K.WL_WORDS]:         [] as string[],    // 白名单关键词列表
   [K.BL_WORDS]:         [] as string[],    // 黑名单关键词列表
   [K.PREMIUM]:          "none" as string,  // Premium 策略: allow|ban|only|none
+  [K.NO_AVATAR]:        "none" as string,  // 无头像策略: none|allow|verify|ban（默认无处理，不改变现有行为）
+  [K.NO_USERNAME]:      "none" as string,  // 无用户名策略: none|allow|verify|ban（默认无处理，不改变现有行为）
   [K.NO_GROUP_REJECT]:  false,             // 无共同群拒绝，默认关
   [K.REJECT_BOT]:       true,              // 不接受 bot 私聊，默认开（有我方历史消息的常用 bot 仅放行，不进白名单/已验证）
   [K.HISTORY_WL]:       true,              // 有历史对话（我方发过消息）自动加白，默认开
@@ -201,6 +205,19 @@ const PREMIUM_LABEL: Record<PremiumStrategy, string> = {
   only:  "仅限（仅允许 Premium 用户）",
   none:  "无（不做特殊处理）",
 };
+
+/** 无头像 / 无用户名用户策略枚举（与 Premium 策略同口径判断框） */
+type ProfileStrategy = "none" | "allow" | "verify" | "ban";
+const PROFILE_STRATEGIES: ProfileStrategy[] = ["none", "allow", "verify", "ban"];
+
+const profileLabel = (kind: string): Record<ProfileStrategy, string> => ({
+  none:   "无（不做特殊处理）",
+  allow:  `放行（${kind}用户自动通过）`,
+  verify: `验证（${kind}用户强制验证）`,
+  ban:    `拒绝拉黑（拒绝${kind}用户）`,
+});
+const NO_AVATAR_LABEL = profileLabel("无头像");
+const NO_USERNAME_LABEL = profileLabel("无用户名");
 
 const DEFAULT_DATA = {
   [D.WHITELIST]: [] as number[],
@@ -386,6 +403,14 @@ const cfg = {
   premium:         (): PremiumStrategy => {
     const v = get<string>(K.PREMIUM, "none");
     return PREMIUM_STRATEGIES.includes(v as PremiumStrategy) ? v as PremiumStrategy : "none";
+  },
+  noAvatar:        (): ProfileStrategy => {
+    const v = get<string>(K.NO_AVATAR, "none");
+    return PROFILE_STRATEGIES.includes(v as ProfileStrategy) ? v as ProfileStrategy : "none";
+  },
+  noUsername:      (): ProfileStrategy => {
+    const v = get<string>(K.NO_USERNAME, "none");
+    return PROFILE_STRATEGIES.includes(v as ProfileStrategy) ? v as ProfileStrategy : "none";
   },
 };
 
@@ -755,6 +780,22 @@ async function getSelfId(client: TelegramClient): Promise<number> {
   return _selfId!;
 }
 
+/** 是否有头像：photo 为空或 UserProfilePhotoEmpty 均视为无头像 */
+function hasProfilePhoto(user: any): boolean {
+  const photo = user?.photo;
+  if (!photo) return false;
+  if (photo.className === "UserProfilePhotoEmpty") return false;
+  if ((Api as any).UserProfilePhotoEmpty && photo instanceof (Api as any).UserProfilePhotoEmpty) return false;
+  return true;
+}
+
+/** 是否有用户名：主用户名或任一启用中的收藏用户名均算有 */
+function hasUsername(user: any): boolean {
+  if (user?.username) return true;
+  return Array.isArray(user?.usernames) &&
+    user.usernames.some((u: any) => u?.username && u.active !== false);
+}
+
 function cacheUserFromSender(sender: any): void {
   if (!sender?.id) return;
   const id       = Number(sender.id);
@@ -762,7 +803,7 @@ function cacheUserFromSender(sender: any): void {
   const username = sender.username as string | undefined;
   boundedSet(nameCache, id, name);
   if (username) boundedSet(usernameCache, id, username);
-  rememberUserInfo(id, name, username, sender.photo === undefined ? undefined : !!sender.photo, "bot" in sender ? !!sender.bot : undefined);
+  rememberUserInfo(id, name, username, sender.photo === undefined ? undefined : hasProfilePhoto(sender), "bot" in sender ? !!sender.bot : undefined);
 
   // A new private sender may not be in teleproto's entity cache yet. Preserve the
   // access hash carried by the update so replies/actions can address that user.
@@ -1553,22 +1594,72 @@ async function checkPremium(client: TelegramClient, userId: number, message: Api
 }
 
 /**
- * 执行所有自动过白规则（按优先级顺序）
- * 返回处置结果文案表示已处理（通过或拦截），messageListener 记录私聊日志后返回
- * 返回 null 表示继续走验证码流程
+ * 6/7. 无头像 / 无用户名用户策略 (noavatar / nousername)
+ *    none:   不做特殊处理（默认）
+ *    allow:  该类用户自动通过并加白
+ *    verify: 该类用户强制验证（即使验证总开关关闭也发送验证题）
+ *    ban:    该类用户回复拒绝说明后举报并拉黑
+ * 两项同时命中时取最严处置：ban > verify > allow。
+ * 判定位置在 Premium 策略之后：已凭白名单/已验证/历史对话等放行者不受影响；
+ * 查不到用户资料时不误伤，跳过本规则。
  */
-async function runAutoRules(client: TelegramClient, userId: number, message: Api.Message): Promise<string | null> {
+type ProfileRuleResult =
+  | { action: "pass" | "verify" | "ban"; reasons: string[] }
+  | { action: "skip" };
+
+async function checkProfileRules(client: TelegramClient, userId: number, message: Api.Message): Promise<ProfileRuleResult> {
+  const avatarStrategy = cfg.noAvatar();
+  const usernameStrategy = cfg.noUsername();
+  if (avatarStrategy === "none" && usernameStrategy === "none") return { action: "skip" };
+
+  let user = (message as any).sender ?? (message as any)._sender;
+  if (!user) user = await fetchUserInfo(client, userId);
+  if (!user) {
+    log(LogLevel.WARN, `checkProfileRules: cannot get profile for ${userId}, skip`);
+    return { action: "skip" };
+  }
+
+  const hits: Array<{ kind: string; strategy: ProfileStrategy }> = [];
+  if (avatarStrategy !== "none" && !hasProfilePhoto(user)) {
+    hits.push({ kind: "无头像", strategy: avatarStrategy });
+  }
+  if (usernameStrategy !== "none" && !hasUsername(user)) {
+    hits.push({ kind: "无用户名", strategy: usernameStrategy });
+  }
+  if (!hits.length) return { action: "skip" };
+
+  const rank: Record<ProfileStrategy, number> = { none: 0, allow: 1, verify: 2, ban: 3 };
+  const chosen = hits.reduce((a, b) => (rank[b.strategy] > rank[a.strategy] ? b : a)).strategy;
+  const reasons = hits.filter(h => h.strategy === chosen).map(h => h.kind);
+  log(LogLevel.INFO, `Profile rule hit ${userId}: ${hits.map(h => `${h.kind}=${h.strategy}`).join(", ")} -> ${chosen}`);
+  if (chosen === "allow") {
+    wl.add(userId);
+    return { action: "pass", reasons };
+  }
+  if (chosen === "verify") return { action: "verify", reasons };
+  return { action: "ban", reasons };
+}
+
+/**
+ * 执行所有自动过白规则（按优先级顺序）
+ * 返回 { log } 表示已处理（通过或拦截），messageListener 记录私聊日志后返回；
+ * 返回 { forceCaptcha } 表示强制发送验证（无头像/无用户名 verify 策略）；
+ * 返回 null 表示继续走正常流程（按验证总开关决定是否发验证）。
+ */
+type AutoRulesOutcome = { log: string } | { forceCaptcha: string } | null;
+
+async function runAutoRules(client: TelegramClient, userId: number, message: Api.Message): Promise<AutoRulesOutcome> {
   // 规则 1: initiative 已在 message.out 分支中处理
 
   // 规则 1.5: 有历史对话加白（我方发过消息）
-  if (await checkHistoryWhitelist(client, userId, message.id) === "pass") return "历史对话自动加白放行";
+  if (await checkHistoryWhitelist(client, userId, message.id) === "pass") return { log: "历史对话自动加白放行" };
 
   // 规则 2: 聊天记录过白
   const historyResult = await checkChatHistory(client, userId, message.id);
-  if (historyResult === "pass") return "聊天记录达阈值自动放行";
+  if (historyResult === "pass") return { log: "聊天记录达阈值自动放行" };
   if (historyResult === "block") {
     await executeBlockActions(client, userId);
-    return "自动拦截处置";
+    return { log: "自动拦截处置" };
   }
 
   // 规则 2.5: 无共同群直接拒绝（回复说明 → 举报 → 拉黑，不走验证）
@@ -1589,7 +1680,7 @@ async function runAutoRules(client: TelegramClient, userId: number, message: Api
         await blockUser(client, userId);
         const name = await getDisplayName(client, userId).catch(() => String(userId));
         rec.addFailed(userId, name, "auto_block", usernameCache.get(userId));
-        return "无共同群拒绝，举报并拉黑";
+        return { log: "无共同群拒绝，举报并拉黑" };
       }
     } catch (e) {
       // 查不到共同群数时不误伤，放行到后续规则/验证
@@ -1599,26 +1690,48 @@ async function runAutoRules(client: TelegramClient, userId: number, message: Api
 
   // 规则 3: 共同群过白
   const groupsResult = await checkGroupsInCommon(client, userId);
-  if (groupsResult === "pass") return "共同群达阈值自动放行";
+  if (groupsResult === "pass") return { log: "共同群达阈值自动放行" };
   if (groupsResult === "block") {
     await executeBlockActions(client, userId);
-    return "自动拦截处置";
+    return { log: "自动拦截处置" };
   }
 
   // 规则 4: 关键词过白 / 黑名单拦截
   const wordResult = await checkWordFilter(client, userId, message);
-  if (wordResult === "pass") return "白名单关键词自动放行";
+  if (wordResult === "pass") return { log: "白名单关键词自动放行" };
   if (wordResult === "block") {
     await executeBlockActions(client, userId);
-    return "黑名单关键词拦截处置";
+    return { log: "黑名单关键词拦截处置" };
   }
 
   // 规则 5: Premium 用户策略
   const premiumResult = await checkPremium(client, userId, message);
-  if (premiumResult === "pass") return "Premium 策略自动放行";
+  if (premiumResult === "pass") return { log: "Premium 策略自动放行" };
   if (premiumResult === "block") {
     await executeBlockActions(client, userId);
-    return "Premium 策略拦截处置";
+    return { log: "Premium 策略拦截处置" };
+  }
+
+  // 规则 6/7: 无头像 / 无用户名用户策略（紧随 Premium 策略）
+  const profileResult = await checkProfileRules(client, userId, message);
+  if (profileResult.action === "pass") {
+    return { log: `${profileResult.reasons.join("、")}策略自动放行` };
+  }
+  if (profileResult.action === "verify") {
+    return { forceCaptcha: `${profileResult.reasons.join("、")}策略强制验证` };
+  }
+  if (profileResult.action === "ban") {
+    const kinds = profileResult.reasons.join("、");
+    try {
+      await client.sendMessage(peerTarget(userId), {
+        message: `该用户不接受${kinds}用户私聊。`,
+      });
+    } catch (e) { log(LogLevel.WARN, `profile reject reply failed ${userId}`, e); }
+    await reportSpam(client, userId);
+    await blockUser(client, userId);
+    const name = await getDisplayName(client, userId).catch(() => String(userId));
+    rec.addFailed(userId, name, "auto_block", usernameCache.get(userId));
+    return { log: `${kinds}拒绝，举报并拉黑` };
   }
 
   return null; // 所有规则都未触发，继续正常验证流程
@@ -2128,7 +2241,15 @@ async function messageListener(message: Api.Message) {
 
     // ── 运行自动过白规则 ──
     const autoResult = await runAutoRules(client, userId, message);
-    if (autoResult) { addPmLog(userId, autoResult); return; }
+    if (autoResult && "forceCaptcha" in autoResult) {
+      // 无头像/无用户名 verify 策略：强制验证，不受验证总开关影响
+      await archiveChat(client, userId);
+      await muteChat(client, userId);
+      addPmLog(userId, `${autoResult.forceCaptcha}，已发送验证`);
+      await sendCaptcha(client, userId);
+      return;
+    }
+    if (autoResult) { addPmLog(userId, autoResult.log); return; }
 
     await archiveChat(client, userId);
     await muteChat(client, userId);
@@ -2250,6 +2371,7 @@ function helpText(section?: string): string {
 3️⃣ 共同群 — 用户与自己的共同群 ≥ N 个时自动通过
 4️⃣ 关键词 — 消息包含白名单词自动通过，黑名单词自动拦截
 5️⃣ Premium — 根据策略自动通过/拦截 Premium 用户
+6️⃣ 无头像/无用户名 — 按各自策略放行/强制验证/拒绝拉黑（默认无处理）
 
 • <code>${p}pmc set initiative on/off</code> — 启用/禁用主动对话过白
 • <code>${p}pmc set history &lt;N&gt;</code> — 聊天记录过白（-1=禁用）
@@ -2257,6 +2379,8 @@ function helpText(section?: string): string {
 • <code>${p}pmc set wl-words &lt;词1 词2…&gt;</code> — 白名单关键词
 • <code>${p}pmc set bl-words &lt;词1 词2…&gt;</code> — 黑名单关键词
 • <code>${p}pmc set premium allow/ban/only/none</code> — Premium 策略
+• <code>${p}pmc set noavatar none/allow/verify/ban</code> — 无头像用户策略
+• <code>${p}pmc set nousername none/allow/verify/ban</code> — 无用户名用户策略
 • <code>${p}pmc set nogroup on/off</code> — 无共同群拒绝私聊（回复+举报+拉黑）
 • <code>${p}pmc zen on/off</code> — 禅模式（最高优先级，拒绝所有私聊含白名单，静音归档并回复；超过 10 条警告，超过 20 条举报骚扰并拉黑）
 • <code>${p}pmc zen reset</code> — 清零禅模式计数
@@ -2328,7 +2452,12 @@ function helpText(section?: string): string {
 • <code>${p}pmc set premium allow/ban/only/none</code>
   Premium 用户策略
   └ allow: Premium 用户自动通过 / ban: Premium 用户自动拦截
-  └ only: 仅允许 Premium 用户 / none: 不做特殊处理（默认）</blockquote>`,
+  └ only: 仅允许 Premium 用户 / none: 不做特殊处理（默认）
+• <code>${p}pmc set noavatar none/allow/verify/ban</code>
+  无头像用户策略（紧随 Premium 策略判定，两项同命中取最严：ban &gt; verify &gt; allow）
+  └ allow: 自动通过 / verify: 强制验证（验证总开关关也发题）/ ban: 回复拒绝后举报拉黑 / none: 不做特殊处理（默认）
+• <code>${p}pmc set nousername none/allow/verify/ban</code>
+  无用户名用户策略（口径同无头像）</blockquote>`,
 
     wl: `<b>👥 白名单管理</b>
 
@@ -2445,6 +2574,8 @@ const pmcaptcha = async (message: Api.Message) => {
           cfg.wlWords().length > 0 ? `✅ 白词(${cfg.wlWords().length})` : undefined,
           cfg.blWords().length > 0 ? `✅ 黑词(${cfg.blWords().length})` : undefined,
           cfg.premium() !== "none" ? `✅ Premium` : undefined,
+          cfg.noAvatar() !== "none" ? `✅ 无头像(${cfg.noAvatar()})` : undefined,
+          cfg.noUsername() !== "none" ? `✅ 无用户名(${cfg.noUsername()})` : undefined,
         ].filter(Boolean).join(" | ");
         
         await edit(
@@ -2470,7 +2601,9 @@ const pmcaptcha = async (message: Api.Message) => {
           `• 共同群：${cfg.groupsInCommon() > 0 ? `✅ ≥${cfg.groupsInCommon()}个` : "❌"}\n` +
           `• 白名单词：${cfg.wlWords().length} 个\n` +
           `• 黑名单词：${cfg.blWords().length} 个\n` +
-          `• Premium策略：${PREMIUM_LABEL[cfg.premium()]}\n\n` +
+          `• Premium策略：${PREMIUM_LABEL[cfg.premium()]}\n` +
+          `• 无头像策略：${NO_AVATAR_LABEL[cfg.noAvatar()]}\n` +
+          `• 无用户名策略：${NO_USERNAME_LABEL[cfg.noUsername()]}\n\n` +
           `<b>统计信息</b>\n` +
           `• 白名单：${htmlEscape(cfg.whitelist().filter(id => !knownBot(Number(id))).length)} 人\n` +
           `• 待验证：${htmlEscape(states.size)} 人\n` +
@@ -2636,6 +2769,8 @@ const pmcaptcha = async (message: Api.Message) => {
             `<code>wl-words</code>   — 白名单关键词 (空格分隔 或 none清空)\n` +
             `<code>bl-words</code>   — 黑名单关键词 (空格分隔 或 none清空)\n` +
             `<code>premium</code>    — Premium用户策略 (allow/ban/only/none)\n` +
+            `<code>noavatar</code>   — 无头像用户策略 (none/allow/verify/ban)\n` +
+            `<code>nousername</code> — 无用户名用户策略 (none/allow/verify/ban)\n` +
             `<code>nogroup</code>    — 无共同群拒绝私聊 (on/off)\n` +
             `<code>zen</code>        — 禅模式 (on/off，最高优先级拒绝所有私聊)\n\n` +
             ``
@@ -2958,6 +3093,32 @@ const pmcaptcha = async (message: Api.Message) => {
             break;
           }
 
+          // ── 自动过白规则：无头像 / 无用户名用户策略 ───────────────────
+          case "noavatar": case "no-avatar": case "nophoto":
+          case "nousername": case "no-username": {
+            const isAvatar = param !== "nousername" && param !== "no-username";
+            const kind = isAvatar ? "无头像" : "无用户名";
+            const labels = isAvatar ? NO_AVATAR_LABEL : NO_USERNAME_LABEL;
+            const strategy = args[2]?.toLowerCase() as ProfileStrategy | undefined;
+            if (!strategy || !PROFILE_STRATEGIES.includes(strategy)) {
+              const current = isAvatar ? cfg.noAvatar() : cfg.noUsername();
+              await edit(
+                `当前策略：<b>${labels[current]}</b>\n\n` +
+                `用法：<code>${mainPrefix}pmc set ${isAvatar ? "noavatar" : "nousername"} &lt;策略&gt;</code>\n\n` +
+                `可用策略：\n` +
+                `<code>none</code>   — 不做特殊处理（默认）\n` +
+                `<code>allow</code>  — ${kind}用户自动通过\n` +
+                `<code>verify</code> — ${kind}用户强制验证（验证总开关关也发题）\n` +
+                `<code>ban</code>    — ${kind}用户回复拒绝后举报拉黑\n\n` +
+                `说明：紧随 Premium 策略判定；无头像与无用户名两项同命中取最严（ban &gt; verify &gt; allow）；已凭白名单/已验证/历史对话等放行者不受影响`
+              );
+              break;
+            }
+            set(isAvatar ? K.NO_AVATAR : K.NO_USERNAME, strategy);
+            await edit(`✅ ${kind}用户策略：<b>${labels[strategy]}</b>`);
+            break;
+          }
+
           // ── 已废弃参数友好提示 ───────────────────────────────────────────
           case "ext-timeout": case "exttimeout":
             await edit(`❌ ext-timeout 已移除，请使用 <code>${mainPrefix}pmc set time</code>`);
@@ -2977,7 +3138,7 @@ const pmcaptcha = async (message: Api.Message) => {
             await edit(
               `❌ 未知三级命令：${codeTag(param)}\n\n` +
               `验证：<code>time</code>、<code>tries</code>、<code>prompt</code>、<code>fail</code>、<code>pass</code>\n` +
-              `规则：<code>initiative</code>、<code>history</code>、<code>groups</code>、<code>wl-words</code>、<code>bl-words</code>、<code>premium</code>、<code>nogroup</code>\n\n` +
+              `规则：<code>initiative</code>、<code>history</code>、<code>groups</code>、<code>wl-words</code>、<code>bl-words</code>、<code>premium</code>、<code>noavatar</code>、<code>nousername</code>、<code>nogroup</code>\n\n` +
               ``
             );
         }
@@ -3333,12 +3494,12 @@ class PMCaptchaPlugin extends Plugin {
       { key: K.ENABLED, label: "启用插件", type: "boolean", description: "关闭时验证设置保留，下次启用自动恢复" },
       { key: K.ZEN, label: "禅模式", type: "boolean", description: "优先级最高，覆盖全部规则：拒绝所有私聊（含白名单），静音归档并回复在共同群中联系；关闭时清零计数" },
       { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: K.ZEN_ESCALATION, label: "禅模式计数升级", type: "boolean", description: "按用户累计自动回复条数：超过警告阈值发警告，超过拉黑阈值举报骚扰并拉黑并提示" },
-      { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: K.ZEN_WARN_AFTER, label: "禅模式警告阈值（条）", type: "number", min: 1, max: 1000, default: 10, description: "自动回复超过该条数发出警告" },
-      { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: K.ZEN_BLOCK_AFTER, label: "禅模式拉黑阈值（条）", type: "number", min: 2, max: 1000, default: 20, description: "自动回复超过该条数举报骚扰并拉黑；必须大于警告阈值" },
-      { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: K.ZEN_RESET_HOURS, label: "禅模式计数重置（小时）", type: "number", min: 0, max: 8760, default: 24, description: "无新消息超过该时长计数重置；0 = 不自动重置" },
+      { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, collapseWhen: [{ key: K.ZEN, equals: false }, { key: K.ZEN_ESCALATION, equals: false }], key: K.ZEN_WARN_AFTER, label: "禅模式警告阈值（条）", type: "number", min: 1, max: 1000, default: 10, description: "自动回复超过该条数发出警告" },
+      { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, collapseWhen: [{ key: K.ZEN, equals: false }, { key: K.ZEN_ESCALATION, equals: false }], key: K.ZEN_BLOCK_AFTER, label: "禅模式拉黑阈值（条）", type: "number", min: 2, max: 1000, default: 20, description: "自动回复超过该条数举报骚扰并拉黑；必须大于警告阈值" },
+      { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, collapseWhen: [{ key: K.ZEN, equals: false }, { key: K.ZEN_ESCALATION, equals: false }], key: K.ZEN_RESET_HOURS, label: "禅模式计数重置（小时）", type: "number", min: 0, max: 8760, default: 24, description: "无新消息超过该时长计数重置；0 = 不自动重置" },
       { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: "zen_reset_counts", label: "立即清零禅模式计数", type: "boolean", description: "打开即清零全部用户计数并自动复位" },
       { key: K.ZEN_ANTIBURST, label: "防爆破", type: "boolean", description: "独立开关，不依附禅模式：30 秒内私聊用户数达到触发起点时，逐一归档→举报→拉黑→双方删除；遇操作限制间隔排队等待，不丢队列" },
-      { disabledWhen: { key: K.ZEN_ANTIBURST, equals: false, hint: "防爆破未开启，此功能临时失效" }, key: K.ZEN_ANTIBURST_AT, label: "防爆破触发起点（30 秒内用户数）", type: "number", min: 100, max: 10000, default: 100, description: "30 秒内同时私聊的不同用户数达到该值触发防爆破；最低 100" },
+      { disabledWhen: { key: K.ZEN_ANTIBURST, equals: false, hint: "防爆破未开启，此功能临时失效" }, collapseWhen: { key: K.ZEN_ANTIBURST, equals: false }, key: K.ZEN_ANTIBURST_AT, label: "防爆破触发起点（30 秒内用户数）", type: "number", min: 100, max: 10000, default: 100, description: "30 秒内同时私聊的不同用户数达到该值触发防爆破；最低 100" },
       { key: "pm_log_users", label: "最近私聊日志", type: "user-list", userListReadonly: true, userListCountUnit: "条", description: "最近私聊记录：头像 / 昵称 / 用户名 / ID / 时间 / 处置结果；无头像显示 Musegram 图标；点刷新实时拉取" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_ENABLED, label: "启用验证", type: "boolean", description: "陌生人私聊时发送验证题" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.REJECT_BOT, label: "不接受bot私聊", type: "boolean", description: "bot 类型用户私聊回复拒绝后举报并拉黑；验证只针对人类账号，bot 不进白名单/已验证，有我方历史消息的常用 bot 仅放行不加白" },
@@ -3347,8 +3508,8 @@ class PMCaptchaPlugin extends Plugin {
         { value: CaptchaMode.EMOJI, label: "表情验证（任意贴纸或表情 emoji）" },
         { value: CaptchaMode.MATH, label: "个位算数（两个一位数加/减/乘）" },
       ] },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_TIMEOUT, label: "验证超时（秒）", type: "number", min: 0, max: 86400, default: 30, description: "0 = 不限时" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_TRIES, label: "最大尝试次数", type: "number", min: 0, max: 100, default: 3, description: "0 = 不限次数" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, collapseWhen: { key: K.CAP_ENABLED, equals: false }, key: K.CAP_TIMEOUT, label: "验证超时（秒）", type: "number", min: 0, max: 86400, default: 30, description: "0 = 不限时" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, collapseWhen: { key: K.CAP_ENABLED, equals: false }, key: K.CAP_TRIES, label: "最大尝试次数", type: "number", min: 0, max: 100, default: 3, description: "0 = 不限次数" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_PROMPT, label: "自定义验证提示", type: "textarea", description: "留空恢复默认；{question} 为题目/表情验证提示占位符" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "fail_block", label: "失败动作：屏蔽", type: "boolean", description: "验证失败/超时后屏蔽用户" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "fail_report", label: "失败动作：举报", type: "boolean", description: "举报陌生人骚扰诈骗（固定顺序：举报→拉黑→删对话）" },
@@ -3371,6 +3532,18 @@ class PMCaptchaPlugin extends Plugin {
         { value: "allow", label: "允许（Premium 自动通过）" },
         { value: "ban", label: "封禁（拒绝 Premium）" },
         { value: "only", label: "仅限（仅允许 Premium）" },
+      ] },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.NO_AVATAR, label: "无头像用户策略", type: "select", description: "对无头像人类账号的处置（紧随 Premium 策略判定；与无用户名同命中取最严 ban > verify > allow；已凭白名单/已验证/历史对话等放行者不受影响）", options: [
+        { value: "none", label: "无（不做特殊处理）" },
+        { value: "allow", label: "放行（无头像自动通过）" },
+        { value: "verify", label: "验证（无头像强制验证）" },
+        { value: "ban", label: "拒绝拉黑（拒绝无头像）" },
+      ] },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.NO_USERNAME, label: "无用户名用户策略", type: "select", description: "对无用户名人类账号的处置（口径同无头像；主用户名或收藏用户名任一存在即算有用户名）", options: [
+        { value: "none", label: "无（不做特殊处理）" },
+        { value: "allow", label: "放行（无用户名自动通过）" },
+        { value: "verify", label: "验证（无用户名强制验证）" },
+        { value: "ban", label: "拒绝拉黑（拒绝无用户名）" },
       ] },
     ],
     getValues: async (): Promise<Record<string, unknown>> => {
@@ -3472,6 +3645,8 @@ class PMCaptchaPlugin extends Plugin {
         [K.WL_WORDS]: cfg.wlWords().join(" "),
         [K.BL_WORDS]: cfg.blWords().join(" "),
         [K.PREMIUM]: cfg.premium(),
+        [K.NO_AVATAR]: cfg.noAvatar(),
+        [K.NO_USERNAME]: cfg.noUsername(),
         whitelist_users: whitelistUsers,
         pm_log_users: pmLogUsers,
         blacklist_users: blacklistUsers,
@@ -3577,6 +3752,12 @@ class PMCaptchaPlugin extends Plugin {
       if (typeof patch[K.PREMIUM] === "string" &&
           PREMIUM_STRATEGIES.includes(patch[K.PREMIUM] as PremiumStrategy)) {
         set(K.PREMIUM, patch[K.PREMIUM]);
+      }
+      for (const k of [K.NO_AVATAR, K.NO_USERNAME] as const) {
+        if (typeof patch[k] === "string" &&
+            PROFILE_STRATEGIES.includes(patch[k] as ProfileStrategy)) {
+          set(k, patch[k]);
+        }
       }
     },
   };
