@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.13
+// @musegram-plugin-version: 1.0.14
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -2001,14 +2001,14 @@ async function messageListener(message: Api.Message) {
       return;
     }
 
-    if (wl.has(userId)) { addPmLog(userId, "白名单放行"); return; }
+    if (wl.has(userId)) { log(LogLevel.INFO, "Whitelist pass " + userId); addPmLog(userId, "白名单放行"); return; }
 
     if (states.has(userId)) {
       await handleReply(client, userId, message.text || "", message.id, isEmojiMessage(message));
       return;
     }
 
-    if (cfg.verified().some(r => r.id === userId)) { addPmLog(userId, "已验证放行"); return; }
+    if (cfg.verified().some(r => r.id === userId)) { log(LogLevel.INFO, "Verified pass " + userId); addPmLog(userId, "已验证放行"); return; }
 
     // ── 运行自动过白规则 ──
     const autoResult = await runAutoRules(client, userId, message);
