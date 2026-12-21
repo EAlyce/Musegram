@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.4
+// @musegram-plugin-version: 1.1.5
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -214,7 +214,7 @@ const profileLabel = (kind: string): Record<ProfileStrategy, string> => ({
   none:   "无（不做特殊处理）",
   allow:  `放行（${kind}用户自动通过）`,
   verify: `验证（${kind}用户强制验证）`,
-  ban:    `拒绝拉黑（拒绝${kind}用户）`,
+  ban:    `拒绝拉黑（拒绝${kind}用户，按验证失败动作处置）`,
 });
 const NO_AVATAR_LABEL = profileLabel("无头像");
 const NO_USERNAME_LABEL = profileLabel("无用户名");
@@ -498,6 +498,9 @@ const rec = {
 const nameCache      = new Map<number, string>();
 const usernameCache  = new Map<number, string>();
 const inputPeerCache = new Map<number, Api.TypeInputPeer>();
+// 已知用户实体（含 photo 字段）：私聊 sender / 批量解析 / 对话 / 拉黑 / 联系人等
+// 任一路径拿到都留一份，面板名单下载头像时优先复用，不必每轮重新解析。
+const knownUserEntities = new Map<number, any>();
 
 // Stranger-driven caches must not grow without bound
 function boundedSet<K2, V>(map: Map<K2, V>, key: K2, value: V, cap = 2000): void {
@@ -794,11 +797,13 @@ async function batchResolveUsers(client: TelegramClient, ids: number[]): Promise
 // 头像下载限流：并发上限 3，单个 4 秒超时
 let avatarActive = 0;
 const avatarWaiters: Array<() => void> = [];
-async function downloadAvatarLimited(client: TelegramClient, userId: number, user: any): Promise<void> {
+async function downloadAvatarLimited(client: TelegramClient, userId: number, user: any): Promise<string> {
   if (avatarActive >= 3) await new Promise<void>(r => avatarWaiters.push(r));
   avatarActive++;
   try {
-    await withTimeout(wlAvatarDataUrl(client, userId, user), 4000, undefined);
+    // 多路获取（实体解析 + 直下 + GetUserPhotos）单人预算 20 秒，面板接口
+    // 只等 2.5 秒先返回缓存，本任务在后台继续，刷新即可补齐。
+    return await withTimeout(wlAvatarDataUrl(client, userId, user), 20000, "timeout");
   } finally {
     avatarActive--;
     avatarWaiters.shift()?.();
@@ -812,14 +817,20 @@ async function refreshUserListData(
   if (userListRefreshInFlight) return userListRefreshInFlight;
   userListRefreshInFlight = (async () => {
     const users = await batchResolveUsers(client, ids);
-    const avatarTasks: Array<Promise<void>> = [];
-    for (const [id, user] of users) {
-      if (!user?.photo) continue;
-      const hit = wlAvatarCache.get(id);
-      if (hit && Date.now() - hit.ts < 3600_000) continue;
-      avatarTasks.push(downloadAvatarLimited(client, id, user));
+    // 头像对名单内全部成员尝试获取，不只限本轮批量解析返回的人：
+    // 资料缓存新鲜（7 天内）时 batchResolveUsers 会跳过，旧实现因此在
+    // 重启后（头像内存缓存为空）永远不下头像。现按头像缓存本身判缺。
+    const needAvatar = [...new Set(ids)].filter(id => id > 0 && !avatarCacheFresh(id));
+    if (needAvatar.length) {
+      await collectAvatarEntities(client, needAvatar, users);
+      const results = await Promise.all(
+        needAvatar.map(id => downloadAvatarLimited(client, id, users.get(id))));
+      const tally: Record<string, number> = {};
+      for (const r of results) tally[r] = (tally[r] || 0) + 1;
+      log(LogLevel.INFO,
+        `Avatar refresh: ${needAvatar.length} attempted, ` +
+        Object.entries(tally).map(([k, v]) => `${k}=${v}`).join(", "));
     }
-    await Promise.all(avatarTasks);
     // 白名单旧记录无加白时间：查最早一条私聊回填；限流并发 2 + 超时 + FLOOD 冷却
     if (wlMissingTimeIds.length && Date.now() >= userResolveCooldownUntil) {
       const addedById = new Map(cfg.wlAdded().filter(r => r && Number(r.id) > 0).map(r => [Number(r.id), r.time]));
@@ -886,6 +897,7 @@ function cacheUserFromSender(sender: any): void {
   const id       = Number(sender.id);
   const name     = [sender.firstName, sender.lastName].filter(Boolean).join(" ").trim() || "Unknown";
   const username = sender.username as string | undefined;
+  if (sender.photo !== undefined) boundedSet(knownUserEntities, id, sender);
   boundedSet(nameCache, id, name);
   if (username) boundedSet(usernameCache, id, username);
   rememberUserInfo(id, name, username, sender.photo === undefined ? undefined : hasProfilePhoto(sender), "bot" in sender ? !!sender.bot : undefined,
@@ -1703,10 +1715,13 @@ async function checkPremium(client: TelegramClient, userId: number, message: Api
  *    none:   不做特殊处理（默认）
  *    allow:  该类用户自动通过并加白
  *    verify: 该类用户强制验证（即使验证总开关关闭也发送验证题）
- *    ban:    该类用户回复拒绝说明后举报并拉黑
- * 两项同时命中时取最严处置：ban > verify > allow。
- * 判定位置在 Premium 策略之后：已凭白名单/已验证/历史对话等放行者不受影响；
- * 查不到用户资料时不误伤，跳过本规则。
+ *    ban:    该类用户回复拒绝说明后等同验证失败，走失败动作处置链
+ *            （归档+静音默认执行，举报→拉黑→双方删除按失败动作开关），
+ *            与 Premium ban 同级，不再硬编码只举报拉黑留对话。
+ * 两项各自独立配置，同时命中时取最严处置：ban > verify > allow。
+ * 判定位置紧随 Premium 策略：已凭白名单/已验证/历史对话等放行者不受影响；
+ * 查不到用户资料时不误伤，跳过本规则。sender 为 min 实体或 photo 字段
+ * 缺失时先多路补查完整资料，查不到按未知处理，不把未知当无头像误判。
  */
 type ProfileRuleResult =
   | { action: "pass" | "verify" | "ban"; reasons: string[] }
@@ -1718,17 +1733,24 @@ async function checkProfileRules(client: TelegramClient, userId: number, message
   if (avatarStrategy === "none" && usernameStrategy === "none") return { action: "skip" };
 
   let user = (message as any).sender ?? (message as any)._sender;
-  if (!user) user = await fetchUserInfo(client, userId);
+  // min 实体 / photo 缺失 = 资料不完整，先补查（fetchUserInfo → GetFullUser），
+  // 补到完整实体再判定；仍不完整时对应项按未知跳过，不误判无头像/无用户名。
+  if (!user || user.min || user.photo === undefined) {
+    const full = await fetchUserInfo(client, userId).catch(() => null)
+      ?? await getFullUserEntity(client, userId).catch(() => null);
+    if (full && (!user || full.photo !== undefined)) user = full;
+  }
   if (!user) {
     log(LogLevel.WARN, `checkProfileRules: cannot get profile for ${userId}, skip`);
     return { action: "skip" };
   }
+  const profileKnown = !user.min && user.photo !== undefined;
 
   const hits: Array<{ kind: string; strategy: ProfileStrategy }> = [];
-  if (avatarStrategy !== "none" && !hasProfilePhoto(user)) {
+  if (avatarStrategy !== "none" && profileKnown && !hasProfilePhoto(user)) {
     hits.push({ kind: "无头像", strategy: avatarStrategy });
   }
-  if (usernameStrategy !== "none" && !hasUsername(user)) {
+  if (usernameStrategy !== "none" && profileKnown && !hasUsername(user)) {
     hits.push({ kind: "无用户名", strategy: usernameStrategy });
   }
   if (!hits.length) return { action: "skip" };
@@ -1833,11 +1855,11 @@ async function runAutoRules(client: TelegramClient, userId: number, message: Api
         message: `该用户不接受${kinds}用户私聊。`,
       });
     } catch (e) { log(LogLevel.WARN, `profile reject reply failed ${userId}`, e); }
-    await reportSpam(client, userId);
-    await blockUser(client, userId);
-    const name = await getDisplayName(client, userId).catch(() => String(userId));
-    rec.addFailed(userId, name, "auto_block", usernameCache.get(userId));
-    return { log: `${kinds}拒绝，举报并拉黑` };
+    // 与 Premium ban 同级：等同验证失败，走失败动作处置链
+    // （归档+静音默认，举报→拉黑→双方删除按失败动作开关与固定顺序），
+    // executeBlockActions 内含失败记录落盘。
+    await executeBlockActions(client, userId);
+    return { log: `${kinds}拒绝拉黑，按验证失败动作处置（含双方删除）` };
   }
 
   return null; // 所有规则都未触发，继续正常验证流程
@@ -2208,20 +2230,265 @@ function noteZenBurstArrival(client: TelegramClient, userId: number): boolean {
   return false;
 }
 
-// 白名单头像缓存：小图 data URL，1 小时有效，上限 500 人
-const wlAvatarCache = new Map<number, { url: string; ts: number }>();
-async function wlAvatarDataUrl(client: TelegramClient, userId: number, user: any): Promise<string | undefined> {
+// ─── 名单头像多路获取 ─────────────────────────────────────────────────────────
+// 黑白名单/私聊日志成员头像尽量拿全，实体与图片各走多条路径，任一成功即停：
+// 实体：批量 GetUsers → 已知实体缓存（sender 等）→ 对话列表（主+归档）→
+//       拉黑列表 GetBlocked → 联系人 GetContacts → ResolveUsername →
+//       users.GetFullUser → getEntity/GetUsers → 按昵称 contacts.Search。
+// 图片：upload.GetFile 直下小图（InputPeerPhotoFileLocation，quote/eatgif
+//       同款，绕开 downloadProfilePhoto 的 MediaScheduler 重试链）→ 直下大图
+//       → photos.GetUserPhotos 取首张尺寸直下 → downloadProfilePhoto 兜底。
+// 成功/确认无头像缓存 1 小时；获取失败负缓存 10 分钟，刷新可重试，
+// 不再一失败就空一小时。并发上限 3（downloadAvatarLimited），FLOOD 即冷却。
+const wlAvatarCache = new Map<number, { url: string; ts: number; ttl: number }>();
+let avatarBulkCollectAt = 0;
+
+function avatarCacheFresh(userId: number): boolean {
   const hit = wlAvatarCache.get(userId);
-  if (hit && Date.now() - hit.ts < 3600_000) return hit.url || undefined;
-  let url = "";
-  try {
-    const buf: any = await client.downloadProfilePhoto(user, { isBig: false } as any);
-    if (Buffer.isBuffer(buf) && buf.length > 0 && buf.length <= 512 * 1024) {
-      url = `data:image/jpeg;base64,${buf.toString("base64")}`;
+  return !!hit && Date.now() - hit.ts < hit.ttl;
+}
+
+function inputPeerOf(userId: number, entity?: any): Api.TypeInputPeer | null {
+  const cached = inputPeerCache.get(userId);
+  if (cached) return cached;
+  const hash = entity?.accessHash ?? userInfoCache.get(userId)?.accessHash;
+  if (hash !== undefined && hash !== null && String(hash) !== "0") {
+    try {
+      const peer = new Api.InputPeerUser({ userId: bigInt(userId), accessHash: bigInt(String(hash)) });
+      boundedSet(inputPeerCache, userId, peer);
+      return peer;
+    } catch {}
+  }
+  return null;
+}
+
+function inputUserOf(userId: number, entity?: any): Api.InputUser {
+  const peer: any = inputPeerOf(userId, entity);
+  return new Api.InputUser({
+    userId: bigInt(userId),
+    accessHash: peer?.accessHash ?? bigInt.zero,
+  });
+}
+
+async function getFullUserEntity(client: TelegramClient, userId: number): Promise<any | null> {
+  const peer = inputPeerOf(userId) ?? peerTarget(userId);
+  const res: any = await withTimeout(
+    client.invoke(new Api.users.GetFullUser({ id: peer as any })) as Promise<any>, 4000, null);
+  const user = res?.users?.find((u: any) => Number(u?.id) === userId && !(u instanceof Api.UserEmpty));
+  if (user) cacheUserFromSender(user);
+  return user ?? null;
+}
+
+/** 批量实体来源：对话（主+归档）→ 拉黑列表 → 联系人；10 分钟内只跑一轮 */
+async function collectAvatarEntities(
+  client: TelegramClient, ids: number[], batchUsers: Map<number, any>,
+): Promise<void> {
+  const missingOf = () => ids.filter(id =>
+    !hasProfilePhoto(batchUsers.get(id)) && !hasProfilePhoto(knownUserEntities.get(id)));
+  if (!missingOf().length) return;
+  if (Date.now() - avatarBulkCollectAt < 10 * 60_000) return;
+  if (Date.now() < userResolveCooldownUntil) return;
+  avatarBulkCollectAt = Date.now();
+  const want = new Set(ids);
+  const take = (users: any[] | undefined) => {
+    for (const u of users || []) {
+      const uid = Number(u?.id);
+      if (u && want.has(uid) && !(u instanceof Api.UserEmpty)) cacheUserFromSender(u);
     }
-  } catch {}
-  boundedSet(wlAvatarCache, userId, { url, ts: Date.now() }, 500);
-  return url || undefined;
+  };
+  const noteFlood = (label: string, e: any): boolean => {
+    const wait = floodWaitSeconds(e);
+    if (wait > 0) {
+      userResolveCooldownUntil = Date.now() + wait * 1000;
+      log(LogLevel.WARN, `${label} FLOOD_WAIT ${wait}s, cooldown`);
+      return true;
+    }
+    log(LogLevel.WARN, `${label} failed`, e);
+    return false;
+  };
+  try {
+    const [main, archived]: any[] = await Promise.all([
+      withTimeout(client.getDialogs({ limit: 1000 } as any) as Promise<any>, 15000, null),
+      withTimeout(client.getDialogs({ folder: 1, limit: 1000 } as any) as Promise<any>, 15000, null),
+    ]);
+    take([...(main || []), ...(archived || [])].map((d: any) => d?.entity));
+  } catch (e) { if (noteFlood("collectAvatarEntities getDialogs", e)) return; }
+  if (missingOf().length && Date.now() >= userResolveCooldownUntil) {
+    try {
+      let offset = 0;
+      for (let page = 0; page < 20; page++) {
+        const res: any = await withTimeout(
+          client.invoke(new Api.contacts.GetBlocked({ offset, limit: 100 })) as Promise<any>, 8000, null);
+        const users = res?.users || [];
+        if (!users.length) break;
+        take(users);
+        offset += users.length;
+        if (users.length < 100 || !missingOf().length) break;
+      }
+    } catch (e) { if (noteFlood("collectAvatarEntities GetBlocked", e)) return; }
+  }
+  if (missingOf().length && Date.now() >= userResolveCooldownUntil) {
+    try {
+      const res: any = await withTimeout(
+        client.invoke(new Api.contacts.GetContacts({ hash: bigInt.zero })) as Promise<any>, 8000, null);
+      take(res?.users);
+    } catch (e) { noteFlood("collectAvatarEntities GetContacts", e); }
+  }
+}
+
+/** 单人实体兜底解析：已知实体 → ResolveUsername → GetFullUser → fetchUserInfo → 昵称搜索 */
+async function resolveAvatarEntity(client: TelegramClient, userId: number, initial?: any): Promise<any | null> {
+  const candidates = [initial, knownUserEntities.get(userId)].filter(Boolean);
+  const withPhoto = candidates.find(u => hasProfilePhoto(u));
+  if (withPhoto) return withPhoto;
+  if (Date.now() < userResolveCooldownUntil) return candidates[0] ?? null;
+  const tryStep = async (label: string, fn: () => Promise<any>): Promise<any | null> => {
+    try {
+      const user = await withTimeout(fn(), 4000, null);
+      if (user && !(user instanceof Api.UserEmpty) && Number(user.id) === userId) {
+        cacheUserFromSender(user);
+        return user;
+      }
+    } catch (e) {
+      const wait = floodWaitSeconds(e);
+      if (wait > 0) {
+        userResolveCooldownUntil = Date.now() + wait * 1000;
+        log(LogLevel.WARN, `resolveAvatarEntity ${label} FLOOD_WAIT ${wait}s, cooldown`);
+      }
+    }
+    return null;
+  };
+  const username = usernameCache.get(userId) || userInfoCache.get(userId)?.username;
+  if (username) {
+    const user = await tryStep("ResolveUsername", async () => {
+      const res: any = await client.invoke(new Api.contacts.ResolveUsername({ username }));
+      return res?.users?.find((u: any) => Number(u?.id) === userId);
+    });
+    if (user && hasProfilePhoto(user)) return user;
+    if (user) candidates.push(user);
+  }
+  if (Date.now() >= userResolveCooldownUntil) {
+    const user = await tryStep("GetFullUser", () => getFullUserEntity(client, userId));
+    if (user && hasProfilePhoto(user)) return user;
+    if (user) candidates.push(user);
+  }
+  if (Date.now() >= userResolveCooldownUntil) {
+    const user = await tryStep("fetchUserInfo", () => fetchUserInfo(client, userId));
+    if (user && hasProfilePhoto(user)) return user;
+    if (user) candidates.push(user);
+  }
+  const name = nameCache.get(userId) || userInfoCache.get(userId)?.name;
+  if (name && name !== "Unknown" && name !== String(userId) && Date.now() >= userResolveCooldownUntil) {
+    const user = await tryStep("contacts.Search", async () => {
+      const res: any = await client.invoke(
+        new Api.contacts.Search({ q: name.slice(0, 64), limit: 20 }));
+      return res?.users?.find((u: any) => Number(u?.id) === userId);
+    });
+    if (user && hasProfilePhoto(user)) return user;
+    if (user) candidates.push(user);
+  }
+  return candidates.find(u => u.photo !== undefined) ?? candidates[0] ?? null;
+}
+
+/** 直下头像文件：upload.GetFile + InputPeerPhotoFileLocation（小图→大图） */
+async function downloadAvatarDirect(client: TelegramClient, userId: number, entity: any): Promise<Buffer | null> {
+  const photo = entity?.photo;
+  if (!photo || !hasProfilePhoto(entity) || photo.photoId === undefined) return null;
+  const peer = inputPeerOf(userId, entity);
+  if (!peer) return null;
+  for (const big of [false, true]) {
+    try {
+      const res: any = await withTimeout(client.invoke(new Api.upload.GetFile({
+        location: new Api.InputPeerPhotoFileLocation({ peer, photoId: photo.photoId, big }),
+        offset: bigInt.zero, limit: 512 * 1024, precise: true,
+      }), photo.dcId) as Promise<any>, 4000, null);
+      const buf = res?.bytes;
+      if (Buffer.isBuffer(buf) && buf.length > 0) return buf;
+    } catch (e) {
+      const wait = floodWaitSeconds(e);
+      if (wait > 0) userResolveCooldownUntil = Date.now() + wait * 1000;
+    }
+  }
+  return null;
+}
+
+/** photos.GetUserPhotos 取当前头像首张最小尺寸直下（profile 照片列表路径） */
+async function downloadAvatarViaUserPhotos(
+  client: TelegramClient, userId: number, entity: any,
+): Promise<{ buf: Buffer | null; confirmedEmpty: boolean }> {
+  try {
+    const res: any = await withTimeout(client.invoke(new Api.photos.GetUserPhotos({
+      userId: inputUserOf(userId, entity), offset: 0, maxId: bigInt.zero, limit: 1,
+    })) as Promise<any>, 4000, null);
+    const photo = (res?.photos || []).find((ph: any) => ph && ph.className !== "PhotoEmpty");
+    if (!photo) return { buf: null, confirmedEmpty: !!res };
+    const sizes = (photo.sizes || []).filter((sz: any) => sz && (sz.type || sz.bytes));
+    sizes.sort((a: any, b: any) => (Number(a.size) || 1e9) - (Number(b.size) || 1e9));
+    for (const size of sizes) {
+      if (Buffer.isBuffer(size.bytes) && size.bytes.length > 0) {
+        return { buf: size.bytes, confirmedEmpty: false };
+      }
+      if (!size.type) continue;
+      try {
+        const file: any = await withTimeout(client.invoke(new Api.upload.GetFile({
+          location: new Api.InputPhotoFileLocation({
+            id: photo.id, accessHash: photo.accessHash,
+            fileReference: photo.fileReference, thumbSize: size.type,
+          }),
+          offset: bigInt.zero, limit: 512 * 1024, precise: true,
+        }), photo.dcId) as Promise<any>, 4000, null);
+        if (Buffer.isBuffer(file?.bytes) && file.bytes.length > 0) {
+          return { buf: file.bytes, confirmedEmpty: false };
+        }
+      } catch {}
+    }
+  } catch (e) {
+    const wait = floodWaitSeconds(e);
+    if (wait > 0) userResolveCooldownUntil = Date.now() + wait * 1000;
+  }
+  return { buf: null, confirmedEmpty: false };
+}
+
+/**
+ * 多路获取名单成员头像并缓存 data URL。
+ * 返回状态：ok:<路径> / no-photo（确认无头像）/ failed / cooldown。
+ */
+async function wlAvatarDataUrl(client: TelegramClient, userId: number, user: any): Promise<string> {
+  if (avatarCacheFresh(userId)) return wlAvatarCache.get(userId)!.url ? "ok:cache" : "no-photo";
+  const entity = await resolveAvatarEntity(client, userId, user);
+  let buf: Buffer | null = null;
+  let via = "";
+  let confirmedNoPhoto = !!entity && entity.photo !== undefined && !hasProfilePhoto(entity);
+  if (entity && hasProfilePhoto(entity)) {
+    buf = await downloadAvatarDirect(client, userId, entity);
+    if (buf) via = "direct";
+  }
+  if (!buf && Date.now() >= userResolveCooldownUntil) {
+    const r = await downloadAvatarViaUserPhotos(client, userId, entity);
+    if (r.buf) { buf = r.buf; via = "user-photos"; }
+    else if (r.confirmedEmpty) confirmedNoPhoto = true;
+  }
+  if (!buf && entity && hasProfilePhoto(entity)) {
+    try {
+      const b: any = await withTimeout(
+        client.downloadProfilePhoto(entity, { isBig: false } as any) as Promise<any>, 6000, null);
+      if (Buffer.isBuffer(b) && b.length > 0) { buf = b; via = "downloadProfilePhoto"; }
+    } catch {}
+  }
+  if (buf && buf.length <= 512 * 1024) {
+    const url = `data:image/jpeg;base64,${buf.toString("base64")}`;
+    boundedSet(wlAvatarCache, userId, { url, ts: Date.now(), ttl: 3600_000 }, 500);
+    log(LogLevel.INFO, `Avatar fetched ${userId} via ${via} (${buf.length} bytes)`);
+    return `ok:${via}`;
+  }
+  if (confirmedNoPhoto) {
+    boundedSet(wlAvatarCache, userId, { url: "", ts: Date.now(), ttl: 3600_000 }, 500);
+    return "no-photo";
+  }
+  // 获取失败（实体查不到/下载失败/限流）：负缓存 10 分钟后可重试
+  boundedSet(wlAvatarCache, userId, { url: "", ts: Date.now(), ttl: 10 * 60_000 }, 500);
+  log(LogLevel.WARN, `Avatar fetch failed ${userId} (entity=${entity ? "found" : "none"}, photo=${entity ? hasProfilePhoto(entity) : "unknown"})`);
+  return Date.now() < userResolveCooldownUntil ? "cooldown" : "failed";
 }
 
 // ─── 消息监听 ─────────────────────────────────────────────────────────────────
@@ -2477,7 +2744,7 @@ function helpText(section?: string): string {
 3️⃣ 共同群 — 用户与自己的共同群 ≥ N 个时自动通过
 4️⃣ 关键词 — 消息包含白名单词自动通过，黑名单词自动拦截
 5️⃣ Premium — 根据策略自动通过/拦截 Premium 用户
-6️⃣ 无头像/无用户名 — 按各自策略放行/强制验证/拒绝拉黑（默认无处理）
+6️⃣ 无头像/无用户名 — 各自独立策略放行/强制验证/拒绝拉黑（与 Premium 同级，拒绝拉黑等同验证失败走失败动作链含双方删除；默认无处理）
 
 • <code>${p}pmc set initiative on/off</code> — 启用/禁用主动对话过白
 • <code>${p}pmc set history &lt;N&gt;</code> — 聊天记录过白（-1=禁用）
@@ -2560,7 +2827,7 @@ function helpText(section?: string): string {
   └ allow: Premium 用户自动通过 / ban: Premium 用户自动拦截
   └ only: 仅允许 Premium 用户 / none: 不做特殊处理（默认）
 • <code>${p}pmc set noavatar none/allow/verify/ban</code>
-  无头像用户策略（紧随 Premium 策略判定，两项同命中取最严：ban &gt; verify &gt; allow）
+  无头像用户策略（独立配置，紧随 Premium 策略判定、同级处置，拒绝拉黑等同验证失败走失败动作链含双方删除；两项同命中取最严：ban &gt; verify &gt; allow）
   └ allow: 自动通过 / verify: 强制验证（验证总开关关也发题）/ ban: 回复拒绝后举报拉黑 / none: 不做特殊处理（默认）
 • <code>${p}pmc set nousername none/allow/verify/ban</code>
   无用户名用户策略（口径同无头像）</blockquote>`,
@@ -3216,7 +3483,7 @@ const pmcaptcha = async (message: Api.Message) => {
                 `<code>allow</code>  — ${kind}用户自动通过\n` +
                 `<code>verify</code> — ${kind}用户强制验证（验证总开关关也发题）\n` +
                 `<code>ban</code>    — ${kind}用户回复拒绝后举报拉黑\n\n` +
-                `说明：紧随 Premium 策略判定；无头像与无用户名两项同命中取最严（ban &gt; verify &gt; allow）；已凭白名单/已验证/历史对话等放行者不受影响`
+                `说明：独立配置，紧随 Premium 策略判定、同级处置；拒绝拉黑等同验证失败走失败动作链（举报→拉黑→双方删除按开关）；无头像与无用户名两项同命中取最严（ban &gt; verify &gt; allow）；已凭白名单/已验证/历史对话等放行者不受影响`
               );
               break;
             }
@@ -3639,13 +3906,13 @@ class PMCaptchaPlugin extends Plugin {
         { value: "ban", label: "封禁（拒绝 Premium）" },
         { value: "only", label: "仅限（仅允许 Premium）" },
       ] },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.NO_AVATAR, label: "无头像用户策略", type: "select", description: "对无头像人类账号的处置（紧随 Premium 策略判定；与无用户名同命中取最严 ban > verify > allow；已凭白名单/已验证/历史对话等放行者不受影响）", options: [
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.NO_AVATAR, label: "无头像用户策略", type: "select", description: "对无头像人类账号的处置（独立配置，紧随 Premium 策略判定、同级处置；拒绝拉黑等同验证失败走失败动作链含双方删除；与无用户名同命中取最严 ban > verify > allow；已凭白名单/已验证/历史对话等放行者不受影响）", options: [
         { value: "none", label: "无（不做特殊处理）" },
         { value: "allow", label: "放行（无头像自动通过）" },
         { value: "verify", label: "验证（无头像强制验证）" },
         { value: "ban", label: "拒绝拉黑（拒绝无头像）" },
       ] },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.NO_USERNAME, label: "无用户名用户策略", type: "select", description: "对无用户名人类账号的处置（口径同无头像；主用户名或收藏用户名任一存在即算有用户名）", options: [
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.NO_USERNAME, label: "无用户名用户策略", type: "select", description: "对无用户名人类账号的处置（独立配置，口径同无头像；拒绝拉黑等同验证失败走失败动作链含双方删除；主用户名或收藏用户名任一存在即算有用户名）", options: [
         { value: "none", label: "无（不做特殊处理）" },
         { value: "allow", label: "放行（无用户名自动通过）" },
         { value: "verify", label: "验证（无用户名强制验证）" },
@@ -3697,7 +3964,7 @@ class PMCaptchaPlugin extends Plugin {
       addedById = new Map(cfg.wlAdded().filter(r => r && Number(r.id) > 0).map(r => [Number(r.id), r.time]));
       const cachedAvatar = (id: number): string | undefined => {
         const hit = wlAvatarCache.get(id);
-        return hit && Date.now() - hit.ts < 3600_000 ? (hit.url || undefined) : undefined;
+        return hit && Date.now() - hit.ts < hit.ttl ? (hit.url || undefined) : undefined;
       };
       const buildRow = (e: { id: number; name?: string; username?: string; time?: string; result?: string }) => {
         const rec = userInfoCache.get(e.id);
