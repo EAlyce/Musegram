@@ -125,7 +125,7 @@
   }
   function setBtnLoading(btn, label) {
     if (!btn) return () => {};
-    const old = btn.textContent;
+    const old = btn.innerHTML;
     btn.disabled = true; btn.classList.add("loading");
     if (label) btn.textContent = label;
     let restored = false;
@@ -134,7 +134,7 @@
       restored = true;
       btn.disabled = false;
       btn.classList.remove("loading");
-      btn.textContent = old;
+      btn.innerHTML = old;
     };
   }
   /* ===== 流式进度弹窗：居中，内框显示五条可上下滑动查阅全部日志，可关闭，关闭不中断后台任务 ===== */
@@ -226,16 +226,32 @@
     setTimeout(() => { if (m.classList.contains("closing")) { hide(m); m.classList.remove("closing"); } }, 160);
     if (modalOnClose) { const cb = modalOnClose; modalOnClose = null; cb(); }
   }
-  function modal(title, bodyHTML, actions, onClose) {
+  function modal(title, bodyHTML, actions, onClose, opts) {
     modalOnClose = onClose || null;
+    const sheet = !!(opts && opts.sheet);
     $("#modal-title").textContent = title;
     $("#modal-body").innerHTML = bodyHTML;
     const $actions = $("#modal-actions");
     $actions.innerHTML = "";
-    (actions || [{ label: "关闭", primary: false }]).forEach((a) => {
+    const list = actions || [{ label: "关闭", primary: false }];
+    // iOS action sheet: one full-width row per action, cancel in its own group.
+    // Plain modals with 3+ actions also stack vertically so labels never
+    // squeeze into vertical text.
+    $actions.className = "modal-actions" +
+      (sheet ? " sheet-actions" : list.length >= 3 ? " modal-actions-stack" : "");
+    list.forEach((a) => {
       const btn = document.createElement("button");
-      btn.className = "btn " + (a.danger ? "filled danger" : a.primary ? "filled" : "text");
-      btn.textContent = a.label;
+      if (sheet) {
+        btn.className = "sheet-row" + (a.danger ? " sheet-row-danger" : "") +
+          (a.cancel ? " sheet-row-cancel" : "");
+        btn.innerHTML =
+          (a.icon ? `<span class="sheet-row-icon"><span class="material-icons-round">${a.icon}</span></span>` : "") +
+          `<span class="sheet-row-label"></span>`;
+        btn.querySelector(".sheet-row-label").textContent = a.label;
+      } else {
+        btn.className = "btn " + (a.danger ? "text btn-danger-text" : a.primary ? "filled" : "text");
+        btn.textContent = a.label;
+      }
       btn.onclick = () => {
         if (a.action) a.action();
         if (!a.keepOpen) closeModal();
@@ -243,6 +259,7 @@
       $actions.appendChild(btn);
     });
     const m = $("#modal");
+    m.classList.toggle("modal-sheet", sheet);
     m.classList.remove("closing");
     show(m);
     m.classList.remove("modal-enter");
@@ -1797,20 +1814,20 @@
     const dir = values.defaultPath || "/";
     return `<div class="field-group openlist-upload" id="openlist-upload">
       <label>上传文件到 OpenList</label>
-      <div class="openlist-row">
-        <button type="button" class="btn sm outlined" id="openlist-test">测试连接</button>
-        <span class="hint" id="openlist-test-result"></span>
-      </div>
-      <div class="openlist-row">
-        <input type="text" id="openlist-dir" maxlength="500" value="${escape(dir)}" placeholder="/" aria-label="目标目录" />
-        <button type="button" class="btn sm outlined" id="openlist-pick-dir">选择目录</button>
-      </div>
-      <div class="openlist-row">
-        <input type="file" id="openlist-files" multiple aria-label="选择要上传的文件" />
-      </div>
-      <div class="openlist-row">
-        <button type="button" class="btn sm filled" id="openlist-upload-btn">上传所选文件</button>
-        <span class="hint">多选文件逐个上传到目标目录，进度在弹窗显示；失败会给出具体原因</span>
+      <div class="ol-card">
+        <div class="openlist-row">
+          <button type="button" class="btn sm tonal ol-tool-btn" id="openlist-test"><span class="material-icons-round">wifi_tethering</span>测试连接</button>
+          <span class="hint" id="openlist-test-result"></span>
+        </div>
+        <div class="openlist-row">
+          <input type="text" id="openlist-dir" maxlength="500" value="${escape(dir)}" placeholder="/" aria-label="目标目录" />
+          <button type="button" class="btn sm tonal ol-tool-btn" id="openlist-pick-dir"><span class="material-icons-round">folder_open</span>选择目录</button>
+        </div>
+        <div class="openlist-row">
+          <input type="file" id="openlist-files" multiple aria-label="选择要上传的文件" />
+        </div>
+        <button type="button" class="btn filled ol-upload-btn" id="openlist-upload-btn"><span class="material-icons-round">cloud_upload</span>上传所选文件</button>
+        <div class="hint">多选文件逐个上传到目标目录，进度在弹窗显示；失败会给出具体原因</div>
       </div>
     </div>`;
   }
@@ -1826,7 +1843,7 @@
     }
     const dirs = (data.dirs || []).filter((d) => d.name !== ".musegram-trash");
     const rows = dirs.map((d) =>
-      `<button type="button" class="btn text openlist-dir-row" data-openlist-dir="${escape(d.path)}">📁 ${escape(d.name)}</button>`).join("");
+      `<button type="button" class="openlist-dir-row" data-openlist-dir="${escape(d.path)}">${olIcon({ isDir: true, name: d.name })}<span class="ol-dir-name">${escape(d.name)}</span><span class="material-icons-round ol-chevron">chevron_right</span></button>`).join("");
     const parts = String(data.path || "/").split("/").filter(Boolean);
     let acc = "";
     let crumbs = `<button type="button" class="ol-crumb" data-ol-pick-crumb="/">根目录</button>`;
@@ -2005,16 +2022,17 @@
     return i >= 0 ? String(name).slice(i + 1).toLowerCase() : "";
   }
   function olIcon(entry) {
-    if (entry.isDir) return "📁";
     const ext = olExt(entry.name);
-    if (OL_IMG_EXT.includes(ext)) return "🖼️";
-    if (OL_VIDEO_EXT.includes(ext)) return "🎬";
-    if (OL_AUDIO_EXT.includes(ext)) return "🎵";
-    if (ext === "pdf") return "📕";
-    if (OL_TEXT_EXT.includes(ext)) return "📄";
-    if (["zip","rar","7z","tar","gz","xz"].includes(ext)) return "🗜️";
-    if (ext === "apk") return "📱";
-    return "📦";
+    let icon = "insert_drive_file", tint = "gray";
+    if (entry.isDir) { icon = "folder"; tint = "blue"; }
+    else if (OL_IMG_EXT.includes(ext)) { icon = "image"; tint = "purple"; }
+    else if (OL_VIDEO_EXT.includes(ext)) { icon = "movie"; tint = "pink"; }
+    else if (OL_AUDIO_EXT.includes(ext)) { icon = "audiotrack"; tint = "orange"; }
+    else if (ext === "pdf") { icon = "picture_as_pdf"; tint = "red"; }
+    else if (OL_TEXT_EXT.includes(ext)) { icon = "description"; tint = "teal"; }
+    else if (["zip","rar","7z","tar","gz","xz"].includes(ext)) { icon = "archive"; tint = "brown"; }
+    else if (ext === "apk") { icon = "android"; tint = "green"; }
+    return `<span class="ol-icon-tile ol-tint-${tint}" aria-hidden="true"><span class="material-icons-round">${icon}</span></span>`;
   }
   function olKind(entry) {
     const ext = olExt(entry.name);
@@ -2038,13 +2056,19 @@
     return `<div class="field-group openlist-browser" id="openlist-browser">
       <label>文件浏览与预览</label>
       <div class="ol-crumbs" id="ol-crumbs"></div>
-      <div class="openlist-row">
-        <button type="button" class="btn sm outlined" id="ol-up">上级</button>
-        <button type="button" class="btn sm outlined" id="ol-refresh">刷新</button>
-        <button type="button" class="btn sm outlined" id="ol-mkdir">新建文件夹</button>
-        <button type="button" class="btn sm outlined" id="ol-trash-open">回收站</button>
-        <button type="button" class="btn sm outlined" id="ol-select-toggle">选择</button>
-        <select id="ol-sort" aria-label="排序方式">
+      <div class="ol-toolbar">
+        <button type="button" class="btn sm tonal ol-tool-btn" id="ol-up"><span class="material-icons-round">keyboard_arrow_up</span>上级</button>
+        <button type="button" class="btn sm tonal ol-tool-btn" id="ol-refresh"><span class="material-icons-round">refresh</span>刷新</button>
+        <button type="button" class="btn sm tonal ol-tool-btn" id="ol-mkdir"><span class="material-icons-round">create_new_folder</span>新建</button>
+        <button type="button" class="btn sm tonal ol-tool-btn" id="ol-trash-open"><span class="material-icons-round">delete_outline</span>回收站</button>
+        <button type="button" class="btn sm tonal ol-tool-btn" id="ol-select-toggle"><span class="material-icons-round">check_circle_outline</span>选择</button>
+      </div>
+      <div class="ol-search-row">
+        <label class="ol-search-field">
+          <span class="material-icons-round" aria-hidden="true">search</span>
+          <input type="text" id="ol-search-input" maxlength="200" placeholder="在当前目录下搜索文件名" aria-label="搜索文件名" />
+        </label>
+        <select id="ol-sort" class="ol-sort" aria-label="排序方式">
           <option value="name:asc">名称 ↑</option>
           <option value="name:desc">名称 ↓</option>
           <option value="size:desc">大小 ↓</option>
@@ -2052,28 +2076,23 @@
           <option value="modified:desc">时间 ↓</option>
           <option value="modified:asc">时间 ↑</option>
         </select>
+        <button type="button" class="btn sm filled ol-search-btn" id="ol-search-btn">搜索</button>
       </div>
-      <div class="openlist-row">
-        <input type="text" id="ol-search-input" maxlength="200" placeholder="在当前目录下搜索文件名" aria-label="搜索文件名" />
-        <button type="button" class="btn sm outlined" id="ol-search-btn">搜索</button>
-      </div>
-      <div class="hint" id="ol-status">打开后自动加载默认路径</div>
+      <div class="hint ol-status" id="ol-status">打开后自动加载默认路径</div>
       <div class="ol-trash hidden" id="ol-trash"></div>
       <div class="ol-list" id="ol-list"></div>
       <div class="ol-select-bar hidden" id="ol-select-bar">
         <div class="ol-select-info" id="ol-select-info">已选 0 项</div>
         <div class="ol-select-actions">
-          <button type="button" class="btn sm outlined" id="ol-select-all">全选</button>
-          <button type="button" class="btn sm outlined" id="ol-select-invert">反选</button>
-          <button type="button" class="btn sm outlined" id="ol-batch-move">移动</button>
-          <button type="button" class="btn sm outlined" id="ol-batch-copy">复制</button>
-          <button type="button" class="btn sm outlined ol-danger-btn" id="ol-batch-remove">删除</button>
-          <button type="button" class="btn sm outlined" id="ol-select-cancel">取消</button>
+          <button type="button" class="btn sm tonal" id="ol-select-all">全选</button>
+          <button type="button" class="btn sm tonal" id="ol-select-invert">反选</button>
+          <button type="button" class="btn sm tonal" id="ol-batch-move"><span class="material-icons-round">drive_file_move</span>移动</button>
+          <button type="button" class="btn sm tonal" id="ol-batch-copy"><span class="material-icons-round">content_copy</span>复制</button>
+          <button type="button" class="btn sm tonal ol-danger-btn" id="ol-batch-remove"><span class="material-icons-round">delete_outline</span>删除</button>
+          <button type="button" class="btn sm tonal" id="ol-select-cancel">取消</button>
         </div>
       </div>
-      <div class="openlist-row">
-        <button type="button" class="btn sm outlined hidden" id="ol-more">加载更多</button>
-      </div>
+      <button type="button" class="btn sm tonal ol-more hidden" id="ol-more">加载更多</button>
     </div>`;
   }
 
@@ -2123,16 +2142,16 @@
 
     function renderCrumbs() {
       if (searching) {
-        crumbsEl.innerHTML = `<span class="ol-crumb">🔍 搜索「${escape(keyword)}」</span>` +
+        crumbsEl.innerHTML = `<span class="ol-crumb ol-crumb-current"><span class="material-icons-round">search</span>搜索「${escape(keyword)}」</span>` +
           `<span class="ol-crumb-sep">·</span><span class="ol-crumb">${escape(currentPath)}</span>`;
         return;
       }
       const parts = currentPath.split("/").filter(Boolean);
       let acc = "";
-      let html = `<button type="button" class="ol-crumb" data-ol-crumb="/">根目录</button>`;
-      parts.forEach((part) => {
+      let html = `<button type="button" class="ol-crumb${parts.length ? "" : " ol-crumb-current"}" data-ol-crumb="/"><span class="material-icons-round">folder</span>根目录</button>`;
+      parts.forEach((part, i) => {
         acc += "/" + part;
-        html += `<span class="ol-crumb-sep">›</span><button type="button" class="ol-crumb" data-ol-crumb="${escape(acc)}">${escape(part)}</button>`;
+        html += `<span class="ol-crumb-sep">›</span><button type="button" class="ol-crumb${i === parts.length - 1 ? " ol-crumb-current" : ""}" data-ol-crumb="${escape(acc)}">${escape(part)}</button>`;
       });
       crumbsEl.innerHTML = html;
       crumbsEl.querySelectorAll("[data-ol-crumb]").forEach((b) => {
@@ -2146,7 +2165,9 @@
     function renderSelectBar() {
       selectBar.classList.toggle("hidden", !selecting);
       section.classList.toggle("ol-selecting", selecting);
-      selectToggleBtn.textContent = selecting ? "退出选择" : "选择";
+      selectToggleBtn.innerHTML = selecting
+        ? '<span class="material-icons-round">close</span>退出选择'
+        : '<span class="material-icons-round">check_circle_outline</span>选择';
       if (!selecting) return;
       let fileBytes = 0;
       let dirCount = 0;
@@ -2178,7 +2199,7 @@
       renderCrumbs();
       upBtn.disabled = loading || (!searching && !parentPath);
       if (!entries.length) {
-        listEl.innerHTML = `<div class="upload-note">${searching ? "没有搜到匹配的文件" : "此目录为空"}</div>`;
+        listEl.innerHTML = `<div class="ol-empty"><span class="material-icons-round">${searching ? "search_off" : "folder_open"}</span>${searching ? "没有搜到匹配的文件" : "此目录为空"}</div>`;
       } else {
         listEl.innerHTML = sortedEntries().map((e) => {
           const meta = e.isDir
@@ -2192,11 +2213,11 @@
           return `<div class="ol-entry-row${checked ? " ol-entry-selected" : ""}">
             <button type="button" class="ol-entry" data-ol-path="${escape(e.path)}" data-ol-dir="${e.isDir ? "1" : ""}">
               ${check}
-              <span class="ol-entry-icon">${olIcon(e)}</span>
+              ${olIcon(e)}
               <span class="ol-entry-main"><span class="ol-entry-name">${escape(e.name)}</span>${sub}<span class="ol-entry-meta">${escape(meta)}</span></span>
-              <span class="ol-entry-arrow">${selecting ? "" : (e.isDir ? "›" : "")}</span>
+              ${!selecting && e.isDir ? '<span class="material-icons-round ol-chevron">chevron_right</span>' : ""}
             </button>
-            ${selecting ? "" : `<button type="button" class="ol-entry-menu" data-ol-menu="${escape(e.path)}" aria-label="操作 ${escape(e.name)}">⋯</button>`}
+            ${selecting ? "" : `<button type="button" class="ol-entry-menu" data-ol-menu="${escape(e.path)}" aria-label="操作 ${escape(e.name)}"><span class="material-icons-round">more_horiz</span></button>`}
           </div>`;
         }).join("");
         listEl.querySelectorAll(".ol-entry").forEach((btn) => {
@@ -2312,21 +2333,21 @@
         const meta = fmtBytes(entry.size) + (entry.modified ? " · " + olFmtTime(entry.modified) : "");
         if (kind === "image") {
           modal(entry.name,
-            `<div class="upload-intro">${escape(meta)}</div><img class="ol-preview-media" src="${escape(url)}" alt="${escape(entry.name)}" />`,
+            `<div class="ol-preview-meta">${escape(meta)}</div><img class="ol-preview-media" src="${escape(url)}" alt="${escape(entry.name)}" />`,
             [{ label: "关闭", primary: true }]);
         } else if (kind === "video") {
           modal(entry.name,
-            `<div class="upload-intro">${escape(meta)}</div><video class="ol-preview-media" src="${escape(url)}" controls playsinline preload="metadata"></video>`,
+            `<div class="ol-preview-meta">${escape(meta)}</div><video class="ol-preview-media" src="${escape(url)}" controls playsinline preload="metadata"></video>`,
             [{ label: "关闭", primary: true }],
             () => { const v = $("#modal-body video"); if (v) { v.pause(); v.removeAttribute("src"); v.load(); } });
         } else if (kind === "audio") {
           modal(entry.name,
-            `<div class="upload-intro">${escape(meta)}</div><audio class="ol-preview-audio" src="${escape(url)}" controls preload="metadata"></audio>`,
+            `<div class="ol-preview-meta">${escape(meta)}</div><audio class="ol-preview-audio" src="${escape(url)}" controls preload="metadata"></audio>`,
             [{ label: "关闭", primary: true }],
             () => { const a = $("#modal-body audio"); if (a) { a.pause(); a.removeAttribute("src"); a.load(); } });
         } else if (kind === "pdf") {
           modal(entry.name,
-            `<div class="upload-intro">${escape(meta)}</div><iframe class="ol-preview-pdf" src="${escape(url)}" title="${escape(entry.name)}"></iframe>`,
+            `<div class="ol-preview-meta">${escape(meta)}</div><iframe class="ol-preview-pdf" src="${escape(url)}" title="${escape(entry.name)}"></iframe>`,
             [{ label: "关闭", primary: true }]);
         } else if (kind === "text") {
           const LIMIT = 2 * 1024 * 1024;
@@ -2335,7 +2356,7 @@
           const text = await res.text();
           const truncated = entry.size > LIMIT;
           modal(entry.name,
-            `<div class="upload-intro">${escape(meta)}${truncated ? " · 文件较大，只预览前 2 MB" : ""}</div>` +
+            `<div class="ol-preview-meta">${escape(meta)}${truncated ? " · 文件较大，只预览前 2 MB" : ""}</div>` +
             `<pre class="ol-preview-text">${escape(text)}</pre>`,
             [{ label: "关闭", primary: true }]);
         } else {
@@ -2519,11 +2540,13 @@
           [{ label: "关闭", primary: true }]);
         return;
       }
+      const menuMeta = entry.isDir
+        ? olFmtTime(entry.modified)
+        : fmtBytes(entry.size) + (entry.modified ? " · " + olFmtTime(entry.modified) : "");
       modal(entry.name,
-        `<div class="upload-intro">${escape(entry.path)}</div>`,
+        `<div class="ol-sheet-path">${escape(entry.path)}${menuMeta ? " · " + escape(menuMeta) : ""}</div>`,
         [
-          { label: "取消", primary: false },
-          { label: "重命名", primary: false, keepOpen: true, action: () => {
+          { label: "重命名", icon: "edit", keepOpen: true, action: () => {
             promptNameModal("重命名", entry.name, "保存", async (name) => {
               if (name === entry.name) { closeModal(); return; }
               const done = setBtnLoading(btn, "");
@@ -2537,10 +2560,11 @@
               } finally { done(); }
             });
           } },
-          { label: "移动", primary: false, keepOpen: true, action: () => pickTransferTarget("move", [entry], btn) },
-          { label: "复制", primary: false, keepOpen: true, action: () => pickTransferTarget("copy", [entry], btn) },
-          { label: "删除", danger: true, keepOpen: true, action: () => confirmRemove(entry, btn) },
-        ]);
+          { label: "移动", icon: "drive_file_move", keepOpen: true, action: () => pickTransferTarget("move", [entry], btn) },
+          { label: "复制", icon: "content_copy", keepOpen: true, action: () => pickTransferTarget("copy", [entry], btn) },
+          { label: trashEnabled ? "删除（移入回收站）" : "删除", icon: "delete_outline", danger: true, keepOpen: true, action: () => confirmRemove(entry, btn) },
+          { label: "取消", cancel: true },
+        ], null, { sheet: true });
     }
     function confirmRemove(entry, btn) {
       const body = trashEnabled
@@ -2582,22 +2606,22 @@
           (data.trashRetentionDays || trashRetentionDays) + " 天后自动彻底删除";
         const rows = list.length ? list.map((e) => `
           <div class="ol-trash-row">
-            <span class="ol-entry-icon">${e.isDir ? "📁" : "📦"}</span>
+            ${olIcon(e)}
             <span class="ol-entry-main">
               <span class="ol-entry-name">${escape(e.name)}</span>
               <span class="ol-entry-path">原路径 ${escape(e.originalPath)}</span>
               <span class="ol-entry-meta">删除于 ${escape(olFmtTime(e.deletedAt))} · 剩余 ${e.remainingDays} 天${e.isDir ? "" : " · " + fmtBytes(e.size)}</span>
             </span>
             <span class="ol-trash-actions">
-              <button type="button" class="btn sm outlined" data-ol-restore="${escape(e.id)}">恢复</button>
-              <button type="button" class="btn sm outlined ol-danger-btn" data-ol-purge="${escape(e.id)}">彻底删除</button>
+              <button type="button" class="btn sm tonal" data-ol-restore="${escape(e.id)}">恢复</button>
+              <button type="button" class="btn sm tonal ol-danger-btn" data-ol-purge="${escape(e.id)}">彻底删除</button>
             </span>
           </div>`).join("")
-          : `<div class="upload-note">回收站为空</div>`;
+          : `<div class="ol-empty"><span class="material-icons-round">delete_outline</span>回收站为空</div>`;
         trashEl.innerHTML = `
-          <div class="openlist-row">
-            <button type="button" class="btn sm outlined" id="ol-trash-back">返回文件列表</button>
-            <button type="button" class="btn sm outlined ol-danger-btn" id="ol-trash-empty" ${list.length ? "" : "disabled"}>清空回收站</button>
+          <div class="ol-toolbar">
+            <button type="button" class="btn sm tonal ol-tool-btn" id="ol-trash-back"><span class="material-icons-round">keyboard_arrow_left</span>返回文件列表</button>
+            <button type="button" class="btn sm tonal ol-tool-btn ol-danger-btn" id="ol-trash-empty" ${list.length ? "" : "disabled"}><span class="material-icons-round">delete_sweep</span>清空回收站</button>
           </div>
           <div class="ol-list">${rows}</div>`;
         trashEl.querySelector("#ol-trash-back").onclick = () => {

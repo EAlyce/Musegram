@@ -532,3 +532,163 @@ img.ol-preview-media{background:transparent}
 .ol-select-actions{display:flex;gap:6px;flex-wrap:wrap}
 .ol-select-actions .btn{flex:1;min-width:52px}
 .openlist-browser.ol-selecting .ol-list{padding-bottom:8px}
+
+/* ===== OpenList iOS 18 redesign (supersedes the ol-* rules above) =====
+   Action sheet rows, inset-grouped file list, frosted toolbars.
+   Labels never wrap vertically: every button is nowrap. */
+.btn{white-space:nowrap}
+.btn .material-icons-round{font-size:17px;vertical-align:-3.5px;margin-right:3px}
+.btn-danger-text{color:var(--ios-red)!important;font-weight:600}
+.modal-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.modal-actions .btn{white-space:nowrap;min-width:0}
+.modal-actions-stack{flex-direction:column;gap:8px}
+.modal-actions-stack .btn{width:100%;padding:13px 20px;border-radius:14px;background:var(--fill2)}
+.modal-actions-stack .btn.filled{background:var(--ios-blue)}
+.modal-actions-stack .btn.btn-danger-text{background:rgba(255,59,48,.1)}
+
+/* --- iOS action sheet (file operations) --- */
+.modal.modal-sheet{align-items:flex-end;padding:12px;padding-bottom:max(12px,env(safe-area-inset-bottom))}
+.modal-sheet .modal-card{max-width:480px;padding:18px 10px 10px;border-radius:26px;
+  background:var(--glass);backdrop-filter:blur(28px) saturate(180%);
+  -webkit-backdrop-filter:blur(28px) saturate(180%)}
+.modal-sheet .modal-title{font-size:15.5px;padding:0 14px}
+.modal-sheet .modal-body{padding:0 14px}
+.ol-sheet-path{font-size:12.5px;color:var(--text2);white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis;text-align:center;margin-bottom:6px}
+.sheet-actions{flex-direction:column;gap:0;margin-top:10px;position:static;background:transparent;padding-top:0}
+.sheet-row{display:flex;align-items:center;gap:12px;width:100%;min-height:54px;
+  padding:9px 14px;border:0;background:transparent;cursor:pointer;font:inherit;
+  font-size:16px;color:var(--text);text-align:left;white-space:nowrap;border-radius:16px;
+  position:relative;transition:background .12s}
+.sheet-row:active{background:var(--fill)}
+.sheet-row+.sheet-row:not(.sheet-row-cancel)::before{content:"";position:absolute;top:0;
+  left:60px;right:14px;height:.5px;background:var(--sep)}
+.sheet-row-icon{width:34px;height:34px;border-radius:9px;flex:none;display:flex;
+  align-items:center;justify-content:center;background:rgba(0,122,255,.12);color:var(--ios-blue)}
+.sheet-row-icon .material-icons-round{font-size:20px}
+.sheet-row-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.sheet-row-danger{color:var(--ios-red)}
+.sheet-row-danger .sheet-row-icon{background:rgba(255,59,48,.12);color:var(--ios-red)}
+.sheet-row-cancel{justify-content:center;margin-top:8px;min-height:52px;border-radius:16px;
+  background:var(--fill2);color:var(--ios-blue);font-weight:600}
+.sheet-row-cancel:active{background:var(--fill)}
+@keyframes sheetIn{from{opacity:0;transform:translateY(36px)}to{opacity:1;transform:none}}
+.modal-sheet.modal-enter .modal-card{animation:sheetIn .32s cubic-bezier(.32,.72,.24,1)}
+@media (prefers-reduced-motion:reduce){.modal-sheet.modal-enter .modal-card{animation:none}}
+
+/* --- OpenList cards / toolbar / search --- */
+.ol-card{display:flex;flex-direction:column;gap:10px;background:var(--fill2);
+  border-radius:18px;padding:14px}
+.ol-card .openlist-row{margin:0}
+.openlist-upload .openlist-row input[type="text"]{border:0;outline:0;background:var(--card-solid);
+  border-radius:12px;padding:10px 12px;font:inherit;font-size:15px;color:var(--text)}
+.openlist-upload input[type="file"]{font-size:13.5px;color:var(--text2)}
+.ol-upload-btn{width:100%;padding:13px 20px;border-radius:14px}
+.ol-toolbar{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:10px}
+.ol-tool-btn{display:inline-flex;align-items:center;gap:1px;padding:8px 13px}
+.openlist-browser .ol-toolbar .btn{flex:none}
+.ol-search-row{display:flex;gap:7px;align-items:stretch;margin-bottom:8px}
+.ol-search-field{flex:1;min-width:0;display:flex;align-items:center;gap:6px;
+  background:var(--fill);border-radius:12px;padding:0 11px;color:var(--text2)}
+.ol-search-field .material-icons-round{font-size:19px;flex:none}
+.ol-search-field input{flex:1;min-width:0;border:0;outline:0;background:transparent;
+  font:inherit;font-size:15px;color:var(--text);padding:10px 0}
+.ol-search-field input::placeholder{color:var(--text2)}
+.ol-search-field:focus-within{box-shadow:0 0 0 2px rgba(0,122,255,.45)}
+.ol-sort{flex:none;border:0;outline:0;background:var(--fill);color:var(--text);
+  font:inherit;font-size:13.5px;font-weight:600;border-radius:12px;padding:0 9px;max-width:104px}
+.ol-search-btn{flex:none;border-radius:12px;padding:0 16px}
+.ol-status{margin:2px 2px 8px;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ol-more{width:100%;margin-top:10px;padding:11px;border-radius:14px}
+
+/* --- Breadcrumbs: single-line pill trail --- */
+.ol-crumbs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;
+  gap:3px;margin-bottom:10px;padding-bottom:2px}
+.ol-crumbs::-webkit-scrollbar{display:none}
+.ol-crumb{flex:none;display:inline-flex;align-items:center;gap:3px;background:var(--fill2);
+  color:var(--ios-blue);font-size:13px;font-weight:500;padding:6px 11px;border-radius:999px;
+  white-space:nowrap;word-break:normal;max-width:180px;overflow:hidden;text-overflow:ellipsis}
+.ol-crumb .material-icons-round{font-size:15px}
+.ol-crumb-current{background:rgba(0,122,255,.14);color:var(--text);font-weight:600}
+span.ol-crumb{cursor:default}
+.ol-crumb-sep{flex:none;font-size:13px}
+
+/* --- File list: iOS inset grouped rows --- */
+.ol-list{gap:0;margin-top:0;background:var(--fill2);border-radius:18px;
+  overflow-x:hidden;overflow-y:auto;padding:4px 0}
+.ol-entry-row{gap:0;align-items:center;position:relative}
+.ol-entry-row+.ol-entry-row::before{content:"";position:absolute;top:0;left:64px;right:14px;
+  height:.5px;background:var(--sep);z-index:1}
+.ol-entry{gap:11px;padding:8px 6px 8px 14px;border-radius:0;background:transparent;min-height:56px}
+.ol-entry:active{opacity:1;background:var(--fill)}
+.ol-entry-selected{background:rgba(0,122,255,.12)}
+.ol-entry-selected .ol-entry{outline:0}
+.ol-icon-tile{width:38px;height:38px;border-radius:10px;flex:none;display:flex;
+  align-items:center;justify-content:center}
+.ol-icon-tile .material-icons-round{font-size:22px}
+.ol-tint-blue{background:rgba(0,122,255,.13);color:#007aff}
+.ol-tint-purple{background:rgba(175,82,222,.14);color:#af52de}
+.ol-tint-pink{background:rgba(255,45,85,.12);color:#ff2d55}
+.ol-tint-orange{background:rgba(255,149,0,.15);color:#e07b00}
+.ol-tint-red{background:rgba(255,59,48,.12);color:#ff3b30}
+.ol-tint-teal{background:rgba(90,200,250,.16);color:#0a84c2}
+.ol-tint-brown{background:rgba(162,132,94,.18);color:#8a6d3b}
+.ol-tint-green{background:rgba(52,199,89,.14);color:#1a9e46}
+.ol-tint-gray{background:var(--fill);color:var(--ios-gray)}
+.ol-entry-main{gap:0}
+.ol-entry-name{font-size:15px;font-weight:500;line-height:1.3;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;word-break:normal}
+.ol-entry-path{font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;word-break:normal}
+.ol-entry-meta{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ol-chevron{color:var(--text3);font-size:20px;flex:none}
+.ol-entry-menu{width:38px;height:38px;margin-right:8px;border-radius:50%;
+  background:transparent;color:var(--text2);display:flex;align-items:center;justify-content:center}
+.ol-entry-menu .material-icons-round{font-size:21px}
+.ol-entry-menu:active{opacity:1;background:var(--fill)}
+.ol-check{width:23px;height:23px}
+.ol-empty{display:flex;flex-direction:column;align-items:center;gap:7px;
+  padding:34px 16px;color:var(--text2);font-size:14px;text-align:center}
+.ol-empty .material-icons-round{font-size:34px;color:var(--text3)}
+.ol-entry.loading{opacity:.55;pointer-events:none}
+.ol-entry.loading::after{content:"";width:17px;height:17px;flex:none;border-radius:50%;
+  border:2.2px solid rgba(127,127,127,.3);border-top-color:var(--ios-blue);
+  animation:spin .7s linear infinite}
+
+/* --- Directory picker rows --- */
+.openlist-dir-row{display:flex;align-items:center;gap:11px;width:100%;text-align:left;
+  padding:8px 12px;border:0;border-radius:14px;background:var(--fill2);color:var(--text);
+  font:inherit;cursor:pointer;white-space:nowrap}
+.openlist-dir-row:active{background:var(--fill)}
+.ol-dir-name{flex:1;min-width:0;font-size:15px;font-weight:500;overflow:hidden;text-overflow:ellipsis}
+#ol-name-input,#ol-pick-mkdir-input{flex:1;min-width:0;font:inherit;font-size:16px;border:0;
+  outline:0;border-radius:13px;background:var(--fill);color:var(--text);padding:12px 14px}
+#ol-name-input:focus,#ol-pick-mkdir-input:focus{box-shadow:0 0 0 2px rgba(0,122,255,.45)}
+
+/* --- Trash --- */
+.ol-trash{margin-top:0}
+.ol-trash-row{gap:11px;padding:9px 12px 9px 14px;border-radius:0;background:transparent;
+  position:relative;min-height:60px}
+.ol-trash-row+.ol-trash-row::before{content:"";position:absolute;top:0;left:64px;right:14px;
+  height:.5px;background:var(--sep)}
+.ol-trash-actions{gap:6px}
+.ol-trash-actions .btn{padding:6px 13px;font-size:13px}
+.ol-danger-btn{color:var(--ios-red)!important;box-shadow:none!important}
+
+/* --- Multi-select bottom bar: frosted glass --- */
+.ol-select-bar{bottom:10px;margin-top:12px;padding:13px 14px;border-radius:22px;
+  background:var(--glass);backdrop-filter:blur(24px) saturate(180%);
+  -webkit-backdrop-filter:blur(24px) saturate(180%);border:.5px solid var(--sep);
+  box-shadow:0 12px 32px rgba(0,0,0,.16)}
+.ol-select-info{font-size:13.5px;margin-bottom:10px;text-align:center;word-break:normal}
+.ol-select-actions{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}
+.ol-select-actions .btn{min-width:0;padding:10px 6px;border-radius:13px;
+  display:inline-flex;align-items:center;justify-content:center}
+.ol-select-actions .btn:disabled{opacity:.4}
+
+/* --- Preview --- */
+.ol-preview-meta{font-size:12.5px;color:var(--text2);text-align:center;margin-bottom:12px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ol-preview-media{border-radius:18px}
+.ol-preview-pdf{border-radius:18px}
+.ol-preview-text{border-radius:16px;padding:14px}
+.ol-preview-audio{margin:6px 0 2px}
