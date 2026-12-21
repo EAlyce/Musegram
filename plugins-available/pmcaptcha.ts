@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.2
+// @musegram-plugin-version: 1.1.3
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -163,7 +163,7 @@ interface FailedRecord   { id: number; name: string; username?: string; time: st
 interface ZenCountRecord { id: number; count: number; lastTime: string; punished?: boolean }
 interface WlAddedRecord { id: number; time: string }
 interface PmLogRecord { id: number; name: string; username?: string; time: string; result: string }
-interface UserInfoCacheRecord { id: number; name: string; username?: string; hasPhoto: boolean; bot?: boolean; ts: number }
+interface UserInfoCacheRecord { id: number; name: string; username?: string; hasPhoto: boolean; bot?: boolean; accessHash?: string; ts: number }
 
 const DEFAULT_CONFIG = {
   [K.ENABLED]:         true,
@@ -529,7 +529,11 @@ function loadUserInfoCache(): void {
   for (const r of cfg.userCache()) {
     const id = Number(r?.id);
     if (!(id > 0) || !r?.name) continue;
-    userInfoCache.set(id, { id, name: String(r.name), username: r.username, hasPhoto: !!r.hasPhoto, bot: typeof r.bot === "boolean" ? r.bot : undefined, ts: Number(r.ts) || 0 });
+    userInfoCache.set(id, { id, name: String(r.name), username: r.username, hasPhoto: !!r.hasPhoto, bot: typeof r.bot === "boolean" ? r.bot : undefined, accessHash: r.accessHash ? String(r.accessHash) : undefined, ts: Number(r.ts) || 0 });
+    // 恢复 accessHash：重启后黑名单解除拉黑/批量清空仍能定位实体，不靠对话缓存
+    if (r.accessHash) {
+      try { boundedSet(inputPeerCache, id, new Api.InputPeerUser({ userId: bigInt(id), accessHash: bigInt(String(r.accessHash)) })); } catch {}
+    }
     boundedSet(nameCache, id, String(r.name));
     if (r.username) boundedSet(usernameCache, id, String(r.username));
   }
@@ -545,7 +549,7 @@ function persistUserInfoCache(): void {
   (userInfoPersistTimer as any)?.unref?.();
 }
 
-function rememberUserInfo(id: number, name: string, username?: string, hasPhoto?: boolean, bot?: boolean): void {
+function rememberUserInfo(id: number, name: string, username?: string, hasPhoto?: boolean, bot?: boolean, accessHash?: string): void {
   if (!(id > 0) || !name || name === "Unknown") return;
   loadUserInfoCache();
   const prev = userInfoCache.get(id);
@@ -554,6 +558,7 @@ function rememberUserInfo(id: number, name: string, username?: string, hasPhoto?
     username: username || prev?.username,
     hasPhoto: hasPhoto === undefined ? !!prev?.hasPhoto : hasPhoto,
     bot: bot === undefined ? prev?.bot : bot,
+    accessHash: accessHash || prev?.accessHash,
     ts: Date.now(),
   };
   if (!userInfoCache.has(id) && userInfoCache.size >= 5000) {
@@ -883,7 +888,8 @@ function cacheUserFromSender(sender: any): void {
   const username = sender.username as string | undefined;
   boundedSet(nameCache, id, name);
   if (username) boundedSet(usernameCache, id, username);
-  rememberUserInfo(id, name, username, sender.photo === undefined ? undefined : hasProfilePhoto(sender), "bot" in sender ? !!sender.bot : undefined);
+  rememberUserInfo(id, name, username, sender.photo === undefined ? undefined : hasProfilePhoto(sender), "bot" in sender ? !!sender.bot : undefined,
+    sender.accessHash !== undefined && sender.accessHash !== null ? String(sender.accessHash) : undefined);
 
   // A new private sender may not be in teleproto's entity cache yet. Preserve the
   // access hash carried by the update so replies/actions can address that user.
@@ -904,10 +910,19 @@ function cacheInputPeer(userId: number, peer: any): void {
 async function resolveInputPeer(client: TelegramClient, userId: number): Promise<Api.TypeInputPeer> {
   const cached = inputPeerCache.get(userId);
   if (cached) return cached;
+  loadUserInfoCache();
+  const restored = inputPeerCache.get(userId);
+  if (restored) return restored;
 
-  const peer = await client.getInputEntity(bigInt(userId));
-  cacheInputPeer(userId, peer);
-  return peer;
+  try {
+    const peer = await client.getInputEntity(bigInt(userId));
+    cacheInputPeer(userId, peer);
+    return peer;
+  } catch {
+    // 实体不在本地缓存（对话已删/历史拉黑用户）：accessHash=0 兜底，
+    // 拉黑列表/联系人等服务端已知关系可由此定位，解除拉黑不直接失败
+    return new Api.InputPeerUser({ userId: bigInt(userId), accessHash: bigInt.zero });
+  }
 }
 
 function peerTarget(userId: number): Api.TypeInputPeer | number {
