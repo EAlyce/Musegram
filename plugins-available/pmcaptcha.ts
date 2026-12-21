@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.17
+// @musegram-plugin-version: 1.0.18
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -574,7 +574,25 @@ async function resolveAndPurgeBotRecords(client: TelegramClient): Promise<number
   for (const r of cfg.verified()) {
     if (r?.username) usernameById.set(Number(r.id), String(r.username));
   }
-  const unresolved = ids.filter(id => userInfoCache.get(id)?.bot === undefined);
+  // 对话列表实体带 bot 标记：无用户名历史用户靠它解析
+  let unresolved = ids.filter(id => userInfoCache.get(id)?.bot === undefined);
+  if (unresolved.length && Date.now() >= userResolveCooldownUntil) {
+    try {
+      const dialogs: any = await withTimeout(
+        client.getDialogs({ limit: 1000 } as any) as Promise<any>, 15000, null);
+      const want = new Set(unresolved);
+      for (const d of dialogs || []) {
+        const entity = d?.entity;
+        const eid = Number(entity?.id);
+        if (entity && want.has(eid)) cacheUserFromSender(entity);
+      }
+    } catch (e) {
+      const wait = floodWaitSeconds(e);
+      if (wait > 0) userResolveCooldownUntil = Date.now() + wait * 1000;
+      else log(LogLevel.WARN, "resolveAndPurgeBotRecords getDialogs failed", e);
+    }
+    unresolved = ids.filter(id => userInfoCache.get(id)?.bot === undefined);
+  }
   let cursor = 0;
   const workers = Array.from({ length: Math.min(3, unresolved.length) }, async () => {
     while (cursor < unresolved.length) {
