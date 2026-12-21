@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.12
+// @musegram-plugin-version: 1.0.13
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -153,6 +153,7 @@ const D = {
   ZEN_BURST_QUEUE: "zen_burst_queue", // 防爆破待处理队列（持久化，重启不丢）
   WL_ADDED: "whitelist_added",        // 白名单加白时间记录 [{id,time}]（面板列表显示最早私聊/加白时间）
   PM_LOG: "pm_log",                   // 最近私聊日志 [{id,name,username,time,result}]（面板可视化，上限 200 条）
+  USER_CACHE: "user_info_cache",      // 用户昵称/用户名/头像有无持久缓存 [{id,name,username,hasPhoto,ts}]，面板列表批量解析后落盘，重启不重查
 } as const;
 
 interface VerifiedRecord { id: number; name: string; username?: string; time: string }
@@ -160,6 +161,7 @@ interface FailedRecord   { id: number; name: string; username?: string; time: st
 interface ZenCountRecord { id: number; count: number; lastTime: string; punished?: boolean }
 interface WlAddedRecord { id: number; time: string }
 interface PmLogRecord { id: number; name: string; username?: string; time: string; result: string }
+interface UserInfoCacheRecord { id: number; name: string; username?: string; hasPhoto: boolean; ts: number }
 
 const DEFAULT_CONFIG = {
   [K.ENABLED]:         true,
@@ -209,6 +211,7 @@ const DEFAULT_DATA = {
   [D.ZEN_BURST_QUEUE]: [] as number[],
   [D.WL_ADDED]: [] as WlAddedRecord[],
   [D.PM_LOG]: [] as PmLogRecord[],
+  [D.USER_CACHE]: [] as UserInfoCacheRecord[],
 };
 
 // ─── 数据库 ───────────────────────────────────────────────────────────────────
@@ -379,6 +382,7 @@ const cfg = {
   zenBurstQueue:   () => get<number[]>(D.ZEN_BURST_QUEUE, []),
   wlAdded:         () => get<WlAddedRecord[]>(D.WL_ADDED, []),
   pmLog:           () => get<PmLogRecord[]>(D.PM_LOG, []),
+  userCache:       () => get<UserInfoCacheRecord[]>(D.USER_CACHE, []),
   premium:         (): PremiumStrategy => {
     const v = get<string>(K.PREMIUM, "none");
     return PREMIUM_STRATEGIES.includes(v as PremiumStrategy) ? v as PremiumStrategy : "none";
@@ -468,6 +472,179 @@ function boundedSet<K2, V>(map: Map<K2, V>, key: K2, value: V, cap = 2000): void
 }
 let _selfId: number | null = null;
 
+// ─── 面板列表批量解析（防 FLOOD_WAIT 卡面板）──────────────────────────────────
+// 旧实现对黑名单逐个 fetchUserInfo（getEntity→单人 GetUsers），74 人触发
+// FLOOD_WAIT 55 秒且 getValues 全程 await，面板卡死。现改为：
+// 1) users.GetUsers 一次批量查 100 人（InputUser 直接构造，不走 getInputEntity
+//    的逐人网络回退）；2) 昵称/用户名/头像有无持久化到 dataDb，重启不重查；
+// 3) 面板接口最多等 2.5 秒，先返回已有缓存/记录数据，解析在后台继续；
+// 4) 头像下载并发上限 3 + 单个 4 秒超时；FLOOD_WAIT 后冷却期内不再发解析请求。
+const userInfoCache = new Map<number, UserInfoCacheRecord>();
+let userInfoCacheLoaded = false;
+let userInfoPersistTimer: ReturnType<typeof setTimeout> | null = null;
+let userResolveCooldownUntil = 0;
+let userListRefreshInFlight: Promise<void> | null = null;
+const userResolveAttempted = new Map<number, number>();
+
+function loadUserInfoCache(): void {
+  if (userInfoCacheLoaded || !dbReady) return;
+  userInfoCacheLoaded = true;
+  for (const r of cfg.userCache()) {
+    const id = Number(r?.id);
+    if (!(id > 0) || !r?.name) continue;
+    userInfoCache.set(id, { id, name: String(r.name), username: r.username, hasPhoto: !!r.hasPhoto, ts: Number(r.ts) || 0 });
+    boundedSet(nameCache, id, String(r.name));
+    if (r.username) boundedSet(usernameCache, id, String(r.username));
+  }
+}
+
+function persistUserInfoCache(): void {
+  if (userInfoPersistTimer) return;
+  userInfoPersistTimer = setTimeout(() => {
+    userInfoPersistTimer = null;
+    if (getActiveLifecycle()?.signal.aborted) return;
+    set(D.USER_CACHE, [...userInfoCache.values()].slice(-5000));
+  }, 1500);
+  (userInfoPersistTimer as any)?.unref?.();
+}
+
+function rememberUserInfo(id: number, name: string, username?: string, hasPhoto?: boolean): void {
+  if (!(id > 0) || !name || name === "Unknown") return;
+  loadUserInfoCache();
+  const prev = userInfoCache.get(id);
+  const rec: UserInfoCacheRecord = {
+    id, name,
+    username: username || prev?.username,
+    hasPhoto: hasPhoto === undefined ? !!prev?.hasPhoto : hasPhoto,
+    ts: Date.now(),
+  };
+  if (!userInfoCache.has(id) && userInfoCache.size >= 5000) {
+    const oldest = userInfoCache.keys().next().value;
+    if (oldest !== undefined) userInfoCache.delete(oldest);
+  }
+  userInfoCache.set(id, rec);
+  persistUserInfoCache();
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return Promise.race([
+    p.catch(() => fallback),
+    new Promise<T>(resolve => { const t = setTimeout(() => resolve(fallback), ms); (t as any)?.unref?.(); }),
+  ]);
+}
+
+// 批量解析用户资料：每 100 人一次 users.GetUsers；返回本次拿到的 user 对象（供头像下载）
+async function batchResolveUsers(client: TelegramClient, ids: number[]): Promise<Map<number, any>> {
+  const found = new Map<number, any>();
+  loadUserInfoCache();
+  const now = Date.now();
+  if (now < userResolveCooldownUntil) return found;
+  const need = [...new Set(ids)].filter(id => {
+    if (!(id > 0)) return false;
+    const rec = userInfoCache.get(id);
+    if (rec && now - rec.ts < 7 * 24 * 3600_000) return false;
+    const attempted = userResolveAttempted.get(id) || 0;
+    return now - attempted > 10 * 60_000;
+  });
+  for (let i = 0; i < need.length; i += 100) {
+    const chunk = need.slice(i, i + 100);
+    for (const id of chunk) userResolveAttempted.set(id, now);
+    try {
+      const inputs = chunk.map(id => new Api.InputUser({
+        userId: bigInt(id),
+        accessHash: (inputPeerCache.get(id) as any)?.accessHash ?? bigInt.zero,
+      }));
+      const res = await withTimeout(
+        client.invoke(new Api.users.GetUsers({ id: inputs })) as Promise<any[]>, 4000, null as any);
+      if (!res) break; // 超时：停止本轮，后台下次刷新再试，不阻塞面板
+      for (const user of res) {
+        if (!user || user instanceof Api.UserEmpty) continue;
+        const uid = Number(user.id);
+        if (!(uid > 0)) continue;
+        found.set(uid, user);
+        cacheUserFromSender(user);
+      }
+    } catch (e) {
+      const wait = floodWaitSeconds(e);
+      if (wait > 0) {
+        userResolveCooldownUntil = Date.now() + wait * 1000;
+        log(LogLevel.WARN, `batchResolveUsers FLOOD_WAIT ${wait}s, cooldown until ${new Date(userResolveCooldownUntil).toISOString()}`);
+      } else {
+        log(LogLevel.WARN, "batchResolveUsers failed", e);
+      }
+      break;
+    }
+  }
+  return found;
+}
+
+// 头像下载限流：并发上限 3，单个 4 秒超时
+let avatarActive = 0;
+const avatarWaiters: Array<() => void> = [];
+async function downloadAvatarLimited(client: TelegramClient, userId: number, user: any): Promise<void> {
+  if (avatarActive >= 3) await new Promise<void>(r => avatarWaiters.push(r));
+  avatarActive++;
+  try {
+    await withTimeout(wlAvatarDataUrl(client, userId, user), 4000, undefined);
+  } finally {
+    avatarActive--;
+    avatarWaiters.shift()?.();
+  }
+}
+
+// 后台刷新列表数据：批量解析 + 头像限流下载 + 白名单最早私聊时间回填（并发 2）
+async function refreshUserListData(
+  client: TelegramClient, ids: number[], wlMissingTimeIds: number[],
+): Promise<void> {
+  if (userListRefreshInFlight) return userListRefreshInFlight;
+  userListRefreshInFlight = (async () => {
+    const users = await batchResolveUsers(client, ids);
+    const avatarTasks: Array<Promise<void>> = [];
+    for (const [id, user] of users) {
+      if (!user?.photo) continue;
+      const hit = wlAvatarCache.get(id);
+      if (hit && Date.now() - hit.ts < 3600_000) continue;
+      avatarTasks.push(downloadAvatarLimited(client, id, user));
+    }
+    await Promise.all(avatarTasks);
+    // 白名单旧记录无加白时间：查最早一条私聊回填；限流并发 2 + 超时 + FLOOD 冷却
+    if (wlMissingTimeIds.length && Date.now() >= userResolveCooldownUntil) {
+      const addedById = new Map(cfg.wlAdded().filter(r => r && Number(r.id) > 0).map(r => [Number(r.id), r.time]));
+      let backfilled = false;
+      let cursor = 0;
+      const workers = Array.from({ length: Math.min(2, wlMissingTimeIds.length) }, async () => {
+        while (cursor < wlMissingTimeIds.length) {
+          if (Date.now() < userResolveCooldownUntil) return;
+          const id = wlMissingTimeIds[cursor++];
+          try {
+            const msgs: any = await withTimeout(
+              client.getMessages(peerTarget(id), { limit: 1, reverse: true } as any) as Promise<any>, 4000, null);
+            const first = Array.isArray(msgs) ? msgs[0] : null;
+            const ts = Number(first?.date);
+            if (Number.isFinite(ts) && ts > 0) {
+              addedById.set(id, new Date(ts * 1000).toISOString());
+              backfilled = true;
+            }
+          } catch (e) {
+            const wait = floodWaitSeconds(e);
+            if (wait > 0) userResolveCooldownUntil = Date.now() + wait * 1000;
+          }
+        }
+      });
+      await Promise.all(workers);
+      if (backfilled) {
+        const keep = new Set(cfg.whitelist());
+        set(D.WL_ADDED, [...addedById.entries()]
+          .filter(([id]) => keep.has(id))
+          .map(([id, time]) => ({ id, time })).slice(-10000));
+      }
+    }
+  })().catch(e => log(LogLevel.WARN, "refreshUserListData failed", e))
+    .finally(() => { userListRefreshInFlight = null; });
+  return userListRefreshInFlight;
+}
+
+
 async function getSelfId(client: TelegramClient): Promise<number> {
   if (_selfId !== null) return _selfId;
   const me = await safeGetMe(client);
@@ -482,6 +659,7 @@ function cacheUserFromSender(sender: any): void {
   const username = sender.username as string | undefined;
   boundedSet(nameCache, id, name);
   if (username) boundedSet(usernameCache, id, username);
+  rememberUserInfo(id, name, username, sender.photo === undefined ? undefined : !!sender.photo);
 
   // A new private sender may not be in teleproto's entity cache yet. Preserve the
   // access hash carried by the update so replies/actions can address that user.
@@ -3072,102 +3250,53 @@ class PMCaptchaPlugin extends Plugin {
       // 白名单可视化列表：头像/昵称/用户名/ID/最早私聊时间（加白时间）
       // 头像下载小图转 data URL（内存缓存 1 小时）；无头像前端显示 Musegram 官方图标。
       // 时间：加白记录优先；旧白名单无记录时查最早一条私聊消息时间并回填保存。
-      const whitelistUsers = await (async () => {
-        const ids = cfg.whitelist().filter(id => id > 0).slice(-500);
-        const verifiedById = new Map(cfg.verified().map((r: any) => [r.id, r]));
-        const addedById = new Map(cfg.wlAdded().filter(r => r && Number(r.id) > 0).map(r => [Number(r.id), r.time]));
-        let client: TelegramClient | null = null;
-        try { client = await getGlobalClient(); } catch {}
-        const rows: Array<{ id: number; name: string; username?: string; avatar?: string; time?: string }> = [];
-        let backfilled = false;
-        for (let i = 0; i < ids.length; i += 10) {
-          const batch = ids.slice(i, i + 10);
-          const resolved = await Promise.all(batch.map(async (id) => {
-            let name = nameCache.get(id);
-            let username = usernameCache.get(id);
-            let user: any = null;
-            if (client) {
-              user = await fetchUserInfo(client, id).catch(() => null);
-              if (user) {
-                name = [user.firstName, user.lastName].filter(Boolean).join(" ").trim() || name;
-                username = user.username || username;
-              }
-            }
-            let time = addedById.get(id);
-            if (!time && client) {
-              // 最早私聊时间：reverse 取最旧一条消息（等同加白时间口径），回填后不再查
-              try {
-                const msgs: any = await client.getMessages(peerTarget(id), { limit: 1, reverse: true } as any);
-                const first = Array.isArray(msgs) ? msgs[0] : null;
-                const ts = Number(first?.date);
-                if (Number.isFinite(ts) && ts > 0) {
-                  time = new Date(ts * 1000).toISOString();
-                  addedById.set(id, time);
-                  backfilled = true;
-                }
-              } catch {}
-            }
-            const avatar = client && user?.photo ? await wlAvatarDataUrl(client, id, user).catch(() => undefined) : undefined;
-            const rec: any = verifiedById.get(id);
-            return {
-              id,
-              name: name || rec?.name || String(id),
-              username: username || rec?.username || undefined,
-              ...(avatar ? { avatar } : {}),
-              ...(time ? { time } : {}),
-            };
-          }));
-          rows.push(...resolved);
-        }
-        if (backfilled) {
-          const keep = new Set(cfg.whitelist());
-          set(D.WL_ADDED, [...addedById.entries()]
-            .filter(([id]) => keep.has(id))
-            .map(([id, time]) => ({ id, time })).slice(-10000));
-        }
-        return rows;
-      })();
-      // 最近私聊日志 + 黑名单列表：与白名单同格式（头像/昵称/用户名/ID/时间/结果）
-      const buildUserRows = async (entries: Array<{ id: number; name?: string; username?: string; time?: string; result?: string }>) => {
-        let client: TelegramClient | null = null;
-        try { client = await getGlobalClient(); } catch {}
-        const rows: Array<{ id: number; name: string; username?: string; avatar?: string; time?: string; result?: string }> = [];
-        for (let i = 0; i < entries.length; i += 10) {
-          const batch = entries.slice(i, i + 10);
-          const resolved = await Promise.all(batch.map(async (e) => {
-            let name = e.name && e.name !== String(e.id) ? e.name : nameCache.get(e.id);
-            let username = e.username || usernameCache.get(e.id);
-            let user: any = null;
-            if (client) {
-              user = await fetchUserInfo(client, e.id).catch(() => null);
-              if (user) {
-                name = [user.firstName, user.lastName].filter(Boolean).join(" ").trim() || name;
-                username = user.username || username;
-              }
-            }
-            const avatar = client && user?.photo ? await wlAvatarDataUrl(client, e.id, user).catch(() => undefined) : undefined;
-            return {
-              id: e.id,
-              name: name || String(e.id),
-              username: username || undefined,
-              ...(avatar ? { avatar } : {}),
-              ...(e.time ? { time: e.time } : {}),
-              ...(e.result ? { result: e.result } : {}),
-            };
-          }));
-          rows.push(...resolved);
-        }
-        return rows;
-      };
-      const pmLogUsers = await buildUserRows(
-        cfg.pmLog().filter(r => r && Number(r.id) > 0).slice(-50).reverse()
-          .map(r => ({ id: Number(r.id), name: r.name, username: r.username, time: r.time, result: r.result })));
+      // 列表数据：先用持久缓存/既有记录组装，后台批量解析最多等 2.5 秒，
+      // 超时先返回已有数据（解析继续在后台跑，下次刷新即补齐），面板不卡。
+      loadUserInfoCache();
+      const wlIds = cfg.whitelist().filter(id => id > 0).slice(-500);
+      const verifiedById = new Map(cfg.verified().map((r: any) => [r.id, r]));
+      const addedById = new Map(cfg.wlAdded().filter(r => r && Number(r.id) > 0).map(r => [Number(r.id), r.time]));
+      const pmLogEntries = cfg.pmLog().filter(r => r && Number(r.id) > 0).slice(-50).reverse()
+        .map(r => ({ id: Number(r.id), name: r.name, username: r.username, time: r.time, result: r.result }));
       const failReasonLabel: Record<string, string> = {
         auto_block: "自动拦截拉黑", max_tries: "验证失败拉黑", timeout: "验证超时拉黑",
       };
-      const blacklistUsers = await buildUserRows(
-        cfg.failed().filter(r => r && Number(r.id) > 0).slice(-500).reverse()
-          .map(r => ({ id: Number(r.id), name: r.name, username: r.username, time: r.time, result: failReasonLabel[r.reason] || r.reason })));
+      const blacklistEntries = cfg.failed().filter(r => r && Number(r.id) > 0).slice(-500).reverse()
+        .map(r => ({ id: Number(r.id), name: r.name, username: r.username, time: r.time, result: failReasonLabel[r.reason] || r.reason }));
+      let client: TelegramClient | null = null;
+      try { client = await getGlobalClient(); } catch {}
+      if (client) {
+        const allIds = [...wlIds, ...pmLogEntries.map(e => e.id), ...blacklistEntries.map(e => e.id)];
+        const wlMissingTime = wlIds.filter(id => !addedById.get(id));
+        await withTimeout(refreshUserListData(client, allIds, wlMissingTime), 2500, undefined);
+        // 后台回填可能已写入加白时间，重新读取
+        for (const r of cfg.wlAdded()) {
+          if (r && Number(r.id) > 0 && !addedById.get(Number(r.id))) addedById.set(Number(r.id), r.time);
+        }
+      }
+      const cachedAvatar = (id: number): string | undefined => {
+        const hit = wlAvatarCache.get(id);
+        return hit && Date.now() - hit.ts < 3600_000 ? (hit.url || undefined) : undefined;
+      };
+      const buildRow = (e: { id: number; name?: string; username?: string; time?: string; result?: string }) => {
+        const rec = userInfoCache.get(e.id);
+        const name = (e.name && e.name !== String(e.id) ? e.name : undefined)
+          || rec?.name || nameCache.get(e.id) || String(e.id);
+        const username = e.username || rec?.username || usernameCache.get(e.id) || undefined;
+        const avatar = cachedAvatar(e.id);
+        return {
+          id: e.id, name, username,
+          ...(avatar ? { avatar } : {}),
+          ...(e.time ? { time: e.time } : {}),
+          ...(e.result ? { result: e.result } : {}),
+        };
+      };
+      const whitelistUsers = wlIds.map(id => {
+        const rec: any = verifiedById.get(id);
+        return buildRow({ id, name: rec?.name, username: rec?.username, time: addedById.get(id) });
+      });
+      const pmLogUsers = pmLogEntries.map(buildRow);
+      const blacklistUsers = blacklistEntries.map(buildRow);
       const fail = cfg.failActions();
       const pass = cfg.passActions();
       return {
