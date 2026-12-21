@@ -126,11 +126,11 @@ async function isOwner(uid: number | undefined): Promise<boolean> {
 
 function mainKeyboard(baseUrl: string) {
   const rows: ReturnType<typeof Markup.button.callback>[][] = [
-    [Markup.button.callback("📊 状态", "panel:status"), Markup.button.callback("🔄 重启", "panel:restart")],
-    [Markup.button.callback("📜 日志", "panel:logs"), Markup.button.callback("❓ 帮助", "panel:help")],
+    [Markup.button.callback("◉ 状态", "panel:status"), Markup.button.callback("↻ 重启", "panel:restart")],
+    [Markup.button.callback("▤ 日志", "panel:logs"), Markup.button.callback("◈ 帮助", "panel:help")],
   ];
   if (baseUrl && /^https:\/\//i.test(baseUrl)) {
-    rows.push([Markup.button.webApp("🎛️ 打开小程序", webAppUrl(baseUrl)) as never]);
+    rows.push([Markup.button.webApp("▦ 打开小程序", webAppUrl(baseUrl)) as never]);
   }
   return Markup.inlineKeyboard(rows as never);
 }
@@ -144,11 +144,11 @@ function mainKeyboard(baseUrl: string) {
 // 四宫格按钮长期保留。
 function replyMenuKeyboard(baseUrl: string) {
   const rows: { text: string; web_app?: { url: string } }[][] = [
-    [{ text: "📊 状态" }, { text: "🔄 重启" }],
-    [{ text: "📜 日志" }, { text: "❓ 帮助" }],
+    [{ text: "◉ 状态" }, { text: "↻ 重启" }],
+    [{ text: "▤ 日志" }, { text: "◈ 帮助" }],
   ];
   if (baseUrl && /^https:\/\//i.test(baseUrl)) {
-    rows.push([{ text: "🎛️ 打开小程序", web_app: { url: webAppUrl(baseUrl) } }]);
+    rows.push([{ text: "▦ 打开小程序", web_app: { url: webAppUrl(baseUrl) } }]);
   }
   return {
     reply_markup: {
@@ -189,12 +189,12 @@ async function statusText(): Promise<string> {
       client.getMe(),
       new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 3000)),
     ]);
-    connected = "✅ 已连接";
+    connected = "● 已连接";
   } catch {
-    connected = "❌ 探活失败";
+    connected = "○ 探活失败";
   }
   return [
-    `🎛️ <b>${escapeHtml(cfg.displayName || "Musegram Panel")}</b>`,
+    `▦ <b>${escapeHtml(cfg.displayName || "Musegram Panel")}</b>`,
     `版本：<code>${escapeHtml(version)}</code>`,
     `运行时长：${formatUptime(process.uptime())}`,
     `插件：${pluginCount} 个 / 命令 ${commandCount} 条`,
@@ -208,16 +208,16 @@ function logsText(): string {
   try {
     const { readMergedLog } = require("@utils/logFile");
     const { file, lines } = readMergedLog({ limit: 30 });
-    if (!lines.length) return "📜 暂无日志";
+    if (!lines.length) return "▤ 暂无日志";
     const tail = tailLines(lines.map((l: { text: string }) => l.text).join("\n"), 30, 3200);
-    return `📜 <b>日志</b>（${escapeHtml(file)}）\n<pre>${escapeHtml(tail)}</pre>`;
+    return `▤ <b>日志</b>（${escapeHtml(file)}）\n<pre>${escapeHtml(tail)}</pre>`;
   } catch (e) {
-    return `❌ 读取日志失败：${escapeHtml(e instanceof Error ? e.message : String(e))}`;
+    return `✕ 读取日志失败：${escapeHtml(e instanceof Error ? e.message : String(e))}`;
   }
 }
 
 const BOT_HELP = [
-  "❓ <b>面板帮助</b>",
+  "◈ <b>面板帮助</b>",
   "按钮或指令都可以：",
   "/start — 打开面板菜单",
   "/status — 状态（版本/时长/连接/CPU/内存/硬盘/Musegram 占用）",
@@ -280,7 +280,7 @@ function registerMenuHandlers(instance: Telegraf): void {
 
   textCmd("panel", async (ctx) => replyMenu(ctx));
   textCmd("status", async (ctx) => replyMenu(ctx, await statusText()));
-  textCmd("plugins", async (ctx) => replyMenu(ctx, "🧩 插件管理请打开小程序商城页。"));
+  textCmd("plugins", async (ctx) => replyMenu(ctx, "◧ 插件管理请打开小程序商城页。"));
   textCmd("logs", async (ctx) => replyMenu(ctx, logsText()));
   textCmd("help", async (ctx) => replyMenu(ctx, BOT_HELP));
   textCmd("whoami", async (ctx) => {
@@ -289,7 +289,7 @@ function registerMenuHandlers(instance: Telegraf): void {
   textCmd("restart", async (ctx) => {
     await ctx.reply("确认重载 Musegram 插件？（不掉登录，约几秒）", {
       ...Markup.inlineKeyboard([
-        [Markup.button.callback("✅ 确认重载", "panel:restart:confirm"), Markup.button.callback("取消", "panel:restart:cancel")],
+        [Markup.button.callback("✓ 确认重载", "panel:restart:confirm"), Markup.button.callback("✕ 取消", "panel:restart:cancel")],
       ]),
     });
   });
@@ -305,13 +305,14 @@ function registerMenuHandlers(instance: Telegraf): void {
       }
     });
   };
-  hearsCmd("📊 状态", async (ctx) => replyMenu(ctx, await statusText()));
-  hearsCmd("📜 日志", async (ctx) => replyMenu(ctx, logsText()));
-  hearsCmd("❓ 帮助", async (ctx) => replyMenu(ctx, BOT_HELP));
-  hearsCmd("🔄 重启", async (ctx) => {
+  // 新纯色几何标签 + 旧彩色 emoji 标签兼容（旧键盘未刷新时仍可点）
+  for (const l of ["◉ 状态", "📊 状态"]) hearsCmd(l, async (ctx) => replyMenu(ctx, await statusText()));
+  for (const l of ["▤ 日志", "📜 日志"]) hearsCmd(l, async (ctx) => replyMenu(ctx, logsText()));
+  for (const l of ["◈ 帮助", "❓ 帮助"]) hearsCmd(l, async (ctx) => replyMenu(ctx, BOT_HELP));
+  for (const l of ["↻ 重启", "🔄 重启"]) hearsCmd(l, async (ctx) => {
     await ctx.reply("确认重载 Musegram 插件？（不掉登录，约几秒）", {
       ...Markup.inlineKeyboard([
-        [Markup.button.callback("✅ 确认重载", "panel:restart:confirm"), Markup.button.callback("取消", "panel:restart:cancel")],
+        [Markup.button.callback("✓ 确认重载", "panel:restart:confirm"), Markup.button.callback("✕ 取消", "panel:restart:cancel")],
       ]),
     });
   });
@@ -325,13 +326,13 @@ function registerMenuHandlers(instance: Telegraf): void {
       const action = (ctx.match as RegExpMatchArray)[1];
       await ctx.answerCbQuery().catch(() => undefined);
       if (action === "status") return replyMenu(ctx, await statusText());
-      if (action === "plugins") return replyMenu(ctx, "🧩 插件管理请打开小程序商城页。");
+      if (action === "plugins") return replyMenu(ctx, "◧ 插件管理请打开小程序商城页。");
       if (action === "logs") return replyMenu(ctx, logsText());
       if (action === "help") return replyMenu(ctx, BOT_HELP);
       if (action === "restart") {
         await ctx.reply("确认重载 Musegram 插件？（不掉登录，约几秒）", {
           ...Markup.inlineKeyboard([
-            [Markup.button.callback("✅ 确认重载", "panel:restart:confirm"), Markup.button.callback("取消", "panel:restart:cancel")],
+            [Markup.button.callback("✓ 确认重载", "panel:restart:confirm"), Markup.button.callback("✕ 取消", "panel:restart:cancel")],
           ]),
         });
         return;
@@ -343,18 +344,18 @@ function registerMenuHandlers(instance: Telegraf): void {
       if (action === "restart:confirm") {
         const cfg = await readPanelConfig();
         const ownerId = await getOwnerId();
-        await ctx.reply("🔄 正在重载插件…");
+        await ctx.reply("↻ 正在重载插件…");
         const start = Date.now();
         try {
           const { reloadRuntime } = require("@utils/runtimeManager");
           await reloadRuntime();
           if (ownerId && cfg.botToken) {
-            await notifyOwnerViaBotApi(cfg.botToken, ownerId, `✅ 重载完成，耗时 ${Date.now() - start}ms`);
+            await notifyOwnerViaBotApi(cfg.botToken, ownerId, `✓ 重载完成，耗时 ${Date.now() - start}ms`);
           }
         } catch (e) {
           logger.error("[panel-bot] reload failed", e);
           if (ownerId && cfg.botToken) {
-            await notifyOwnerViaBotApi(cfg.botToken, ownerId, `❌ 重载失败：${escapeHtml(e instanceof Error ? e.message : String(e))}`);
+            await notifyOwnerViaBotApi(cfg.botToken, ownerId, `✕ 重载失败：${escapeHtml(e instanceof Error ? e.message : String(e))}`);
           }
         }
         return;
@@ -459,7 +460,7 @@ async function registerPresetCommands(instance: Telegraf): Promise<void> {
 // 回复键盘布局版本：改键盘结构/参数时递增，启动后给主人私聊
 // 主动下发一次（带新键盘的消息），不用等主人手动 /start 才出现
 // 输入栏四宫格按钮。下发成功才记版本，失败下次启动重试。
-const REPLY_KEYBOARD_VERSION = 2;
+const REPLY_KEYBOARD_VERSION = 3;
 
 async function ensureReplyKeyboardPushed(instance: Telegraf): Promise<void> {
   try {
@@ -469,7 +470,7 @@ async function ensureReplyKeyboardPushed(instance: Telegraf): Promise<void> {
     if (!ownerId) return;
     await instance.telegram.sendMessage(
       ownerId,
-      "⌨️ 菜单已更新：点输入栏右侧四宫格按钮打开菜单（状态/重启/日志/帮助/打开小程序）。",
+      "▦ 菜单已更新：点输入栏右侧四宫格按钮打开菜单（状态/重启/日志/帮助/打开小程序）。",
       replyMenuKeyboard(cfg.publicBaseUrl || cfg.tunnelUrl || ""),
     );
     await updatePanelConfig({ replyKeyboardVersion: REPLY_KEYBOARD_VERSION });
