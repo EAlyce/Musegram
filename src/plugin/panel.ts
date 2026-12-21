@@ -1,5 +1,5 @@
 /**
- * TeleBox Panel — system plugin.
+ * Musegram Panel — system plugin.
  *
  * Commands:
  *   .panel              申请/打开面板（无 bot 自动向 @BotFather 申请）
@@ -43,7 +43,7 @@ import { stopPanelBot } from "@utils/panel/botService";
 const prefixes = getPrefixes();
 const mainPrefix = prefixes[0];
 
-const HELP = `<b>🎛️ TeleBox Panel</b>
+const HELP = `<b>🎛️ Musegram Panel</b>
 Bot 私聊按钮面板，自动向 @BotFather 申请专属机器人，只认主人。
 
 <b>命令（扁平，一条一条复制）</b>
@@ -63,7 +63,7 @@ Bot 私聊按钮面板，自动向 @BotFather 申请专属机器人，只认主�
 • <code>${mainPrefix}panel open</code> 小程序入口说明</blockquote>
 
 <b>用法</b>
-1. 发 <code>${mainPrefix}panel</code>，telebox 自动申请 bot 并回复链接
+1. 发 <code>${mainPrefix}panel</code>，Musegram 自动申请 bot 并回复链接
 2. 点开 bot 发 /start，用按钮看状态/插件/重启/日志；小程序入口自动生成（隧道 https 地址），点菜单按钮打开，无需域名配置
 3. 不用了发 <code>${mainPrefix}panel off</code> 停用，或 <code>${mainPrefix}panel del</code> 注销 bot`;
 
@@ -88,7 +88,7 @@ async function statusText(): Promise<string> {
     `• Tunnel: ${cfg.tunnelMode === "cloudflare" || cfg.tunnelMode === "auto" ? (tunnelRunning ? `✅ ${tunnelUrl}` : "⏳ 启动中/自动") : cfg.tunnelMode === "manual" ? "手动模式" : "关闭"}`,
     `• 公网: ${cfg.publicBaseUrl ? htmlEscape(cfg.publicBaseUrl) : "未设置"}`,
     `• 菜单按钮: ${menuBtnLine}`,
-    `• 显示名: ${htmlEscape(cfg.displayName || "TeleBox Panel")}`,
+    `• 显示名: ${htmlEscape(cfg.displayName || "Musegram Panel")}`,
     `• Owner: ${ownerId ?? "未知"}`,
     `• 额外管理员: ${cfg.admins.length} 人`,
   ];

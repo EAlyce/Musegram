@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @telebox-plugin-version: 1.0.1
 /**
  * NodeSeek 论坛每日签到插件
  *
@@ -14,7 +14,7 @@
  *   POST https://www.nodeseek.com/api/attendance?random=true
  *
  * 与 Surge 版本的区别：
- *   TeleBox 是常驻 Node.js 进程（PM2 管理），不像手机端代理工具那样
+ *   Musegram 是常驻 Node.js 进程（PM2 管理），不像手机端代理工具那样
  *   对脚本挂起时长有系统级硬限制，所以这里直接用「cron 固定触发 +
  *   setTimeout 随机延迟」即可让每天的签到时间点不一样，不需要再用
  *   多触发点抽签的折中方案。

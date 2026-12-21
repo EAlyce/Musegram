@@ -95,7 +95,7 @@ function clearAutofixState(): void {
 }
 
 // ── Git helpers ────────────────────────────────────────────────────────
-const GIT_USER_NAME = "TeleBox Auto-Update";
+const GIT_USER_NAME = "Musegram Auto-Update";
 const GIT_USER_EMAIL = "telebox@users.noreply.github.com";
 
 async function gitExec(args: string[]): Promise<{ stdout: string; stderr: string }> {
@@ -191,7 +191,7 @@ function getErrorMessage(error: any): string {
 }
 
 // ── Version check ──────────────────────────────────────────────────────
-const EDITION_LABEL = "TeleBox";
+const EDITION_LABEL = "Musegram";
 
 /** true=有更新, false=已最新, null=无法检测 */
 async function checkMainRepoUpdate(): Promise<boolean | null> {
@@ -783,19 +783,19 @@ async function autoUpdatePlugins(githubMsg: Api.Message): Promise<void> {
 }
 
 // ── GitHubBot message parsing ──────────────────────────────────────────
-// Product channel (legacy) + any group/channel where GitHubBot posts (e.g. telebox 群绑定)
+// Product channel (legacy) + any group/channel where GitHubBot posts (e.g. Musegram 群绑定)
 /** Legacy product channel (no longer required; any chat with GitHubBot works). */
 const _GITHUB_CHANNEL_ID_LEGACY = "-1003061608291";
 void _GITHUB_CHANNEL_ID_LEGACY;
 const GITHUB_BOT_USER_ID = "107550100";
 const GITHUB_BOT_USERNAME = "githubbot";
 
-// TeleBox edition only reacts to TeleBox repos (not TeleBox-Next*).
+// Musegram edition only reacts to Musegram repos (not Musegram*).
 // Accept TeleBoxOrg / TeleBoxLabs / bare names. Plugin pattern first.
 // GitHubBot: "1 new commit to …" / "2 new commits to …" (singular or plural)
 const COMMIT_NOTICE_PATTERN = /\bnew\s+commits?\b/i;
 const MAIN_REPO_PATTERN =
-  /\bnew\s+commits?\b[\s\S]*?\bto\s+(?:(?:EAlyce|TeleBoxOrg|TeleBoxLabs)\/)?(telebox|TeleBox|TeleBox_M)\s*:\s*main\b/i;
+  /\bnew\s+commits?\b[\s\S]*?\bto\s+(?:(?:EAlyce|TeleBoxOrg|TeleBoxLabs)\/)?(musegram|telebox|TeleBox|TeleBox_M)\s*:\s*main\b/i;
 const PLUGIN_REPO_PATTERN =
   /\bnew\s+commits?\b[\s\S]*?\bto\s+(?:(?:EAlyce|TeleBoxOrg|TeleBoxLabs)\/)?(telebox-plugins|TeleBox-Plugins|TeleBox_Plugins|TeleBox_M_Plugins)\s*:\s*main\b/i;
 
@@ -854,7 +854,7 @@ class UpdatePlugin extends Plugin {
           await msg.edit({
             text:
               "✅ 自动更新已开启\n\n" +
-              "任意会话中 GitHubBot 推送 TeleBox 仓库（TeleBox / TeleBox-Plugins）提交时自动更新。\n" +
+              "任意会话中 GitHubBot 推送 Musegram 仓库（Musegram / Musegram-Plugins）提交时自动更新。\n" +
               "成功：仅在 commit 消息上 ❤️；失败：回复错误。",
           });
           return;

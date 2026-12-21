@@ -1,9 +1,9 @@
-// @telebox-plugin-version: 1.0.0
+// @telebox-plugin-version: 1.0.1
 /**
  * @name javdb
  * @desc JavDB 番号查询插件
  * @priority 10
- * @author 原作者 𝑺𝒍𝒊𝒗𝒆𝒓𝒌𝒊𝒔𝒔 | TeleBox @ios151
+ * @author 原作者 𝑺𝒍𝒊𝒗𝒆𝒓𝒌𝒊𝒔𝒔 | Musegram @ios151
  */
 
 //@ts-nocheck
@@ -99,7 +99,7 @@ async function searchByCode(code: string): Promise<MovieItem[]> {
     headers: {
       accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
       "accept-language": "zh-CN,zh;q=0.9",
-      "user-agent": "Mozilla/5.0 TeleBoxBot",
+      "user-agent": "Mozilla/5.0 MusegramBot",
     },
     timeout: 15000,
   });
@@ -132,7 +132,7 @@ async function fetchDetail(url: string): Promise<MovieDetail> {
     headers: {
       accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
       "accept-language": "zh-CN,zh;q=0.9",
-      "user-agent": "Mozilla/5.0 TeleBoxBot",
+      "user-agent": "Mozilla/5.0 MusegramBot",
     },
     timeout: 15000,
   });
@@ -320,7 +320,7 @@ class JavDBPlugin extends Plugin {
           timeout: 20000,
           maxContentLength: 10 * 1024 * 1024,
           headers: {
-            "user-agent": "Mozilla/5.0 TeleBoxBot",
+            "user-agent": "Mozilla/5.0 MusegramBot",
             "referer": item.link,
             "accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
           },

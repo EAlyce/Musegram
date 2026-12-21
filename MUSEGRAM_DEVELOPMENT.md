@@ -1,4 +1,4 @@
-# TeleBox 开发规范
+# Musegram 开发规范
 
 ## 目录
 
@@ -164,7 +164,7 @@ const help_text = `⚙️ <b>[插件名]</b>
   - [sysinfo - 系统信息](#sysinfo---系统信息)
   - [update - 更新管理](#update---更新管理)
   - [bf - 备份管理](#bf---备份管理)
-  - [tpm - TeleBox插件包管理器](#tpm---telebox插件包管理器)
+  - [tpm - Musegram插件包管理器](#tpm---telebox插件包管理器)
 </details>
 
 <details>
@@ -245,7 +245,7 @@ run();
 - 加载环境变量
 - 配置全局 HTTP 代理（axios）
 - 初始化 logger 和 pluginBase 配置
-- 启动 TeleBox runtime（`startRuntime()` 包含登录 + 插件加载）
+- 启动 Musegram runtime（`startRuntime()` 包含登录 + 插件加载）
 - 注册全局错误处理和优雅关闭钩子
 - 应用 Telegram API 补丁
 
@@ -316,7 +316,7 @@ run();
 | `status.ts` | 系统状态（PM2、版本、内存、generation） |
 | `sudo.ts` | 权限管理 |
 | `sure.ts` | 确认操作 |
-| `switch.ts` | 版本切换（TeleBox ↔ Next） |
+| `switch.ts` | 版本切换（Musegram ↔ Next） |
 | `tpm.ts` | 插件包管理器 |
 | `update.ts` | 更新管理（含自动更新功能） |
 
@@ -694,7 +694,7 @@ cronTasks = {
 
 ## 📦 核心工具模块
 
-TeleBox提供了36个核心工具模块，位于 `src/utils/` 目录（另含 `leech/` 子目录8文件、`agent*.ts` 7文件、`versionSwitch*.ts` 5文件）。
+Musegram提供了36个核心工具模块，位于 `src/utils/` 目录（另含 `leech/` 子目录8文件、`agent*.ts` 7文件、`versionSwitch*.ts` 5文件）。
 
 ### 插件管理器
 
@@ -719,7 +719,7 @@ import {
 - 前缀管理
 
 **调用约束**：
-- `loadPlugins()` 只能用于已经挂载 TeleBox runtime 的流程，例如命令处理器、系统管理插件、运行中的热重载逻辑
+- `loadPlugins()` 只能用于已经挂载 Musegram runtime 的流程，例如命令处理器、系统管理插件、运行中的热重载逻辑
 - 不要在插件模块顶层、构造函数、副作用导入阶段调用 `loadPlugins()`；插件文件在 TPM 校验等场景下也会被单独 `require`，此时 runtime 尚未初始化
 - 如果需要在插件里触发重载，把调用放到明确的异步入口里，例如 `cmdHandlers`、`listenMessageHandler`、`eventHandlers` 内部
 
@@ -882,7 +882,7 @@ await npm_install("package-name"); // 安装NPM包
 ```typescript
 import { getTeleboxInfo } from "@utils/teleboxInfoHelper";
 
-const info = getTeleboxInfo(); // 获取TeleBox系统信息
+const info = getTeleboxInfo(); // 获取Musegram系统信息
 ```
 
 ## ⚙️ 环境配置
@@ -913,7 +913,7 @@ const info = getTeleboxInfo(); // 获取TeleBox系统信息
 
 #### .env - 环境变量配置
 
-**作用**：配置TeleBox运行参数
+**作用**：配置Musegram运行参数
 
 ```bash
 # 命令前缀（空格分隔多个前缀）
@@ -935,7 +935,7 @@ TB_LISTENER_HANDLE_EDITED="sudo sure"
 
 ```json
 {
-  "name": "telebox",
+  "name": "Musegram",
   "version": "0.2.9",
   "scripts": {
     "start": "node scripts/run-tsx.cjs ./src/index.ts",
@@ -944,7 +944,7 @@ TB_LISTENER_HANDLE_EDITED="sudo sure"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/TeleBoxOrg/TeleBox.git"
+    "url": "git+https://github.com/MusegramOrg/Musegram.git"
   },
   "license": "LGPL-2.1-only",
   "dependencies": {
@@ -1051,7 +1051,7 @@ TB_LISTENER_HANDLE_EDITED="sudo sure"
 
 ## 🔧 系统插件说明
 
-TeleBox内置19个系统插件，位于 `src/plugin/` 目录。
+Musegram内置19个系统插件，位于 `src/plugin/` 目录。
 
 ### 基础功能插件
 
@@ -1062,7 +1062,7 @@ TeleBox内置19个系统插件，位于 `src/plugin/` 目录。
 **功能**：
 - 显示所有可用命令列表
 - 自动读取插件描述
-- 显示TeleBox版本信息
+- 显示Musegram版本信息
 - 智能命令分组显示
 
 **命令**：
@@ -1137,7 +1137,7 @@ TeleBox内置19个系统插件，位于 `src/plugin/` 目录。
 **文件**: `src/plugin/status.ts`
 
 **功能**：
-- 显示TeleBox运行状态（PM2 进程、版本、内存）
+- 显示Musegram运行状态（PM2 进程、版本、内存）
 - CPU、内存、磁盘使用情况
 - generation 上下文信息
 - 模板消息保存提示
@@ -1154,7 +1154,7 @@ TeleBox内置19个系统插件，位于 `src/plugin/` 目录。
 **功能**：
 - 从Git拉取最新代码
 - 自动安装依赖
-- 重启TeleBox
+- 重启Musegram
 
 **命令**：
 ```
@@ -1167,7 +1167,7 @@ TeleBox内置19个系统插件，位于 `src/plugin/` 目录。
 **文件**: `src/plugin/bf.ts`
 
 **功能**：
-- 备份TeleBox所有数据
+- 备份Musegram所有数据
 - 恢复历史备份
 - 压缩备份文件
 - 支持定时备份
@@ -1178,7 +1178,7 @@ TeleBox内置19个系统插件，位于 `src/plugin/` 目录。
 .hf           # 恢复备份（从最新备份恢复）
 ```
 
-#### tpm - TeleBox插件包管理器
+#### tpm - Musegram插件包管理器
 
 **文件**: `src/plugin/tpm.ts`
 
@@ -1221,7 +1221,7 @@ TeleBox内置19个系统插件，位于 `src/plugin/` 目录。
 
 **功能**：
 - 重新加载插件
-- 无需重启TeleBox
+- 无需重启Musegram
 - 用于插件开发调试
 
 **命令**：
@@ -1291,7 +1291,7 @@ TeleBox内置19个系统插件，位于 `src/plugin/` 目录。
 
 ## 🎯 用户插件示例
 
-`plugins/` 目录包含124个用户插件示例，展示了TeleBox的各种功能实现。
+`plugins/` 目录包含124个用户插件示例，展示了Musegram的各种功能实现。
 
 **插件总览**：
 - 群组管理类：15+ 个插件
@@ -1881,7 +1881,7 @@ await client.sendFile(peer, { file: "path/to/file" });
 
 ### Database API
 
-**⚠️ 重要：TeleBox只使用 lowdb 作为数据库**
+**⚠️ 重要：Musegram只使用 lowdb 作为数据库**
 
 ```typescript
 import { JSONFilePreset } from "lowdb/node";
@@ -2467,7 +2467,7 @@ const config = JSON.parse(fs.readFileSync(configPath, "utf-8"));
    
    // 显式类型声明
    const count: number = 0;
-   const name: string = "TeleBox";
+   const name: string = "Musegram";
    
    // 使用接口定义对象结构
    interface Config {

@@ -244,7 +244,7 @@ async function notifyMe(htmlText: string, silent: boolean): Promise<void> {
 }
 
 function formatMemoryInfo(memory: ReturnType<typeof getMemoryUsage>): string {
-  return `📊 <b>TeleBox 内存快照</b>
+  return `📊 <b>Musegram 内存快照</b>
 
 🧠 <b>程序内存（Heap）</b>
   • 正在用：<code>${memory.heapUsed.toFixed(2)} MB</code>
@@ -430,7 +430,7 @@ async function healthMonitorTask() {
       await notifyMe(
         `⚠️ <b>准备重启程序</b>\n\n` +
           `清理和软重载后内存还是偏高，马上整进程重启。\n` +
-          `不用慌：PM2 会自动再拉起 TeleBox。\n` +
+          `不用慌：PM2 会自动再拉起 Musegram。\n` +
           `• 程序内存：<code>${after.heapUsed.toFixed(2)} MB</code>\n` +
           `• 总占用：<code>${after.rss.toFixed(2)} MB</code>`,
         config.silentEnabled,
@@ -460,7 +460,7 @@ async function healthMonitorTask() {
 }
 
 // ── Status: constants & types ───────────────────────────────────────────
-const DEFAULT_TEMPLATE = `<b>📊 TeleBox 运行状态</b>
+const DEFAULT_TEMPLATE = `<b>📊 Musegram 运行状态</b>
 <b>🏠 主机信息</b>
 • <b>主机名:</b> <code>{hostname}</code>
 • <b>平台:</b> <code>{platform} {arch}</code>
@@ -470,7 +470,7 @@ const DEFAULT_TEMPLATE = `<b>📊 TeleBox 运行状态</b>
 <b>📦 版本信息</b>
 • <b>Node.js版本:</b> <code>{nodejs}</code>
 • <b>Teleproto版本:</b> <code>{teleproto}</code>
-• <b>TeleBox版本:</b> <code>{telebox}</code>
+• <b>Musegram版本:</b> <code>{musegram}</code>
 
 <b>📈 资源使用</b>
 • <b>CPU:</b> <code>{cpu}%</code> (系统) / <code>{processcpu}%</code> (进程)
@@ -524,6 +524,8 @@ interface StatusData {
   kernel: string;
   nodejs: string;
   teleproto: string;
+  musegram: string;
+  /** Legacy alias for {musegram} (former name). */
   telebox: string;
   os: string;
   loadaverage: string;
@@ -558,13 +560,13 @@ interface SystemDetails {
 interface VersionInfo {
   nodejs: string;
   teleproto: string;
-  telebox: string;
+  musegram: string;
 }
 
 // ── Help text ───────────────────────────────────────────────────────────
 const HELP_TEXT = `🧠 <b>Memory · 内存守护 & 系统状态</b>
 
-一句话：帮你盯着 TeleBox 吃了多少内存，偏高时自动收拾；也能看系统状态。
+一句话：帮你盯着 Musegram 吃了多少内存，偏高时自动收拾；也能看系统状态。
 
 ————————
 📌 <b>新手怎么用（3 步）</b>
@@ -1135,7 +1137,7 @@ class MemoryPlugin extends Plugin {
       locale,
       nodejsVersion: versions.nodejs,
       teleprotoVersion: versions.teleproto,
-      teleboxVersion: versions.telebox,
+      teleboxVersion: versions.musegram,
       osInfo: systemDetails.osInfo,
       packages: systemDetails.packages,
       initSystem: systemDetails.initSystem,
@@ -1153,6 +1155,7 @@ class MemoryPlugin extends Plugin {
       kernel: baseData.kernelInfo,
       nodejs: baseData.nodejsVersion,
       teleproto: baseData.teleprotoVersion,
+      musegram: baseData.teleboxVersion,
       telebox: baseData.teleboxVersion,
       os: baseData.osInfo,
       loadaverage: baseData.loadavgStr,
@@ -1461,13 +1464,13 @@ Scan Time: ${scanTime}ms
       return {
         nodejs: process.version,
         teleproto: packageJson.dependencies?.teleproto?.replace('^', '') || 'unknown',
-        telebox: readDisplayVersion()
+        musegram: readDisplayVersion()
       };
     } catch {
       return {
         nodejs: process.version,
         teleproto: 'unknown',
-        telebox: readDisplayVersion()
+        musegram: readDisplayVersion()
       };
     }
   }

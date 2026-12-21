@@ -1,5 +1,5 @@
 /**
- * TeleBox Panel public barrel.
+ * Musegram Panel public barrel.
  * Plugins can: import { registerPanelSettings } from "@utils/panel";
  */
 

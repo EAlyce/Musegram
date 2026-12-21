@@ -722,7 +722,7 @@ async function uploadPlugin(args: string[], msg: Api.Message) {
   const sendOptions: any = {
     file: pluginPath,
     thumb: path.join(process.cwd(), "telebox.png"),
-    caption: `**TeleBox plugin ${pluginName}.**`,
+    caption: `**Musegram plugin ${pluginName}.**`,
   };
 
   if (msg.replyTo?.replyToTopId || msg.replyTo?.replyToMsgId) {
@@ -882,7 +882,7 @@ async function search(msg: Api.Message) {
       `• <code>${mainPrefix}tpm rm [名称]</code> 卸载\n` +
       `• <code>${mainPrefix}tpm rm all</code> 卸载全部（官方移回 plugins-available，第三方移入备份）`;
 
-    const repoLink = `\n🔗 <b>插件仓库:</b> <a href="${REPO_LINK}">TeleBox</a>`;
+    const repoLink = `\n🔗 <b>插件仓库:</b> <a href="${REPO_LINK}">Musegram</a>`;
 
     const title = keyword ? `🔍 搜索 "${htmlEscape(keyword)}" 结果` : `🔍 远程插件列表`;
     const fullMessage = [
@@ -1038,7 +1038,7 @@ async function showPluginRecords(msg: Api.Message, verbose?: boolean) {
       "",
       `━━━━━━━━━━━━━━━━━`,
       `📊 总计: ${dbNames.length + notInDb.length} 个插件`,
-      "", `🔗 <b>插件仓库:</b> <a href="${REPO_LINK}">TeleBox</a>`,
+      "", `🔗 <b>插件仓库:</b> <a href="${REPO_LINK}">Musegram</a>`,
     ].join("\n");
     const fullMessage = messageParts.join("\n");
     
@@ -1336,7 +1336,7 @@ async function setPluginEnabled(
 
 class TpmPlugin extends Plugin {
 
-  description: string = `<b>📦 TeleBox 插件管理器 (TPM)</b>
+  description: string = `<b>📦 Musegram 插件管理器 (TPM)</b>
 
 <b>🔍 查看插件:</b>
 • <code>${mainPrefix}tpm search</code> (别名: <code>s</code>) - 显示远程插件列表

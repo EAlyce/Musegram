@@ -10,7 +10,7 @@ import path from "path";
  *   - `core.<PID>.<UID>`  等
  *
  * 这些文件通常体积巨大且无保留价值，堆积会浪费磁盘空间。
- * 每次 TeleBox 启动时自动扫描并删除，保持目录整洁。
+ * 每次 Musegram 启动时自动扫描并删除，保持目录整洁。
  */
 
 /** 匹配 core dump 文件名：core 或 core.<数字...> */

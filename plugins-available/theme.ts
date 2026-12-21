@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @telebox-plugin-version: 1.0.1
 import { Plugin } from "@utils/pluginBase";
 import { getPrefixes } from "@utils/pluginManager";
 import { getGlobalClient } from "@utils/runtimeManager";
@@ -1717,7 +1717,7 @@ function genDesktop(
   const dest = cx["text_RedRegular"] || "#f44336";
   const green = cx["calls_callReceivedGreenIcon"] || "#4caf50";
   const lines = [
-    `// TeleBox Desktop theme`,
+    `// Musegram Desktop theme`,
     `primaryColor: ${p};`,
     `primaryDark: ${bg};`,
     `primaryText: ${t};`,
@@ -2056,7 +2056,7 @@ function genAndroid(colors: Record<string, string>): string[] {
  */
 function genTgx(
   colors: Record<string, string>,
-  name = "TeleBox Theme",
+  name = "Musegram Theme",
   wallpaperSlug?: string | null,
   basedOn?: string | null,
 ): string {
@@ -2177,7 +2177,7 @@ function genTgx(
  */
 function genIos(
   colors: Record<string, string>,
-  name = "TeleBox Theme",
+  name = "Musegram Theme",
   wallpaperSlug?: string | null,
   options?: { blur?: number; motion?: boolean; basedOn?: string | null },
 ): string {
@@ -2787,7 +2787,7 @@ function genCloudThemeSettingsExport(
   const doc = {
     teleboxExport: "cloud-theme-settings",
     version: 1,
-    title: meta?.title || "TeleBox Theme",
+    title: meta?.title || "Musegram Theme",
     note: "Unigram / Telegram Web 等无独立主题文件的客户端使用云端 themeSettings。"
       + " 可用 theme cloud 上传生成 t.me/addtheme 链接；本 JSON 便于调试/二次导入。",
     clients: ["unigram", "web", "webk", "weba", "telegram-web"],
@@ -2810,7 +2810,7 @@ function genCloudThemeSettingsExport(
   return JSON.stringify(doc, null, 2) + "\n";
 }
 
-/** Parse TeleBox cloud-settings JSON or raw themeSettings object → ThemeDoc */
+/** Parse Musegram cloud-settings JSON or raw themeSettings object → ThemeDoc */
 function parseCloudSettingsJson(buf: Buffer): ThemeDoc | null {
   try {
     const text = buf.toString("utf-8").trim();
@@ -3193,7 +3193,7 @@ function detectFmt(buf: Buffer): ThemeFormat | null {
   return null;
 }
 
-function renderDoc(doc: ThemeDoc, target: ThemeFormat, name = "TeleBox Theme"): Buffer | null {
+function renderDoc(doc: ThemeDoc, target: ThemeFormat, name = "Musegram Theme"): Buffer | null {
   try {
     const wp = normalizeWallpaper(doc.wallpaper || null);
     const tiled = !!doc.wallpaperTiled;
@@ -4509,11 +4509,11 @@ ${statLine ? `<br/>📈 ${statLine}` : ""}
         // Always normalize to official wallpaperFileOffset + signed ints
         converted = renderDoc(doc, fmt) || buf;
       } else if (!origHasWp && docHasWp) {
-        converted = renderDoc(doc, fmt, "TeleBox Theme") || buf;
+        converted = renderDoc(doc, fmt, "Musegram Theme") || buf;
       } else if ((fmt === "ios-theme" || fmt === "tgx-theme") && doc.wallpaperSlug) {
         // Ensure slug is written even if original lacked it
         const origSlug = fmt === "ios-theme" ? parseIos(buf)?.wallpaperSlug : parseTgx(buf)?.wallpaperSlug;
-        if (origSlug !== doc.wallpaperSlug) converted = renderDoc(doc, fmt, "TeleBox Theme") || buf;
+        if (origSlug !== doc.wallpaperSlug) converted = renderDoc(doc, fmt, "Musegram Theme") || buf;
       }
 
       const outFmt: ThemeFormat = (!format || parseCloudSettingsJson(buf)) ? "attheme" : fmt;
@@ -4554,7 +4554,7 @@ ${statLine ? `<br/>📈 ${statLine}` : ""}
 
       const created: any = await client.invoke(new Api.account.CreateTheme({
         slug,
-        title: `TeleBox Theme (${FORMAT_LABELS[outFmt]})`,
+        title: `Musegram Theme (${FORMAT_LABELS[outFmt]})`,
         document: inputDoc,
       }));
 
@@ -4606,7 +4606,7 @@ ${statLine ? `<br/>📈 ${statLine}` : ""}
       }
 
       const exportJson = genCloudThemeSettingsExport(doc.colors, {
-        title: "TeleBox Theme",
+        title: "Musegram Theme",
         basedOn: doc.basedOn,
         wallpaperSlug: doc.wallpaperSlug,
         wallpaperBlur: doc.wallpaperBlur,
@@ -4636,7 +4636,7 @@ ${statLine ? `<br/>📈 ${statLine}` : ""}
       const slug = genSlug();
       const created: any = await client.invoke(new Api.account.CreateTheme({
         slug,
-        title: `TeleBox Cloud (${parsed.palettePreview?.dark ? "dark" : "light"})`,
+        title: `Musegram Cloud (${parsed.palettePreview?.dark ? "dark" : "light"})`,
         settings: [inputSettings],
       }));
 

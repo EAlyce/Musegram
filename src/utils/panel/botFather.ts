@@ -1,5 +1,5 @@
 /**
- * TeleBox Panel — BotFather 自动申请/删除机器人。
+ * Musegram Panel — BotFather 自动申请/删除机器人。
  *
  * 用户发 .panel 时，以 userbot 账号向官方 @BotFather 走 /newbot 对话，
  * 自动起名、解析 token。只在用户显式触发时申请，带互斥锁与频率限制。
@@ -15,7 +15,7 @@ import { readPanelConfig, updatePanelConfig } from "./configStore";
 const STEP_TIMEOUT_MS = 30_000;
 const MAX_USERNAME_TRIES = 5;
 const MIN_ATTEMPT_INTERVAL_MS = 60_000;
-const DISPLAY_NAME = "TeleBox Panel";
+const DISPLAY_NAME = "Musegram Panel";
 
 let provisioning = false;
 let deleting = false;
@@ -24,13 +24,13 @@ export function isProvisioning(): boolean {
   return provisioning;
 }
 
-/** telebox_<6位小写字母数字>_bot */
+/** musegram_<6位小写字母数字>_bot（新申请；已有 bot 用户名不可改，保留原用户名） */
 export function randomBotUsername(): string {
   const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
   const bytes = crypto.randomBytes(6);
   let suffix = "";
   for (const b of bytes) suffix += alphabet[b % alphabet.length];
-  return `telebox_${suffix}_bot`;
+  return `musegram_${suffix}_bot`;
 }
 
 export type BotFatherReplyKind =

@@ -28,9 +28,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/aff.ts"
   },
   "ai": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "管理 API 配置",
-    "sha256": "e41370c34da4a04f42731a6e320b30f7d9fcf0be2cfbafbcb5809f1762374847",
+    "sha256": "18ced5bde2fa9e834722750a84222997b81d72a68f1185ab902f7948d128d0ff",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/ai.ts"
   },
@@ -42,9 +42,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/aitc.ts"
   },
   "annualreport": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "📊 年度报告插件",
-    "sha256": "af54e73094083a9fc00d4d81b83b3c5a6325fd41b6487064c7712c277be0fbd7",
+    "sha256": "12310dee394215b79d9d08e896011f700c339a562140749ac3cb2ea09c07bdd6",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/annualreport.ts"
   },
@@ -105,9 +105,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/banana.ts"
   },
   "bgp": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "🌐 BGP路由图查询工具",
-    "sha256": "0c358359a574bd57e6f7aee4f98f5018282ad207a7d509bc625147e225f0a4ef",
+    "sha256": "4f6a2d37a209fa110ae43f60c06a148f48e4b2186c5c6a3aa73b3a28d43fbce5",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/bgp.ts"
   },
@@ -231,9 +231,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/crazy4.ts"
   },
   "cy": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "词云",
-    "sha256": "761a636ee0fbf6c256783cad78f6504ba120fd79be8f6959049fe78e5687d05b",
+    "sha256": "2ff01cdf2cc2533af80f903eff1551bf91f38058cd5fb5d61fe522b15413e5e8",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/cy.ts"
   },
@@ -259,9 +259,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/dc.ts"
   },
   "deepwiki": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "867df2864b34f441aac9776c19d8af055a5394dc7bd81f667fc1816db2397ea8",
+    "sha256": "7b88db199fce961d8f3de34c1e73d6e3fc025ba7907f479d98b62da4e4ae5bc7",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/deepwiki.ts"
   },
@@ -273,30 +273,30 @@
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/diss.ts"
   },
   "dme": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "智能防撤回删除插件",
-    "sha256": "60c6620a4e1c0ae462535e69d18e32afc4adee363a2d1f1be9cdcce3ce9f3e00",
+    "sha256": "d197502beb4f962293c541c3c83de63d0019fb874a9984b7eba8f15bd178f5c0",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/dme.ts"
   },
   "duckduckgo": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "DuckDuckGo 搜索（TLS 伪装 + Firecrawl 回退）",
-    "sha256": "68e0275d8b11b084c28664e4681f517e5648d3bbaa70e1f820a295c32d8f57cd",
+    "sha256": "12172b8cc9b551f8bc23cc122d21c82e33a6f262a97db7a3a1c0cc2c4e3d272e",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/duckduckgo.ts"
   },
   "eat": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "表情包插件，智能缓存机制，首次使用自动下载配置",
-    "sha256": "8c71ced46dc114bba5700b1934b2a6fb624cdbeb3dc6b545882ba3b025b3595e",
+    "sha256": "dfadea61029e7c2fccefc344a0c5fe95a47d0a9e3a07f559d57aae414a8070db",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/eat.ts"
   },
   "eatgif": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "生成头像融合动图",
-    "sha256": "34e581321063cb0d702243d18cc7a4dc55ef45bb9442e3d9999f3e3ddfc7e3a6",
+    "sha256": "d235a8a8d2b85c6d8f1bebec21400e659ef4aac9d91b0c250a36c4af866b6b2e",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/eatgif.ts"
   },
@@ -315,9 +315,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/epic.ts"
   },
   "fadian": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "从远程配置随机生成发电语录",
-    "sha256": "be98a6a54634a0ebe88d82f779f34d99e2a733c173df05ef5f859794b18eb5d0",
+    "sha256": "62ba9e724de330a9f456ccaf4eb8fb9c4af5d072d5f9ed92ece6cd2c6acaef50",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/fadian.ts"
   },
@@ -371,9 +371,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/gt.ts"
   },
   "his": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "消息历史查询插件",
-    "sha256": "4e7c3d67f087cc23b6378042e4ecd9785ee257d6c407fcfef4a971b75aaf9f43",
+    "sha256": "f32bd3729f53dbdeaf565bb1fbbdca9a85e665130d697735b4d73b765954410e",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/his.ts"
   },
@@ -399,9 +399,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/ids.ts"
   },
   "im": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "58c474895c6d2412947081b96543af6602f7da4c46e0c2c8fefe259ba4f9610c",
+    "sha256": "cc36e1f71f8784713fd55f3095596e91db8e51e19138aefdceabfad055f4cc75",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/im.ts"
   },
@@ -420,9 +420,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/isalive.ts"
   },
   "javdb": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "JavDB 番号查询",
-    "sha256": "9c10c1f2d78136d180a4826296242f4af18afd86c33f8085a8d7ae0808a1953d",
+    "sha256": "b3af0ff4918ac79d3efd707ec514113fe12b0bcf1dad01cccd8721b003f6ba97",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/javdb.ts"
   },
@@ -434,9 +434,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/jupai.ts"
   },
   "keyword": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "关键词回复管理",
-    "sha256": "f5d890eb202136bea3a9318661df341e2345ee7a8e09e4e0dd7e9d7388e76c3c",
+    "sha256": "55cf89c274140e4736999d26a45433a8cc889e18b5871a6b60eff8e3e446eaef",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/keyword.ts"
   },
@@ -497,9 +497,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/moyu.ts"
   },
   "music": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "🎵 音乐下载助手",
-    "sha256": "7fe075d5f387606d3a9da21782b70a33708edcabfade44168fcf3e7cc64b8924",
+    "sha256": "e23e9c1091e514bca508c1484b45acb6c6b6ae689672054df216f77c4efbda8a",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/music.ts"
   },
@@ -518,9 +518,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/netease.ts"
   },
   "news": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "🔧 NEWS",
-    "sha256": "0b5bd0cb0ee952eb894ffe271752c37354559fd509c356018f7d1b37d70e5e7c",
+    "sha256": "6dbcaa00ec664884acef00c9de7910632d9ad9e2a321a7bb59b85f4aeebddaf3",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/news.ts"
   },
@@ -532,9 +532,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/nezha.ts"
   },
   "nodeseek": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "NodeSeek 论坛每日签到，领取鸡腿",
-    "sha256": "0b2d867c2451a3b2dd2d7d3a9b3cc84034dc9b7f05042f3bda1f664978a90aa6",
+    "sha256": "3b660f76f60fe3988d5af2a385de3b3ad861e1747426d63830e4c34f27c755c9",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/nodeseek.ts"
   },
@@ -644,9 +644,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/save.ts"
   },
   "say": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "964f1321786284c487b1d9ce72cd7033f5e79ecc2564b0699fb1538e0dbb95bb",
+    "sha256": "13d2a1e8afc9d58801f444a83850c836c762167621bd43a959bf650b07262192",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/say.ts"
   },
@@ -686,16 +686,16 @@
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/soutu.ts"
   },
   "speedlink": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "⚡️ 网络速度测试工具 (多服务器)",
-    "sha256": "1fb4f741ee43f708f85e42288a79524d35b79a6a70395a8ccd40efc370f23a32",
+    "sha256": "5feae59866d8bbaa6b87f10005713191b4f3882e16c60b7a060d43a5d075788b",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/speedlink.ts"
   },
   "speedtest": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "⚡️ 网络速度测试工具 | SpeedTest by Ookla",
-    "sha256": "bb031871d22799c7a7865d6b6825950d54279f79e34d38446a4f2073b8d02751",
+    "sha256": "5549120ab500ebc9b36d0bae7c664172b77076cdeb51019b39fb4ef0e79a1009",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/speedtest.ts"
   },
@@ -763,9 +763,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/teletype.ts"
   },
   "theme": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "🎨 主题转换 · 四端 + 云端",
-    "sha256": "1512b376d99648b55b119cd76becea68a42549cb69b06e6565a36a9d407a3988",
+    "sha256": "22e146437aa83cf9810fdb84a78aaf35a45b27eae2be54b04250fec9857b8e5c",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/theme.ts"
   },
@@ -784,9 +784,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/trace.ts"
   },
   "tts": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "微软 Azure TTS 配置：Key、Region、语音、风格、语速",
-    "sha256": "69a166cd6be3b93063eeba20072be28d6eab02b50807006d998939bd01a478fe",
+    "sha256": "88209dd63bfc78aa2df8c9e4b16128978c907e1df22697afd6574493e305e16c",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/tts.ts"
   },
@@ -798,9 +798,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/uai.ts"
   },
   "warp": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "Cloudflare WARP 管理",
-    "sha256": "1673f137f4f13fa0541a01b01cb2a08b9f23913e4c74adbff342227be6d800cb",
+    "sha256": "4420f82b4d3a7b702490253e37776c18de5e8580e6bdff1d58533a4c8b350af5",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/warp.ts"
   },
@@ -812,9 +812,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/weather.ts"
   },
   "whois": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "",
-    "sha256": "49b9091d403efc478f6fc680b155624bf0dadb7b6febf4eaba2afa1f7783bae1",
+    "sha256": "ca539a6a8dcab97c9a585e0ba44248339259ef0cb1024535ce2d5fd2e834c199",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/whois.ts"
   },
@@ -840,9 +840,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/yt-dlp.ts"
   },
   "yvlu": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "desc": "生成文字语录贴纸",
-    "sha256": "bc5920ecf3a21f258c8d0201b1bb8eaa535c4cef131021c7e051a2d28d07d8de",
+    "sha256": "3d2e5924c5806bba0e1686efbe56124177aa319b3a5d221b08883844c40d3ed1",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/yvlu.ts"
   },

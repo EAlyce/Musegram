@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @telebox-plugin-version: 1.0.1
 // 插件系统
 import { Plugin } from "@utils/pluginBase";
 import { getPrefixes } from "@utils/pluginManager";
@@ -627,7 +627,7 @@ class WarpPlugin extends Plugin {
         return "❌ 无法写入配置文件。";
       }
 
-      return `✅ 代理配置已更新\n\n📋 <b>配置详情</b>\n- 代理类型: SOCKS5\n- 地址: 127.0.0.1\n- 端口: ${port}\n\n⚠️ <b>注意</b>: 需要重启 TeleBox 生效`;
+      return `✅ 代理配置已更新\n\n📋 <b>配置详情</b>\n- 代理类型: SOCKS5\n- 地址: 127.0.0.1\n- 端口: ${port}\n\n⚠️ <b>注意</b>: 需要重启 Musegram 生效`;
     } catch (e: any) {
       return `❌ 配置代理失败: ${htmlEscape(e?.message || e)}`;
     }
@@ -680,7 +680,7 @@ class WarpPlugin extends Plugin {
         return "❌ 无法写入配置文件。";
       }
 
-      return `✅ Telegram 代理配置已关闭\n\n⚠️ <b>注意</b>: 需要重启 TeleBox 生效`;
+      return `✅ Telegram 代理配置已关闭\n\n⚠️ <b>注意</b>: 需要重启 Musegram 生效`;
     } catch (e: any) {
       return `❌ 关闭代理失败: ${htmlEscape(e?.message || e)}`;
     }

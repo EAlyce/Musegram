@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @telebox-plugin-version: 1.0.1
 //@ts-nocheck
 import { safeGetMe } from "@utils/authGuards";
 // YVLU Plugin - 生成文字语录贴纸
@@ -799,7 +799,7 @@ async function senderRankInChat(msg: Api.Message, entity: any): Promise<string |
 const QUOTE_API_URL = "https://quote-api-enhanced.zhetengsha.eu.org/generate.webp";
 const QUOTE_API_HEADERS = {
   "Content-Type": "application/json",
-  "User-Agent": "TeleBox/0.2.1",
+  "User-Agent": "Musegram/0.2.1",
 };
 
 function detectQuoteImageExt(buffer: Buffer): "webp" | "png" | "webm" {

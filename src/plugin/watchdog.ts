@@ -104,7 +104,7 @@ async function probe() {
       downSince = null;
       failStreak = 0;
       console.log("[watchdog] recovered");
-      await notify("✅ telebox 已恢复在线", `telebox 已恢复在线。\n掉线时长约 ${mins} 分钟。\n恢复时间：${new Date().toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}`);
+      await notify("✅ Musegram 已恢复在线", `Musegram 已恢复在线。\n掉线时长约 ${mins} 分钟。\n恢复时间：${new Date().toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}`);
     } else {
       failStreak = 0;
     }
@@ -113,7 +113,7 @@ async function probe() {
     console.warn(`[watchdog] probe failed ${failStreak}/${FAIL_THRESHOLD}`, e);
     if (failStreak >= FAIL_THRESHOLD && downSince === null) {
       downSince = Date.now();
-      await notify("⚠️ telebox 掉线告警", `telebox 探活连续失败 ${failStreak} 次，可能已掉线（session 失效/网络中断/进程异常）。\n时间：${new Date().toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}\n请检查服务器上 telebox 进程与登录状态。`);
+      await notify("⚠️ Musegram 掉线告警", `Musegram 探活连续失败 ${failStreak} 次，可能已掉线（session 失效/网络中断/进程异常）。\n时间：${new Date().toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}\n请检查服务器上 Musegram 进程与登录状态。`);
     }
   }
 }
@@ -166,7 +166,7 @@ class WatchdogPlugin extends Plugin {
       }
       if (sub === "test") {
         if (!c.email && !c.ntfyTopic) { await edit("还没设置邮箱或 ntfy topic，先设置再测试。"); return; }
-        const r = await notify("🐕 telebox 看门狗测试通知", `这是一条测试通知，收到说明推送通道正常。\n时间：${new Date().toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}`);
+        const r = await notify("🐕 Musegram 看门狗测试通知", `这是一条测试通知，收到说明推送通道正常。\n时间：${new Date().toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}`);
         await edit(`测试通知已发：${r.join("、")}`);
         return;
       }

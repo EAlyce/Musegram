@@ -1,8 +1,8 @@
-// @telebox-plugin-version: 1.0.0
+// @telebox-plugin-version: 1.0.1
 /**
  * 消息历史查询插件 - 查询指定用户或频道在群内的发言历史
  * 
- * @author TeleBox Team
+ * @author Musegram Team
  * @version 2.0.0
  */
 

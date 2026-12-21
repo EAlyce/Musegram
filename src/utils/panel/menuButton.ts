@@ -1,5 +1,5 @@
 /**
- * TeleBox Panel — Telegram Chat Menu Button 绑定 / 清除。
+ * Musegram Panel — Telegram Chat Menu Button 绑定 / 清除。
  *
  * 负责在 bot 私聊右下角的 ☰ 菜单按钮同步放置/移除 Web App 入口。
  * URL 改了会自动重绑（由 controller 在 applyPanelRuntimeFromConfig 末尾统一调用）。

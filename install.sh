@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# TeleBox one-click install: Node 24 + pnpm + clone (single repo, includes all
+# Musegram one-click install: Node 24 + pnpm + clone (single repo, includes all
 # official plugins in plugins-available/, disabled by default) + pnpm install
 # + config template + pm2
 set -euo pipefail
 REPO_URL="https://github.com/EAlyce/telebox.git"
-INSTALL_DIR="${TELEBOX_DIR:-$HOME/telebox}"
+INSTALL_DIR="${MUSEGRAM_DIR:-${TELEBOX_DIR:-$HOME/telebox}}"
 
-SESSION_FILE="${TELEBOX_SESSION_FILE:-}"
+SESSION_FILE="${MUSEGRAM_SESSION_FILE:-${TELEBOX_SESSION_FILE:-}}"
 SESSION_IMPORTED=0
 CONFIG_TEMPLATE=0
 WATCHDOG_ENABLED=0
-WATCHDOG_NTFY="${TELEBOX_WATCHDOG_NTFY:-}"
+WATCHDOG_NTFY="${MUSEGRAM_WATCHDOG_NTFY:-${TELEBOX_WATCHDOG_NTFY:-}}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --session-file)
@@ -46,9 +46,9 @@ if need_node; then
 fi
 echo "==> Node $(node -v)"
 
-if [ -f "./package.json" ] && grep -q '"name": "telebox"' ./package.json; then
+if [ -f "./package.json" ] && grep -q '"name": "musegram"' ./package.json; then
   INSTALL_DIR="$(pwd)"
-  echo "==> Already in telebox repo: $INSTALL_DIR"
+  echo "==> Already in Musegram repo: $INSTALL_DIR"
 elif [ -d "$INSTALL_DIR/.git" ]; then
   echo "==> Updating $INSTALL_DIR"
   git -C "$INSTALL_DIR" pull --ff-only || true
@@ -127,9 +127,9 @@ mkdir -p plugins plugins-available plugins-disabled backups/third-party assets t
 # --- watchdog drop alert (optional) ---
 # Ask whether to enable drop alerts. Interactive only; Enter/no skips.
 # Non-interactive: set TELEBOX_WATCHDOG_EMAIL to enable with that email.
-WATCHDOG_EMAIL="${TELEBOX_WATCHDOG_EMAIL:-}"
+WATCHDOG_EMAIL="${MUSEGRAM_WATCHDOG_EMAIL:-${TELEBOX_WATCHDOG_EMAIL:-}}"
 if [ -z "$WATCHDOG_EMAIL" ] && [ -t 0 ]; then
-  printf "Enable telebox drop alerts (watchdog)? [y/N]: "
+  printf "Enable Musegram drop alerts (watchdog)? [y/N]: "
   read -r WD_ANSWER || WD_ANSWER=""
   case "$WD_ANSWER" in
     y|Y|yes|YES)
@@ -176,15 +176,15 @@ echo "             Install with .tpm i <name> in Telegram or the panel store; au
 RED=$'\033[31m'; RESET=$'\033[0m'
 TODO=()
 if [ "$CONFIG_TEMPLATE" -eq 1 ]; then
-  TODO+=("Fill in api_id/api_hash in config.json (get them at https://my.telegram.org), then start telebox and log in with your phone number + code.")
+  TODO+=("Fill in api_id/api_hash in config.json (get them at https://my.telegram.org), then start Musegram and log in with your phone number + code.")
 elif [ "$SESSION_IMPORTED" -eq 0 ] && [ ! -s config.json ]; then
-  TODO+=("No login session yet: start telebox and log in, or re-run with --session-file <path>.")
+  TODO+=("No login session yet: start Musegram and log in, or re-run with --session-file <path>.")
 fi
 if [ "$WATCHDOG_ENABLED" -eq 1 ] && [ -n "$WATCHDOG_EMAIL" ]; then
   TODO+=("Watchdog email: open your mailbox ($WATCHDOG_EMAIL) and click the Activate link in the FormSubmit activation email. Check the spam folder too. Alert emails will NOT be delivered until you activate.")
 fi
 TODO+=("Plugins are NOT enabled by default: official feature plugins ship in plugins-available/. Install the ones you want with .tpm i <name> in Telegram (or the panel store, incl. Install all); auto side-effect plugins (listeners/cron/timers, e.g. auto-delete) install disabled and need .tpm enable <name>. Built-in system plugins are toggled in panel Settings. Third-party plugins are marked [third-party]; updating over one backs it up to backups/third-party/ and reports the path.")
-TODO+=("Bot panel: after telebox is logged in, send .panel in any chat. TeleBox will automatically apply to @BotFather for a panel bot and reply with its link - open the bot and send /start to manage telebox with buttons. No manual bot creation, public domain or port forwarding needed - the mini-app entry is auto-provisioned via a free Cloudflare quick tunnel and the menu button is bound automatically. Optional fixed domain entry: see README section on custom domain setup (DuckDNS + acme.sh + reverse proxy, then .panel url + .panel tunnel manual).")
+TODO+=("Bot panel: after Musegram is logged in, send .panel in any chat. Musegram will automatically apply to @BotFather for a panel bot and reply with its link - open the bot and send /start to manage Musegram with buttons. No manual bot creation, public domain or port forwarding needed - the mini-app entry is auto-provisioned via a free Cloudflare quick tunnel and the menu button is bound automatically. Optional fixed domain entry: see README section on custom domain setup (DuckDNS + acme.sh + reverse proxy, then .panel url + .panel tunnel manual).")
 if [ "$WATCHDOG_ENABLED" -eq 1 ] && [ -n "$WATCHDOG_NTFY" ]; then
   TODO+=("Watchdog ntfy: install the ntfy app and subscribe to topic: $WATCHDOG_NTFY")
 fi

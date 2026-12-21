@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * TeleBox plugin source validator.
+ * Musegram plugin source validator.
  *
  *   node scripts/validate-plugin-source.mjs <source-repo-dir>
  *   node scripts/validate-plugin-source.mjs --manifest <plugins.json>

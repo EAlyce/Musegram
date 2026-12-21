@@ -19,7 +19,7 @@
  * as "apply immediately" instead of detecting a gap and triggering
  * another round of hopeless GetChannelDifference calls.
  *
- * Importantly, this only touches TeleBox code — the teleproto library
+ * Importantly, this only touches Musegram code — the teleproto library
  * itself is not modified. Do not remove until upstream also drop/retry-
  * caps OUTDATED / HISTORY_GET_FAILED (verify node_modules UpdateManager).
  */

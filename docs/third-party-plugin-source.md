@@ -1,4 +1,4 @@
-# TeleBox 第三方插件源标准格式与商城排版规范
+# Musegram 第三方插件源标准格式与商城排版规范
 
 格式版本：v1。适用范围：EAlyce/telebox 单仓框架、`.tpm` 命令、Bot 面板商城、第三方插件源仓库作者。
 配套文件：`docs/plugin-source.schema.json`（清单 JSON Schema）、`docs/templates/plugin-source-README.md`（源仓库 README 模板）、`scripts/validate-plugin-source.mjs`（校验工具）。

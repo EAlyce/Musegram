@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @telebox-plugin-version: 1.0.1
 import { Plugin } from "@utils/pluginBase";
 import sharp from "sharp";
 import axios from "axios";
@@ -55,7 +55,7 @@ interface EatGifListConfig {
 
 // 测试时可以更换主体url
 const baseRepoURL =
-  "https://github.com/TeleBoxOrg/TeleBox-Plugins/raw/refs/heads/main/eatgif/";
+  "https://github.com/MusegramOrg/Musegram-Plugins/raw/refs/heads/main/eatgif/";
 const baseConfigURL = baseRepoURL + "config.json";
 
 let config: EatGifListConfig;

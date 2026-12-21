@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @telebox-plugin-version: 1.0.1
 /**
  * Say Plugin - 自动语音合成 (MiMo / 火山引擎豆包)
  * 把你打的字自动转为语音，每个对话独立开关
@@ -317,7 +317,7 @@ async function synthesizeMimo(text: string, cfg: SayConfig): Promise<SynthResult
                     "api-key": m.apiKey,
                     "Authorization": `Bearer ${m.apiKey}`,
                     "Content-Type": "application/json",
-                    "User-Agent": "TeleBox-Say",
+                    "User-Agent": "Musegram-Say",
                 },
                 responseType: "json",
                 timeout: PROVIDER_TIMEOUT_MS,
@@ -392,7 +392,7 @@ async function synthesizeVolc(text: string, cfg: SayConfig): Promise<SynthResult
                     "X-Api-Request-Id": requestId,
                     "Content-Type": "application/json",
                     "Connection": "keep-alive",
-                    "User-Agent": "TeleBox-Say",
+                    "User-Agent": "Musegram-Say",
                 },
                 responseType: "text",
                 timeout: PROVIDER_TIMEOUT_MS,
@@ -441,7 +441,7 @@ async function synthesizeFish(text: string, cfg: SayConfig): Promise<SynthResult
                 headers: {
                     "Authorization": `Bearer ${f.apiKey}`,
                     "Content-Type": "application/json",
-                    "User-Agent": "TeleBox-Say",
+                    "User-Agent": "Musegram-Say",
                 },
                 responseType: "arraybuffer",
                 timeout: PROVIDER_TIMEOUT_MS,

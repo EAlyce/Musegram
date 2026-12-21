@@ -1,7 +1,7 @@
-// @telebox-plugin-version: 1.0.0
+// @telebox-plugin-version: 1.0.1
 import { safeGetMe } from "@utils/authGuards";
 /**
- * DME (Delete My Messages) Plugin for TeleBox
+ * DME (Delete My Messages) Plugin for Musegram
  * 智能防撤回删除插件 - 优化版本
  * 支持媒体消息防撤回处理，文本消息快速删除
  */

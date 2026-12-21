@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * TeleBox official plugin manifest tool.
+ * Musegram official plugin manifest tool.
  *
  *   node scripts/plugin-manifest.mjs generate
  *   node scripts/plugin-manifest.mjs check

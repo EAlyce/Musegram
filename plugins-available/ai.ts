@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @telebox-plugin-version: 1.0.1
 import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import { getPrefixes } from "@utils/pluginManager";
@@ -1517,7 +1517,7 @@ class MessageUtils {
         {
           url: "https://api.telegra.ph/createAccount",
           method: "POST",
-          data: { short_name: "TeleBoxAI", author_name: "TeleBox" },
+          data: { short_name: "MusegramAI", author_name: "Musegram" },
         },
         token,
       );

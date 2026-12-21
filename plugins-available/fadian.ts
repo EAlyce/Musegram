@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @telebox-plugin-version: 1.0.1
 import { Plugin } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -16,7 +16,7 @@ const mainPrefix = prefixes[0];
 
 // 远程配置URL
 const baseRepoURL =
-  "https://github.com/TeleBoxOrg/TeleBox-Plugins/raw/refs/heads/main/fadian/";
+  "https://github.com/MusegramOrg/Musegram-Plugins/raw/refs/heads/main/fadian/";
 const ASSET_PATH = createDirectoryInAssets("fadian");
 
 // 配置文件映射

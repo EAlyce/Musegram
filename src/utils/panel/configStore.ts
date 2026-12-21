@@ -1,5 +1,5 @@
 /**
- * TeleBox Panel — config store (assets/panel/config.json).
+ * Musegram Panel — config store (assets/panel/config.json).
  * Local-only: assets/* is gitignored.
  */
 
@@ -18,7 +18,7 @@ const DEFAULT_CONFIG: PanelConfig = {
   bindPort: 8787,
   sessionSecret: "",
   admins: [],
-  displayName: "TeleBox Panel",
+  displayName: "Musegram Panel",
   updatedAt: 0,
   tunnelMode: "auto",
   tunnelUrl: "",
@@ -67,6 +67,11 @@ async function getDb(): Promise<Store<PanelConfig>> {
       // Merge defaults for forward-compat fields.
       const defaults = DEFAULT_CONFIG as unknown as Record<string, unknown>;
       const data = instance.data as unknown as Record<string, unknown>;
+      // Musegram rename: migrate the former default panel display name.
+      if (data.displayName === "TeleBox Panel") {
+        data.displayName = DEFAULT_CONFIG.displayName;
+        dirty = true;
+      }
       for (const [k, v] of Object.entries(defaults)) {
         if (data[k] === undefined) {
           data[k] = v;

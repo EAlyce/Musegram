@@ -28,7 +28,7 @@ import { userAgent } from "@utils/teleboxInfoHelper";
 import { isBuiltinPlugin } from "@utils/builtinPlugins";
 
 export const OFFICIAL_INDEX_URL =
-  process.env.TELEBOX_PLUGINS_INDEX_URL ||
+  process.env.MUSEGRAM_PLUGINS_INDEX_URL || process.env.TELEBOX_PLUGINS_INDEX_URL ||
   "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins.json";
 
 export interface CatalogEntry {
@@ -133,7 +133,7 @@ export interface InstallOutcome {
 export interface UninstallOutcome {
   name: string;
   thirdParty: boolean;
-  /** Where the file was moved (relative to the telebox directory). */
+  /** Where the file was moved (relative to the Musegram directory). */
   movedTo: string;
 }
 
@@ -610,7 +610,7 @@ export function validateSourceManifest(
       name: "官方源",
       author: "EAlyce",
       homepage: "https://github.com/EAlyce/telebox",
-      description: "TeleBox 官方插件，随框架单仓分发",
+      description: "Musegram 官方插件，随框架单仓分发",
       official: true,
       legacy,
       formatVersion: envelope ? Number(envelope.formatVersion) || 0 : 0,
@@ -643,7 +643,7 @@ export function validateSourceManifest(
       errors.push("清单缺少有效的 formatVersion");
     } else if (formatVersion > SOURCE_FORMAT_VERSION) {
       errors.push(
-        `清单格式版本 ${formatVersion} 高于框架支持的 ${SOURCE_FORMAT_VERSION}，请升级 telebox`,
+        `清单格式版本 ${formatVersion} 高于框架支持的 ${SOURCE_FORMAT_VERSION}，请升级 Musegram`,
       );
     }
     if (id === "official") warnings.push("第三方源不得使用 official 作为源 id，已改判");

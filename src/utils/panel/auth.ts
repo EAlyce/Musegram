@@ -1,5 +1,5 @@
 /**
- * TeleBox Panel — WebApp initData validation + session tokens.
+ * Musegram Panel — WebApp initData validation + session tokens.
  */
 
 import crypto from "crypto";

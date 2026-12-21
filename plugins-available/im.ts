@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @telebox-plugin-version: 1.0.1
 import { getPrefixes } from "@utils/pluginManager";
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
@@ -197,7 +197,7 @@ class ImageMonitorPlugin extends Plugin {
     console.log("[image_monitor] Plugin initialized");
   }
 
-  // 消息监听器 - TeleBox会自动调用这个方法
+  // 消息监听器 - Musegram会自动调用这个方法
   listenMessageHandler = async (msg: Api.Message, options?: { isEdited?: boolean }) => {
     const client = await getGlobalClient();
     if (!client) return;

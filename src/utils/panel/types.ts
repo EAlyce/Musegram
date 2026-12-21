@@ -1,5 +1,5 @@
 /**
- * TeleBox Panel — shared types (local-only module).
+ * Musegram Panel — shared types (local-only module).
  */
 
 export interface PanelAdmin {

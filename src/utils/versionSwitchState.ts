@@ -1,8 +1,8 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import type { TeleBoxVersion } from "./versionSwitchCore";
-export type { TeleBoxVersion };
+import type { MusegramVersion } from "./versionSwitchCore";
+export type { MusegramVersion };
 
 export interface NativeSessionSelection {
   kind: "native";
@@ -17,7 +17,7 @@ export interface ExternalSessionSelection {
 export type SessionSelection = NativeSessionSelection | ExternalSessionSelection;
 
 export interface PendingLogin {
-  target: TeleBoxVersion;
+  target: MusegramVersion;
   expectedUserId: string;
   phone: string;
   expiresAt: number;
@@ -26,15 +26,15 @@ export interface PendingLogin {
 export interface SwitchNotification {
   chatId: number;
   msgId: number;
-  target: TeleBoxVersion;
+  target: MusegramVersion;
   /** Optional human-readable migration summary shown after switch completes. */
   summary?: string;
 }
 
 export interface VersionSwitchState {
   schemaVersion: 1;
-  activeVersion: TeleBoxVersion | null;
-  sessions: Record<TeleBoxVersion, SessionSelection>;
+  activeVersion: MusegramVersion | null;
+  sessions: Record<MusegramVersion, SessionSelection>;
   pendingTransaction: string | null;
   pendingLogin: PendingLogin | null;
   pendingNotification: SwitchNotification | null;
@@ -148,7 +148,7 @@ export function saveSwitchState(
 }
 
 export function resolveExternalSessionPath(
-  version: TeleBoxVersion,
+  version: MusegramVersion,
   home = DEFAULT_SWITCH_HOME,
 ): string | null {
   const selection = loadSwitchState(home).sessions[version];

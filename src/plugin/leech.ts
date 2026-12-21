@@ -92,7 +92,7 @@ function actorFromMessage(msg: Api.Message): string {
   return String((msg as any).senderId ?? (msg as any).chatId ?? "unknown");
 }
 
-const helpText = `<b>TeleBox Leech V1</b>
+const helpText = `<b>Musegram Leech V1</b>
 
 <code>${mainPrefix}leech login</code> / <code>${mainPrefix}leech session</code>
   检查当前 Telegram session / Check current Telegram session.

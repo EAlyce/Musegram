@@ -1,7 +1,7 @@
-// @telebox-plugin-version: 1.0.0
+// @telebox-plugin-version: 1.0.1
 import { openStore as JSONFilePreset } from "@utils/lowdbStore";
 /**
- * SpeedNext plugin for TeleBox - Network Speed Test
+ * SpeedNext plugin for Musegram - Network Speed Test
  * Converted from PagerMaid-Modify speednext.py
  */
 

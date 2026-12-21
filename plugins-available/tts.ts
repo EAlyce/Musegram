@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @telebox-plugin-version: 1.0.1
 /**
  * Azure TTS Plugin - 微软语音合成
  * 使用 Azure Speech Service 将文本转换为语音
@@ -372,7 +372,7 @@ class TTSPlugin extends Plugin {
                         "Ocp-Apim-Subscription-Key": key,
                         "Content-Type": "application/ssml+xml",
                         "X-Microsoft-OutputFormat": format,
-                        "User-Agent": "TeleBox-TTS"
+                        "User-Agent": "Musegram-TTS"
                     },
                     responseType: "arraybuffer", // 获取二进制数据
                     timeout: 60000, maxContentLength: 20 * 1024 * 1024, maxBodyLength: 20 * 1024 * 1024

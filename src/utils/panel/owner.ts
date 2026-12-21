@@ -1,5 +1,5 @@
 /**
- * TeleBox Panel — resolve userbot owner id (cached).
+ * Musegram Panel — resolve userbot owner id (cached).
  */
 
 import { logger } from "@utils/logger";

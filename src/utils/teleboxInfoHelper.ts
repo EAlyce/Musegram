@@ -7,7 +7,7 @@ import path from "path";
  * help / update / 登录设备显示 / User-Agent 全部读这里，不再硬编码。
  * GitHub Release 标签由 daily-release workflow 按此版本打（v<version>）。
  */
-const APP_NAME = "TeleBox";
+const APP_NAME = "Musegram";
 
 function readVersion(): string {
   try {
@@ -38,7 +38,11 @@ function readDisplayVersion(): string {
 function readAppName(): string {
   try {
     const rawJson = fs.readFileSync(path.join(process.cwd(), "config.json"), "utf-8");
-    return JSON.parse(rawJson).app_name || APP_NAME;
+    const configured = JSON.parse(rawJson).app_name;
+    // Legacy installs may carry the former name; device display follows
+    // the Musegram rename unless the user set a custom name.
+    if (!configured || configured === "TeleBox" || configured === "telebox") return APP_NAME;
+    return configured;
   } catch {
     return APP_NAME;
   }

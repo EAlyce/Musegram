@@ -1,5 +1,5 @@
 /**
- * TeleBox Panel — Cloudflare Tunnel (cloudflared) manager.
+ * Musegram Panel — Cloudflare Tunnel (cloudflared) manager.
  * Auto-starts cloudflared, captures the trycloudflare.com URL.
  * Auto-downloads cloudflared binary if not present.
  * Auto-restarts on unexpected exit with exponential backoff.

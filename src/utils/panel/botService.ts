@@ -1,5 +1,5 @@
 /**
- * TeleBox Panel — companion Bot (telegraf) that opens the WebApp.
+ * Musegram Panel — companion Bot (telegraf) that opens the WebApp.
  * Properly handles bot lifecycle to avoid 409 Conflict on restart.
  */
 
@@ -238,7 +238,7 @@ async function statusText(): Promise<string> {
     connected = "❌ 探活失败";
   }
   return [
-    `🎛️ <b>${escapeHtml(cfg.displayName || "TeleBox Panel")}</b>`,
+    `🎛️ <b>${escapeHtml(cfg.displayName || "Musegram Panel")}</b>`,
     `版本：<code>${escapeHtml(version)}</code>`,
     `运行时长：${formatUptime(process.uptime())}`,
     `插件：${pluginCount} 个 / 命令 ${commandCount} 条`,
@@ -269,7 +269,7 @@ const BOT_HELP = [
   "/logs — 日志尾部",
   "/help — 本帮助",
   "",
-  "在 telebox 里管理面板本身：",
+  "在 Musegram 里管理面板本身：",
   ".panel — 申请/打开面板",
   ".panel status — 面板状态",
   ".panel off — 停用面板",
@@ -327,7 +327,7 @@ function registerMenuHandlers(instance: Telegraf): void {
     await ctx.reply(`userId: ${ctx.from?.id}\nowner: yes`);
   });
   textCmd("restart", async (ctx) => {
-    await ctx.reply("确认重载 telebox 插件？（不掉登录，约几秒）", {
+    await ctx.reply("确认重载 Musegram 插件？（不掉登录，约几秒）", {
       ...Markup.inlineKeyboard([
         [Markup.button.callback("✅ 确认重载", "panel:restart:confirm"), Markup.button.callback("取消", "panel:restart:cancel")],
       ]),
@@ -347,7 +347,7 @@ function registerMenuHandlers(instance: Telegraf): void {
       if (action === "logs") return replyMenu(ctx, logsText());
       if (action === "help") return replyMenu(ctx, BOT_HELP);
       if (action === "restart") {
-        await ctx.reply("确认重载 telebox 插件？（不掉登录，约几秒）", {
+        await ctx.reply("确认重载 Musegram 插件？（不掉登录，约几秒）", {
           ...Markup.inlineKeyboard([
             [Markup.button.callback("✅ 确认重载", "panel:restart:confirm"), Markup.button.callback("取消", "panel:restart:cancel")],
           ]),
@@ -498,6 +498,11 @@ async function startPanelBotInternal(): Promise<void> {
     logger.error("[panel-bot] telegraf error", err);
   });
   void registerPresetCommands(instance);
+  // Musegram rename: sync the bot display name (username is immutable
+  // on Telegram; existing bots keep their telebox_* username).
+  void instance.telegram
+    .setMyName(cfg.displayName || "Musegram Panel")
+    .catch(() => undefined);
 
   const generation = ++S.botGeneration;
   S.bot = instance;

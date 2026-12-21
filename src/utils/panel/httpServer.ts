@@ -1,5 +1,5 @@
 /**
- * TeleBox Panel — lightweight HTTP server (Node http, no express dep).
+ * Musegram Panel — lightweight HTTP server (Node http, no express dep).
  * Serves WebApp static assets + JSON API + SSE.
  * Self-healing: auto port retry, token validation, tunnel persistence, auth recovery.
  */

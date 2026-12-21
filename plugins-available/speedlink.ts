@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @telebox-plugin-version: 1.0.1
 import { openStore as JSONFilePreset } from "@utils/lowdbStore";
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { Api } from "teleproto";
@@ -215,7 +215,7 @@ async function installDependencies(msg: Api.Message): Promise<void> {
       console.log("[SUCCESS] Installed 'sshpass'.");
     }
     await msg.edit({
-      text: "✅ <b>依赖安装完成！</b>\n\n为了使插件生效，请现在<b>重启TeleBox</b>。",
+      text: "✅ <b>依赖安装完成！</b>\n\n为了使插件生效，请现在<b>重启Musegram</b>。",
       parseMode: "html",
     });
     dependenciesInstalled = false;
@@ -445,7 +445,7 @@ sudo yum install speedtest</code></pre>
 
 - <b>添加服务器 (密钥认证):</b>
   <code>sl add &lt;别名&gt; &lt;user@host:port&gt; key &lt;私钥路径&gt;</code>
-  <i>注意: 私钥路径是指在<b>运行TeleBox的服务器上</b>的绝对路径。</i>
+  <i>注意: 私钥路径是指在<b>运行Musegram的服务器上</b>的绝对路径。</i>
   <i>示例:</i> <code>sl add 法兰克福-谷歌 ubuntu@5.6.7.8:22 key /root/.ssh/id_rsa</code>
 
 - <b>查看服务器列表:</b> <code>sl list</code>
@@ -735,7 +735,7 @@ const speedtest = async (msg: Api.Message): Promise<void> => {
           fs.renameSync(tmpPath, DB_PATH);
           try { fs.chmodSync(DB_PATH, 0o600); } catch { }
           await msg.edit({
-            text: `✅ <b>恢复成功！</b>\n\n数据已从备份文件导入${bakPath ? `，原数据库已备份为 <code>${htmlEscape(path.basename(bakPath))}</code>` : ""}。请**重启TeleBox**以应用更改。`,
+            text: `✅ <b>恢复成功！</b>\n\n数据已从备份文件导入${bakPath ? `，原数据库已备份为 <code>${htmlEscape(path.basename(bakPath))}</code>` : ""}。请**重启Musegram**以应用更改。`,
             parseMode: "html",
           });
         } else {

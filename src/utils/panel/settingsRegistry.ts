@@ -1,5 +1,5 @@
 /**
- * TeleBox Panel — plugin settings registry (hooks for any plugin).
+ * Musegram Panel — plugin settings registry (hooks for any plugin).
  *
  * Plugins (or built-in adapters) call:
  *   import { registerPanelSettings } from "@utils/panel";

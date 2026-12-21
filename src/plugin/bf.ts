@@ -555,7 +555,7 @@ class BfPlugin extends Plugin {
           : "plugins, assets";
         
         const caption =
-          `📦 <b>TeleBox ${backupType}</b>\n\n` +
+          `📦 <b>Musegram ${backupType}</b>\n\n` +
           `🕐 <b>时间</b>: ${formatCN(new Date())}\n` +
           `📊 <b>大小</b>: ${(stats.size / 1024 / 1024).toFixed(2)} MB\n` +
           `📋 <b>内容</b>: ${contentDesc}`;
@@ -645,7 +645,7 @@ class BfPlugin extends Plugin {
       if (cmd === "help" || cmd === "帮助") {
         await msg.edit({
           text:
-            "🔄 <b>TeleBox 恢复系统</b>\n\n" +
+            "🔄 <b>Musegram 恢复系统</b>\n\n" +
             "📁 回复备份文件消息，发送 <code>hf</code> 恢复\n" +
             "📦 支持格式: .tar.gz 备份文件\n" +
             "🔄 恢复后会自动重载插件",

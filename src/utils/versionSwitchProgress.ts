@@ -9,7 +9,7 @@
  */
 import fs from "fs";
 import path from "path";
-import type { TeleBoxVersion } from "./versionSwitchState";
+import type { MusegramVersion } from "./versionSwitchState";
 import { DEFAULT_SWITCH_HOME } from "./versionSwitchState";
 
 export type ProgressStatus = "pending" | "running" | "done" | "skip" | "fail";
@@ -22,8 +22,8 @@ export interface ProgressStep {
 }
 
 export interface SwitchProgressSnapshot {
-  source: TeleBoxVersion;
-  target: TeleBoxVersion;
+  source: MusegramVersion;
+  target: MusegramVersion;
   steps: ProgressStep[];
   footer?: string;
   failed?: boolean;
@@ -44,13 +44,13 @@ export const DEFAULT_SWITCH_STEPS: Array<{ id: string; title: string }> = [
   { id: "ready", title: "等待目标版本上线" },
 ];
 
-const EMOJI: Record<TeleBoxVersion, string> = {
+const EMOJI: Record<MusegramVersion, string> = {
   teleproto: "🟦",
   mtcute: "🟧",
 };
 
-function label(v: TeleBoxVersion): string {
-  return v === "teleproto" ? "TeleBox" : "TeleBox-Next";
+function label(v: MusegramVersion): string {
+  return v === "teleproto" ? "Musegram" : "Musegram";
 }
 
 function statusIcon(status: ProgressStatus): string {
@@ -73,8 +73,8 @@ export function progressFile(home = DEFAULT_SWITCH_HOME): string {
 }
 
 export function formatSwitchProgress(opts: {
-  source: TeleBoxVersion;
-  target: TeleBoxVersion;
+  source: MusegramVersion;
+  target: MusegramVersion;
   steps: ProgressStep[];
   footer?: string;
   failed?: boolean;
@@ -154,7 +154,7 @@ export function switchInProgressLock(home = DEFAULT_SWITCH_HOME): string {
 }
 
 export function markSwitchInProgress(
-  meta: { source: TeleBoxVersion; target: TeleBoxVersion; reason?: string },
+  meta: { source: MusegramVersion; target: MusegramVersion; reason?: string },
   home = DEFAULT_SWITCH_HOME,
 ): void {
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -210,13 +210,13 @@ export function isSwitchInProgress(home = DEFAULT_SWITCH_HOME): boolean {
 /** Controller-side reporter: only writes progress.json (bot process edits Telegram). */
 export class SwitchProgressReporter {
   private steps: ProgressStep[];
-  private source: TeleBoxVersion;
-  private target: TeleBoxVersion;
+  private source: MusegramVersion;
+  private target: MusegramVersion;
   private failed = false;
   private finished = false;
   private lastText = "";
 
-  constructor(source: TeleBoxVersion, target: TeleBoxVersion) {
+  constructor(source: MusegramVersion, target: MusegramVersion) {
     this.source = source;
     this.target = target;
     this.steps = createSteps();

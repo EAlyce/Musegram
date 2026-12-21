@@ -1,7 +1,7 @@
 {
-  "name": "telebox",
+  "name": "musegram",
   "version": "0.3.1",
-  "description": "TeleBox - Telegram userbot framework (personal fork)",
+  "description": "Musegram - Telegram userbot framework (personal fork)",
   "scripts": {
     "start": "node scripts/run-tsx.cjs ./src/index.ts",
     "tpm": "node scripts/run-tsx.cjs ./src/plugin/tpm.ts",

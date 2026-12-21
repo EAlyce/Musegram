@@ -1,5 +1,5 @@
 /**
- * Built-in Panel settings providers for core TeleBox plugins.
+ * Built-in Panel settings providers for core Musegram plugins.
  * These do not modify original plugins — they adapt existing files/APIs.
  */
 
@@ -102,7 +102,7 @@ function registerPanelSelf(): void {
         key: "displayName",
         label: "显示名称",
         type: "string",
-        default: "TeleBox Panel",
+        default: "Musegram Panel",
       },
     ],
     getValues: async () => {
@@ -136,7 +136,7 @@ function registerPrefix(): void {
   registerPanelSettings({
     id: "prefix",
     title: "命令前缀",
-    description: "TeleBox 指令前缀（写入 .env TB_PREFIX）",
+    description: "Musegram 指令前缀（写入 .env TB_PREFIX）",
     category: "系统",
     icon: "❕",
     getSchema: (): PanelSettingField[] => [
@@ -178,7 +178,7 @@ function registerStatus(): void {
         key: "template",
         label: "状态模板",
         type: "textarea",
-        description: "支持 {cpu} {mem} {telebox} 等占位符",
+        description: "支持 {cpu} {mem} {musegram}（旧占位符 {telebox} 兼容） 等占位符",
       },
     ],
     getValues: async () => {

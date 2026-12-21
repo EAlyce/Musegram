@@ -1,10 +1,10 @@
-# <源名称> — TeleBox 第三方插件源
+# <源名称> — Musegram 第三方插件源
 
 一句话说明本源收录范围。
 
-> 本仓库为第三方插件源，非 TeleBox 官方出品。插件代码由源作者维护，
+> 本仓库为第三方插件源，非 Musegram 官方出品。插件代码由源作者维护，
 > 使用者添加本源即信任其中全部插件，风险自负。格式规范见
-> [TeleBox 第三方插件源规范](https://github.com/EAlyce/telebox/blob/main/docs/third-party-plugin-source.md)。
+> [Musegram 第三方插件源规范](https://github.com/EAlyce/telebox/blob/main/docs/third-party-plugin-source.md)。
 
 ## 添加方式
 

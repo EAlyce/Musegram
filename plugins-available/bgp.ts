@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @telebox-plugin-version: 1.0.1
 import { Plugin } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { Api } from "teleproto";
@@ -451,7 +451,7 @@ class BGPPlugin extends Plugin {
                         await msg.edit({
                             text:
                                 `❌ <b>BGP 路径图未配置</b>\n\n` +
-                                `该功能需要 bgp.tools 登录会话标识，已改为配置项：请在 telebox 运行环境设置环境变量 <code>BGP_TOOLS_PATHIMG_TOKEN</code> 后重启生效。\n` +
+                                `该功能需要 bgp.tools 登录会话标识，已改为配置项：请在 Musegram 运行环境设置环境变量 <code>BGP_TOOLS_PATHIMG_TOKEN</code> 后重启生效。\n` +
                                 `未配置时路径图功能禁用；<code>.bgp dns &lt;IP&gt;</code> 不受影响。`,
                             parseMode: "html",
                         });

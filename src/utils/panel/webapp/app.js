@@ -1,5 +1,5 @@
 /**
- * TeleBox Panel — WebApp frontend.
+ * Musegram Panel — WebApp frontend.
  * Material Design 3 SPA, talks to the panel HTTP API.
  */
 (function () {
@@ -320,7 +320,7 @@
           <div class="hero-row">
             <img src="/logo-circle.png" alt="" class="hero-logo" width="56" height="56" />
             <div class="hero-info">
-              <div class="hero-title">${escape(status.displayName || "TeleBox Panel")}</div>
+              <div class="hero-title">${escape(status.displayName || "Musegram Panel")}</div>
               <div class="hero-sub">@${escape(me.username || "-")} · ${me.isOwner ? "Owner" : "Admin"}</div>
             </div>
           </div>
@@ -386,7 +386,7 @@
         </div>
       `;
 
-      $("#app-title").textContent = status.displayName || "TeleBox Panel";
+      $("#app-title").textContent = status.displayName || "Musegram Panel";
       $("#app-sub").textContent = `v${status.version}`;
     } catch (e) {
       if (opts?.rethrow) throw e;
@@ -418,7 +418,7 @@
     if (perms) parts.push("权限：" + perms);
     if (p.conflictWithOfficial) parts.push("与官方源同名，安装将使用本源版本");
     if (p.thirdParty && p.remoteVersion) parts.push("更新将备份本地版本");
-    if (p.minTeleboxVersion) parts.push("需 telebox ≥ v" + p.minTeleboxVersion);
+    if (p.minTeleboxVersion) parts.push("需 Musegram ≥ v" + p.minTeleboxVersion);
     return parts.length
       ? `<div class="plugin-meta">${escape(parts.join(" · "))}</div>`
       : "";
@@ -1548,7 +1548,7 @@
 
   function renderStatusEditor(values) {
     const tmpl = values.template || "";
-    const tags = ["{cpu}", "{mem}", "{uptime}", "{telebox}", "{process}", "{node}", "{proxy}", "{platform}", "{os}", "{disk}", "{network}", "{plugins}", "{commands}", "{prefixes}", "{version}", "{session}", "{dc}", "{ping}"];
+    const tags = ["{cpu}", "{mem}", "{uptime}", "{musegram}", "{process}", "{node}", "{proxy}", "{platform}", "{os}", "{disk}", "{network}", "{plugins}", "{commands}", "{prefixes}", "{version}", "{session}", "{dc}", "{ping}"];
     let html = `<div class="field-group"><label>状态模板</label><textarea name="template" placeholder="输入模板文本">${escape(tmpl)}</textarea></div>`;
     html += `<div class="status-tags"><div class="status-tags-title">可用标签（点击复制）</div>`;
     tags.forEach((t) => { html += `<span class="status-tag" onclick="navigator.clipboard?.writeText('${t}'); toast('已复制 ${t}')">${escape(t)}</span>`; });

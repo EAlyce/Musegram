@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @telebox-plugin-version: 1.0.1
 import * as path from "path";
 import { Plugin } from "@utils/pluginBase";
 import sharp from "sharp";
@@ -55,7 +55,7 @@ let config: EatConfig = {};
 let resourceBaseUrl = "";
 
 let baseConfigURL =
-  "https://raw.githubusercontent.com/TeleBoxOrg/TeleBox-Plugins/refs/heads/main/eat/config.json";
+  "https://raw.githubusercontent.com/MusegramOrg/Musegram-Plugins/refs/heads/main/eat/config.json";
 
 function resolveResourceUrl(path: string): string {
   if (path.startsWith("http://") || path.startsWith("https://")) {

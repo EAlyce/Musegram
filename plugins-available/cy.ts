@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @telebox-plugin-version: 1.0.1
 import { openStore as JSONFilePreset } from "@utils/lowdbStore";
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { getPrefixes } from "@utils/pluginManager";
@@ -19,7 +19,7 @@ const WIDTH = 900;
 const HEIGHT = 640;
 const MARGIN = 32;
 const CONFIG_PATH = path.join(__dirname, "cy_schedule.json");
-const CJK_FONT_FAMILY = "TeleBoxCJK";
+const CJK_FONT_FAMILY = "MusegramCJK";
 const CJK_FONT_STACK = `"${CJK_FONT_FAMILY}", "Droid Sans Fallback", sans-serif`;
 const CJK_FONT_CANDIDATES = [
   "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",

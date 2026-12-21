@@ -1,5 +1,5 @@
 /**
- * TeleBox Panel — help / plugin inventory service.
+ * Musegram Panel — help / plugin inventory service.
  */
 
 import fs from "fs";

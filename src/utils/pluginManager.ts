@@ -9,7 +9,7 @@ import {
   EditedMessage,
   EditedMessageEvent,
 } from "teleproto/events/EditedMessage";
-import type { TeleBoxRuntime } from "./runtimeManager";
+import type { MusegramRuntime } from "./runtimeManager";
 import {
   getCurrentGeneration,
   getGlobalClient,
@@ -19,7 +19,7 @@ import {
 import type { GenerationContext } from "./generationContext";
 import { getDisabledBuiltins, isBuiltinPlugin } from "./builtinPlugins";
 
-type ClientEventBuilder = NonNullable<Parameters<TeleBoxRuntime["client"]["removeEventHandler"]>[1]>;
+type ClientEventBuilder = NonNullable<Parameters<MusegramRuntime["client"]["removeEventHandler"]>[1]>;
 
 type MessageWithText = Api.Message & {
   text?: string;
@@ -254,7 +254,7 @@ function migrateOfficialBuiltinBackToStore(): void {
   }
 }
 
-async function setPlugins(basePath: string, runtime: TeleBoxRuntime) {
+async function setPlugins(basePath: string, runtime: MusegramRuntime) {
   const files = fs
     .readdirSync(basePath)
     .filter((file) => file.endsWith(".ts"));
@@ -474,7 +474,7 @@ async function runWithConcurrency<T>(
   await Promise.all(workers);
 }
 
-async function runPluginSetup(record: PluginRecord, runtime: TeleBoxRuntime): Promise<void> {
+async function runPluginSetup(record: PluginRecord, runtime: MusegramRuntime): Promise<void> {
   const { plugin } = record;
   if (typeof plugin.setup !== "function") return;
   await record.context.runTask(
@@ -490,7 +490,7 @@ async function runPluginSetup(record: PluginRecord, runtime: TeleBoxRuntime): Pr
 }
 
 function trackClientEventHandler<TEvent>(
-  runtime: TeleBoxRuntime,
+  runtime: MusegramRuntime,
   handler: (event: TEvent) => void | Promise<void>,
   eventBuilder: ClientEventBuilder,
   label: string,
@@ -508,7 +508,7 @@ function trackClientEventHandler<TEvent>(
   );
 }
 
-function dealListenMessagePlugin(runtime: TeleBoxRuntime, only?: PluginRecord): void {
+function dealListenMessagePlugin(runtime: MusegramRuntime, only?: PluginRecord): void {
   const records = only ? [only] : [...pluginRecords.values()];
   for (const record of records) {
     const plugin = record.plugin;
@@ -567,7 +567,7 @@ function dealListenMessagePlugin(runtime: TeleBoxRuntime, only?: PluginRecord): 
   }
 }
 
-function dealCronPlugin(runtime: TeleBoxRuntime, only?: PluginRecord): void {
+function dealCronPlugin(runtime: MusegramRuntime, only?: PluginRecord): void {
   const records = only ? [only] : [...pluginRecords.values()];
   for (const record of records) {
     const cronTasks = record.plugin.cronTasks;
@@ -587,7 +587,7 @@ function dealCronPlugin(runtime: TeleBoxRuntime, only?: PluginRecord): void {
   }
 }
 
-async function runPluginCleanup(plugin: Plugin, runtime: TeleBoxRuntime): Promise<void> {
+async function runPluginCleanup(plugin: Plugin, runtime: MusegramRuntime): Promise<void> {
   const cleanup = typeof plugin.cleanup === "function"
     ? plugin.cleanup.bind(plugin)
     : async () => {};
@@ -602,7 +602,7 @@ async function runPluginCleanup(plugin: Plugin, runtime: TeleBoxRuntime): Promis
   }
 }
 
-async function unloadPluginsForRuntime(runtime: TeleBoxRuntime) {
+async function unloadPluginsForRuntime(runtime: MusegramRuntime) {
   const oldRecords = [...pluginRecords.values()];
   const oldPluginFiles = [...loadedPluginFiles];
 
@@ -627,7 +627,7 @@ async function unloadPluginsForRuntime(runtime: TeleBoxRuntime) {
   purgeModuleCache(oldPluginFiles);
 }
 
-async function loadPluginsForRuntime(runtime: TeleBoxRuntime) {
+async function loadPluginsForRuntime(runtime: MusegramRuntime) {
   pluginLoadDepth++;
   try {
     migrateOfficialBuiltinBackToStore();
@@ -676,15 +676,15 @@ async function loadPluginsForRuntime(runtime: TeleBoxRuntime) {
 // restart, other plugins untouched. Only the target plugin scope is
 // disposed / created.
 
-function currentRuntimeOrThrow(): TeleBoxRuntime {
-  const runtime = tryGetCurrentRuntime() as TeleBoxRuntime | null;
+function currentRuntimeOrThrow(): MusegramRuntime {
+  const runtime = tryGetCurrentRuntime() as MusegramRuntime | null;
   if (!runtime || runtime.state !== "running") {
     throw new Error("runtime not running");
   }
   return runtime;
 }
 
-async function unloadPluginRecord(record: PluginRecord, runtime: TeleBoxRuntime): Promise<void> {
+async function unloadPluginRecord(record: PluginRecord, runtime: MusegramRuntime): Promise<void> {
   for (const [cmd, entry] of [...plugins.entries()]) {
     if (entry.plugin === record.plugin) plugins.delete(cmd);
   }

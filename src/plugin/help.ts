@@ -165,11 +165,11 @@ class HelpPlugin extends Plugin {
         // 预扣：header bold(1) + 前缀数量 + prefixLine bold(1) + helpTip codes(2) + links(5)
         mainPlanner.consume(1 + prefixes.length + 1 + 2 + 5);
 
-        const header = `🚀 <b>TeleBox v${htmlEscape(readDisplayVersion())}</b> | ${commands.length} 个命令`;
+        const header = `🚀 <b>Musegram v${htmlEscape(readDisplayVersion())}</b> | ${commands.length} 个命令`;
         const basic = formatBasicCommands(commands, mainPlanner);
         const prefixLine = `❕ <b>指令前缀：</b> ${prefixes.map(p => `<code>${htmlEscape(p)}</code>`).join(" • ")}`;
         const helpTip = `💡 <code>${mainPrefix}help [命令]</code> 查看详情 | <code>${mainPrefix}tpm search</code> 显示远程插件列表`;
-        const links = `🔗 <a href='https://github.com/EAlyce/telebox'>📦仓库</a> | <a href='https://github.com/EAlyce/telebox/tree/main/plugins-available'>🔌插件</a> | <a href='https://t.me/teleboxdevgroup'>👥群组</a> | <a href='https://t.me/teleboxdev'>📣频道</a> | <a href='https://telegra.ph/TeleBox-插件列表-03-03'>📚插件列表</a>`;
+        const links = `🔗 <a href='https://github.com/EAlyce/telebox'>📦仓库</a> | <a href='https://github.com/EAlyce/telebox/tree/main/plugins-available'>🔌插件</a>`;
 
         await msg.edit({
           text: [header, "", basic.text, "", prefixLine, helpTip, links].join("\n"),
@@ -266,7 +266,7 @@ class HelpPlugin extends Plugin {
           "",
           "🔧 <b>解决方案:</b>",
           "• 稍后重试命令",
-          "• 重启 TeleBox 服务",
+          "• 重启 Musegram 服务",
           "• 检查插件配置是否正确",
           "• 查看控制台获取详细日志",
           "",

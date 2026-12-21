@@ -17,7 +17,7 @@ import {
   saveSwitchState,
   DEFAULT_SWITCH_HOME,
 } from "@utils/versionSwitchState";
-import type { TeleBoxVersion } from "@utils/versionSwitchState";
+import type { MusegramVersion } from "@utils/versionSwitchState";
 import fs from "fs";
 import path from "path";
 import {
@@ -40,11 +40,11 @@ const EMOJI: Record<string, string> = {
   mtcute: "🟧",
 };
 
-function label(v: TeleBoxVersion): string {
-  return v === "teleproto" ? "TeleBox" : "TeleBox-Next";
+function label(v: MusegramVersion): string {
+  return v === "teleproto" ? "Musegram" : "Musegram";
 }
 
-function detectCurrentVersion(): TeleBoxVersion {
+function detectCurrentVersion(): MusegramVersion {
   return "teleproto";
 }
 
@@ -65,9 +65,9 @@ const T = {
     [
       `🔄 版本切换`,
       ``,
-      `在 TeleBox 和 TeleBox-Next 之间切换。`,
+      `在 Musegram 和 Musegram 之间切换。`,
       `session 直接转换，不用重新登录。`,
-      `两版默认放在同级目录：telebox 与 telebox-next（或 telebox-classic）。`,
+      `两版默认放在同级目录：Musegram 与 telebox-next（或 telebox-classic）。`,
       `嵌套布局会在切换时自动转为扁平同级目录。`,
       ``,
       `两个子命令：`,
@@ -88,7 +88,7 @@ const T = {
 
   status: (state: ReturnType<typeof loadSwitchState>) => {
     const current = detectCurrentVersion();
-    const other: TeleBoxVersion = current === "teleproto" ? "mtcute" : "teleproto";
+    const other: MusegramVersion = current === "teleproto" ? "mtcute" : "teleproto";
     const lines = [
       `📊 版本状态`,
       ``,
@@ -107,7 +107,7 @@ const T = {
     return lines.join("\n");
   },
 
-  goSwitching: (target: TeleBoxVersion) =>
+  goSwitching: (target: MusegramVersion) =>
     [
       `🚀 正在切换到 ${EMOJI[target]} ${label(target)}`,
       ``,
@@ -140,7 +140,7 @@ const T = {
     `不知道 <code>${htmlEscape(sub)}</code> 是什么命令。\n\n` + T.help(),
 };
 
-function spawnController(source: TeleBoxVersion, target: TeleBoxVersion): void {
+function spawnController(source: MusegramVersion, target: MusegramVersion): void {
   // Run controller from SOURCE edition (always installed + deps ready).
   // Target may not exist yet — controller prepares it with live progress.
   // Never spawn bare "npx" (ENOENT under PM2).
@@ -233,7 +233,7 @@ const plugin = new (class extends Plugin {
     }
 
     const current = detectCurrentVersion();
-    const target: TeleBoxVersion = current === "teleproto" ? "mtcute" : "teleproto";
+    const target: MusegramVersion = current === "teleproto" ? "mtcute" : "teleproto";
     const state = loadSwitchState(DEFAULT_SWITCH_HOME);
 
     if (!hasTeleprotoNativeSession()) {
@@ -272,7 +272,7 @@ const plugin = new (class extends Plugin {
           ``,
           message,
           ``,
-          `会在同级目录或原运行时目录下使用 telebox / telebox-next 子目录；`,
+          `会在同级目录或原运行时目录下使用 Musegram / telebox-next 子目录；`,
           `没有的那一版会自动创建并下载。`,
         ].join("\n"),
       });

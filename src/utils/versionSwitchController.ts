@@ -2,7 +2,7 @@
 /**
  * Standalone version-switch controller.
  *
- * Orchestrates a TeleBox version switch (teleproto ↔ mtcute). It is spawned
+ * Orchestrates a Musegram version switch (teleproto ↔ mtcute). It is spawned
  * as a detached child process by the versionSwitch plugin so that the switch
  * survives a PM2 restart of the source bot.
  *
@@ -70,7 +70,7 @@ const PLUGIN_INDEX_PATHS: Record<"teleproto" | "mtcute", string | null> = {
 };
 
 const PM2_NAMES: Record<"teleproto" | "mtcute", string> = {
-  teleproto: "telebox",
+  teleproto: "Musegram",
   mtcute: "telebox-next",
 };
 
@@ -571,8 +571,8 @@ async function main(): Promise<void> {
     try {
       const finalState = loadSwitchState(DEFAULT_SWITCH_HOME);
       if (finalState.pendingNotification) {
-        const sourceLabel = source === "teleproto" ? "TeleBox" : "TeleBox-Next";
-        const targetLabel = target === "teleproto" ? "TeleBox" : "TeleBox-Next";
+        const sourceLabel = source === "teleproto" ? "Musegram" : "Musegram";
+        const targetLabel = target === "teleproto" ? "Musegram" : "Musegram";
         const maxList = 40;
         let unmatchedBlock: string;
         if (unavailable.length === 0) {
@@ -727,7 +727,7 @@ function ensureEditionConfig(
   if (!seed) {
     throw new Error(
       `目标版本缺少 config.json，且无法从当前版本自动生成凭证。\n` +
-        `请确认当前运行中的 TeleBox 目录里有 config.json（含 api_id / api_hash）。\n` +
+        `请确认当前运行中的 Musegram 目录里有 config.json（含 api_id / api_hash）。\n` +
         `目标路径: ${configPath}`,
     );
   }

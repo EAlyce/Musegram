@@ -11,7 +11,7 @@ import { initializeClientSession } from "./loginManager";
 // media sender even when dcId === session.dcId. On affected sessions that path
 // burns requestRetries × deadline while client.invoke(SaveFilePart) succeeds.
 //
-// Already covered by upstream (no TeleBox patch):
+// Already covered by upstream (no Musegram patch):
 //   - ≥1.228.0 TCP keepalive / setNoDelay (no CustomPromisedNetSockets)
 //   - 1.228.1 #25 download AbortSignal/requestTimeout; #28 keepAliveInterval
 //   - 1.228.2 #26 partial: drop CHANNEL_PRIVATE / CHANNEL_INVALID /
@@ -92,7 +92,7 @@ export type RuntimeState =
   | "draining"
   | "failed";
 
-export interface TeleBoxRuntime {
+export interface MusegramRuntime {
   generation: number;
   state: RuntimeState;
   client: TelegramClient;
@@ -105,11 +105,11 @@ export interface TeleBoxRuntime {
 const RUNTIME_DRAIN_TIMEOUT_MS = 15_000;
 const CLIENT_DESTROY_TIMEOUT_MS = 15_000;
 
-let currentRuntime: TeleBoxRuntime | null = null;
-let transitionPromise: Promise<TeleBoxRuntime | void> | null = null;
+let currentRuntime: MusegramRuntime | null = null;
+let transitionPromise: Promise<MusegramRuntime | void> | null = null;
 let nextGeneration = 1;
 
-function logDrainResult(runtime: TeleBoxRuntime, reason: string, result: DrainResult): void {
+function logDrainResult(runtime: MusegramRuntime, reason: string, result: DrainResult): void {
   console.log(
     `[RUNTIME] Gen${runtime.generation} ${reason}: completed=${result.completed} timedOut=${result.timedOut} pendingTasks=${result.pendingTasks} pendingDisposables=${result.pendingDisposables} errors=${result.errors.length}`
   );
@@ -209,12 +209,12 @@ async function destroyClient(client: TelegramClient): Promise<void> {
   await withTimeout(client.destroy(), CLIENT_DESTROY_TIMEOUT_MS, "destroy client");
 }
 
-async function buildRuntime(seedEntities?: SessionEntityRows): Promise<TeleBoxRuntime> {
+async function buildRuntime(seedEntities?: SessionEntityRows): Promise<MusegramRuntime> {
   const client = await createClient();
   seedSessionEntities(client, seedEntities);
   const generation = nextGeneration++;
   const context = createGenerationContext(generation);
-  const runtime: TeleBoxRuntime = {
+  const runtime: MusegramRuntime = {
     generation,
     state: "starting",
     client,
@@ -279,8 +279,8 @@ async function resolvePendingSwitchNotification(
     if (!notification || notification.target !== currentVersion) return;
 
     const icon = currentVersion === "teleproto" ? "🟦" : "🟧";
-    const label = currentVersion === "teleproto" ? "TeleBox" : "TeleBox-Next";
-    const other = currentVersion === "teleproto" ? "TeleBox-Next" : "TeleBox";
+    const label = currentVersion === "teleproto" ? "Musegram" : "Musegram";
+    const other = currentVersion === "teleproto" ? "Musegram" : "Musegram";
     const summary = notification.summary ? `\n\n${notification.summary}` : "";
     // Plain text — msg.edit often has no Markdown parseMode
     const text =
@@ -317,7 +317,7 @@ async function resolvePendingSwitchNotification(
   }
 }
 
-async function startFreshRuntime(): Promise<TeleBoxRuntime> {
+async function startFreshRuntime(): Promise<MusegramRuntime> {
   // Reset channel gap circuit-breaker state for the new runtime
   resetCircuitBreaker();
   const runtime = await buildRuntime();
@@ -368,7 +368,7 @@ async function startFreshRuntime(): Promise<TeleBoxRuntime> {
 }
 
 async function drainRuntime(
-  runtime: TeleBoxRuntime,
+  runtime: MusegramRuntime,
   reason: string,
   timeoutMs = RUNTIME_DRAIN_TIMEOUT_MS
 ): Promise<DrainResult> {
@@ -392,7 +392,7 @@ async function drainRuntime(
 }
 
 async function disposeRuntime(
-  runtime: TeleBoxRuntime,
+  runtime: MusegramRuntime,
   reason: string
 ): Promise<DrainResult> {
   // Persist the session BEFORE any teardown — destroyClient() tears the
@@ -421,14 +421,14 @@ async function disposeRuntime(
   return drainResult;
 }
 
-export function getCurrentRuntime(): TeleBoxRuntime {
+export function getCurrentRuntime(): MusegramRuntime {
   if (!currentRuntime) {
-    throw new Error("TeleBox runtime is not initialized");
+    throw new Error("Musegram runtime is not initialized");
   }
   return currentRuntime;
 }
 
-export function tryGetCurrentRuntime(): TeleBoxRuntime | null {
+export function tryGetCurrentRuntime(): MusegramRuntime | null {
   return currentRuntime;
 }
 
@@ -452,7 +452,7 @@ export async function getGlobalClient(): Promise<TelegramClient> {
   return getCurrentRuntime().client;
 }
 
-export async function startRuntime(): Promise<TeleBoxRuntime> {
+export async function startRuntime(): Promise<MusegramRuntime> {
   if (currentRuntime?.state === "running") {
     return currentRuntime;
   }
@@ -479,7 +479,7 @@ export async function startRuntime(): Promise<TeleBoxRuntime> {
   }
 }
 
-export async function reloadRuntime(): Promise<TeleBoxRuntime> {
+export async function reloadRuntime(): Promise<MusegramRuntime> {
   if (transitionPromise) {
     const runtime = await transitionPromise;
     if (!runtime || !("client" in runtime)) {

@@ -1,5 +1,5 @@
 /**
- * TeleBox Panel — TPM service layer (no MessageContext dependency).
+ * Musegram Panel — TPM service layer (no MessageContext dependency).
  * Mirrors full `.tpm` capability for the WebApp API.
  */
 

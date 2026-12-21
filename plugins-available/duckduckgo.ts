@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @telebox-plugin-version: 1.0.1
 /**
  * DuckDuckGo 搜索插件
  *
@@ -34,7 +34,7 @@ const mainPrefix = prefixes[0];
 const DEFAULT_LIMIT = 8;
 const MAX_LIMIT = 15;
 const FIRECRAWL_SEARCH = "https://api.firecrawl.dev/v2/search";
-const UA_BOT = "TeleBox-Search/1.5 (+https://github.com/EAlyce/telebox)";
+const UA_BOT = "Musegram-Search/1.5 (+https://github.com/EAlyce/telebox)";
 
 
 const PLUGIN_ASSET_NAME = "duckduckgo";

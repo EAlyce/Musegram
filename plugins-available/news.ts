@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @telebox-plugin-version: 1.0.1
 import { getPrefixes } from "@utils/pluginManager";
 import { Plugin } from "@utils/pluginBase";
 import { Api } from "teleproto";
@@ -147,7 +147,7 @@ class NewsPlugin extends Plugin {
       const response = await axios.get<NewsResponse>("https://news.topurl.cn/api", {
         timeout: 15000,
         headers: {
-          'User-Agent': 'TeleBox/1.0'
+          'User-Agent': 'Musegram/1.0'
         }
       });
 

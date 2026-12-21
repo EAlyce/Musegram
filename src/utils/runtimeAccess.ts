@@ -6,7 +6,7 @@
  * registers concrete implementations at module load time.
  *
  * Callers must not invoke these before runtimeManager has been required at
- * least once (normal for TeleBox: index → runtimeManager → pluginManager).
+ * least once (normal for Musegram: index → runtimeManager → pluginManager).
  */
 
 export type RuntimeSnapshot = {
@@ -19,7 +19,7 @@ export type RuntimeSnapshot = {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type RuntimeAccess = {
   getCurrentGeneration: () => number;
-  // Intentionally loose: TeleBoxRuntime (teleproto/mtcute) is structural.
+  // Intentionally loose: MusegramRuntime (teleproto/mtcute) is structural.
   tryGetCurrentRuntime: () => any;
   getGlobalClient: () => Promise<any>;
   reloadRuntime: () => Promise<any>;

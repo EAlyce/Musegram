@@ -1,5 +1,5 @@
 /**
- * TeleBox Panel — runtime controller (start/stop http+bot from config).
+ * Musegram Panel — runtime controller (start/stop http+bot from config).
  * Self-healing: port auto-retry, bot token validation, tunnel retry + persistence.
  */
 

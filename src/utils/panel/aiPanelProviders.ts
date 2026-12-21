@@ -1,5 +1,5 @@
 /**
- * TeleBox Panel — built-in Panel settings providers for AI plugins.
+ * Musegram Panel — built-in Panel settings providers for AI plugins.
  * These register AI plugin configs into the Panel WebApp.
  * Uses new field types: provider-list, prompt-map, tag-list for better UX.
  */
@@ -705,7 +705,7 @@ function registerAgentPlugin(): void {
   registerPanelSettings({
     id: "agent",
     title: "Agent 智能体",
-    description: "TeleBox-Next 智能体配置：AI 供应商、工作区、对话上下文、权限",
+    description: "Musegram 智能体配置：AI 供应商、工作区、对话上下文、权限",
     category: "系统",
     icon: "🤖",
     getSchema: (): PanelSettingField[] => [
@@ -720,7 +720,7 @@ function registerAgentPlugin(): void {
         providerAddLabel: "+ 添加供应商",
       },
       { key: "defaultProvider", label: "默认供应商", type: "string", placeholder: "openai" },
-      { key: "displayName", label: "智能体名称", type: "string", placeholder: "TeleBox-Next", description: "显示在帮助菜单中的名称" },
+      { key: "displayName", label: "智能体名称", type: "string", placeholder: "Musegram", description: "显示在帮助菜单中的名称" },
       { key: "maxSteps", label: "最大执行步数", type: "number", min: 1, max: 100, default: 12, description: "单次运行最大工具调用步数" },
       { key: "modelTimeout", label: "模型超时 (ms)", type: "number", min: 10000, max: 86400000, default: 120000, description: "单次模型请求超时时间" },
       { key: "commandTimeout", label: "命令超时 (ms)", type: "number", min: 10000, max: 86400000, default: 120000, description: "系统命令执行超时时间" },

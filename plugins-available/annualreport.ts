@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @telebox-plugin-version: 1.0.1
 import { Plugin } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import { getGlobalClient } from "@utils/runtimeManager";
@@ -234,7 +234,7 @@ class AnnualReportPlugin extends Plugin {
 <b>${htmlEscape(userName)} 的 ${year} 年度报告</b>
 
 📅 <b>陪伴时光</b>
-TeleBox 已陪伴你的 TG ${days} 天
+Musegram 已陪伴你的 TG ${days} 天
 安装了 ${pluginCount} 个插件，为你的使用体验增光添彩
 
 👥 <b>社交网络</b>

@@ -1,6 +1,6 @@
 import path from "path";
 
-export type TeleBoxVersion = "teleproto" | "mtcute";
+export type MusegramVersion = "teleproto" | "mtcute";
 
 export interface PluginIndexEntry {
   url: string;
@@ -23,10 +23,10 @@ export type PluginMigrationStep =
   | { kind: "merge-tree"; plugin: string; from: string; to: string };
 
 export type SwitchStep =
-  | { kind: "stop"; version: TeleBoxVersion }
-  | { kind: "start"; version: TeleBoxVersion }
-  | { kind: "wait-ready"; version: TeleBoxVersion; timeoutMs: number }
-  | { kind: "rollback-on-failure"; version: TeleBoxVersion };
+  | { kind: "stop"; version: MusegramVersion }
+  | { kind: "start"; version: MusegramVersion }
+  | { kind: "wait-ready"; version: MusegramVersion; timeoutMs: number }
+  | { kind: "rollback-on-failure"; version: MusegramVersion };
 
 function normalizedPluginNames(files: string[]): string[] {
   return [...new Set(
@@ -160,8 +160,8 @@ export function planPluginDataMigration(options: {
 }
 
 export function planSwitch(options: {
-  source: TeleBoxVersion;
-  target: TeleBoxVersion;
+  source: MusegramVersion;
+  target: MusegramVersion;
   targetSessionReady: boolean;
   timeoutMs: number;
 }): SwitchStep[] {

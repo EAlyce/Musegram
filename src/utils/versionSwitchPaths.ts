@@ -2,13 +2,13 @@
  * Path + process helpers for version switch.
  *
  * Default layout (flat / sibling dirs):
- *   /root/telebox          TeleBox (teleproto)
- *   /root/telebox-next     TeleBox-Next (mtcute)
+ *   /root/telebox          Musegram (teleproto)
+ *   /root/telebox-next     Musegram (mtcute)
  *
  * Legacy nested layout (still supported):
  *   <runtimeHome>/         e.g. ~/telebox
- *     telebox-classic/     TeleBox (teleproto)
- *     telebox-next/        TeleBox-Next (mtcute)
+ *     telebox-classic/     Musegram (teleproto)
+ *     telebox-next/        Musegram (mtcute)
  *
  * Flat installs are the default — no restructuring needed. If a user has an
  * old nested layout, it is detected and used as-is. PM2 --cwd always points
@@ -26,34 +26,34 @@ import {
 import fs from "fs";
 import os from "os";
 import path from "path";
-import type { TeleBoxVersion } from "./versionSwitchCore";
+import type { MusegramVersion } from "./versionSwitchCore";
 import { DEFAULT_SWITCH_HOME } from "./versionSwitchState";
 
 /** Canonical edition folder names under runtime home. */
-export const PEER_DIR_NAME: Record<TeleBoxVersion, string> = {
+export const PEER_DIR_NAME: Record<MusegramVersion, string> = {
   teleproto: "telebox-classic",
   mtcute: "telebox-next",
 };
 
 /** Legacy folder names still accepted when resolving existing installs. */
-const LEGACY_PEER_DIR_NAMES: Record<TeleBoxVersion, string[]> = {
+const LEGACY_PEER_DIR_NAMES: Record<MusegramVersion, string[]> = {
   teleproto: ["telebox-teleproto", "telebox-classic"],
-  mtcute: ["telebox-mtcute", "telebox_mtcute", "TeleBox_M", "telebox-next"],
+  mtcute: ["telebox-mtcute", "telebox_mtcute", "Musegram_M", "telebox-next"],
 };
 
 /** Canonical flat directory names for each edition (sibling dirs, not under a runtime home). */
-const FLAT_DIR_NAMES: Record<TeleBoxVersion, string[]> = {
+const FLAT_DIR_NAMES: Record<MusegramVersion, string[]> = {
   teleproto: ["telebox", "telebox-classic"],
   mtcute: ["telebox-next", "telebox_mtcute"],
 };
 
 /** Check if a directory name is a flat install name for an edition. */
-function isFlatDirName(base: string, version: TeleBoxVersion): boolean {
+function isFlatDirName(base: string, version: MusegramVersion): boolean {
   return FLAT_DIR_NAMES[version].includes(base);
 }
 
 /** Find a flat (sibling) peer edition by scanning parent directory. */
-function findFlatPeerEdition(currentRepo: string, peerVersion: TeleBoxVersion): string | null {
+function findFlatPeerEdition(currentRepo: string, peerVersion: MusegramVersion): string | null {
   const parent = path.dirname(currentRepo);
   const currentBase = path.basename(currentRepo);
   for (const name of FLAT_DIR_NAMES[peerVersion]) {
@@ -73,7 +73,7 @@ function isEditionSubdirName(base: string): boolean {
   );
 }
 
-function nestedCandidates(home: string, version: TeleBoxVersion): string[] {
+function nestedCandidates(home: string, version: MusegramVersion): string[] {
   const names = [
     PEER_DIR_NAME[version],
     ...LEGACY_PEER_DIR_NAMES[version],
@@ -88,7 +88,7 @@ function nestedCandidates(home: string, version: TeleBoxVersion): string[] {
   return out;
 }
 
-function findNestedEdition(home: string, version: TeleBoxVersion): string | null {
+function findNestedEdition(home: string, version: MusegramVersion): string | null {
   for (const candidate of nestedCandidates(home, version)) {
     if (isValidRepo(candidate, version)) return candidate;
   }
@@ -96,7 +96,7 @@ function findNestedEdition(home: string, version: TeleBoxVersion): string | null
 }
 
 const TELEPROTO_CLONE_URL = "https://github.com/EAlyce/telebox.git";
-const MTCUTE_CLONE_URL = "https://github.com/TeleBoxOrg/TeleBox-Next.git";
+const MTCUTE_CLONE_URL = "https://github.com/MusegramOrg/Musegram.git";
 
 const PATH_CACHE_FILE = path.join(DEFAULT_SWITCH_HOME, "paths.json");
 const PLUGIN_REPOS_DIR = path.join(DEFAULT_SWITCH_HOME, "plugin-repos");
@@ -115,14 +115,14 @@ interface PathCache {
   mtcutePlugins?: string;
   /** Nested layout: flat install still needs move into PEER_DIR_NAME after PM2 stop. */
   pendingNest?: {
-    version: TeleBoxVersion;
+    version: MusegramVersion;
     from: string;
   } | null;
 }
 
 export interface EditionLayout {
   home: string;
-  roots: Record<TeleBoxVersion, string>;
+  roots: Record<MusegramVersion, string>;
   /** Call after source PM2 is stopped if set (nested layout only). */
   pendingNest: PathCache["pendingNest"] | null;
   /** true = sibling dirs (flat), false = nested under home. */
@@ -204,7 +204,7 @@ function packageDeps(repo: string): Record<string, string> {
 }
 
 /** Detect edition by package.json deps + run-tsx. */
-export function detectEdition(repo: string): TeleBoxVersion | null {
+export function detectEdition(repo: string): MusegramVersion | null {
   if (!fs.existsSync(path.join(repo, "package.json"))) return null;
   if (!fs.existsSync(path.join(repo, "scripts", "run-tsx.cjs"))) return null;
   const deps = packageDeps(repo);
@@ -217,7 +217,7 @@ export function detectEdition(repo: string): TeleBoxVersion | null {
   return null;
 }
 
-function isValidRepo(repo: string, version: TeleBoxVersion): boolean {
+function isValidRepo(repo: string, version: MusegramVersion): boolean {
   try {
     if (!fs.existsSync(repo) || !fs.statSync(repo).isDirectory()) return false;
   } catch {
@@ -248,7 +248,7 @@ export function hasUsableNodeModules(repo: string): boolean {
 }
 
 /** Repo is cloned AND dependencies installed — safe to run. */
-export function isRunnableRepo(repo: string, version: TeleBoxVersion): boolean {
+export function isRunnableRepo(repo: string, version: MusegramVersion): boolean {
   return isValidRepo(repo, version) && hasUsableNodeModules(repo);
 }
 
@@ -298,7 +298,7 @@ function listPm2Cwds(): string[] {
 /**
  * Runtime home = directory that owns both editions.
  * - Nested: ~/telebox containing telebox-classic + telebox-next
- * - Flat:   /root containing telebox + telebox-next (home = parent)
+ * - Flat:   /root containing Musegram + telebox-next (home = parent)
  */
 export function resolveRuntimeHome(): string {
   const cache = loadPathCache();
@@ -363,10 +363,10 @@ export function resolveRuntimeHome(): string {
     return home;
   }
 
-  throw new Error("无法定位 TeleBox 运行时目录（runtime home）");
+  throw new Error("无法定位 Musegram 运行时目录（runtime home）");
 }
 
-function cloneEdition(version: TeleBoxVersion, targetDir: string): void {
+function cloneEdition(version: MusegramVersion, targetDir: string): void {
   const url = version === "teleproto" ? TELEPROTO_CLONE_URL : MTCUTE_CLONE_URL;
   if (fs.existsSync(targetDir)) {
     const entries = fs.readdirSync(targetDir);
@@ -528,7 +528,7 @@ export function convertNestedToFlat(home: string): EditionLayout {
 
   console.log(`[versionSwitch] 检测到嵌套布局，转换为扁平布局: ${home}`);
 
-  const newRoots: Record<TeleBoxVersion, string> = {
+  const newRoots: Record<MusegramVersion, string> = {
     teleproto: "",
     mtcute: "",
   };
@@ -680,7 +680,7 @@ export function ensureNestedLayout(
   // ── Flat layout: no nesting needed ──
   if (isFlat) {
     // Determine roots: flat paths for found editions, sibling paths for missing
-    const roots: Record<TeleBoxVersion, string> = {
+    const roots: Record<MusegramVersion, string> = {
       teleproto: flatTeleRoot ?? path.join(home, FLAT_DIR_NAMES.teleproto[0]),
       mtcute: flatMtcuteRoot ?? path.join(home, FLAT_DIR_NAMES.mtcute[0]),
     };
@@ -827,7 +827,7 @@ export function ensureNestedLayout(
   }
 
   // Resolve roots for this moment (flat source may still be `home`)
-  const roots: Record<TeleBoxVersion, string> = {
+  const roots: Record<MusegramVersion, string> = {
     teleproto: isValidRepo(nestedTele, "teleproto")
       ? nestedTele
       : homeEdition === "teleproto"
@@ -876,10 +876,10 @@ export function ensureNestedLayout(
 }
 
 /**
- * Resolve absolute path to a TeleBox edition checkout under runtime home.
+ * Resolve absolute path to a Musegram edition checkout under runtime home.
  */
 export function resolveRepoRoot(
-  version: TeleBoxVersion,
+  version: MusegramVersion,
   options: { prepare?: boolean } = {},
 ): string {
   const envKey =
@@ -916,7 +916,7 @@ export function resolveRepoRoot(
  * For nested layout: clones under home/telebox-xx.
  * Safe to call from controller with progress; never from the live bot hot path.
  */
-export function prepareEdition(version: TeleBoxVersion): string {
+export function prepareEdition(version: MusegramVersion): string {
   const home = resolveRuntimeHome();
   const cache = loadPathCache();
   const pending = cache.pendingNest;
@@ -990,7 +990,7 @@ export function prepareEdition(version: TeleBoxVersion): string {
 
 export function resolveRepoRoots(
   options: { prepareMissing?: boolean } = {},
-): Record<TeleBoxVersion, string> {
+): Record<MusegramVersion, string> {
   return ensureNestedLayout({
     prepareMissing: options.prepareMissing === true,
   }).roots;
@@ -1002,7 +1002,7 @@ function isPluginIndex(file: string): boolean {
   return Boolean(raw && typeof raw === "object" && !Array.isArray(raw));
 }
 
-export function resolvePluginIndexPath(version: TeleBoxVersion): string | null {
+export function resolvePluginIndexPath(version: MusegramVersion): string | null {
   const envKey =
     version === "teleproto"
       ? "TELEBOX_TELEPROTO_PLUGINS"
@@ -1035,11 +1035,11 @@ export function resolvePluginIndexPath(version: TeleBoxVersion): string | null {
 
   const names =
     version === "teleproto"
-      ? ["TeleBox-Plugins", "TeleBox_Plugins", "telebox_plugins", "telebox-plugins"]
+      ? ["Musegram-Plugins", "Musegram_Plugins", "telebox_plugins", "telebox-plugins"]
       : [
-          "TeleBox-Next-Plugins",
-          "TeleBox-Next_Plugins", // legacy
-          "TeleBox_M_Plugins",
+          "Musegram-Plugins",
+          "Musegram_Plugins", // legacy
+          "Musegram_M_Plugins",
           "telebox_m_plugins",
           "telebox-next_plugins",
           "telebox-next-plugins",
@@ -1103,7 +1103,7 @@ export function spawnTsxSync(
  * Spawn a long-running switch controller that MUST survive PM2 stop of the bot.
  *
  * Root cause of mid-switch freezes: Node `detached:true` alone does NOT remove
- * the child from PM2's kill tree. When controller runs `pm2 stop telebox`, PM2
+ * the child from PM2's kill tree. When controller runs `pm2 stop Musegram`, PM2
  * kills the bot AND every descendant — including the controller. Progress then
  * freezes around "合并插件配置" / "停止当前版本" with no further log lines.
  *
@@ -1157,8 +1157,8 @@ export function spawnTsxDetached(
   return child;
 }
 
-export const PM2_PROCESS_NAMES: Record<TeleBoxVersion, string> = {
-  teleproto: "telebox",
+export const PM2_PROCESS_NAMES: Record<MusegramVersion, string> = {
+  teleproto: "Musegram",
   mtcute: "telebox-next",
 };
 
@@ -1166,7 +1166,7 @@ export const PM2_PROCESS_NAMES: Record<TeleBoxVersion, string> = {
  * Start (or recreate) PM2 process for an edition with --cwd = edition root.
  */
 export function pm2StartEdition(
-  version: TeleBoxVersion,
+  version: MusegramVersion,
   repoRoot: string,
   runPm2: (args: string[], label: string) => void,
   getPm2Process: (name: string) => unknown,

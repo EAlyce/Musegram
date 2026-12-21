@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @telebox-plugin-version: 1.0.1
 import { Plugin } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import { getGlobalClient } from "@utils/runtimeManager";
@@ -726,7 +726,7 @@ reply delete ban3600</code>
 • 任务ID在删除后不会重复使用
 
 <b>🔗 更多信息：</b>
-如需更多帮助，请参考 TeleBox 官方文档或联系管理员。`;
+如需更多帮助，请参考 Musegram 官方文档或联系管理员。`;
 
       await msg.edit({
         text: helpText,

@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.0.0
+// @telebox-plugin-version: 1.0.1
 import { Plugin , type PluginRuntimeContext } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import { getPrefixes } from "@utils/pluginManager";
@@ -735,7 +735,7 @@ class DeepWikiPlugin extends Plugin {
     const response = await this.httpClient.request({
       url: "https://api.telegra.ph/createAccount",
       method: "POST",
-      data: { short_name: "TeleBoxDeepWiki", author_name: "TeleBox" },
+      data: { short_name: "MusegramDeepWiki", author_name: "Musegram" },
     });
 
     const tgToken = response.data?.result?.access_token;
