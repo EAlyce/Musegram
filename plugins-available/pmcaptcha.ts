@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.6
+// @musegram-plugin-version: 1.0.7
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -2562,11 +2562,11 @@ class PMCaptchaPlugin extends Plugin {
     getSchema: (): PanelSettingField[] => [
       { key: K.ENABLED, label: "启用插件", type: "boolean", description: "关闭时验证设置保留，下次启用自动恢复" },
       { key: K.ZEN, label: "禅模式", type: "boolean", description: "优先级最高，覆盖全部规则：拒绝所有私聊（含白名单），静音归档并回复在共同群中联系；关闭时清零计数" },
-      { key: K.ZEN_ESCALATION, label: "禅模式计数升级", type: "boolean", description: "按用户累计自动回复条数：超过警告阈值发警告，超过拉黑阈值举报骚扰并拉黑并提示" },
-      { key: K.ZEN_WARN_AFTER, label: "禅模式警告阈值（条）", type: "number", min: 1, max: 1000, default: 10, description: "自动回复超过该条数发出警告" },
-      { key: K.ZEN_BLOCK_AFTER, label: "禅模式拉黑阈值（条）", type: "number", min: 2, max: 1000, default: 20, description: "自动回复超过该条数举报骚扰并拉黑；必须大于警告阈值" },
-      { key: K.ZEN_RESET_HOURS, label: "禅模式计数重置（小时）", type: "number", min: 0, max: 8760, default: 24, description: "无新消息超过该时长计数重置；0 = 不自动重置" },
-      { key: "zen_reset_counts", label: "立即清零禅模式计数", type: "boolean", description: "打开即清零全部用户计数并自动复位" },
+      { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: K.ZEN_ESCALATION, label: "禅模式计数升级", type: "boolean", description: "按用户累计自动回复条数：超过警告阈值发警告，超过拉黑阈值举报骚扰并拉黑并提示" },
+      { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: K.ZEN_WARN_AFTER, label: "禅模式警告阈值（条）", type: "number", min: 1, max: 1000, default: 10, description: "自动回复超过该条数发出警告" },
+      { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: K.ZEN_BLOCK_AFTER, label: "禅模式拉黑阈值（条）", type: "number", min: 2, max: 1000, default: 20, description: "自动回复超过该条数举报骚扰并拉黑；必须大于警告阈值" },
+      { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: K.ZEN_RESET_HOURS, label: "禅模式计数重置（小时）", type: "number", min: 0, max: 8760, default: 24, description: "无新消息超过该时长计数重置；0 = 不自动重置" },
+      { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: "zen_reset_counts", label: "立即清零禅模式计数", type: "boolean", description: "打开即清零全部用户计数并自动复位" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_ENABLED, label: "启用验证", type: "boolean", description: "陌生人私聊时发送验证题" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.NO_GROUP_REJECT, label: "无共同群直接拒绝", type: "boolean", description: "无共同群的陌生人回复拒绝说明后举报并拉黑，不走验证；查不到共同群数时不误伤" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_MODE, label: "验证方式", type: "select", description: "只保留表情与个位算数两种", options: [
@@ -2638,6 +2638,11 @@ class PMCaptchaPlugin extends Plugin {
         const zenKeys = new Set<string>([K.ENABLED, K.ZEN, K.ZEN_ESCALATION, K.ZEN_WARN_AFTER,
           K.ZEN_BLOCK_AFTER, K.ZEN_RESET_HOURS, "zen_reset_counts"]);
         patch = Object.fromEntries(Object.entries(patch).filter(([k]) => zenKeys.has(k)));
+      } else {
+        // 禅模式关闭时其相关功能临时失效：面板变灰禁用，后端同步忽略对禅模式子项的写入（禅模式开关本身可操作）
+        const zenSubKeys = new Set<string>([K.ZEN_ESCALATION, K.ZEN_WARN_AFTER,
+          K.ZEN_BLOCK_AFTER, K.ZEN_RESET_HOURS, "zen_reset_counts"]);
+        patch = Object.fromEntries(Object.entries(patch).filter(([k]) => !zenSubKeys.has(k)));
       }
       const boolKeys = [K.ENABLED, K.ZEN, K.ZEN_ESCALATION, K.CAP_ENABLED, K.NO_GROUP_REJECT, K.INITIATIVE] as const;
       for (const k of boolKeys) {
