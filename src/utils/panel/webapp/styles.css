@@ -467,3 +467,21 @@ body.tg-dark .log-ERROR{color:#ef9a9a}
 .user-list-empty{font-size:14px;opacity:.55;padding:10px 2px}
 .field-group.field-disabled .user-list-row{pointer-events:none}
 @media (prefers-reduced-motion: reduce){.refresh-user-list.spinning .material-icons-round{animation:none}}
+
+/* Batch upload candidates + OpenList upload section */
+.upload-intro{font-size:13.5px;line-height:1.55;text-align:left;margin-bottom:10px}
+.upload-list{display:flex;flex-direction:column;gap:8px;max-height:46vh;overflow-y:auto;text-align:left}
+.upload-candidate{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-radius:14px;
+  background:var(--surface-2,rgba(127,127,127,.12));cursor:pointer}
+.upload-candidate input[type="checkbox"]{width:20px;height:20px;flex:none;margin-top:2px;accent-color:var(--ios-blue,#0a84ff)}
+.upload-candidate.upload-disabled{opacity:.55;cursor:not-allowed}
+.upload-main{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+.upload-title{font-size:15px;font-weight:600;line-height:1.4;word-break:break-all}
+.upload-meta{font-size:12.5px;opacity:.65;line-height:1.45;word-break:break-all}
+.upload-note{font-size:12.5px;line-height:1.5;opacity:.8;word-break:break-all;text-align:left}
+.openlist-upload{margin-top:6px;padding-top:14px;border-top:1px solid var(--fill,rgba(127,127,127,.18))}
+.openlist-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.openlist-row input[type="text"]{flex:1;min-width:140px}
+.openlist-row input[type="file"]{flex:1;min-width:0;font:inherit;font-size:14px}
+.openlist-dir-row{display:block;width:100%;text-align:left;padding:10px 12px;border-radius:12px;
+  background:var(--surface-2,rgba(127,127,127,.12));color:var(--text);word-break:break-all}

@@ -1009,9 +1009,8 @@ function timestampSuffix(date = new Date()): string {
   );
 }
 
-/** Copy the enabled file into backups/third-party/. Returns relative path. */
-export function backupThirdPartyPlugin(name: string): string {
-  const src = enabledPluginPath(name);
+/** Copy one plugin file into backups/third-party/. Returns relative path. */
+export function backupPluginFile(name: string, src: string): string {
   const dir = thirdPartyBackupDir();
   fs.mkdirSync(dir, { recursive: true });
   let dest = path.join(dir, `${name}.${timestampSuffix()}.ts`);
@@ -1021,6 +1020,11 @@ export function backupThirdPartyPlugin(name: string): string {
   }
   fs.copyFileSync(src, dest);
   return path.relative(process.cwd(), dest);
+}
+
+/** Copy the enabled file into backups/third-party/. Returns relative path. */
+export function backupThirdPartyPlugin(name: string): string {
+  return backupPluginFile(name, enabledPluginPath(name));
 }
 
 function ensureDirs(): void {
@@ -1476,4 +1480,303 @@ export function uninstallPluginByName(
   }
   fs.renameSync(src, dest);
   return { name, thirdParty: false, movedTo: path.relative(process.cwd(), dest) };
+}
+
+/* ------------------------------------------------------------------ */
+/* Panel batch upload: user-supplied .ts files, inspect then install.  */
+/* ------------------------------------------------------------------ */
+
+/** Single-batch cap for panel plugin uploads. */
+export const MAX_UPLOAD_FILES_PER_BATCH = 50;
+
+export interface UploadedPluginCandidate {
+  /** Original file name as picked by the user (basename only). */
+  fileName: string;
+  /** Plugin name derived from the file name ("" when unusable). */
+  name: string;
+  sizeBytes: number;
+  /** Looks like a Musegram plugin (cmdHandlers + Plugin subclass/default export). */
+  isPlugin: boolean;
+  /** May be selected for install. */
+  installable: boolean;
+  /** Why it cannot be installed (empty when installable). */
+  reasons: string[];
+  version: string | null;
+  desc: string;
+  commands: string[];
+  auto: boolean;
+  autoKinds: string[];
+  /** Human-readable conflict / overwrite notes, shown before install. */
+  conflicts: string[];
+  /** Existing state the upload would land on. */
+  existing: "enabled" | "disabled" | "available" | "builtin" | "none";
+  /** Catalog version when the name exists in a source manifest. */
+  catalogVersion: string | null;
+  /** Where the file lands if installed now. */
+  landsAs: "enabled" | "disabled" | null;
+}
+
+/**
+ * Best-effort command names from a plugin source: keys of the
+ * cmdHandlers object literal plus `this.cmdHandlers["x"] = ...`
+ * registrations. Display/conflict detection only; the loader is the
+ * authority once the plugin actually loads.
+ */
+export function extractPluginCommands(content: string): string[] {
+  const commands = new Set<string>();
+  for (const m of content.matchAll(
+    /cmdHandlers\s*\[\s*["'`]([A-Za-z0-9_\-]+)["'`]\s*\]\s*=/g,
+  )) {
+    commands.add(m[1]);
+  }
+  const start = content.search(/cmdHandlers\b[\s\S]{0,300}?=\s*\{/);
+  if (start >= 0) {
+    const open = content.indexOf("{", start);
+    let depth = 0;
+    let end = -1;
+    for (let i = open; i < content.length; i++) {
+      const ch = content[i];
+      if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        if (depth === 0) {
+          end = i;
+          break;
+        }
+      }
+    }
+    if (end > open) {
+      const body = content.slice(open + 1, end);
+      // Keys at depth 1: `name`, `name:`, `"name":`, `'name':`.
+      let d = 0;
+      let token = "";
+      const flush = () => {
+        const t = token.trim();
+        token = "";
+        if (!t) return;
+        const m = t.match(
+          /^(?:["'`]([A-Za-z0-9_\-]+)["'`]|([A-Za-z_$][A-Za-z0-9_$]*))\s*(?::[\s\S]*)?$/,
+        );
+        if (m) commands.add(m[1] || m[2]);
+      };
+      for (let i = 0; i < body.length; i++) {
+        const ch = body[i];
+        if (ch === "{" || ch === "[" || ch === "(") d++;
+        else if (ch === "}" || ch === "]" || ch === ")") d--;
+        if (ch === "," && d === 0) flush();
+        else if (d === 0) token += ch;
+        else if (token && !token.includes(":")) token += ch;
+      }
+      flush();
+    }
+  }
+  return [...commands].slice(0, 100);
+}
+
+function descFromUploadedSource(content: string): string {
+  const head = content.slice(0, 20000);
+  const m =
+    head.match(/description\s*[:=]\s*`([^`]{2,400})`/) ||
+    head.match(/description\s*[:=]\s*"([^"]{2,400})"/) ||
+    head.match(/description\s*[:=]\s*'([^']{2,400})'/);
+  if (!m) return "";
+  const first = m[1]
+    .replace(/\\n/g, "\n")
+    .replace(/<[^>]+>/g, "")
+    .split("\n")
+    .map((x) => x.trim())
+    .filter(Boolean)[0];
+  return first ? first.slice(0, 120) : "";
+}
+
+/** Command -> owning plugin, across enabled + installed-disabled files. */
+function existingCommandOwners(excludeName: string): Map<string, string> {
+  const owners = new Map<string, string>();
+  for (const dir of [pluginsDir(), disabledDir()]) {
+    for (const name of listTsNames(dir)) {
+      if (name === excludeName) continue;
+      const content = readFileOrNull(path.join(dir, `${name}.ts`));
+      if (!content) continue;
+      for (const cmd of extractPluginCommands(content)) {
+        if (!owners.has(cmd)) owners.set(cmd, name);
+      }
+    }
+  }
+  return owners;
+}
+
+/**
+ * Inspect one user-uploaded .ts file without writing anything:
+ * plugin shape, version, commands, auto side-effect classification
+ * (classifyPluginSource) and conflicts against what is already here.
+ */
+export function inspectUploadedPlugin(
+  fileName: string,
+  content: string,
+  catalog: PluginCatalog,
+): UploadedPluginCandidate {
+  const base = path.basename(String(fileName || "")).trim();
+  const sizeBytes = Buffer.byteLength(content || "", "utf8");
+  const reasons: string[] = [];
+  const conflicts: string[] = [];
+
+  let name = "";
+  if (!base.toLowerCase().endsWith(".ts") || base.toLowerCase().endsWith(".d.ts")) {
+    reasons.push("不是 .ts 插件文件");
+  } else {
+    name = base.slice(0, -3);
+    if (!isValidPluginName(name)) {
+      reasons.push(`插件名不合规：${name || "(空)"}（仅字母/数字/_/-，且以字母或数字开头）`);
+      name = "";
+    }
+  }
+  if (sizeBytes > MAX_PLUGIN_FILE_BYTES) {
+    reasons.push(
+      `文件 ${(sizeBytes / 1024 / 1024).toFixed(2)} MB 超过单文件 ${MAX_PLUGIN_FILE_BYTES / 1024 / 1024} MB 上限`,
+    );
+  }
+  if (!content || !content.trim()) reasons.push("文件内容为空");
+
+  const isPlugin =
+    /\bcmdHandlers\b/.test(content || "") &&
+    (/\bextends\s+Plugin\b/.test(content || "") ||
+      /\bexport\s+default\b/.test(content || ""));
+  if (content && content.trim() && !isPlugin) {
+    reasons.push("非插件文件：未检测到 Plugin 子类与 cmdHandlers");
+  }
+
+  const cls = content ? classifyPluginSource(content) : { auto: false, kinds: [] };
+  const commands = content ? extractPluginCommands(content) : [];
+  const version = content ? parseVersionHeader(content) : null;
+  const entry = name ? catalog[name] : undefined;
+
+  let existing: UploadedPluginCandidate["existing"] = "none";
+  if (name && isBuiltinPlugin(name)) {
+    existing = "builtin";
+    reasons.push(`与内置插件 ${name} 同名，内置插件在设置页「内置插件」开关，不能上传覆盖`);
+  } else if (name) {
+    const enabledContent = readFileOrNull(enabledPluginPath(name));
+    const disabledContent = readFileOrNull(disabledPluginPath(name));
+    const availableContent = readFileOrNull(availablePluginPath(name));
+    if (enabledContent !== null) {
+      existing = "enabled";
+      conflicts.push(
+        hashContent(enabledContent) === hashContent(content)
+          ? "与已启用版本内容相同，安装将原样覆盖"
+          : "将覆盖已启用插件，覆盖前自动备份原文件到 backups/third-party/",
+      );
+    } else if (disabledContent !== null) {
+      existing = "disabled";
+      conflicts.push("已安装但未启用，上传将覆盖该副本（覆盖前自动备份），仍需手动启用");
+    } else if (availableContent !== null) {
+      existing = "available";
+      conflicts.push("官方源已有同名插件（未安装），上传版将作为本地第三方插件安装");
+    }
+    if (entry) {
+      const src =
+        !entry.source || entry.source === "official"
+          ? "官方源"
+          : `第三方源${entry.sourceName ? `「${entry.sourceName}」` : ""}`;
+      conflicts.push(
+        `${src}清单中有同名插件${entry.version ? ` v${entry.version}` : ""}，上传版不写入清单，后续商城更新可能覆盖上传版`,
+      );
+    }
+    if (commands.length) {
+      const owners = existingCommandOwners(name);
+      for (const cmd of commands) {
+        const owner = owners.get(cmd);
+        if (owner) conflicts.push(`命令 .${cmd} 与已安装插件 ${owner} 冲突`);
+      }
+    }
+  }
+  if (cls.auto) {
+    conflicts.push(
+      `自动类插件（${cls.kinds.join("/")}）：安装后默认不启用，须在商城点「启用」或发 .tpm enable ${name || "<name>"} 手动启用`,
+    );
+  }
+
+  const installable = reasons.length === 0 && !!name && isPlugin;
+  const landsAs = !installable
+    ? null
+    : existing === "enabled"
+      ? "enabled"
+      : cls.auto || existing === "disabled"
+        ? "disabled"
+        : "enabled";
+
+  return {
+    fileName: base,
+    name,
+    sizeBytes,
+    isPlugin,
+    installable,
+    reasons,
+    version,
+    desc: content ? descFromUploadedSource(content) : "",
+    commands,
+    auto: cls.auto,
+    autoKinds: cls.kinds,
+    conflicts,
+    existing,
+    catalogVersion: entry?.version || null,
+    landsAs,
+  };
+}
+
+/**
+ * Install one user-uploaded plugin file. Same landing rules as
+ * installPluginByName: a fresh auto side-effect plugin (or one that
+ * was installed-but-disabled) lands in plugins-disabled/ and is never
+ * enabled by installing; updating an already-enabled plugin keeps it
+ * enabled; a pure-command fresh install lands enabled. Any existing
+ * copy that would be overwritten or removed is backed up first into
+ * backups/third-party/. plugins-available/ and plugins.json are left
+ * untouched: an upload is a local third-party copy.
+ */
+export function installUploadedPlugin(
+  fileName: string,
+  content: string,
+  catalog: PluginCatalog,
+): InstallOutcome {
+  const candidate = inspectUploadedPlugin(fileName, content, catalog);
+  if (!candidate.installable) {
+    throw new Error(
+      `${candidate.fileName || fileName}：${candidate.reasons.join("；") || "不可安装"}`,
+    );
+  }
+  const name = candidate.name;
+  ensureDirs();
+  const enabledPath = enabledPluginPath(name);
+  const disabledPath = disabledPluginPath(name);
+  const wasEnabled = fs.existsSync(enabledPath);
+  const wasDisabled = fs.existsSync(disabledPath);
+  const landDisabled = !wasEnabled && (candidate.auto || wasDisabled);
+
+  let backupPath: string | undefined;
+  if (wasEnabled) backupPath = backupPluginFile(name, enabledPath);
+  if (wasDisabled && (landDisabled || !wasEnabled)) {
+    // The disabled copy is about to be overwritten or removed.
+    const p = backupPluginFile(name, disabledPath);
+    if (!backupPath) backupPath = p;
+  }
+
+  fs.writeFileSync(landDisabled ? disabledPath : enabledPath, content, "utf8");
+  if (!landDisabled && wasDisabled) fs.unlinkSync(disabledPath);
+
+  return {
+    name,
+    action: landDisabled
+      ? "installed-disabled"
+      : wasEnabled
+        ? "updated"
+        : "remote",
+    enabled: !landDisabled,
+    auto: candidate.auto,
+    autoKinds: candidate.autoKinds,
+    version: candidate.version,
+    remoteVersion: candidate.catalogVersion,
+    thirdParty: true,
+    backupPath,
+    sourceName: "本地上传",
+  };
 }

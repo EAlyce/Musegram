@@ -33,6 +33,7 @@ const BUILTIN_IDS = [
   "sudo",
   "env",
   "tpm",
+  "openlist",
 ] as const;
 
 function writeEnvKey(key: string, value: string): boolean {
@@ -490,6 +491,83 @@ function registerBuiltinPlugins(): void {
   });
 }
 
+function registerOpenList(): void {
+  const {
+    openListSettingsValues,
+    updateOpenListConfig,
+    OPENLIST_DEFAULTS,
+    OPENLIST_LIMITS,
+  } = require("./openlistService") as typeof import("./openlistService");
+  registerPanelSettings({
+    id: "openlist",
+    title: "OpenList",
+    description: "OpenList 网盘配置与文件上传：填地址后可用用户名/密码登录，或直接填 Token；密码与 Token 脱敏保存、不回显",
+    category: "插件配置",
+    icon: "☁️",
+    alwaysShow: true,
+    getSchema: (): PanelSettingField[] => [
+      {
+        key: "baseUrl",
+        label: "OpenList 地址",
+        type: "string",
+        placeholder: "https://example.com:5244",
+        default: OPENLIST_DEFAULTS.baseUrl,
+        maxLength: OPENLIST_LIMITS.baseUrlMaxLength,
+        description: "OpenList 服务地址，含端口（如有），不要带末尾斜杠",
+      },
+      {
+        key: "username",
+        label: "用户名",
+        type: "string",
+        placeholder: "admin",
+        default: OPENLIST_DEFAULTS.username,
+        maxLength: OPENLIST_LIMITS.usernameMaxLength,
+        description: "用用户名/密码登录时填写；已填 Token 可留空",
+      },
+      {
+        key: "password",
+        label: "密码",
+        type: "password",
+        secret: true,
+        default: "",
+        maxLength: OPENLIST_LIMITS.secretMaxLength,
+        description: "脱敏保存不回显；修改时先清空再输入新密码，清空即删除已存密码",
+      },
+      {
+        key: "token",
+        label: "Token",
+        type: "password",
+        secret: true,
+        default: "",
+        maxLength: OPENLIST_LIMITS.secretMaxLength,
+        description: "OpenList 后台生成的 Token，填了则优先用 Token、不走密码登录；脱敏保存不回显，修改时先清空再输入，清空即删除",
+      },
+      {
+        key: "defaultPath",
+        label: "默认上传路径",
+        type: "string",
+        placeholder: "/",
+        default: OPENLIST_DEFAULTS.defaultPath,
+        maxLength: OPENLIST_LIMITS.pathMaxLength,
+        description: "上传区默认打开的目录，可在上传时改选其他目录",
+      },
+      {
+        key: "timeoutSec",
+        label: "请求超时（秒）",
+        type: "number",
+        min: OPENLIST_LIMITS.timeoutMinSec,
+        max: OPENLIST_LIMITS.timeoutMaxSec,
+        default: OPENLIST_DEFAULTS.timeoutSec,
+        description: "登录、测试连接、列目录的超时；文件上传本体不限时",
+      },
+    ],
+    getValues: async () => openListSettingsValues(),
+    setValues: async (patch: Record<string, unknown>) => {
+      await updateOpenListConfig(patch);
+    },
+  });
+}
+
 export function registerBuiltinPanelProviders(): void {
   registerBuiltinPlugins();
   registerPanelSelf();
@@ -499,6 +577,7 @@ export function registerBuiltinPanelProviders(): void {
   registerSudo();
   registerEnv();
   registerTpm();
+  registerOpenList();
 }
 
 export function unregisterBuiltinPanelProviders(): void {

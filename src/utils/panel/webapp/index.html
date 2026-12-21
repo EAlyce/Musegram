@@ -97,7 +97,9 @@
               <button class="segment" id="tpm-tab-builtin" data-tpm-tab="builtin" role="tab" aria-selected="false">官方内置</button>
               <button class="segment" id="tpm-source-btn" role="tab" aria-selected="false">插件源</button>
             </div>
-            <button class="chip filled" id="tpm-install-all" style="margin-left:auto">全部安装</button>
+            <button class="chip outlined" id="tpm-upload-btn" style="margin-left:auto">批量上传</button>
+            <input type="file" id="tpm-upload-input" accept=".ts" multiple hidden />
+            <button class="chip filled" id="tpm-install-all">全部安装</button>
             <button class="chip filled" id="tpm-update-all" style="background:var(--md-sys-color-tertiary);color:var(--md-sys-color-on-tertiary)">全部更新</button>
             <button class="chip danger" id="tpm-uninstall-all">全部卸载</button>
           </div>

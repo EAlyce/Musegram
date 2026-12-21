@@ -68,7 +68,14 @@ export interface PanelSettingField {
   tagPlaceholder?: string;
   /** For tag-list: whether tags can be duplicated */
   tagAllowDuplicates?: boolean;
-  /** Grey out + disable this field while another field equals a value (temporarily inactive). */
+  /**
+   * Temporarily inactive while another field equals a value: the panel
+   * folds the field away (animated, same as collapseWhen) and disables
+   * its controls, so inactive settings of every type stay out of the
+   * way instead of only greying out. The controlling field itself stays
+   * operable. Backend write interception stays whatever the provider's
+   * setValues implements.
+   */
   disabledWhen?: { key: string; equals?: unknown; hint?: string };
   /**
    * Collapse (fold away with animation) this field while a controlling field

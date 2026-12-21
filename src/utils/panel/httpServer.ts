@@ -32,6 +32,7 @@ import {
   applyProviderValues,
 } from "./settingsRegistry";
 import * as tpm from "./tpmService";
+import * as openlist from "./openlistService";
 import * as help from "./helpService";
 import type { PanelSession, PanelStatusSnapshot } from "./types";
 import { getMenuButtonState } from "./menuButton";
@@ -97,21 +98,30 @@ function sendText(
   res.end(text);
 }
 
-async function readBody(req: http.IncomingMessage): Promise<string> {
+async function readBody(
+  req: http.IncomingMessage,
+  maxBytes = 2_000_000,
+): Promise<string> {
   const chunks: Buffer[] = [];
+  let total = 0;
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    if (Buffer.concat(chunks).length > 2_000_000) {
-      throw new Error("request body too large");
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      throw new Error(
+        `请求体过大（上限 ${Math.round(maxBytes / 1024 / 1024)} MB），请减少单批文件数量或大小`,
+      );
     }
+    chunks.push(buf);
   }
   return Buffer.concat(chunks).toString("utf8");
 }
 
 async function parseJsonBody(
   req: http.IncomingMessage,
+  maxBytes?: number,
 ): Promise<Record<string, unknown>> {
-  const raw = await readBody(req);
+  const raw = await readBody(req, maxBytes);
   if (!raw) return {};
   const data = JSON.parse(raw) as unknown;
   if (!data || typeof data !== "object" || Array.isArray(data)) {
@@ -444,6 +454,56 @@ async function routeApi(
     const name = decodeURIComponent(p.slice("/api/tpm/source-file/".length));
     return { status: 200, body: await tpm.tpmReadPluginSource(name) };
   }
+  // Batch upload: up to 50 files x 2 MB of .ts text in one JSON body.
+  if (method === "POST" && p === "/api/tpm/upload/inspect") {
+    const body = await parseJsonBody(req, 120 * 1024 * 1024);
+    return { status: 200, body: await tpm.tpmInspectUploads(body.files) };
+  }
+  if (method === "POST" && p === "/api/tpm/upload/install") {
+    const body = await parseJsonBody(req, 120 * 1024 * 1024);
+    return { status: 200, body: await tpm.tpmInstallUploads(body.files) };
+  }
+
+  // ---- OpenList (config in Settings -> 插件配置 -> OpenList) ----
+  if (method === "POST" && p === "/api/openlist/test") {
+    return { status: 200, body: await openlist.testOpenListConnection() };
+  }
+  if (method === "GET" && p === "/api/openlist/dirs") {
+    return {
+      status: 200,
+      body: await openlist.listOpenListDirs(url.searchParams.get("path") || undefined),
+    };
+  }
+  if (method === "PUT" && p === "/api/openlist/upload") {
+    const contentLength = Number(req.headers["content-length"]);
+    if (!Number.isFinite(contentLength) || contentLength < 0) {
+      return { status: 411, body: { error: "缺少文件大小（Content-Length），无法上传" } };
+    }
+    // Raw file body, streamed straight through to OpenList.
+    try {
+      return {
+        status: 200,
+        body: await openlist.uploadToOpenList({
+          dirPath: url.searchParams.get("dir") || undefined,
+          fileName: url.searchParams.get("name") || "",
+          body: req,
+          contentLength,
+        }),
+      };
+    } catch (e) {
+      // Drain whatever the client is still sending (bounded) so the
+      // specific failure reason reaches the panel instead of a reset.
+      await Promise.race([
+        new Promise<void>((resolve) => {
+          req.once("end", resolve);
+          req.once("error", resolve);
+          req.resume();
+        }),
+        new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+      ]);
+      throw e;
+    }
+  }
 
   // ---- Help / plugins ----
   if (method === "GET" && p === "/api/help") {
@@ -501,6 +561,8 @@ async function routeApi(
       .filter((x) => {
         // System plugins always show
         if (x.category === "系统") return true;
+        // Built-in service configs (e.g. OpenList) always show
+        if (x.alwaysShow) return true;
         // Check if plugin is loaded
         return loadedPluginNames.has(x.id);
       })

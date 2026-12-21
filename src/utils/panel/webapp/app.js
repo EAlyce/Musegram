@@ -185,6 +185,12 @@
         linesEl.appendChild(div);
         if (stickBottom) linesEl.scrollTop = linesEl.scrollHeight;
       },
+      updateLast(line) {
+        if (closed) return;
+        const last = linesEl.lastElementChild;
+        if (last) last.textContent = line;
+        else this.push(line);
+      },
       setProgress(done, total) {
         if (closed || !total) return;
         fillEl.classList.remove("indeterminate");
@@ -1146,6 +1152,169 @@
     loadTpm(tpmTab === "builtin" ? "remote" : tpmTab);
   }
 
+  /* ===== Batch upload install: pick .ts files -> 检测 -> candidates -> install ===== */
+  const UPLOAD_MAX_FILES = 50;
+  const UPLOAD_MAX_BYTES = 2 * 1024 * 1024;
+  let uploadBusy = false;
+
+  function uploadCandidateRow(item, index) {
+    const badges = [];
+    if (!item.isPlugin) badges.push('<span class="badge err">非插件文件</span>');
+    else if (item.installable) badges.push('<span class="badge ok">可安装</span>');
+    else badges.push('<span class="badge err">不可安装</span>');
+    if (item.auto) {
+      badges.push(`<span class="badge warn">自动${item.autoKinds?.length ? " · " + escape(item.autoKinds.join("/")) : ""} · 默认不启用</span>`);
+    }
+    if (item.existing === "enabled") badges.push('<span class="badge warn">覆盖已启用</span>');
+    else if (item.existing === "disabled") badges.push('<span class="badge warn">覆盖未启用副本</span>');
+    else if (item.existing === "available") badges.push('<span class="badge warn">与官方源同名</span>');
+    else if (item.existing === "builtin") badges.push('<span class="badge err">内置同名</span>');
+    const meta = [];
+    if (item.version) meta.push("v" + item.version);
+    if (item.catalogVersion) meta.push("清单 v" + item.catalogVersion);
+    meta.push((item.sizeBytes / 1024).toFixed(1) + " KB");
+    if (item.commands?.length) meta.push("命令 " + item.commands.map((c) => "." + c).join(" "));
+    const notes = [...(item.reasons || []), ...(item.conflicts || [])]
+      .map((x) => `<div class="upload-note">${escape(x)}</div>`).join("");
+    return `<label class="upload-candidate ${item.installable ? "" : "upload-disabled"}">
+      <input type="checkbox" data-upload-index="${index}" ${item.installable ? "checked" : "disabled"} />
+      <span class="upload-main">
+        <span class="upload-title">${escape(item.name || item.fileName)} ${badges.join(" ")}</span>
+        <span class="upload-meta">${escape(item.fileName)} · ${escape(meta.join(" · "))}</span>
+        ${item.desc ? `<span class="upload-meta">${escape(cleanDesc(item.desc))}</span>` : ""}
+        ${notes}
+      </span>
+    </label>`;
+  }
+
+  async function startTpmUploadInstall(picked, candidates, btn) {
+    const selected = candidates.filter((item, i) => {
+      const box = document.querySelector(`[data-upload-index="${i}"]`);
+      return item.installable && box && box.checked;
+    });
+    if (!selected.length) { toast("请先勾选要安装的插件"); return; }
+    if (uploadBusy) return;
+    uploadBusy = true;
+    const doneBtn = setBtnLoading(btn, "安装中…");
+    closeModal();
+    const stream = createStreamBox("批量上传安装");
+    let okCount = 0;
+    const failed = [];
+    try {
+      for (let i = 0; i < selected.length; i++) {
+        const item = selected[i];
+        const file = picked.find((f) => f.fileName === item.fileName && f.name === item.name)
+          || picked.find((f) => f.fileName === item.fileName);
+        stream.push(`⏳ 正在安装 ${item.name}（${i + 1}/${selected.length}）…`);
+        try {
+          if (!file) throw new Error("文件内容丢失，请重新选择");
+          const r = await post("/tpm/upload/install", {
+            files: [{ fileName: file.fileName, content: file.content }],
+          });
+          if (r.failed?.length) throw new Error(r.failed[0].error);
+          const d = (r.details || [])[0] || {};
+          okCount++;
+          let line = d.enabled === false
+            ? `✅ 已安装 ${item.name}，自动类默认不启用，点「启用」或发 .tpm enable ${item.name} 后生效`
+            : `✅ 已安装并启用 ${item.name}${d.version ? " v" + d.version : ""}`;
+          if (d.backupPath) line += `；原文件已备份到 ${d.backupPath}`;
+          stream.updateLast(line);
+        } catch (e) {
+          failed.push(item.name + "：" + e.message);
+          stream.updateLast(`❌ 失败 ${item.name}：${e.message}`);
+        }
+        stream.setProgress(i + 1, selected.length);
+      }
+    } finally {
+      uploadBusy = false;
+      doneBtn();
+    }
+    let summary = `📊 批量上传安装完成：成功 ${okCount}/${selected.length}，失败 ${failed.length}`;
+    if (failed.length) summary += `；失败：${failed.join("；")}`;
+    stream.finish(summary);
+    refreshAfterOp(tpmTab === "builtin" ? "remote" : tpmTab);
+  }
+
+  async function handleTpmUploadPick(fileList) {
+    const files = [...(fileList || [])];
+    if (!files.length || uploadBusy) return;
+    if (files.length > UPLOAD_MAX_FILES) {
+      toast(`单批最多 ${UPLOAD_MAX_FILES} 个文件，本次选了 ${files.length} 个，请分批上传`, 4500);
+      return;
+    }
+    haptic();
+    // Read locally first; oversize files are listed but never sent.
+    const picked = [];
+    const localRejected = [];
+    for (const file of files) {
+      if (file.size > UPLOAD_MAX_BYTES) {
+        localRejected.push({
+          fileName: file.name, name: file.name.replace(/\.ts$/i, ""),
+          sizeBytes: file.size, isPlugin: false, installable: false,
+          reasons: [`文件 ${(file.size / 1024 / 1024).toFixed(2)} MB 超过单文件 2 MB 上限`],
+          version: null, desc: "", commands: [], auto: false, autoKinds: [],
+          conflicts: [], existing: "none", catalogVersion: null, landsAs: null,
+        });
+        continue;
+      }
+      try {
+        const content = await file.text();
+        picked.push({
+          fileName: file.name,
+          name: file.name.replace(/\.ts$/i, ""),
+          content,
+        });
+      } catch {
+        localRejected.push({
+          fileName: file.name, name: file.name.replace(/\.ts$/i, ""),
+          sizeBytes: file.size, isPlugin: false, installable: false,
+          reasons: ["文件读取失败，请重新选择"],
+          version: null, desc: "", commands: [], auto: false, autoKinds: [],
+          conflicts: [], existing: "none", catalogVersion: null, landsAs: null,
+        });
+      }
+    }
+    const listHtml = files.map((f) =>
+      `<div class="upload-note">${escape(f.name)} · ${(f.size / 1024).toFixed(1)} KB</div>`).join("");
+    let candidates = null;
+    modal("批量上传插件",
+      `<div class="upload-intro">已选 ${files.length} 个文件（单文件上限 2 MB，单批上限 ${UPLOAD_MAX_FILES} 个）。点「检测」识别插件、版本、命令与冲突，再勾选安装。自动类插件安装后默认不启用。</div>` +
+      `<div class="upload-list">${listHtml}</div><div id="upload-candidates"></div>`,
+      [
+        { label: "取消", primary: false },
+        {
+          label: "检测", primary: true, keepOpen: true,
+          action: async () => {
+            const btn = [...document.querySelectorAll("#modal-actions .btn")]
+              .find((b) => b.textContent.includes("检测"));
+            if (!btn || btn.disabled || uploadBusy) return;
+            const doneBtn = setBtnLoading(btn, "检测中…");
+            try {
+              const data = picked.length
+                ? await post("/tpm/upload/inspect", {
+                    files: picked.map((f) => ({ fileName: f.fileName, content: f.content })),
+                  })
+                : { items: [] };
+              candidates = [...(data.items || []), ...localRejected];
+              const box = $("#upload-candidates");
+              if (box) {
+                box.innerHTML =
+                  `<div class="upload-intro">检测完成：${candidates.length} 个文件，${candidates.filter((x) => x.installable).length} 个可安装。勾选后点「安装所选」，逐个增量安装，覆盖前自动备份。</div>` +
+                  `<div class="upload-list">${candidates.map(uploadCandidateRow).join("")}</div>`;
+              }
+              btn.textContent = "安装所选";
+              btn.onclick = () => startTpmUploadInstall(picked, candidates || [], btn);
+            } catch (e) {
+              toast("❌ 检测失败：" + e.message, 4500);
+            } finally {
+              if (btn.textContent !== "安装所选") doneBtn();
+              else { btn.disabled = false; btn.classList.remove("loading"); }
+            }
+          },
+        },
+      ]);
+  }
+
   /* ===== SSE-based TPM update all (stream box, 5 visible lines, scrollable log) ===== */
   function startTpmUpdateStream() {
     const btn = $("#tpm-update-all");
@@ -1467,12 +1636,15 @@
     // 权限组下方不再内嵌管理员卡片
   }
 
-  /* disabledWhen: grey out + disable fields while a controlling field matches
-     (e.g. pmcaptcha zen mode on -> verification settings temporarily inactive).
-     collapseWhen: fold the field away (animated) while a controlling field
-     matches — numeric sub-settings whose feature is off stay out of the way
-     and expand when the feature turns on. Array = fold on any match.
-     Folding is presentational only; values are kept and still submitted. */
+  /* disabledWhen: the field is temporarily inactive while a controlling
+     field matches (e.g. pmcaptcha zen mode on -> verification settings
+     inactive; zen mode off -> zen sub-settings inactive). Inactive
+     fields of every type fold away (animated) and their controls are
+     disabled — not just numeric ones, and not merely greyed out.
+     collapseWhen: same folding, declared separately (array = fold on
+     any match). The controlling switch itself has neither condition
+     and stays operable. Folding is presentational only; values are
+     kept, and the backend still intercepts writes to inactive fields. */
   function fieldControlValue(form, key) {
     const el = form.elements[key];
     if (!el) return undefined;
@@ -1535,7 +1707,8 @@
       const off = f.disabledWhen ? conditionMatches(form, f.disabledWhen) : false;
       const conds = Array.isArray(f.collapseWhen) ? f.collapseWhen
         : f.collapseWhen ? [f.collapseWhen] : [];
-      const folded = conds.some((c) => conditionMatches(form, c));
+      // Temporarily inactive (disabledWhen) folds too, every field type.
+      const folded = off || conds.some((c) => conditionMatches(form, c));
       group.classList.toggle("field-disabled", off && !folded);
       group.setAttribute("aria-disabled", off || folded ? "true" : "false");
       group.querySelectorAll("input,select,textarea,button").forEach((el) => {
@@ -1551,7 +1724,7 @@
         }
         note.textContent = f.disabledWhen.hint;
       } else if (note) note.remove();
-      if (conds.length) setFieldFolded(group, folded);
+      setFieldFolded(group, folded);
     });
   }
   function wireDisabledState(schema, form) {
@@ -1589,19 +1762,192 @@
       if (!el || el.dataset.hotWired) return;
       el.dataset.hotWired = "1";
       const apply = () => {
+        // Secret fields show a masked placeholder: only save after the
+        // user actually typed, so tapping in and out never clears or
+        // overwrites the stored secret with the mask.
+        if (f.secret && !el.dataset.hotDirty) return;
         let v;
         if (f.type === "boolean") v = el.checked;
         else if (f.type === "number") { v = clampNumber(f, el.value); el.value = v; }
         else v = String(el.value).slice(0, f.maxLength || (f.type === "textarea" ? 10000 : 500));
+        if (f.secret) delete el.dataset.hotDirty;
         hotSave(id, { [f.key]: v }, el, f.label + " 已生效");
       };
       if (f.type === "boolean" || f.type === "select") {
         el.addEventListener("change", apply);
       } else {
-        el.addEventListener("input", () => hotSaveDebounced(id + ":" + f.key, apply));
+        el.addEventListener("input", () => {
+          el.dataset.hotDirty = "1";
+          if (f.secret && String(el.value).includes("••••")) {
+            // Typing over the masked placeholder: drop the mask prefix
+            // so the new secret replaces it instead of appending to it.
+            el.value = String(el.value).replace(/^[^•]*•+/, "");
+          }
+          hotSaveDebounced(id + ":" + f.key, apply);
+        });
         el.addEventListener("blur", () => { clearTimeout(hotTimers[id + ":" + f.key]); apply(); });
       }
     });
+  }
+
+  /* ===== OpenList: test connection + directory picker + multi-file upload ===== */
+  let openlistBusy = false;
+
+  function renderOpenListUploadSection(values) {
+    const dir = values.defaultPath || "/";
+    return `<div class="field-group openlist-upload" id="openlist-upload">
+      <label>上传文件到 OpenList</label>
+      <div class="openlist-row">
+        <button type="button" class="btn sm outlined" id="openlist-test">测试连接</button>
+        <span class="hint" id="openlist-test-result"></span>
+      </div>
+      <div class="openlist-row">
+        <input type="text" id="openlist-dir" maxlength="500" value="${escape(dir)}" placeholder="/" aria-label="目标目录" />
+        <button type="button" class="btn sm outlined" id="openlist-pick-dir">选择目录</button>
+      </div>
+      <div class="openlist-row">
+        <input type="file" id="openlist-files" multiple aria-label="选择要上传的文件" />
+      </div>
+      <div class="openlist-row">
+        <button type="button" class="btn sm filled" id="openlist-upload-btn">上传所选文件</button>
+        <span class="hint">多选文件逐个上传到目标目录，进度在弹窗显示；失败会给出具体原因</span>
+      </div>
+    </div>`;
+  }
+
+  async function openOpenListDirPicker(currentPath, onPick) {
+    let data;
+    try {
+      data = await get("/openlist/dirs?path=" + encodeURIComponent(currentPath || "/"));
+    } catch (e) {
+      toast("❌ 列目录失败：" + e.message, 4500);
+      return;
+    }
+    const rows = (data.dirs || []).map((d) =>
+      `<button type="button" class="btn text openlist-dir-row" data-openlist-dir="${escape(d.path)}">📁 ${escape(d.name)}</button>`).join("");
+    modal("选择 OpenList 目录",
+      `<div class="upload-intro">当前目录：${escape(data.path)}</div>` +
+      `<div class="upload-list">${rows || '<div class="upload-note">此目录下没有子目录</div>'}</div>`,
+      [
+        ...(data.parent ? [{
+          label: "上级目录", primary: false, keepOpen: true,
+          action: () => openOpenListDirPicker(data.parent, onPick),
+        }] : []),
+        { label: "取消", primary: false },
+        {
+          label: "使用此目录", primary: true,
+          action: () => onPick(data.path),
+        },
+      ]);
+    $$("[data-openlist-dir]").forEach((b) => {
+      b.onclick = () => openOpenListDirPicker(b.dataset.openlistDir, onPick);
+    });
+  }
+
+  function uploadOneToOpenList(file, dir, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      const qs = "?dir=" + encodeURIComponent(dir) + "&name=" + encodeURIComponent(file.name);
+      xhr.open("PUT", API + "/openlist/upload" + qs);
+      if (TOKEN) xhr.setRequestHeader("Authorization", "Bearer " + TOKEN);
+      xhr.setRequestHeader("Content-Type", "application/octet-stream");
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable && onProgress) onProgress(e.loaded, e.total);
+      };
+      xhr.onload = () => {
+        let data = null;
+        try { data = JSON.parse(xhr.responseText || "null"); } catch { /* 非 JSON */ }
+        if (xhr.status >= 200 && xhr.status < 300 && data && data.ok) resolve(data);
+        else reject(new Error((data && data.error) || ("上传失败（HTTP " + xhr.status + "）")));
+      };
+      xhr.onerror = () => reject(new Error("网络连接失败，上传中断"));
+      xhr.onabort = () => reject(new Error("上传已取消"));
+      xhr.send(file);
+    });
+  }
+
+  function wireOpenListUploadSection(form) {
+    const section = form.querySelector("#openlist-upload");
+    if (!section) return;
+    const dirInput = section.querySelector("#openlist-dir");
+    const filesInput = section.querySelector("#openlist-files");
+    const testBtn = section.querySelector("#openlist-test");
+    const testResult = section.querySelector("#openlist-test-result");
+    // Editing 默认上传路径 above retargets the upload directory live.
+    const defaultPathInput = form.elements.defaultPath;
+    if (defaultPathInput) {
+      defaultPathInput.addEventListener("input", () => {
+        dirInput.value = defaultPathInput.value.trim() || "/";
+      });
+    }
+    testBtn.onclick = async () => {
+      if (testBtn.disabled) return;
+      haptic();
+      const doneBtn = setBtnLoading(testBtn, "测试中…");
+      testResult.textContent = "";
+      try {
+        const r = await post("/openlist/test", {});
+        testResult.textContent = "✅ " + (r.message || "连接正常");
+        toast("✅ OpenList " + (r.message || "连接正常"), 3500);
+      } catch (e) {
+        testResult.textContent = "❌ " + e.message;
+        toast("❌ OpenList 测试失败：" + e.message, 5000);
+      } finally {
+        doneBtn();
+      }
+    };
+    section.querySelector("#openlist-pick-dir").onclick = async (e) => {
+      const btn = e.currentTarget;
+      if (btn.disabled) return;
+      haptic();
+      const doneBtn = setBtnLoading(btn, "读取中…");
+      try {
+        await openOpenListDirPicker(dirInput.value.trim() || "/", (picked) => {
+          dirInput.value = picked;
+          toast("目标目录已改为 " + picked, 2000);
+        });
+      } finally {
+        doneBtn();
+      }
+    };
+    section.querySelector("#openlist-upload-btn").onclick = async (e) => {
+      const btn = e.currentTarget;
+      const files = [...(filesInput.files || [])];
+      if (openlistBusy || btn.disabled) return;
+      if (!files.length) { toast("请先选择要上传的文件"); return; }
+      const dir = dirInput.value.trim() || "/";
+      openlistBusy = true;
+      haptic();
+      const doneBtn = setBtnLoading(btn, "上传中…");
+      const stream = createStreamBox("上传到 OpenList");
+      let okCount = 0;
+      const failed = [];
+      try {
+        for (let i = 0; i < files.length; i++) {
+          const file = files[i];
+          stream.push(`⏳ 正在上传 ${file.name}（${i + 1}/${files.length}）到 ${dir} … 0%`);
+          try {
+            const r = await uploadOneToOpenList(file, dir, (loaded, total) => {
+              const pct = total ? Math.round((loaded / total) * 100) : 0;
+              stream.updateLast(`⏳ 正在上传 ${file.name}（${i + 1}/${files.length}）到 ${dir} … ${pct}%`);
+            });
+            okCount++;
+            stream.updateLast(`✅ 已上传 ${file.name} → ${r.path}（${(file.size / 1024).toFixed(1)} KB）`);
+          } catch (err) {
+            failed.push(file.name + "：" + err.message);
+            stream.updateLast(`❌ 上传失败 ${file.name}：${err.message}`);
+          }
+          stream.setProgress(i + 1, files.length);
+        }
+      } finally {
+        openlistBusy = false;
+        doneBtn();
+        filesInput.value = "";
+      }
+      let summary = `📊 OpenList 上传完成：成功 ${okCount}/${files.length}，失败 ${failed.length}`;
+      if (failed.length) summary += `；失败：${failed.join("；")}`;
+      stream.finish(summary);
+    };
   }
 
   async function loadSettingsDetail(id, opts) {
@@ -1657,9 +2003,11 @@
         return;
       }
       
-      form.innerHTML = schema.map((f) => renderGenericField(f, values)).join("");
+      form.innerHTML = schema.map((f) => renderGenericField(f, values)).join("") +
+        (id === "openlist" ? renderOpenListUploadSection(values) : "");
       wireHotFields(id, schema, form);
       wireDisabledState(schema, form);
+      if (id === "openlist") wireOpenListUploadSection(form);
     } catch (e) {
       if (opts?.rethrow) throw e;
       $("#settings-form").innerHTML = `<div class="empty">❌ ${escape(e.message)}</div>`;
@@ -2278,6 +2626,16 @@
     $("#tpm-update-all").onclick = startTpmUpdateStream;
     $("#tpm-install-all").onclick = startTpmInstallAll;
     $("#tpm-uninstall-all").onclick = startTpmUninstallAll;
+    $("#tpm-upload-btn").onclick = () => {
+      if (uploadBusy) { toast("批量上传安装进行中，请稍候"); return; }
+      haptic();
+      $("#tpm-upload-input").click();
+    };
+    $("#tpm-upload-input").onchange = (e) => {
+      const files = e.target.files;
+      handleTpmUploadPick(files);
+      e.target.value = "";
+    };
 
     // TPM source
     $("#tpm-source-btn").onclick = async () => {

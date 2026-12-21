@@ -32,7 +32,11 @@ import {
   addRegisteredSource,
   removeRegisteredSource,
   fetchAndValidateSource,
+  inspectUploadedPlugin,
+  installUploadedPlugin,
+  MAX_UPLOAD_FILES_PER_BATCH,
   type PluginCatalog,
+  type UploadedPluginCandidate,
   type InstallOutcome,
   type UninstallOutcome,
 } from "@utils/pluginCatalog";
@@ -650,4 +654,141 @@ export async function tpmListBuiltin(): Promise<{
     };
   });
   return { count: items.length, items };
+}
+
+export type { UploadedPluginCandidate };
+
+export interface UploadedPluginFile {
+  fileName: string;
+  content: string;
+}
+
+function normalizeUploadFiles(files: unknown): UploadedPluginFile[] {
+  if (!Array.isArray(files) || !files.length) {
+    throw new Error("缺少 files（请选择要上传的 .ts 文件）");
+  }
+  if (files.length > MAX_UPLOAD_FILES_PER_BATCH) {
+    throw new Error(
+      `单批最多 ${MAX_UPLOAD_FILES_PER_BATCH} 个文件，本次 ${files.length} 个，请分批上传`,
+    );
+  }
+  return files.map((f) => {
+    const item = (f || {}) as Record<string, unknown>;
+    return {
+      fileName: String(item.fileName || ""),
+      content: typeof item.content === "string" ? item.content : "",
+    };
+  });
+}
+
+/**
+ * Inspect a batch of user-picked .ts files (panel 批量上传 -> 检测):
+ * per-file plugin shape / version / commands / auto badge / conflicts,
+ * plus batch-internal duplicate names and command clashes. Writes
+ * nothing; the user then picks which candidates to install.
+ */
+export async function tpmInspectUploads(files: unknown): Promise<{
+  count: number;
+  installable: number;
+  items: UploadedPluginCandidate[];
+}> {
+  const list = normalizeUploadFiles(files);
+  let catalog: PluginCatalog = {};
+  try {
+    catalog = (await getPluginCatalog()).catalog;
+  } catch {
+    catalog = {};
+  }
+  const items = list.map((f) => inspectUploadedPlugin(f.fileName, f.content, catalog));
+  const seenNames = new Map<string, string>();
+  const seenCommands = new Map<string, string>();
+  for (const item of items) {
+    if (item.name) {
+      const first = seenNames.get(item.name);
+      if (first) {
+        item.installable = false;
+        item.landsAs = null;
+        item.reasons.push(`本批内与 ${first} 重名（同为插件 ${item.name}），仅保留第一个可装`);
+      } else {
+        seenNames.set(item.name, item.fileName);
+      }
+    }
+    for (const cmd of item.commands) {
+      const owner = seenCommands.get(cmd);
+      if (owner && owner !== item.name) {
+        item.conflicts.push(`命令 .${cmd} 与本批插件 ${owner} 冲突`);
+      } else if (!owner) {
+        seenCommands.set(cmd, item.name);
+      }
+    }
+  }
+  return {
+    count: items.length,
+    installable: items.filter((x) => x.installable).length,
+    items,
+  };
+}
+
+/**
+ * Install the selected uploaded files one by one (incremental load per
+ * plugin, never a full reload). Auto side-effect plugins land in
+ * plugins-disabled/ and are not loaded here; explicit enable only.
+ */
+export async function tpmInstallUploads(files: unknown): Promise<{
+  ok: string[];
+  failed: Array<{ name: string; error: string }>;
+  details: InstallOutcome[];
+}> {
+  const list = normalizeUploadFiles(files);
+  return withLock(async () => {
+    let catalog: PluginCatalog = {};
+    try {
+      catalog = (await getPluginCatalog()).catalog;
+    } catch {
+      catalog = {};
+    }
+    const ok: string[] = [];
+    const failed: Array<{ name: string; error: string }> = [];
+    const details: InstallOutcome[] = [];
+    const seen = new Set<string>();
+    for (const file of list) {
+      const label = file.fileName || "(未命名文件)";
+      try {
+        const candidate = inspectUploadedPlugin(file.fileName, file.content, catalog);
+        if (candidate.name && seen.has(candidate.name)) {
+          throw new Error(`本批内重名插件 ${candidate.name}，已跳过后一份`);
+        }
+        if (candidate.name) seen.add(candidate.name);
+        const outcome = installUploadedPlugin(file.fileName, file.content, catalog);
+        try {
+          const db = await getDatabase();
+          db.data[outcome.name] = {
+            url: db.data[outcome.name]?.url || "",
+            desc: candidate.desc || db.data[outcome.name]?.desc,
+            _updatedAt: Date.now(),
+          };
+          await db.write();
+        } catch (e) {
+          logger.error(`[panel-tpm] record upload ${outcome.name} failed`, e);
+        }
+        if (outcome.enabled) {
+          try {
+            await incrementalLoad(outcome.name);
+          } catch (e) {
+            throw new Error(
+              `文件已写入 plugins/${outcome.name}.ts，但增量加载失败：${e instanceof Error ? e.message : String(e)}（已安排全量重载兜底）`,
+            );
+          }
+        }
+        ok.push(outcome.name);
+        details.push(outcome);
+      } catch (e: unknown) {
+        failed.push({
+          name: label,
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
+    }
+    return { ok, failed, details };
+  });
 }

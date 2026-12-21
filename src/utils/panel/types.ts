@@ -84,6 +84,25 @@ export interface PanelSettingField {
   tagPlaceholder?: string;
   /** For tag-list: whether tags can be duplicated */
   tagAllowDuplicates?: boolean;
+  /**
+   * Temporarily inactive while another field equals a value: the panel
+   * folds the field away (animated) and disables its controls. The
+   * controlling field itself stays operable. Backend write interception
+   * stays whatever the provider's setValues implements.
+   */
+  disabledWhen?: { key: string; equals?: unknown; hint?: string };
+  /**
+   * Collapse (fold away with animation) this field while a controlling
+   * field equals a value. An array folds when any condition matches.
+   * Purely presentational.
+   */
+  collapseWhen?:
+    | { key: string; equals?: unknown }
+    | Array<{ key: string; equals?: unknown }>;
+  /** For user-list: hide per-item remove (read-only list). */
+  userListReadonly?: boolean;
+  /** For user-list: count unit label. */
+  userListCountUnit?: string;
 }
 
 export interface PanelSettingsProvider {
@@ -95,6 +114,11 @@ export interface PanelSettingsProvider {
   category?: string;
   /** Optional icon emoji for UI. */
   icon?: string;
+  /**
+   * Always list this provider in Settings, even when its id is not a
+   * loaded plugin (built-in service configs such as OpenList).
+   */
+  alwaysShow?: boolean;
   getSchema: () => PanelSettingField[] | Promise<PanelSettingField[]>;
   getValues: () => Record<string, unknown> | Promise<Record<string, unknown>>;
   setValues: (
