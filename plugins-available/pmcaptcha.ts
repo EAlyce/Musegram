@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.14
+// @musegram-plugin-version: 1.0.15
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -410,6 +410,9 @@ const wl = {
   del:   (id: number) => {
     set(D.WHITELIST, cfg.whitelist().filter(x => x !== id));
     set(D.WL_ADDED, cfg.wlAdded().filter(r => Number(r?.id) !== id));
+    // 同步删已验证记录：已验证与白名单是两份独立放行名单，
+    // 只删白名单时用户仍凭已验证记录放行，移除/测试看起来无效
+    rec.delVerified(id);
   },
   clear: ()           => { set(D.WHITELIST, []); set(D.WL_ADDED, []); }
 };
@@ -3232,7 +3235,7 @@ class PMCaptchaPlugin extends Plugin {
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "pass_wl", label: "通过动作：加入白名单", type: "boolean", description: "验证通过后加入白名单，下次免验证" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.INITIATIVE, label: "主动发出的消息加白", type: "boolean", description: "我方主动发出消息时，对方自动加入白名单放行" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.HISTORY_WL, label: "有历史对话加白", type: "boolean", description: "历史对话中存在我方发出的消息（主动发过/聊过）时自动加入白名单放行" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "whitelist_users", label: "白名单列表", type: "user-list", description: "头像 / 昵称 / 用户名 / ID / 最早私聊时间（加白时间）；无头像显示 Musegram 图标；点刷新实时拉取，点 × 移除单项" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "whitelist_users", label: "白名单列表", type: "user-list", description: "白名单与已验证用户合并显示（标注来源）：头像 / 昵称 / 用户名 / ID / 时间 / 来源；无头像显示 Musegram 图标；点刷新实时拉取，点 × 移除同时删白名单与已验证记录，下次私聊重新走验证" },
       { key: "blacklist_users", label: "黑名单列表", type: "user-list", description: "被拦截/拉黑用户：头像 / 昵称 / 用户名 / ID / 时间 / 原因；无头像显示 Musegram 图标；点刷新实时拉取，点 × 移除并解除拉黑" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.HISTORY_COUNT, label: "聊天记录过白阈值", type: "number", min: -1, max: 1000, default: -1, description: "历史消息数达到该值自动通过；-1 = 禁用" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.GROUPS_IN_COMMON, label: "共同群过白阈值", type: "number", min: -1, max: 10000, default: -1, description: "共同群达到该值自动通过；-1 = 禁用" },
@@ -3253,8 +3256,11 @@ class PMCaptchaPlugin extends Plugin {
       // 列表数据：先用持久缓存/既有记录组装，后台批量解析最多等 2.5 秒，
       // 超时先返回已有数据（解析继续在后台跑，下次刷新即补齐），面板不卡。
       loadUserInfoCache();
-      const wlIds = cfg.whitelist().filter(id => id > 0).slice(-500);
-      const verifiedById = new Map(cfg.verified().map((r: any) => [r.id, r]));
+      // 白名单与已验证是两份独立放行名单，面板合并显示并标注来源；
+      // 只显示白名单时，已验证用户删不掉、删了也仍放行（测试无效的根因）
+      const wlOnlyIds = cfg.whitelist().filter(id => id > 0);
+      const verifiedById = new Map(cfg.verified().filter((r: any) => Number(r?.id) > 0).map((r: any) => [Number(r.id), r]));
+      const wlIds = [...new Set([...wlOnlyIds, ...verifiedById.keys()])].slice(-500);
       const addedById = new Map(cfg.wlAdded().filter(r => r && Number(r.id) > 0).map(r => [Number(r.id), r.time]));
       const pmLogEntries = cfg.pmLog().filter(r => r && Number(r.id) > 0).slice(-50).reverse()
         .map(r => ({ id: Number(r.id), name: r.name, username: r.username, time: r.time, result: r.result }));
@@ -3267,7 +3273,7 @@ class PMCaptchaPlugin extends Plugin {
       try { client = await getGlobalClient(); } catch {}
       if (client) {
         const allIds = [...wlIds, ...pmLogEntries.map(e => e.id), ...blacklistEntries.map(e => e.id)];
-        const wlMissingTime = wlIds.filter(id => !addedById.get(id));
+        const wlMissingTime = wlOnlyIds.filter(id => !addedById.get(id));
         await withTimeout(refreshUserListData(client, allIds, wlMissingTime), 2500, undefined);
         // 后台回填可能已写入加白时间，重新读取
         for (const r of cfg.wlAdded()) {
@@ -3291,9 +3297,13 @@ class PMCaptchaPlugin extends Plugin {
           ...(e.result ? { result: e.result } : {}),
         };
       };
+      const wlOnlySet = new Set(wlOnlyIds);
       const whitelistUsers = wlIds.map(id => {
         const rec: any = verifiedById.get(id);
-        return buildRow({ id, name: rec?.name, username: rec?.username, time: addedById.get(id) });
+        const inWl = wlOnlySet.has(id);
+        const source = inWl && rec ? "白名单+已验证" : inWl ? "白名单" : "已验证";
+        return buildRow({ id, name: rec?.name, username: rec?.username,
+          time: addedById.get(id) || rec?.time, result: source });
       });
       const pmLogUsers = pmLogEntries.map(buildRow);
       const blacklistUsers = blacklistEntries.map(buildRow);
@@ -3405,13 +3415,16 @@ class PMCaptchaPlugin extends Plugin {
       words(K.WL_WORDS);
       words(K.BL_WORDS);
       if (Array.isArray(patch["whitelist_users"])) {
-        // 面板白名单列表移除单项：前端回传剩余 ID，只保留仍在白名单内的（不借此新增）
-        const current = new Set(cfg.whitelist());
+        // 面板白名单列表移除单项：前端回传剩余 ID，只保留仍在合并名单内的（不借此新增）；
+        // 被移除者同时删白名单与已验证记录，否则仍凭已验证放行
+        const current = new Set([...cfg.whitelist(),
+          ...cfg.verified().map(r => Number(r.id)).filter(id => id > 0)]);
         const keep = (patch["whitelist_users"] as unknown[])
           .map(v => Number(v)).filter(id => Number.isInteger(id) && id > 0 && current.has(id));
         const keepSet = new Set(keep);
-        set(D.WHITELIST, [...keepSet].slice(0, 10000));
+        set(D.WHITELIST, cfg.whitelist().filter(id => keepSet.has(id)).slice(0, 10000));
         set(D.WL_ADDED, cfg.wlAdded().filter(r => keepSet.has(Number(r?.id))));
+        set(D.VERIFIED, cfg.verified().filter(r => keepSet.has(Number(r.id))));
       }
       if (Array.isArray(patch["blacklist_users"])) {
         // 面板黑名单列表移除单项：前端回传剩余 ID，被移除者删失败记录并解除拉黑
