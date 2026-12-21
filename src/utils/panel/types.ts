@@ -120,6 +120,14 @@ export interface PanelStatusSnapshot {
   menuButtonUrl: string;
   /** 最近一次失败原因（成功时无） */
   menuButtonError?: string;
+  displayName: string;
+  /** 进程运行时长（秒） */
+  uptimeSec: number;
+  botUsername: string;
+  /** MTProto 连接探活（自动刷新时缓存 30 秒，手动刷新强制探活） */
+  mtproto: { connected: boolean | null; label: string };
+  /** 系统资源 + Musegram 进程占用（每次请求现场采样） */
+  resources: import("./systemResources").SystemResources;
 }
 
 export interface TpmRemotePlugin {

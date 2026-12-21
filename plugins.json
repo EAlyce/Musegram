@@ -693,9 +693,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/speedlink.ts"
   },
   "speedtest": {
-    "version": "1.1.0",
+    "version": "1.1.1",
     "desc": "⚡️ 网络速度测试工具 | SpeedTest by Ookla",
-    "sha256": "6ad41071d5c0ef33e297b305c2d52c113cfffcd1be18ce0e66686c5e56b9f260",
+    "sha256": "94f0ffd89aeda3f2fe7716c86cdc60642c4392b253167a53ace5aadfb0acb4d5",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/telebox/main/plugins-available/speedtest.ts"
   },

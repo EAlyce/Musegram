@@ -251,10 +251,11 @@
 
   /* ===== Navigation ===== */
   function navigate(pageName) {
+    if (pageName !== "home") stopHomeAutoRefresh();
     page(pageName);
     $$(".nav-item").forEach((n) => n.classList.toggle("active", n.dataset.go === pageName));
     switch (pageName) {
-      case "home": loadHome(); break;
+      case "home": loadHome(); startHomeAutoRefresh(); break;
       case "tpm": loadTpm("remote"); break;
       case "plugins": loadPlugins(); break;
       case "logs": loadLogs(); break;
@@ -283,12 +284,106 @@
   }
 
   /* ===== Home ===== */
+  // 主页资源占用：手动刷新现场采样；页面可见且停留在主页时每 10 秒自动刷新，
+  // 离开主页或小程序切后台立即停。bot 聊天框状态消息不自动刷新（点击采样一次）。
+  let homeTimer = null;
+  let homeLoading = false;
+  let homeRendered = false;
+
+  function isHomeVisible() {
+    const el = $('.page[data-page="home"]');
+    return !document.hidden && !!el && !el.classList.contains("hidden");
+  }
+  function stopHomeAutoRefresh() {
+    if (homeTimer) { clearInterval(homeTimer); homeTimer = null; }
+  }
+  function startHomeAutoRefresh() {
+    stopHomeAutoRefresh();
+    homeTimer = setInterval(() => {
+      if (!isHomeVisible()) { stopHomeAutoRefresh(); return; }
+      loadHome({ silent: true });
+    }, 10000);
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) stopHomeAutoRefresh();
+    else if (isHomeVisible()) { loadHome({ silent: true }); startHomeAutoRefresh(); }
+  });
+
+  function fmtBytes(bytes) {
+    if (bytes == null || !isFinite(bytes)) return "-";
+    if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(1) + " GB";
+    if (bytes >= 1024 ** 2) return (bytes / 1024 ** 2).toFixed(0) + " MB";
+    return (bytes / 1024).toFixed(0) + " KB";
+  }
+  function fmtUptime(sec) {
+    const v = Math.max(0, Math.floor(sec || 0));
+    const d = Math.floor(v / 86400), h = Math.floor((v % 86400) / 3600);
+    const m = Math.floor((v % 3600) / 60), ss = v % 60;
+    if (d > 0) return `${d}天${h}小时${m}分`;
+    if (h > 0) return `${h}小时${m}分`;
+    return `${m}分${ss}秒`;
+  }
+  function pct1(v) { return v == null || !isFinite(v) ? "-" : v.toFixed(1) + "%"; }
+
+  function resRow(id, label) {
+    return `
+      <div class="res-row">
+        <div class="res-head"><span class="res-label">${label}</span><span class="res-value" id="dyn-${id}">-</span></div>
+        <div class="res-bar"><div class="res-fill" id="dyn-${id}-bar" style="width:0%"></div></div>
+        <div class="res-detail" id="dyn-${id}-detail"></div>
+      </div>`;
+  }
+  function setRes(id, percent, valueText, detailText) {
+    const v = document.getElementById("dyn-" + id);
+    const bar = document.getElementById("dyn-" + id + "-bar");
+    const d = document.getElementById("dyn-" + id + "-detail");
+    if (v) v.textContent = valueText;
+    if (bar) {
+      const p = Math.min(100, Math.max(0, percent || 0));
+      bar.style.width = p + "%";
+      bar.classList.toggle("hot", p >= 85);
+      bar.classList.toggle("warm", p >= 65 && p < 85);
+    }
+    if (d) d.textContent = detailText || "";
+  }
+  function setText(id, text) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  }
+
+  /* 只更新动态数值，不重绘整页（自动刷新不闪、不丢滚动位置） */
+  function updateHomeDynamic(status) {
+    const r = status.resources || {};
+    setText("dyn-uptime", fmtUptime(status.uptimeSec));
+    setText("dyn-mtproto", status.mtproto?.label || "未知");
+    setText("dyn-plugins", `${status.pluginCount ?? "-"} 个 / 命令 ${status.commandCount ?? "-"} 条`);
+    if (r.cpu) setRes("cpu", r.cpu.percent, pct1(r.cpu.percent), `${r.cpu.cores} 核总和`);
+    if (r.memory) setRes("mem", r.memory.percent, pct1(r.memory.percent), `${fmtBytes(r.memory.used)} / ${fmtBytes(r.memory.total)}`);
+    if (r.disk) setRes("disk", r.disk.percent, pct1(r.disk.percent), `${fmtBytes(r.disk.used)} / ${fmtBytes(r.disk.total)}`);
+    if (r.process) {
+      setRes("proc-cpu", r.process.cpuPercent, pct1(r.process.cpuPercent), "全部核心总和口径");
+      setRes("proc-mem", r.process.memoryPercent, fmtBytes(r.process.rss),
+        `占系统内存 ${pct1(r.process.memoryPercent)} · 堆 ${fmtBytes(r.process.heapUsed)} / ${fmtBytes(r.process.heapTotal)} · PID ${r.process.pid}`);
+    }
+    if (r.sampledAt) {
+      setText("dyn-sampled", "更新于 " + new Date(r.sampledAt).toLocaleTimeString("zh-CN", { hour12: false }) + " · 每 10 秒自动刷新");
+    }
+    $("#app-title").textContent = status.displayName || "Musegram Panel";
+    $("#app-sub").textContent = `v${status.version}`;
+  }
+
   async function loadHome(opts) {
+    if (homeLoading && opts?.silent) return;
+    homeLoading = true;
     try {
-      const [status, me, config] = await Promise.all([get("/status"), get("/me"), get("/config")]);
+      const statusPath = "/status" + (opts?.manual ? "?manual=1" : "");
+      if (opts?.silent && homeRendered) {
+        updateHomeDynamic(await get(statusPath));
+        return;
+      }
+      const [status, me, config] = await Promise.all([get(statusPath), get("/me"), get("/config")]);
       const card = $("#home-status");
 
-      // Status icon class
       let statusClass = "err", statusText = "关闭";
       if (status.enabled) {
         if (status.botRunning && status.httpRunning) { statusClass = "ok"; statusText = "全部运行中"; }
@@ -297,7 +392,6 @@
         else { statusClass = "err"; statusText = "已启用但服务未运行"; }
       }
 
-      // Tunnel info
       let tunnelText = "关闭";
       if (config.tunnelRunning && (config.tunnelCurrentUrl || config.tunnelUrl)) {
         tunnelText = config.tunnelCurrentUrl || config.tunnelUrl;
@@ -315,7 +409,6 @@
       ].map(s => `<div class="stat"><div class="label">${s.label}</div><div class="value">${s.value}</div></div>`).join("");
 
       card.innerHTML = `
-        <!-- Hero -->
         <div class="hero-card">
           <div class="hero-row">
             <img src="/logo-circle.png" alt="" class="hero-logo" width="56" height="56" />
@@ -330,13 +423,51 @@
           </div>
         </div>
 
-        <!-- Stats -->
         <div class="card info-card elevation-1">
           <div class="info-section-title">系统概览</div>
           <div class="stats">${stats}</div>
         </div>
 
-        <!-- Service Info -->
+        <div class="card info-card elevation-1">
+          <div class="info-section-title">运行状态</div>
+          <div class="info-rows">
+            <div class="info-row">
+              <div class="info-icon"><span class="material-icons-round">schedule</span></div>
+              <div class="info-label">运行时长</div>
+              <div class="info-value" id="dyn-uptime">-</div>
+            </div>
+            <div class="info-row">
+              <div class="info-icon"><span class="material-icons-round">extension</span></div>
+              <div class="info-label">插件 / 命令</div>
+              <div class="info-value" id="dyn-plugins">-</div>
+            </div>
+            <div class="info-row">
+              <div class="info-icon"><span class="material-icons-round">hub</span></div>
+              <div class="info-label">MTProto</div>
+              <div class="info-value" id="dyn-mtproto">-</div>
+            </div>
+            <div class="info-row">
+              <div class="info-icon"><span class="material-icons-round">smart_toy</span></div>
+              <div class="info-label">面板 Bot</div>
+              <div class="info-value mono">${status.botUsername ? "@" + escape(status.botUsername) : "未配置"}</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card info-card elevation-1">
+          <div class="info-section-title">资源占用</div>
+          ${resRow("cpu", "CPU")}
+          ${resRow("mem", "内存")}
+          ${resRow("disk", "硬盘")}
+        </div>
+
+        <div class="card info-card elevation-1">
+          <div class="info-section-title">Musegram 占用</div>
+          ${resRow("proc-cpu", "进程 CPU")}
+          ${resRow("proc-mem", "进程内存")}
+          <div class="res-sampled" id="dyn-sampled"></div>
+        </div>
+
         <div class="card info-card elevation-1">
           <div class="info-section-title">服务状态</div>
           <div class="info-rows">
@@ -363,7 +494,6 @@
           </div>
         </div>
 
-        <!-- User Info -->
         <div class="card info-card elevation-1">
           <div class="info-section-title">用户信息</div>
           <div class="info-rows">
@@ -385,12 +515,13 @@
           </div>
         </div>
       `;
-
-      $("#app-title").textContent = status.displayName || "Musegram Panel";
-      $("#app-sub").textContent = `v${status.version}`;
+      homeRendered = true;
+      updateHomeDynamic(status);
     } catch (e) {
       if (opts?.rethrow) throw e;
-      toast("加载首页失败: " + e.message);
+      if (!opts?.silent) toast("加载首页失败: " + e.message);
+    } finally {
+      homeLoading = false;
     }
   }
 
@@ -1938,7 +2069,7 @@
         else if (current === "settings") await loadSettings(opts);
         else if (current === "settings-detail" && currentSettingsId) await loadSettingsDetail(currentSettingsId, opts);
         else if (current === "settings-admin") await loadAdminsTab(opts);
-        else await loadHome(opts);
+        else await loadHome({ ...opts, manual: true });
         // Keep the spin visible briefly even on a fast local response
         const elapsed = Date.now() - started;
         if (elapsed < 450) await new Promise((r) => setTimeout(r, 450 - elapsed));
@@ -1950,7 +2081,7 @@
         try { tg?.HapticFeedback?.notificationOccurred("error"); } catch {}
       } finally {
         refreshing = false;
-        doneBtn();
+        btn.disabled = false;
         btn.classList.remove("refreshing");
         btn.removeAttribute("aria-busy");
       }

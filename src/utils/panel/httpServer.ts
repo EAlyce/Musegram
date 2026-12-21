@@ -36,6 +36,7 @@ import * as help from "./helpService";
 import type { PanelSession, PanelStatusSnapshot } from "./types";
 import { getMenuButtonState } from "./menuButton";
 import { readMergedLog } from "@utils/logFile";
+import { sampleSystemResources } from "./systemResources";
 
 const WEBAPP_DIR = path.join(__dirname, "webapp");
 const MIME: Record<string, string> = {
@@ -146,11 +147,42 @@ async function requireSession(
   return session;
 }
 
-async function buildStatus(): Promise<PanelStatusSnapshot> {
+// MTProto 探活缓存：主页自动刷新每 10 秒一次，getMe 不必每次都打；
+// 手动刷新（?manual=1）强制探活。资源占用则每次请求都现场采样。
+let mtprotoCache: { at: number; connected: boolean | null; label: string } | null = null;
+async function probeMtproto(force: boolean): Promise<{ connected: boolean | null; label: string }> {
+  if (!force && mtprotoCache && Date.now() - mtprotoCache.at < 30_000) {
+    return { connected: mtprotoCache.connected, label: mtprotoCache.label };
+  }
+  let connected: boolean | null = null;
+  let label = "未知";
+  try {
+    const { getGlobalClient } = require("@utils/runtimeManager");
+    const client = await getGlobalClient();
+    await Promise.race([
+      client.getMe(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 3000)),
+    ]);
+    connected = true;
+    label = "✅ 已连接";
+  } catch {
+    connected = false;
+    label = "❌ 探活失败";
+  }
+  mtprotoCache = { at: Date.now(), connected, label };
+  return { connected, label };
+}
+
+async function buildStatus(manual = false): Promise<PanelStatusSnapshot> {
   const cfg = await readPanelConfig();
   const ownerId = await getOwnerId();
   const { isBotRunning } = require("./botService");
   const mb = getMenuButtonState();
+  const [resources, mtproto, pluginCount] = await Promise.all([
+    sampleSystemResources(),
+    probeMtproto(manual),
+    help.listLoadedPlugins().then((x) => x.length).catch(() => 0),
+  ]);
   return {
     enabled: cfg.enabled,
     botConfigured: !!cfg.botToken,
@@ -161,11 +193,16 @@ async function buildStatus(): Promise<PanelStatusSnapshot> {
     adminCount: cfg.admins.length + (ownerId ? 1 : 0),
     ownerId,
     version: readDisplayVersion(),
-    pluginCount: (await help.listLoadedPlugins()).length,
+    pluginCount,
     commandCount: listCommands().length,
     menuButtonBound: mb.bound,
     menuButtonUrl: mb.url,
     menuButtonError: mb.error,
+    displayName: cfg.displayName || "Musegram Panel",
+    uptimeSec: Math.floor(process.uptime()),
+    botUsername: cfg.botUsername || "",
+    mtproto,
+    resources,
   };
 }
 
@@ -312,7 +349,7 @@ async function routeApi(
   }
 
   if (method === "GET" && p === "/api/status") {
-    return { status: 200, body: await buildStatus() };
+    return { status: 200, body: await buildStatus(url.searchParams.get("manual") === "1") };
   }
 
   // ---- Logs: one merged page (level filter + search) ----

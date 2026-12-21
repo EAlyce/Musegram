@@ -1,4 +1,4 @@
-// @telebox-plugin-version: 1.1.0
+// @telebox-plugin-version: 1.1.1
 import { openStore as JSONFilePreset } from "@utils/lowdbStore";
 /**
  * SpeedNext plugin for Musegram - Network Speed Test
@@ -73,8 +73,8 @@ interface SpeedtestConfig {
   preferred_type?: MessageType;
   /** 自动模式候选实测次数（1-5，默认 3） */
   attempts?: number;
-  /** 上次实测最优节点缓存，自动模式优先复测 */
-  best_server?: { id: number; down: number; up: number; at: number };
+  /** 本机上次实测最优节点缓存（只由本机实测写入，不预置任何节点），自动模式优先复测 */
+  best_server?: { id: number; name?: string; location?: string; down: number; up: number; at: number };
 }
 
 interface SpeedtestResult {
@@ -859,14 +859,32 @@ async function testServerAvailability(serverId: number): Promise<{ available: bo
   }
 }
 
-/** 候选节点按 TCP 延迟排序（仅排序，带宽靠实测） */
-async function rankCandidates(limit: number = 8): Promise<ServerInfo[]> {
+/**
+ * 候选节点按 TCP 延迟排序（仅排序，带宽靠实测）。
+ * 候选池取 Ookla 按本机位置返回的前 12 个（不同地区自动适配），
+ * 再按运营商去重排：同运营商节点限速档位往往相同，优先测不同运营商，
+ * 避免有限的实测次数浪费在同档节点上。
+ */
+async function rankCandidates(limit: number = 12): Promise<ServerInfo[]> {
   const servers = (await getAllServers()).slice(0, limit);
   const ranked = await Promise.all(servers.map(async (server) => {
     const ping = server.host ? await tcpPingMs(server.host, server.port || 8080) : null;
     return { ...server, ping: ping ?? undefined, available: ping !== null } as ServerInfo;
   }));
-  return ranked.filter((x) => x.available).sort((a, b) => (a.ping || 999) - (b.ping || 999));
+  const sorted = ranked.filter((x) => x.available).sort((a, b) => (a.ping || 999) - (b.ping || 999));
+  const seenSponsor = new Set<string>();
+  const diversified: ServerInfo[] = [];
+  const rest: ServerInfo[] = [];
+  for (const c of sorted) {
+    const sponsor = (c.name || "").trim().toLowerCase();
+    if (sponsor && !seenSponsor.has(sponsor)) {
+      seenSponsor.add(sponsor);
+      diversified.push(c);
+    } else {
+      rest.push(c);
+    }
+  }
+  return [...diversified, ...rest];
 }
 
 async function selectBestServer(): Promise<number | null> {
@@ -877,11 +895,16 @@ async function selectBestServer(): Promise<number | null> {
 interface SpeedAttempt { id: number; name: string; down: number; up: number; }
 
 /**
- * 自动模式多候选实测取最优：
- * Ookla 自动选服只看延迟，会选到延迟最低但限速的节点（如约 1Gbps），跑不满带宽。
- * 这里依次实测至多 attempts 个候选，取下载+上传总分最高者；
- * 缓存的上次最优节点优先复测，达到缓存成绩 90% 即停（通常只测一次）；
- * 相邻两次成绩进入平台期（差 <3%）也提前停，视为已达线路上限。
+ * 自动模式多候选实测取最优（对所有用户同一逻辑，不预置任何节点）：
+ * Ookla 自动选服只看延迟，会选到延迟最低但限速的节点，跑不满带宽。
+ * 这里依次实测至多 attempts 个候选（候选来自 Ookla 按本机位置返回的列表，
+ * 不同地区/带宽自动适配），取下载+上传总分最高者，最优结果写入本机缓存；
+ * 下次优先复测本机缓存节点，达到缓存成绩 90% 即停（通常只测一次）。
+ * 缓存失效条件：超过 7 天、节点不在本机候选池、或延迟明显劣于当前候选
+ * （换地区/换出口后旧缓存不拖累选服）。
+ * 平台期提前停需有证据已逃离限速档：最优成绩达到最差成绩 1.5 倍后，
+ * 相邻两次差 <3% 才停；若前两个候选成绩相近但可能同为限速档，继续测满，
+ * 避免把限速平台误判为线路上限。
  */
 export async function runSpeedtestBest(
   useSystem: boolean,
@@ -889,23 +912,39 @@ export async function runSpeedtestBest(
 ): Promise<{ result: SpeedtestResult; attempts: SpeedAttempt[] }> {
   const cfg = readConfig();
   const maxAttempts = Math.min(5, Math.max(1, cfg.attempts ?? 3));
-  const cached = cfg.best_server && Date.now() - cfg.best_server.at < 7 * 24 * 3600 * 1000
+  const ranked = await rankCandidates();
+
+  let cached = cfg.best_server && Date.now() - cfg.best_server.at < 7 * 24 * 3600 * 1000
     ? cfg.best_server : null;
+  if (cached && ranked.length > 0) {
+    const inPool = ranked.find((c) => c.id === cached!.id);
+    const bestPing = ranked[0]?.ping ?? 0;
+    if (!inPool || (inPool.ping != null && inPool.ping > bestPing * 3 + 50)) {
+      cached = null;
+    }
+  }
 
   const candidateIds: number[] = [];
   if (cached) candidateIds.push(cached.id);
-  for (const c of await rankCandidates()) {
+  for (const c of ranked) {
     if (!candidateIds.includes(c.id)) candidateIds.push(c.id);
     if (candidateIds.length >= maxAttempts) break;
   }
   if (candidateIds.length === 0) {
     const result = await runSpeedtest(undefined, 0, useSystem);
+    writeConfig({
+      best_server: {
+        id: result.server.id, name: result.server.name, location: result.server.location,
+        down: result.download.bandwidth, up: result.upload.bandwidth, at: Date.now(),
+      },
+    });
     return { result, attempts: [{ id: result.server.id, name: result.server.name, down: result.download.bandwidth, up: result.upload.bandwidth }] };
   }
 
   const attempts: SpeedAttempt[] = [];
   let best: SpeedtestResult | null = null;
   let bestScore = -1;
+  let worstScore = Number.POSITIVE_INFINITY;
   let lastError: any = null;
   const total = Math.min(maxAttempts, candidateIds.length);
   for (let i = 0; i < total; i++) {
@@ -918,8 +957,9 @@ export async function runSpeedtestBest(
       const score = result.download.bandwidth + result.upload.bandwidth;
       attempts.push({ id: result.server.id, name: result.server.name, down: result.download.bandwidth, up: result.upload.bandwidth });
       if (score > bestScore) { bestScore = score; best = result; }
+      if (score < worstScore) worstScore = score;
       if (cached && id === cached.id && score >= 0.9 * (cached.down + cached.up)) break;
-      if (attempts.length >= 2) {
+      if (attempts.length >= 2 && bestScore >= 1.5 * worstScore) {
         const prev = attempts[attempts.length - 2];
         const prevScore = prev.down + prev.up;
         if (Math.abs(score - prevScore) / Math.max(score, prevScore) < 0.03) break;
@@ -930,7 +970,12 @@ export async function runSpeedtestBest(
     }
   }
   if (!best) throw lastError || new Error("全部候选节点测速失败");
-  writeConfig({ best_server: { id: best.server.id, down: best.download.bandwidth, up: best.upload.bandwidth, at: Date.now() } });
+  writeConfig({
+    best_server: {
+      id: best.server.id, name: best.server.name, location: best.server.location,
+      down: best.download.bandwidth, up: best.upload.bandwidth, at: Date.now(),
+    },
+  });
   return { result: best, attempts };
 }
 

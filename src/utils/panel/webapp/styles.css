@@ -376,3 +376,15 @@ body.tg-dark .log-ERROR{color:#ef9a9a}
 .badge{white-space:nowrap;flex:none}
 .plugin-meta{overflow-wrap:break-word;word-break:normal;line-height:1.45}
 .segment{padding:7px 13px;font-size:13.5px}
+
+/* Home resource usage bars */
+.res-row { padding: 8px 0 4px; }
+.res-head { display: flex; justify-content: space-between; align-items: baseline; }
+.res-label { font-size: 0.92rem; font-weight: 600; }
+.res-value { font-size: 0.92rem; font-variant-numeric: tabular-nums; }
+.res-bar { height: 8px; border-radius: 999px; background: rgba(120,120,128,0.18); overflow: hidden; margin: 6px 0 4px; }
+.res-fill { height: 100%; border-radius: 999px; background: #34c759; transition: width 0.6s ease; }
+.res-fill.warm { background: #ff9500; }
+.res-fill.hot { background: #ff3b30; }
+.res-detail { font-size: 0.8rem; opacity: 0.62; font-variant-numeric: tabular-nums; }
+.res-sampled { font-size: 0.78rem; opacity: 0.55; padding-top: 8px; }

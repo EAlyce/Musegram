@@ -3,13 +3,14 @@
  * Properly handles bot lifecycle to avoid 409 Conflict on restart.
  */
 
-import * as fs from "fs";
-import * as os from "os";
 import { Telegraf, Markup } from "telegraf";
 import { logger } from "@utils/logger";
 import { readPanelConfig } from "./configStore";
 import { getOwnerId } from "./owner";
 import { webAppUrl } from "./menuButton";
+import { systemResourceLines } from "./systemResources";
+
+export { systemResourceLines };
 
 // 状态放 globalThis：runtime reload 会清 require 缓存重载本模块，
 // 模块级变量会让旧 Telegraf 实例成孤儿继续轮询，与新实例互相
@@ -134,78 +135,6 @@ function mainKeyboard(baseUrl: string) {
   return Markup.inlineKeyboard(rows as never);
 }
 
-
-// ---- 实时资源占用（状态按钮点击时现场采样） ----
-
-function formatGB(bytes: number): string {
-  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
-}
-
-function cpuTimesTotal(): { idle: number; total: number; cores: number } {
-  const cpus = os.cpus();
-  let idle = 0;
-  let total = 0;
-  for (const cpu of cpus) {
-    idle += cpu.times.idle;
-    total += cpu.times.user + cpu.times.nice + cpu.times.sys + cpu.times.idle + cpu.times.irq;
-  }
-  return { idle, total, cores: cpus.length };
-}
-
-/** 全部 CPU 核心总和占用：两次采样差值（0-100%，非单核口径）。 */
-async function cpuUsagePercent(sampleMs = 500): Promise<{ percent: number; cores: number }> {
-  const a = cpuTimesTotal();
-  await new Promise((r) => setTimeout(r, sampleMs));
-  const b = cpuTimesTotal();
-  const totalDelta = b.total - a.total;
-  const idleDelta = b.idle - a.idle;
-  const percent = totalDelta > 0 ? Math.min(100, Math.max(0, (1 - idleDelta / totalDelta) * 100)) : 0;
-  return { percent, cores: b.cores };
-}
-
-function memoryUsage(): { percent: number; used: number; total: number } {
-  // Linux 用 MemAvailable 口径（与 free/htop 一致），os.freemem 不含可回收缓存会虚高。
-  try {
-    const meminfo = fs.readFileSync("/proc/meminfo", "utf8");
-    const totalKb = Number(/MemTotal:\s+(\d+) kB/.exec(meminfo)?.[1]);
-    const availKb = Number(/MemAvailable:\s+(\d+) kB/.exec(meminfo)?.[1]);
-    if (totalKb > 0 && availKb >= 0) {
-      const total = totalKb * 1024;
-      const used = total - availKb * 1024;
-      return { percent: (used / total) * 100, used, total };
-    }
-  } catch { /* 非 Linux 走 os 口径 */ }
-  const total = os.totalmem();
-  const used = total - os.freemem();
-  return { percent: total > 0 ? (used / total) * 100 : 0, used, total };
-}
-
-function diskUsage(): { percent: number; used: number; total: number } | null {
-  try {
-    const st = fs.statfsSync(process.cwd());
-    const total = st.blocks * st.bsize;
-    const used = total - st.bfree * st.bsize;
-    const avail = st.bavail * st.bsize;
-    // 与 df Use% 同口径：used / (used + avail)
-    const percent = used + avail > 0 ? (used / (used + avail)) * 100 : 0;
-    return { percent, used, total };
-  } catch {
-    return null;
-  }
-}
-
-export async function systemResourceLines(): Promise<string[]> {
-  const [cpu, mem, disk] = await Promise.all([
-    cpuUsagePercent().catch(() => null),
-    Promise.resolve().then(memoryUsage).catch(() => null),
-    Promise.resolve().then(diskUsage).catch(() => null),
-  ]);
-  const lines: string[] = [];
-  if (cpu) lines.push(`CPU：${cpu.percent.toFixed(1)}%（${cpu.cores} 核总和）`);
-  if (mem) lines.push(`内存：${mem.percent.toFixed(1)}%（${formatGB(mem.used)} / ${formatGB(mem.total)}）`);
-  if (disk) lines.push(`硬盘：${disk.percent.toFixed(1)}%（${formatGB(disk.used)} / ${formatGB(disk.total)}）`);
-  return lines;
-}
 
 async function statusText(): Promise<string> {
   const cfg = await readPanelConfig();
