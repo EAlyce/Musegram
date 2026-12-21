@@ -634,6 +634,11 @@
         : p.status === "local"
           ? '<span class="badge warn status-badge">本地</span>'
           : '<span class="badge err status-badge">未装</span>';
+    const lazyBadge = (p.status === "installed" || p.status === "local")
+      ? (p.lazy && !p.loaded
+        ? ' <span class="badge warn">已启用 · 未加载</span>'
+        : ' <span class="badge ok">已加载</span>')
+      : "";
     const autoBadge = p.auto
       ? ` <span class="badge warn">自动${p.autoKinds && p.autoKinds.length ? " · " + escape(p.autoKinds.join("/")) : ""}</span>`
       : "";
@@ -643,7 +648,7 @@
     const updateBadge = p.hasUpdate
       ? ' <span class="badge warn">有更新</span>'
       : "";
-    return statusBadge + autoBadge + thirdPartyBadge + updateBadge;
+    return statusBadge + lazyBadge + autoBadge + thirdPartyBadge + updateBadge;
   }
 
   function pluginVersionLine(p) {

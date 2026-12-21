@@ -138,6 +138,9 @@ export interface TpmRemotePlugin {
   /** Auto side-effect plugin: installs disabled, explicit enable only. */
   auto?: boolean;
   autoKinds?: string[];
+  /** Lazy stub registered but body not loaded yet (pure-command plugins). */
+  lazy?: boolean;
+  loaded?: boolean;
   source?: "official" | "custom";
   /** Owning source id; "local" for plugins in no source manifest. */
   sourceId?: string;

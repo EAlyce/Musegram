@@ -6,7 +6,7 @@
 import fs from "fs";
 import path from "path";
 import { openStore } from "@utils/lowdbStore";
-import { loadPlugins, loadUserPlugin, unloadUserPlugin } from "@utils/pluginManager";
+import { loadPlugins, loadUserPlugin, unloadUserPlugin, getPluginLoadStates } from "@utils/pluginManager";
 import { syncPluginPanelAdapters } from "./settingsRegistry";
 import { logger } from "@utils/logger";
 import type {
@@ -266,6 +266,8 @@ export async function tpmSearch(keyword = ""): Promise<{
         hasUpdate: isWinner ? state.hasUpdate : false,
         auto: state.auto,
         autoKinds: state.autoKinds,
+        lazy: getPluginLoadStates()[name]?.lazy,
+        loaded: getPluginLoadStates()[name]?.loaded,
       });
     }
   }
@@ -285,6 +287,8 @@ export async function tpmSearch(keyword = ""): Promise<{
       status: state.installedDisabled ? "disabled" : "local",
       auto: state.auto,
       autoKinds: state.autoKinds,
+      lazy: getPluginLoadStates()[name]?.lazy,
+      loaded: getPluginLoadStates()[name]?.loaded,
       source: "custom",
       sourceId: "local",
       sourceName: "本地第三方",

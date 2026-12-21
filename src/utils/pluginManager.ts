@@ -48,6 +48,11 @@ interface PluginRecord {
   builtin: boolean;
   /** Per-plugin child scope: unload disposes only this plugin resources. */
   context: GenerationContext;
+  /** Lazy stub: enabled but body not required yet (pure-command user plugins). */
+  lazy?: boolean;
+  loaded: boolean;
+  runtime?: MusegramRuntime;
+  loading?: Promise<Plugin>;
 }
 const pluginRecords = new Map<string, PluginRecord>();
 let pluginLoadDepth = 0;
@@ -254,6 +259,265 @@ function migrateOfficialBuiltinBackToStore(): void {
   }
 }
 
+
+// ── Lazy loading ──────────────────────────────────────────────────────
+// Pure-command user plugins (no listener/cron/timer/setup/eventHandlers)
+// are registered as stubs at startup: only command names + description
+// are parsed statically from source, the plugin body is NOT required.
+// First command invocation transparently loads the body, runs setup,
+// registers listeners/cron (none for pure-command, by classification)
+// and dispatches to the real handler — behaviour identical to eager
+// loading, minus the idle memory. Auto side-effect plugins and all
+// built-ins stay eager so listeners never miss events. If static
+// parsing cannot find the command table, fall back to eager loading.
+
+function isAutoPluginSource(content: string): boolean {
+  return (
+    /\blistenMessageHandler(?!IgnoreEdited)\b/.test(content) ||
+    /\beventHandlers\b/.test(content) ||
+    /^\s+cronTasks\s*[?:=]/m.test(content) ||
+    /cronManager|from\s+["']cron["']|node-cron|scheduleJob/.test(content) ||
+    /(?<!lifecycle\.)\bsetInterval\s*\(/.test(content) ||
+    /^\s+(async\s+)?setup\s*\(/m.test(content)
+  );
+}
+
+/** Statically extract top-level cmdHandlers keys without executing code. */
+function extractCommandNames(content: string): string[] | null {
+  const m = /\bcmdHandlers\b/.exec(content);
+  if (!m) return null;
+  const head = content.slice(m.index + m[0].length, m.index + m[0].length + 400);
+  const m2 = /=\s*\{/.exec(head);
+  if (!m2) return null;
+  let i = m.index + m[0].length + m2.index + m2[0].length - 1;
+  const start = i;
+  let depth = 0;
+  let state: string | null = null;
+  let esc = false;
+  while (i < content.length) {
+    const c = content[i];
+    if (state) {
+      if (esc) esc = false;
+      else if (c === "\\") esc = true;
+      else if (c === state) state = null;
+      i++;
+      continue;
+    }
+    if (content.startsWith("//", i)) {
+      const nl = content.indexOf("\n", i);
+      i = nl < 0 ? content.length : nl;
+      continue;
+    }
+    if (content.startsWith("/*", i)) {
+      const e = content.indexOf("*/", i);
+      i = e < 0 ? content.length : e + 2;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") state = c;
+    else if (c === "{") depth++;
+    else if (c === "}") {
+      depth--;
+      if (depth === 0) break;
+    }
+    i++;
+  }
+  if (depth !== 0) return null;
+  const body = content.slice(start + 1, i);
+  const keys: string[] = [];
+  depth = 0;
+  state = null;
+  esc = false;
+  let j = 0;
+  while (j < body.length) {
+    const c = body[j];
+    if (state) {
+      if (esc) esc = false;
+      else if (c === "\\") esc = true;
+      else if (c === state) state = null;
+      j++;
+      continue;
+    }
+    if (body.startsWith("//", j)) {
+      const nl = body.indexOf("\n", j);
+      j = nl < 0 ? body.length : nl;
+      continue;
+    }
+    if (body.startsWith("/*", j)) {
+      const e = body.indexOf("*/", j);
+      j = e < 0 ? body.length : e + 2;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") { state = c; j++; continue; }
+    if (c === "{" || c === "[" || c === "(") depth++;
+    else if (c === "}" || c === "]" || c === ")") depth--;
+    else if (depth === 0) {
+      const prev = body.slice(0, j).trimEnd();
+      if (!prev || prev.endsWith(",") || prev.endsWith("{")) {
+        // Top-level spread keys cannot be resolved statically: bail eager.
+        if (/^\s*\.\.\./.test(body.slice(j))) return null;
+        const mm = /^\s*([A-Za-z_$][\w$]*|"[^"]+"|'[^']+')\s*(:|,|\(|$)/.exec(body.slice(j));
+        if (mm) {
+          keys.push(mm[1].replace(/^["']|["']$/g, ""));
+          j += mm[0].length;
+          continue;
+        }
+      }
+    }
+    j++;
+  }
+  return keys.length ? [...new Set(keys)] : null;
+}
+
+function extractDescription(content: string, name: string, cmds: string[]): string {
+  const m =
+    /description[^=]*=\s*`([^`]{2,2000})`/.exec(content) ||
+    /description[^=]*=\s*"([^"]{2,2000})"/.exec(content) ||
+    /description[^=]*=\s*'([^']{2,2000})'/.exec(content);
+  let desc = m ? m[1].replace(/\$\{[^}]*\}/g, "").trim() : "";
+  if (!desc) desc = `${name} 插件`;
+  return `${desc}\n命令：${cmds.map((c) => "." + c).join(" ")}（懒加载，首次指令时加载）`;
+}
+
+/** Load a lazy stub's real body once; concurrent calls share the promise. */
+async function ensurePluginLoaded(record: PluginRecord): Promise<Plugin> {
+  if (record.loaded) return record.plugin;
+  if (record.loading) return record.loading;
+  const runtime = record.runtime;
+  if (!runtime) throw new Error(`插件运行时未就绪: ${record.plugin.name}`);
+  record.loading = (async () => {
+    const t0 = Date.now();
+    const mod = dynamicRequireWithDeps(record.file);
+    if (!mod) throw new Error(`插件加载失败: ${record.plugin.name}（require 报错，见日志）`);
+    const plugin = mod.default;
+    if (!isValidPlugin(plugin)) throw new Error(`插件不合法: ${record.plugin.name}`);
+    if (!plugin.name) plugin.name = record.plugin.name;
+    const stub = record.plugin;
+    record.plugin = plugin;
+    record.loaded = true;
+    const idx = validPlugins.indexOf(stub);
+    if (idx >= 0) validPlugins[idx] = plugin;
+    else validPlugins.push(plugin);
+    // Drop stub-only command entries the real plugin does not provide,
+    // then register the real command table (aliases included).
+    for (const [cmd, entry] of [...plugins.entries()]) {
+      if (entry.plugin === stub) plugins.delete(cmd);
+    }
+    registerPluginCommands(record, readAliasList());
+    try {
+      await runPluginSetup(record, runtime);
+    } catch (error) {
+      console.error(`[LAZY] Plugin setup failed: ${plugin.name} (continuing)`, error);
+    }
+    dealListenMessagePlugin(runtime, record);
+    dealCronPlugin(runtime, record);
+    try {
+      // Panel settings adapter appears only after real load; sync it in.
+      const reg = require("./panel/settingsRegistry");
+      reg.syncPluginPanelAdapters?.();
+    } catch { /* panel optional */ }
+    console.log(`[LAZY] ${plugin.name} 首次调用已加载 (${Date.now() - t0}ms)`);
+    return plugin;
+  })();
+  try {
+    return await record.loading;
+  } catch (e) {
+    record.loading = undefined;
+    throw e;
+  }
+}
+
+function makeLazyStub(
+  name: string,
+  content: string,
+  cmds: string[],
+  getRecord: () => PluginRecord,
+): Plugin {
+  const cmdHandlers: Plugin["cmdHandlers"] = {};
+  for (const cmd of cmds) {
+    cmdHandlers[cmd] = async (msg, trigger) => {
+      const real = await ensurePluginLoaded(getRecord());
+      const handler = real.cmdHandlers[cmd];
+      if (!handler) throw new Error(`插件 ${name} 未提供命令 ${cmd}`);
+      await handler(msg, trigger);
+    };
+  }
+  const stub = {
+    name,
+    description: extractDescription(content, name, cmds),
+    cmdHandlers,
+    ignoreEdited: !/ignoreEdited\s*=\s*false/.test(content),
+  } as unknown as Plugin;
+  if (/\bpanelAdapter\b/.test(content)) {
+    // Settings page stays visible; opening it loads the body on demand.
+    (stub as Plugin).panelAdapter = {
+      id: name,
+      title: name,
+      category: "插件配置",
+      getSchema: async () => {
+        const real = await ensurePluginLoaded(getRecord());
+        if (!real.panelAdapter) throw new Error(`插件 ${name} 无设置页`);
+        return real.panelAdapter.getSchema();
+      },
+      getValues: async () => {
+        const real = await ensurePluginLoaded(getRecord());
+        if (!real.panelAdapter) throw new Error(`插件 ${name} 无设置页`);
+        return real.panelAdapter.getValues();
+      },
+      setValues: async (patch) => {
+        const real = await ensurePluginLoaded(getRecord());
+        if (!real.panelAdapter) throw new Error(`插件 ${name} 无设置页`);
+        return real.panelAdapter.setValues(patch);
+      },
+    };
+  }
+  return stub;
+}
+
+/** Try to register a user plugin lazily; returns false to load eagerly. */
+function tryRegisterLazy(
+  pluginPath: string,
+  pluginName: string,
+  runtime: MusegramRuntime,
+  aliasList: Array<{ original: string; final: string }>,
+): boolean {
+  let content: string;
+  try {
+    content = fs.readFileSync(pluginPath, "utf8");
+  } catch {
+    return false;
+  }
+  if (isAutoPluginSource(content)) return false;
+  const cmds = extractCommandNames(content);
+  if (!cmds) return false;
+  let record: PluginRecord;
+  const stub = makeLazyStub(pluginName, content, cmds, () => record);
+  record = {
+    plugin: stub,
+    file: normalizePath(pluginPath),
+    builtin: false,
+    context: runtime.context.createChild(),
+    lazy: true,
+    loaded: false,
+    runtime,
+  };
+  pluginRecords.set(record.file, record);
+  validPlugins.push(stub);
+  registerPluginCommands(record, aliasList);
+  console.log(`[LAZY] ${pluginName} 已启用未加载（命令 ${cmds.join("/")}，首次指令时加载）`);
+  return true;
+}
+
+/** Load state per plugin name, for panel store/help badges. */
+function getPluginLoadStates(): Record<string, { loaded: boolean; lazy: boolean; builtin: boolean }> {
+  const out: Record<string, { loaded: boolean; lazy: boolean; builtin: boolean }> = {};
+  for (const r of pluginRecords.values()) {
+    if (r.plugin.name) {
+      out[r.plugin.name] = { loaded: r.loaded, lazy: !!r.lazy, builtin: r.builtin };
+    }
+  }
+  return out;
+}
+
 async function setPlugins(basePath: string, runtime: MusegramRuntime) {
   const files = fs
     .readdirSync(basePath)
@@ -269,6 +533,9 @@ async function setPlugins(basePath: string, runtime: MusegramRuntime) {
       continue;
     }
     const pluginPath = path.resolve(basePath, file);
+    if (basePath === USER_PLUGIN_PATH && tryRegisterLazy(pluginPath, pluginName, runtime, aliasList)) {
+      continue;
+    }
     const mod = dynamicRequireWithDeps(pluginPath);
     if (!mod) continue;
     const plugin = mod.default;
@@ -279,6 +546,8 @@ async function setPlugins(basePath: string, runtime: MusegramRuntime) {
       file: normalizePath(pluginPath),
       builtin: basePath === DEFAUTL_PLUGIN_PATH,
       context: runtime.context.createChild(),
+      loaded: true,
+      runtime,
     };
     pluginRecords.set(record.file, record);
     validPlugins.push(plugin);
@@ -509,7 +778,7 @@ function trackClientEventHandler<TEvent>(
 }
 
 function dealListenMessagePlugin(runtime: MusegramRuntime, only?: PluginRecord): void {
-  const records = only ? [only] : [...pluginRecords.values()];
+  const records = only ? [only] : [...pluginRecords.values()].filter((r) => r.loaded);
   for (const record of records) {
     const plugin = record.plugin;
     const messageHandler = plugin.listenMessageHandler;
@@ -568,7 +837,7 @@ function dealListenMessagePlugin(runtime: MusegramRuntime, only?: PluginRecord):
 }
 
 function dealCronPlugin(runtime: MusegramRuntime, only?: PluginRecord): void {
-  const records = only ? [only] : [...pluginRecords.values()];
+  const records = only ? [only] : [...pluginRecords.values()].filter((r) => r.loaded);
   for (const record of records) {
     const cronTasks = record.plugin.cronTasks;
     if (!cronTasks) continue;
@@ -610,7 +879,7 @@ async function unloadPluginsForRuntime(runtime: MusegramRuntime) {
     runtime.context.abort(`Unload generation ${runtime.generation}`);
   }
 
-  await runWithConcurrency(oldRecords, 12, (record) =>
+  await runWithConcurrency(oldRecords.filter((r) => r.loaded), 12, (record) =>
     runPluginCleanup(record.plugin, runtime),
   );
   // Dispose per-plugin scopes in parallel: removes listeners/cron/timers.
@@ -640,7 +909,7 @@ async function loadPluginsForRuntime(runtime: MusegramRuntime) {
   // Isolate setup failures: a single plugin setup() throwing must NOT prevent
   // subsequent plugins from being initialized.
   const setupStart = Date.now();
-  await runWithConcurrency([...pluginRecords.values()], 12, async (record) => {
+  await runWithConcurrency([...pluginRecords.values()].filter((r) => r.loaded), 12, async (record) => {
     try {
       await runPluginSetup(record, runtime);
     } catch (error) {
@@ -693,7 +962,7 @@ async function unloadPluginRecord(record: PluginRecord, runtime: MusegramRuntime
   pluginRecords.delete(record.file);
   loadedPluginFiles.delete(record.file);
   record.context.abort(`Plugin unloaded: ${record.plugin.name || record.file}`);
-  await runPluginCleanup(record.plugin, runtime);
+  if (record.loaded) await runPluginCleanup(record.plugin, runtime);
   await record.context.dispose(5_000).catch(() => undefined);
   try {
     delete require.cache[require.resolve(record.file)];
@@ -717,6 +986,10 @@ export async function loadUserPlugin(name: string): Promise<void> {
   const t0 = Date.now();
   const existing = pluginRecords.get(file);
   if (existing) await unloadPluginRecord(existing, runtime);
+  if (tryRegisterLazy(file, name, runtime, readAliasList())) {
+    console.log(`[LAZY] Incremental register ${name} (stub) in ${Date.now() - t0}ms`);
+    return;
+  }
   const mod = dynamicRequireWithDeps(file);
   if (!mod) throw new Error(`插件加载失败: ${name}（require 报错，见日志）`);
   const plugin = mod.default;
@@ -727,6 +1000,8 @@ export async function loadUserPlugin(name: string): Promise<void> {
     file,
     builtin: false,
     context: runtime.context.createChild(),
+    loaded: true,
+    runtime,
   };
   pluginRecords.set(file, record);
   validPlugins.push(plugin);
@@ -864,4 +1139,5 @@ export {
   dealCommandPluginWithMessage,
   getCommandFromMessage,
   getPluginPanelAdapters,
+  getPluginLoadStates,
 };

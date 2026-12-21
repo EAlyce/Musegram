@@ -39,7 +39,9 @@ Musegram 是个人维护的 Telegram userbot 框架。框架与全部官方插�
 - **语言**：TypeScript（CommonJS，esbuild-register / tsx 直接运行，无需预编译）
 - **Telegram 协议**：teleproto（MTProto userbot）
 - **插件架构**：`src/plugin/` 内置系统插件 + `plugins/` 已启用用户插件，
-  支持热重载与单插件增量加载/卸载
+  支持热重载与单插件增量加载/卸载。纯命令型功能插件懒加载：启用后只
+  注册命令入口，首次指令时才加载本体；带监听/定时/启动自动执行的
+  自动类插件与内置插件保持预加载，监听不漏事件
 - **数据存储**：lowdb（JSON，运行时数据位于 `assets/`，不入库）
 - **进程管理**：pm2（`ecosystem.config.js`，内存上限 512M 自动重启）
 - **其它**：sharp / canvas / better-sqlite3 原生模块、cron 定时任务、
