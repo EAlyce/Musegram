@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.2
+// @musegram-plugin-version: 1.0.3
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -125,6 +125,7 @@ const K = {
   BL_WORDS:         "auto_blacklist_words",    // 黑名单关键词列表
   PREMIUM:          "auto_premium",            // Premium 用户策略: "allow"|"ban"|"only"|"none"
   NO_GROUP_REJECT:  "reject_no_common_group",  // 无共同群直接拒绝私聊（回复+举报+拉黑）
+  ZEN:              "zen_mode",                 // 禅模式：最高优先级拒绝所有私聊（静音+归档+回复）
 } as const;
 
 const D = {
@@ -154,6 +155,7 @@ const DEFAULT_CONFIG = {
   [K.BL_WORDS]:         [] as string[],    // 黑名单关键词列表
   [K.PREMIUM]:          "none" as string,  // Premium 策略: allow|ban|only|none
   [K.NO_GROUP_REJECT]:  false,             // 无共同群拒绝，默认关
+  [K.ZEN]:              false,             // 禅模式，默认关
 };
 
 /** Premium 用户策略枚举 */
@@ -317,6 +319,7 @@ const cfg = {
   wlWords:         () => get<string[]>(K.WL_WORDS, []),
   blWords:         () => get<string[]>(K.BL_WORDS, []),
   noGroupReject:   () => get<boolean>(K.NO_GROUP_REJECT, false),
+  zen:             () => get<boolean>(K.ZEN, false),
   premium:         (): PremiumStrategy => {
     const v = get<string>(K.PREMIUM, "none");
     return PREMIUM_STRATEGIES.includes(v as PremiumStrategy) ? v as PremiumStrategy : "none";
@@ -553,8 +556,23 @@ async function blockUser(client: TelegramClient, userId: number): Promise<boolea
 async function deleteHistory(client: TelegramClient, userId: number) {
   try {
     const peer = await resolveInputPeer(client, userId);
-    await client.invoke(new Api.messages.DeleteHistory({ peer, revoke: true, maxId: 0 }));
-    log(LogLevel.INFO, `Deleted history (revoke both sides) ${userId}`);
+    // 双方删除：revoke=true 双方撤回全部消息；justClear=false 删除对话本身
+    // （justClear=true 只清记录、对话框还在）；affectedHistory.offset>0 表示
+    // 还有剩余，循环调用直到 offset=0 才算完全删除对话框和聊天记录。
+    let rounds = 0;
+    for (;;) {
+      const res: any = await client.invoke(new Api.messages.DeleteHistory({
+        peer, justClear: false, revoke: true, maxId: 0,
+      }));
+      rounds++;
+      const offset = Number(res?.offset ?? 0);
+      if (!Number.isFinite(offset) || offset <= 0) break;
+      if (rounds >= 100) {
+        log(LogLevel.WARN, `delete history ${userId}: offset still ${offset} after ${rounds} rounds, stop`);
+        break;
+      }
+    }
+    log(LogLevel.INFO, `Deleted history and dialog (revoke both sides, ${rounds} round(s)) ${userId}`);
   } catch (e) { log(LogLevel.ERROR, `delete history failed ${userId}`, e); }
 }
 
@@ -1223,6 +1241,28 @@ async function executeBlockActions(client: TelegramClient, userId: number) {
   }
 }
 
+// ─── 禅模式 ───────────────────────────────────────────────────────────────────
+// 优先级最高，覆盖白名单/已验证/自动过白/验证/无共同群等全部规则：
+// 所有私聊直接静音归档，并回复提示在共同群中联系。
+const ZEN_REPLY = "该用户已静音归档您的消息，请在共同群中联系";
+const zenInFlight = new Set<number>();
+
+async function handleZenMode(client: TelegramClient, userId: number) {
+  if (zenInFlight.has(userId)) return;
+  zenInFlight.add(userId);
+  try {
+    removeCaptchaState(userId);
+    try {
+      await client.sendMessage(peerTarget(userId), { message: ZEN_REPLY });
+    } catch (e) { log(LogLevel.WARN, `zen reply failed ${userId}`, e); }
+    await muteChat(client, userId);
+    await archiveChat(client, userId);
+    log(LogLevel.INFO, `Zen mode: muted+archived private chat ${userId}`);
+  } finally {
+    zenInFlight.delete(userId);
+  }
+}
+
 // ─── 消息监听 ─────────────────────────────────────────────────────────────────
 
 async function messageListener(message: Api.Message) {
@@ -1243,6 +1283,7 @@ async function messageListener(message: Api.Message) {
     // ─────────────────────────────────────────────────
 
     if (message.out) {
+      if (cfg.zen()) return; // 禅模式覆盖主动对话过白
       if (!cfg.initiative()) return;
       const selfId   = await getSelfId(client);
       const peerId   = (message.peerId as any)?.userId;
@@ -1287,6 +1328,12 @@ async function messageListener(message: Api.Message) {
 
     const botFlag = sender ? isBotFromSender(sender) : await isBot(client, userId);
     if (botFlag) return;
+
+    // 禅模式最高优先级：包括白名单在内所有私聊一律静音归档并回复
+    if (cfg.zen()) {
+      await handleZenMode(client, userId);
+      return;
+    }
 
     if (wl.has(userId)) return;
 
@@ -1424,7 +1471,8 @@ function helpText(section?: string): string {
 • <code>${p}pmc set wl-words &lt;词1 词2…&gt;</code> — 白名单关键词
 • <code>${p}pmc set bl-words &lt;词1 词2…&gt;</code> — 黑名单关键词
 • <code>${p}pmc set premium allow/ban/only/none</code> — Premium 策略
-• <code>${p}pmc set nogroup on/off</code> — 无共同群拒绝私聊（回复+举报+拉黑）</blockquote>
+• <code>${p}pmc set nogroup on/off</code> — 无共同群拒绝私聊（回复+举报+拉黑）
+• <code>${p}pmc zen on/off</code> — 禅模式（最高优先级，拒绝所有私聊含白名单，静音归档并回复）</blockquote>
 
 <b>ℹ️ 使用说明：</b>
 • 验证失败默认执行静音+归档
@@ -1467,7 +1515,7 @@ function helpText(section?: string): string {
 
 <b>失败/通过操作</b>（可复选，空格分隔）
 • <code>${p}pmc set fail block</code> / <code>屏蔽</code> — 屏蔽用户
-• <code>${p}pmc set fail delete</code> / <code>删除</code> — 双方撤回全部对话
+• <code>${p}pmc set fail delete</code> / <code>删除</code> — 双方删除全部消息并删除对话框
 • <code>${p}pmc set fail report</code> / <code>举报</code> — 举报（陌生人骚扰诈骗，举报成功后再拉黑）
 • <code>${p}pmc set fail mute</code> / <code>静音</code> — 永久静音（默认已执行）
 • <code>${p}pmc set fail archive</code> / <code>归档</code> — 归档（默认已执行）
@@ -1612,6 +1660,7 @@ const pmcaptcha = async (message: Api.Message) => {
           `📊 <b>PMCaptcha v${PLUGIN_VERSION}</b>\n\n` +
           `<b>核心设置</b>\n` +
           `• 插件：${cfg.pluginOn() ? "✅ 启用" : "🚫 禁用"}\n` +
+          `• 禅模式：${cfg.zen() ? "🧘 开启（拒绝所有私聊）" : "❌ 关闭"}\n` +
           `• 验证：${cfg.captchaOn() ? "✅ 开启" : "❌ 关闭（默认）"}\n` +
           `• 模式：${htmlEscape(modeLabel(cfg.mode()))}${modeInvalid ? " ⚠️ 原设置无效已自动降级" : ""}\n` +
           `• 超时：${htmlEscape(cfg.timeout() > 0 ? cfg.timeout() + " 秒" : "不限")}\n` +
@@ -1640,6 +1689,23 @@ const pmcaptcha = async (message: Api.Message) => {
       // ╔══════════════════════════════════════╗
       // ║  验证开关 & 模式  (.pmc captcha …)   ║
       // ╚══════════════════════════════════════╝
+
+      case "zen": {
+        const sub = args[1]?.toLowerCase();
+        if (sub === "on" || sub === "off") {
+          set(K.ZEN, sub === "on");
+          await edit(sub === "on"
+            ? "🧘 禅模式已开启：拒绝所有私聊（含白名单），静音归档并回复"
+            : "❌ 禅模式已关闭");
+          break;
+        }
+        await edit(
+          `禅模式：${cfg.zen() ? "🧘 开启" : "❌ 关闭"}\n\n` +
+          `<code>${mainPrefix}pmc zen on/off</code> — 开关禅模式\n` +
+          `最高优先级覆盖全部规则，所有私聊静音归档并回复「${ZEN_REPLY}」`
+        );
+        break;
+      }
 
       case "captcha": {
         const sub = args[1]?.toLowerCase();
@@ -1714,7 +1780,8 @@ const pmcaptcha = async (message: Api.Message) => {
             `<code>wl-words</code>   — 白名单关键词 (空格分隔 或 none清空)\n` +
             `<code>bl-words</code>   — 黑名单关键词 (空格分隔 或 none清空)\n` +
             `<code>premium</code>    — Premium用户策略 (allow/ban/only/none)\n` +
-            `<code>nogroup</code>    — 无共同群拒绝私聊 (on/off)\n\n` +
+            `<code>nogroup</code>    — 无共同群拒绝私聊 (on/off)\n` +
+            `<code>zen</code>        — 禅模式 (on/off，最高优先级拒绝所有私聊)\n\n` +
             ``
           );
           break;
@@ -1916,6 +1983,22 @@ const pmcaptcha = async (message: Api.Message) => {
             }
             set(K.NO_GROUP_REJECT, v === "on");
             await edit(`✅ 无共同群拒绝：${v === "on" ? "✅ 已启用" : "❌ 已禁用"}`);
+            break;
+          }
+
+          // ── 禅模式 ───────────────────────────────────────────────────────
+          case "zen": {
+            const v = args[2]?.toLowerCase();
+            if (!v || !["on", "off"].includes(v)) {
+              await edit(
+                `当前设置：${cfg.zen() ? "🧘 启用" : "❌ 禁用"}\n\n` +
+                `用法：<code>${mainPrefix}pmc set zen on/off</code>\n\n` +
+                `说明：禅模式优先级最高，覆盖白名单等全部规则，所有私聊静音归档并回复`
+              );
+              break;
+            }
+            set(K.ZEN, v === "on");
+            await edit(`✅ 禅模式：${v === "on" ? "🧘 已启用" : "❌ 已禁用"}`);
             break;
           }
 
@@ -2305,6 +2388,7 @@ class PMCaptchaPlugin extends Plugin {
       `• <code>${p}pmc captcha on/off</code> - 开启/关闭验证`,
       `• <code>${p}pmc captcha math</code> - 个位算数验证`,
       `• <code>${p}pmc captcha sticker</code> - 贴纸验证`,
+      `• <code>${p}pmc zen on/off</code> - 禅模式（最高优先级拒绝所有私聊）`,
       ``,
       `<b>⚙️ 参数设置:</b>`,
       `• <code>${p}pmc set time &lt;秒&gt;</code> - 验证超时（默认30秒）`,
@@ -2338,11 +2422,12 @@ class PMCaptchaPlugin extends Plugin {
   panelAdapter: PanelSettingsAdapter = {
     id: "pmcaptcha",
     title: "pmcaptcha 私聊验证",
-    description: "陌生人私聊验证：贴纸 / 个位算数、自动过白规则、失败与通过动作",
+    description: "陌生人私聊验证：禅模式、贴纸 / 个位算数、自动过白规则、失败与通过动作",
     category: "插件配置",
     icon: "🛡️",
     getSchema: (): PanelSettingField[] => [
       { key: K.ENABLED, label: "启用插件", type: "boolean", description: "关闭时验证设置保留，下次启用自动恢复" },
+      { key: K.ZEN, label: "禅模式", type: "boolean", description: "优先级最高，覆盖全部规则：拒绝所有私聊（含白名单），静音归档并回复在共同群中联系" },
       { key: K.CAP_ENABLED, label: "启用验证", type: "boolean", description: "陌生人私聊时发送验证题" },
       { key: K.NO_GROUP_REJECT, label: "无共同群直接拒绝", type: "boolean", description: "无共同群的陌生人回复拒绝说明后举报并拉黑，不走验证；查不到共同群数时不误伤" },
       { key: K.CAP_MODE, label: "验证方式", type: "select", description: "只保留贴纸与个位算数两种", options: [
@@ -2354,7 +2439,7 @@ class PMCaptchaPlugin extends Plugin {
       { key: K.CAP_PROMPT, label: "自定义验证提示", type: "textarea", description: "留空恢复默认；{question} 为题目/贴纸表情占位符" },
       { key: "fail_block", label: "失败动作：屏蔽", type: "boolean", description: "验证失败/超时后屏蔽用户" },
       { key: "fail_report", label: "失败动作：举报", type: "boolean", description: "举报陌生人骚扰诈骗（固定顺序：举报→拉黑→删对话）" },
-      { key: "fail_delete", label: "失败动作：删除对话", type: "boolean", description: "双方撤回全部对话" },
+      { key: "fail_delete", label: "失败动作：删除对话", type: "boolean", description: "双方删除全部消息并完全删除对话框" },
       { key: "fail_mute", label: "失败动作：永久静音", type: "boolean", description: "默认已静音，此开关为额外确认执行" },
       { key: "fail_archive", label: "失败动作：归档", type: "boolean", description: "默认已归档，此开关为额外确认执行" },
       { key: "pass_unmute", label: "通过动作：取消静音", type: "boolean", description: "验证通过后取消静音" },
@@ -2378,6 +2463,7 @@ class PMCaptchaPlugin extends Plugin {
       const pass = cfg.passActions();
       return {
         [K.ENABLED]: cfg.pluginOn(),
+        [K.ZEN]: cfg.zen(),
         [K.CAP_ENABLED]: cfg.captchaOn(),
         [K.NO_GROUP_REJECT]: cfg.noGroupReject(),
         [K.CAP_MODE]: cfg.mode(),
@@ -2402,7 +2488,7 @@ class PMCaptchaPlugin extends Plugin {
     },
     setValues: async (patch: Record<string, unknown>): Promise<void> => {
       await waitDb();
-      const boolKeys = [K.ENABLED, K.CAP_ENABLED, K.NO_GROUP_REJECT, K.INITIATIVE] as const;
+      const boolKeys = [K.ENABLED, K.ZEN, K.CAP_ENABLED, K.NO_GROUP_REJECT, K.INITIATIVE] as const;
       for (const k of boolKeys) {
         if (typeof patch[k] === "boolean") set(k, patch[k]);
       }
