@@ -34,6 +34,10 @@ export function formatGB(bytes: number): string {
   return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 }
 
+export function formatMB(bytes: number): string {
+  return bytes >= 1024 ** 3 ? formatGB(bytes) : `${(bytes / 1024 ** 2).toFixed(0)} MB`;
+}
+
 function cpuTimesTotal(): { idle: number; total: number; cores: number } {
   const cpus = os.cpus();
   let idle = 0;
@@ -130,5 +134,6 @@ export async function systemResourceLines(): Promise<string[]> {
   if (r.cpu) lines.push(`CPU：${r.cpu.percent.toFixed(1)}%（${r.cpu.cores} 核总和）`);
   if (r.memory) lines.push(`内存：${r.memory.percent.toFixed(1)}%（${formatGB(r.memory.used)} / ${formatGB(r.memory.total)}）`);
   if (r.disk) lines.push(`硬盘：${r.disk.percent.toFixed(1)}%（${formatGB(r.disk.used)} / ${formatGB(r.disk.total)}）`);
+  if (r.process) lines.push(`Musegram 占用：CPU ${r.process.cpuPercent.toFixed(1)}% · 内存 ${formatMB(r.process.rss)}（占系统 ${r.process.memoryPercent.toFixed(1)}%）`);
   return lines;
 }
