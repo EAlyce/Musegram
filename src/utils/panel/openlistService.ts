@@ -472,3 +472,308 @@ export async function uploadToOpenList(opts: {
   logger.info(`[panel-openlist] uploaded ${fullPath} (${opts.contentLength} bytes)`);
   return { ok: true, path: fullPath, size: opts.contentLength };
 }
+
+/* ===== P1: browse + preview (read-only) ===== */
+
+export interface OpenListEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: number;
+  modified: string;
+  thumb?: string;
+}
+
+interface RawOpenListObj {
+  name?: string;
+  is_dir?: boolean;
+  size?: number;
+  modified?: string;
+  thumb?: string;
+  parent?: string;
+  raw_url?: string;
+}
+
+function parentOf(p: string): string | null {
+  if (p === "/") return null;
+  return normalizeOpenListPath(p.split("/").slice(0, -1).join("/") || "/");
+}
+
+function toEntry(raw: RawOpenListObj, dirPath: string): OpenListEntry | null {
+  const name = typeof raw?.name === "string" ? raw.name : "";
+  if (!name) return null;
+  const entry: OpenListEntry = {
+    name,
+    path: normalizeOpenListPath(`${dirPath}/${name}`),
+    isDir: !!raw.is_dir,
+    size: Number.isFinite(raw.size) ? Number(raw.size) : 0,
+    modified: typeof raw.modified === "string" ? raw.modified : "",
+  };
+  if (typeof raw.thumb === "string" && raw.thumb) entry.thumb = raw.thumb;
+  return entry;
+}
+
+function clampPage(raw: unknown): number {
+  const n = Math.floor(Number(raw));
+  return Number.isFinite(n) && n >= 1 ? n : 1;
+}
+
+function clampPerPage(raw: unknown): number {
+  const n = Math.floor(Number(raw));
+  if (!Number.isFinite(n) || n < 1) return 200;
+  return Math.min(500, n);
+}
+
+export async function listOpenListEntries(opts: {
+  path?: unknown;
+  page?: unknown;
+  perPage?: unknown;
+  refresh?: unknown;
+}): Promise<{
+  path: string;
+  parent: string | null;
+  entries: OpenListEntry[];
+  total: number;
+  page: number;
+  perPage: number;
+}> {
+  const cfg = await readOpenListConfig();
+  const base = requireBaseUrl(cfg);
+  const dirPath = normalizeOpenListPath(opts.path ?? cfg.defaultPath);
+  const page = clampPage(opts.page);
+  const perPage = clampPerPage(opts.perPage);
+  const data = await withToken<{
+    content?: RawOpenListObj[];
+    total?: number;
+  }>(cfg, `列目录 ${dirPath}`, (token) =>
+    axios.post(
+      `${base}/api/fs/list`,
+      {
+        path: dirPath,
+        password: "",
+        page,
+        per_page: perPage,
+        refresh: opts.refresh === true || opts.refresh === "1",
+      },
+      {
+        headers: { Authorization: token },
+        timeout: cfg.timeoutSec * 1000,
+        validateStatus: () => true,
+      },
+    ),
+  );
+  const entries = (data?.content || [])
+    .map((x) => toEntry(x, dirPath))
+    .filter((x): x is OpenListEntry => !!x);
+  return {
+    path: dirPath,
+    parent: parentOf(dirPath),
+    entries,
+    total: Number.isFinite(data?.total) ? Number(data?.total) : entries.length,
+    page,
+    perPage,
+  };
+}
+
+async function fsGet(
+  cfg: OpenListConfig,
+  filePath: string,
+): Promise<RawOpenListObj> {
+  const base = requireBaseUrl(cfg);
+  return withToken<RawOpenListObj>(cfg, `读取 ${filePath}`, (token) =>
+    axios.post(
+      `${base}/api/fs/get`,
+      { path: filePath, password: "" },
+      {
+        headers: { Authorization: token },
+        timeout: cfg.timeoutSec * 1000,
+        validateStatus: () => true,
+      },
+    ),
+  );
+}
+
+export async function getOpenListEntry(rawPath: unknown): Promise<{
+  entry: OpenListEntry;
+  parent: string | null;
+}> {
+  const cfg = await readOpenListConfig();
+  requireBaseUrl(cfg);
+  const filePath = normalizeOpenListPath(rawPath);
+  if (filePath === "/") throw new Error("根目录没有单个文件详情");
+  const data = await fsGet(cfg, filePath);
+  const parent = parentOf(filePath) || "/";
+  const name = filePath.split("/").pop() || "";
+  const entry = toEntry({ ...data, name: data?.name || name }, parent);
+  if (!entry) throw new Error(`读取 ${filePath} 失败：服务端未返回文件信息`);
+  entry.path = filePath;
+  return { entry, parent: parentOf(filePath) };
+}
+
+export async function searchOpenListEntries(opts: {
+  parent?: unknown;
+  keyword?: unknown;
+  scope?: unknown;
+  page?: unknown;
+  perPage?: unknown;
+}): Promise<{
+  parent: string;
+  keyword: string;
+  entries: OpenListEntry[];
+  total: number;
+  page: number;
+  perPage: number;
+}> {
+  const cfg = await readOpenListConfig();
+  const base = requireBaseUrl(cfg);
+  const parent = normalizeOpenListPath(opts.parent ?? "/");
+  const keyword = String(opts.keyword ?? "").trim().slice(0, 200);
+  if (!keyword) throw new Error("请输入搜索关键词");
+  const scopeNum = Math.floor(Number(opts.scope));
+  const scope = scopeNum === 1 || scopeNum === 2 ? scopeNum : 0;
+  const page = clampPage(opts.page);
+  const perPage = clampPerPage(opts.perPage);
+  let data: { content?: RawOpenListObj[]; total?: number };
+  try {
+    data = await withToken<{ content?: RawOpenListObj[]; total?: number }>(
+      cfg,
+      `搜索 ${keyword}`,
+      (token) =>
+        axios.post(
+          `${base}/api/fs/search`,
+          { parent, keywords: keyword, scope, page, per_page: perPage, password: "" },
+          {
+            headers: { Authorization: token },
+            timeout: cfg.timeoutSec * 1000,
+            validateStatus: () => true,
+          },
+        ),
+    );
+  } catch (e) {
+    // OpenList search needs a search index; with search_index=none it
+    // answers "search not available". Fall back to a bounded recursive
+    // listing so panel search works on a default install too.
+    if (!String((e as Error)?.message || e).includes("search not available")) throw e;
+    const found: OpenListEntry[] = [];
+    const queue: Array<{ path: string; depth: number }> = [{ path: parent, depth: 0 }];
+    const seen = new Set<string>([parent]);
+    let scanned = 0;
+    while (queue.length && scanned < 200) {
+      const cur = queue.shift() as { path: string; depth: number };
+      scanned++;
+      let listing;
+      try {
+        listing = await listOpenListEntries({ path: cur.path, page: 1, perPage: 500 });
+      } catch {
+        continue;
+      }
+      for (const entry of listing.entries) {
+        if (entry.name.toLowerCase().includes(keyword.toLowerCase())) found.push(entry);
+        if (entry.isDir && cur.depth < 6 && !seen.has(entry.path)) {
+          seen.add(entry.path);
+          queue.push({ path: entry.path, depth: cur.depth + 1 });
+        }
+      }
+    }
+    const start = (page - 1) * perPage;
+    return {
+      parent,
+      keyword,
+      entries: found.slice(start, start + perPage),
+      total: found.length,
+      page,
+      perPage,
+    };
+  }
+  const entries = (data?.content || [])
+    .map((x) =>
+      toEntry(x, normalizeOpenListPath(x.parent || parent)),
+    )
+    .filter((x): x is OpenListEntry => !!x);
+  return {
+    parent,
+    keyword,
+    entries,
+    total: Number.isFinite(data?.total) ? Number(data?.total) : entries.length,
+    page,
+    perPage,
+  };
+}
+
+const PREVIEW_MIME: Record<string, string> = {
+  ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+  ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
+  ".svg": "image/svg+xml", ".avif": "image/avif", ".ico": "image/x-icon",
+  ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime",
+  ".m4v": "video/x-m4v", ".mkv": "video/x-matroska",
+  ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac",
+  ".ogg": "audio/ogg", ".wav": "audio/wav", ".flac": "audio/flac",
+  ".pdf": "application/pdf",
+  ".txt": "text/plain; charset=utf-8", ".log": "text/plain; charset=utf-8",
+  ".md": "text/plain; charset=utf-8", ".json": "text/plain; charset=utf-8",
+  ".js": "text/plain; charset=utf-8", ".ts": "text/plain; charset=utf-8",
+  ".css": "text/plain; charset=utf-8", ".html": "text/plain; charset=utf-8",
+  ".xml": "text/plain; charset=utf-8", ".yml": "text/plain; charset=utf-8",
+  ".yaml": "text/plain; charset=utf-8", ".csv": "text/plain; charset=utf-8",
+  ".ini": "text/plain; charset=utf-8", ".sh": "text/plain; charset=utf-8",
+  ".py": "text/plain; charset=utf-8",
+};
+
+export function previewMimeFor(filePath: string): string {
+  return PREVIEW_MIME[path.extname(filePath).toLowerCase()] || "application/octet-stream";
+}
+
+/**
+ * Open a preview stream for one file: resolve raw_url via /api/fs/get,
+ * then stream it through the panel so the OpenList token and any signed
+ * URL never reach the browser. Range is forwarded for media seeking.
+ */
+export async function openOpenListPreview(opts: {
+  path?: unknown;
+  range?: string;
+}): Promise<{
+  status: number;
+  headers: Record<string, string>;
+  stream: Readable;
+  name: string;
+  size: number;
+}> {
+  const cfg = await readOpenListConfig();
+  const base = requireBaseUrl(cfg);
+  const filePath = normalizeOpenListPath(opts.path);
+  if (filePath === "/") throw new Error("根目录不能预览");
+  const data = await fsGet(cfg, filePath);
+  if (data?.is_dir) throw new Error(`${filePath} 是目录，不能预览`);
+  const name = data?.name || filePath.split("/").pop() || "file";
+  const size = Number.isFinite(data?.size) ? Number(data?.size) : 0;
+  const rawUrl =
+    typeof data?.raw_url === "string" && data.raw_url
+      ? data.raw_url
+      : `${base}/d${filePath.split("/").map(encodeURIComponent).join("/")}`;
+  let res;
+  try {
+    res = await axios.get(rawUrl, {
+      responseType: "stream",
+      headers: opts.range ? { Range: opts.range } : {},
+      timeout: 0,
+      maxContentLength: Infinity,
+      maxBodyLength: Infinity,
+      validateStatus: () => true,
+    });
+  } catch (e) {
+    throw describeError(e, cfg, `预览 ${name}`);
+  }
+  const headers: Record<string, string> = {
+    "Content-Type": previewMimeFor(filePath),
+    "Accept-Ranges": "bytes",
+    "Cache-Control": "private, no-store",
+    "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(name)}`,
+  };
+  for (const key of ["content-length", "content-range"]) {
+    const v = res.headers?.[key];
+    if (typeof v === "string" && v) {
+      headers[key === "content-length" ? "Content-Length" : "Content-Range"] = v;
+    }
+  }
+  return { status: res.status, headers, stream: res.data as Readable, name, size };
+}

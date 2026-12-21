@@ -1950,6 +1950,295 @@
     };
   }
 
+  /* ===== OpenList file browser + preview (P1, read-only) ===== */
+  const OL_TEXT_EXT = ["txt","log","md","json","js","ts","css","html","htm","xml","yml","yaml","csv","ini","conf","sh","py","java","c","cpp","h","go","rs","sql","env","toml"];
+  const OL_IMG_EXT = ["png","jpg","jpeg","gif","webp","bmp","svg","avif","ico"];
+  const OL_VIDEO_EXT = ["mp4","webm","mov","m4v","mkv","avi"];
+  const OL_AUDIO_EXT = ["mp3","m4a","aac","ogg","wav","flac","opus"];
+
+  function olExt(name) {
+    const i = String(name || "").lastIndexOf(".");
+    return i >= 0 ? String(name).slice(i + 1).toLowerCase() : "";
+  }
+  function olIcon(entry) {
+    if (entry.isDir) return "📁";
+    const ext = olExt(entry.name);
+    if (OL_IMG_EXT.includes(ext)) return "🖼️";
+    if (OL_VIDEO_EXT.includes(ext)) return "🎬";
+    if (OL_AUDIO_EXT.includes(ext)) return "🎵";
+    if (ext === "pdf") return "📕";
+    if (OL_TEXT_EXT.includes(ext)) return "📄";
+    if (["zip","rar","7z","tar","gz","xz"].includes(ext)) return "🗜️";
+    if (ext === "apk") return "📱";
+    return "📦";
+  }
+  function olKind(entry) {
+    const ext = olExt(entry.name);
+    if (OL_IMG_EXT.includes(ext)) return "image";
+    if (OL_VIDEO_EXT.includes(ext)) return "video";
+    if (OL_AUDIO_EXT.includes(ext)) return "audio";
+    if (ext === "pdf") return "pdf";
+    if (OL_TEXT_EXT.includes(ext)) return "text";
+    return "other";
+  }
+  function olFmtTime(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (isNaN(d)) return String(iso).slice(0, 16).replace("T", " ");
+    const pad = (n) => String(n).padStart(2, "0");
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) +
+      " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+  }
+
+  function renderOpenListBrowserSection(values) {
+    return `<div class="field-group openlist-browser" id="openlist-browser">
+      <label>文件浏览与预览</label>
+      <div class="ol-crumbs" id="ol-crumbs"></div>
+      <div class="openlist-row">
+        <button type="button" class="btn sm outlined" id="ol-up">上级</button>
+        <button type="button" class="btn sm outlined" id="ol-refresh">刷新</button>
+        <select id="ol-sort" aria-label="排序方式">
+          <option value="name:asc">名称 ↑</option>
+          <option value="name:desc">名称 ↓</option>
+          <option value="size:desc">大小 ↓</option>
+          <option value="size:asc">大小 ↑</option>
+          <option value="modified:desc">时间 ↓</option>
+          <option value="modified:asc">时间 ↑</option>
+        </select>
+      </div>
+      <div class="openlist-row">
+        <input type="text" id="ol-search-input" maxlength="200" placeholder="在当前目录下搜索文件名" aria-label="搜索文件名" />
+        <button type="button" class="btn sm outlined" id="ol-search-btn">搜索</button>
+      </div>
+      <div class="hint" id="ol-status">打开后自动加载默认路径</div>
+      <div class="ol-list" id="ol-list"></div>
+      <div class="openlist-row">
+        <button type="button" class="btn sm outlined hidden" id="ol-more">加载更多</button>
+      </div>
+    </div>`;
+  }
+
+  function wireOpenListBrowserSection(form, values) {
+    const section = form.querySelector("#openlist-browser");
+    if (!section) return;
+    const crumbsEl = section.querySelector("#ol-crumbs");
+    const listEl = section.querySelector("#ol-list");
+    const statusEl = section.querySelector("#ol-status");
+    const upBtn = section.querySelector("#ol-up");
+    const refreshBtn = section.querySelector("#ol-refresh");
+    const sortSel = section.querySelector("#ol-sort");
+    const searchInput = section.querySelector("#ol-search-input");
+    const searchBtn = section.querySelector("#ol-search-btn");
+    const moreBtn = section.querySelector("#ol-more");
+
+    let currentPath = values.defaultPath || "/";
+    let parentPath = null;
+    let entries = [];
+    let total = 0;
+    let page = 1;
+    let searching = false;
+    let keyword = "";
+    let loading = false;
+    const PER_PAGE = 200;
+
+    function sortedEntries() {
+      const [key, dir] = String(sortSel.value || "name:asc").split(":");
+      const mul = dir === "desc" ? -1 : 1;
+      return [...entries].sort((a, b) => {
+        if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+        if (key === "size") return mul * ((a.size || 0) - (b.size || 0));
+        if (key === "modified") return mul * String(a.modified || "").localeCompare(String(b.modified || ""));
+        return mul * String(a.name).localeCompare(String(b.name), "zh-CN");
+      });
+    }
+
+    function renderCrumbs() {
+      if (searching) {
+        crumbsEl.innerHTML = `<span class="ol-crumb">🔍 搜索「${escape(keyword)}」</span>` +
+          `<span class="ol-crumb-sep">·</span><span class="ol-crumb">${escape(currentPath)}</span>`;
+        return;
+      }
+      const parts = currentPath.split("/").filter(Boolean);
+      let acc = "";
+      let html = `<button type="button" class="ol-crumb" data-ol-crumb="/">根目录</button>`;
+      parts.forEach((part) => {
+        acc += "/" + part;
+        html += `<span class="ol-crumb-sep">›</span><button type="button" class="ol-crumb" data-ol-crumb="${escape(acc)}">${escape(part)}</button>`;
+      });
+      crumbsEl.innerHTML = html;
+      crumbsEl.querySelectorAll("[data-ol-crumb]").forEach((b) => {
+        b.onclick = () => loadDir(b.dataset.olCrumb);
+      });
+    }
+
+    function renderList() {
+      renderCrumbs();
+      upBtn.disabled = loading || (!searching && !parentPath);
+      if (!entries.length) {
+        listEl.innerHTML = `<div class="upload-note">${searching ? "没有搜到匹配的文件" : "此目录为空"}</div>`;
+      } else {
+        listEl.innerHTML = sortedEntries().map((e) => {
+          const meta = e.isDir
+            ? olFmtTime(e.modified)
+            : fmtBytes(e.size) + (e.modified ? " · " + olFmtTime(e.modified) : "");
+          const sub = searching ? `<span class="ol-entry-path">${escape(e.path)}</span>` : "";
+          return `<button type="button" class="ol-entry" data-ol-path="${escape(e.path)}" data-ol-dir="${e.isDir ? "1" : ""}">
+            <span class="ol-entry-icon">${olIcon(e)}</span>
+            <span class="ol-entry-main"><span class="ol-entry-name">${escape(e.name)}</span>${sub}<span class="ol-entry-meta">${escape(meta)}</span></span>
+            <span class="ol-entry-arrow">${e.isDir ? "›" : ""}</span>
+          </button>`;
+        }).join("");
+        listEl.querySelectorAll(".ol-entry").forEach((btn) => {
+          btn.onclick = () => {
+            const entry = entries.find((x) => x.path === btn.dataset.olPath);
+            if (!entry) return;
+            haptic();
+            if (entry.isDir) loadDir(entry.path);
+            else previewEntry(entry, btn);
+          };
+        });
+      }
+      moreBtn.classList.toggle("hidden", entries.length >= total);
+      statusEl.textContent = searching
+        ? `搜索「${keyword}」：已显示 ${entries.length} / 共 ${total} 项`
+        : `${currentPath}：已显示 ${entries.length} / 共 ${total} 项`;
+    }
+
+    async function loadDir(path, opts) {
+      if (loading) return;
+      loading = true;
+      const append = !!(opts && opts.append);
+      const doneBtn = opts && opts.btn ? setBtnLoading(opts.btn, "读取中…") : null;
+      statusEl.textContent = "读取中…";
+      try {
+        const nextPage = append ? page + 1 : 1;
+        const qs = "?path=" + encodeURIComponent(path || "/") +
+          "&page=" + nextPage + "&per_page=" + PER_PAGE +
+          (opts && opts.refresh ? "&refresh=1" : "");
+        const data = await get("/openlist/list" + qs);
+        searching = false;
+        keyword = "";
+        currentPath = data.path;
+        parentPath = data.parent;
+        page = data.page;
+        total = data.total;
+        entries = append ? entries.concat(data.entries || []) : (data.entries || []);
+        renderList();
+        if (opts && opts.refresh) toast("✅ 已刷新 " + currentPath, 1800);
+      } catch (e) {
+        statusEl.textContent = "❌ " + e.message;
+        toast("❌ 列目录失败：" + e.message, 4500);
+      } finally {
+        loading = false;
+        if (doneBtn) doneBtn();
+        renderList();
+      }
+    }
+
+    async function runSearch(append, btn) {
+      if (loading) return;
+      const kw = searchInput.value.trim();
+      if (!kw) { toast("请先输入搜索关键词"); return; }
+      loading = true;
+      const doneBtn = btn ? setBtnLoading(btn, "搜索中…") : null;
+      statusEl.textContent = "搜索中…";
+      try {
+        const nextPage = append ? page + 1 : 1;
+        const qs = "?parent=" + encodeURIComponent(currentPath) +
+          "&keyword=" + encodeURIComponent(kw) +
+          "&page=" + nextPage + "&per_page=" + PER_PAGE;
+        const data = await get("/openlist/search" + qs);
+        searching = true;
+        keyword = kw;
+        page = data.page;
+        total = data.total;
+        entries = append ? entries.concat(data.entries || []) : (data.entries || []);
+        renderList();
+      } catch (e) {
+        statusEl.textContent = "❌ " + e.message;
+        toast("❌ 搜索失败：" + e.message, 4500);
+      } finally {
+        loading = false;
+        if (doneBtn) doneBtn();
+        renderList();
+      }
+    }
+
+    async function previewEntry(entry, btn) {
+      if (btn && btn.disabled) return;
+      const doneBtn = btn ? setBtnLoading(btn, "") : null;
+      try {
+        const detail = await get("/openlist/get?path=" + encodeURIComponent(entry.path));
+        const url = window.location.origin + detail.previewUrl;
+        const kind = olKind(entry);
+        const meta = fmtBytes(entry.size) + (entry.modified ? " · " + olFmtTime(entry.modified) : "");
+        if (kind === "image") {
+          modal(entry.name,
+            `<div class="upload-intro">${escape(meta)}</div><img class="ol-preview-media" src="${escape(url)}" alt="${escape(entry.name)}" />`,
+            [{ label: "关闭", primary: true }]);
+        } else if (kind === "video") {
+          modal(entry.name,
+            `<div class="upload-intro">${escape(meta)}</div><video class="ol-preview-media" src="${escape(url)}" controls playsinline preload="metadata"></video>`,
+            [{ label: "关闭", primary: true }],
+            () => { const v = $("#modal-body video"); if (v) { v.pause(); v.removeAttribute("src"); v.load(); } });
+        } else if (kind === "audio") {
+          modal(entry.name,
+            `<div class="upload-intro">${escape(meta)}</div><audio class="ol-preview-audio" src="${escape(url)}" controls preload="metadata"></audio>`,
+            [{ label: "关闭", primary: true }],
+            () => { const a = $("#modal-body audio"); if (a) { a.pause(); a.removeAttribute("src"); a.load(); } });
+        } else if (kind === "pdf") {
+          modal(entry.name,
+            `<div class="upload-intro">${escape(meta)}</div><iframe class="ol-preview-pdf" src="${escape(url)}" title="${escape(entry.name)}"></iframe>`,
+            [{ label: "关闭", primary: true }]);
+        } else if (kind === "text") {
+          const LIMIT = 2 * 1024 * 1024;
+          const res = await fetch(url, { headers: { Range: "bytes=0-" + (LIMIT - 1) } });
+          if (!res.ok && res.status !== 206) throw new Error("读取文本失败（HTTP " + res.status + "）");
+          const text = await res.text();
+          const truncated = entry.size > LIMIT;
+          modal(entry.name,
+            `<div class="upload-intro">${escape(meta)}${truncated ? " · 文件较大，只预览前 2 MB" : ""}</div>` +
+            `<pre class="ol-preview-text">${escape(text)}</pre>`,
+            [{ label: "关闭", primary: true }]);
+        } else {
+          modal(entry.name,
+            `<div class="upload-intro">${escape(meta)}<br />此类型暂不支持内嵌预览，可复制预览链接在浏览器打开（30 分钟内有效）。</div>`,
+            [
+              { label: "关闭", primary: false },
+              { label: "复制链接", primary: true, keepOpen: true, action: async () => {
+                try { await navigator.clipboard.writeText(url); toast("✅ 预览链接已复制", 2000); }
+                catch { toast("复制失败，请长按链接手动复制：" + url, 6000); }
+              } },
+            ]);
+        }
+      } catch (e) {
+        toast("❌ 预览失败：" + e.message, 4500);
+      } finally {
+        if (doneBtn) doneBtn();
+      }
+    }
+
+    upBtn.onclick = () => {
+      if (searching) { loadDir(currentPath, { btn: upBtn }); return; }
+      if (parentPath) loadDir(parentPath, { btn: upBtn });
+    };
+    refreshBtn.onclick = () => {
+      if (searching) runSearch(false, refreshBtn);
+      else loadDir(currentPath, { refresh: true, btn: refreshBtn });
+    };
+    sortSel.onchange = () => renderList();
+    searchBtn.onclick = () => runSearch(false, searchBtn);
+    searchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); runSearch(false, searchBtn); }
+    });
+    moreBtn.onclick = () => {
+      if (searching) runSearch(true, moreBtn);
+      else loadDir(currentPath, { append: true, btn: moreBtn });
+    };
+
+    loadDir(currentPath);
+  }
+
   async function loadSettingsDetail(id, opts) {
     currentSettingsId = id;
     page("settings-detail");
@@ -2004,10 +2293,10 @@
       }
       
       form.innerHTML = schema.map((f) => renderGenericField(f, values)).join("") +
-        (id === "openlist" ? renderOpenListUploadSection(values) : "");
+        (id === "openlist" ? renderOpenListUploadSection(values) + renderOpenListBrowserSection(values) : "");
       wireHotFields(id, schema, form);
       wireDisabledState(schema, form);
-      if (id === "openlist") wireOpenListUploadSection(form);
+      if (id === "openlist") { wireOpenListUploadSection(form); wireOpenListBrowserSection(form, values); }
     } catch (e) {
       if (opts?.rethrow) throw e;
       $("#settings-form").innerHTML = `<div class="empty">❌ ${escape(e.message)}</div>`;

@@ -5,6 +5,7 @@
  */
 
 import http from "http";
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { URL } from "url";
@@ -155,6 +156,80 @@ async function requireSession(
     throw err;
   }
   return session;
+}
+
+
+/* OpenList preview links: media elements cannot send the session
+ * Authorization header, so /api/openlist/get issues a short-lived
+ * HMAC link bound to one file path instead of exposing the session
+ * token in a URL. */
+const PREVIEW_LINK_TTL_MS = 30 * 60 * 1000;
+
+async function signPreviewPath(filePath: string): Promise<string> {
+  const cfg = await readPanelConfig();
+  const exp = Date.now() + PREVIEW_LINK_TTL_MS;
+  const sig = crypto
+    .createHmac("sha256", cfg.sessionSecret)
+    .update(`openlist-preview\n${filePath}\n${exp}`)
+    .digest("hex");
+  return `/api/openlist/preview?path=${encodeURIComponent(filePath)}&exp=${exp}&sig=${sig}`;
+}
+
+async function verifyPreviewLink(url: URL): Promise<string | null> {
+  const filePath = url.searchParams.get("path") || "";
+  const exp = Number(url.searchParams.get("exp"));
+  const sig = url.searchParams.get("sig") || "";
+  if (!filePath || !Number.isFinite(exp) || exp < Date.now() || !sig) return null;
+  const cfg = await readPanelConfig();
+  const expect = crypto
+    .createHmac("sha256", cfg.sessionSecret)
+    .update(`openlist-preview\n${filePath}\n${exp}`)
+    .digest("hex");
+  const a = Buffer.from(expect);
+  const b = Buffer.from(sig);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  return filePath;
+}
+
+async function handleOpenListPreview(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  url: URL,
+): Promise<void> {
+  // Either a signed preview link or a normal panel session.
+  let filePath = await verifyPreviewLink(url);
+  if (!filePath) {
+    try {
+      await requireSession(req);
+      filePath = url.searchParams.get("path") || "";
+    } catch (e: unknown) {
+      const err = e as Error & { status?: number };
+      sendJson(res, err.status || 401, { error: err.message || "未授权" });
+      return;
+    }
+  }
+  try {
+    const range = typeof req.headers.range === "string" ? req.headers.range : undefined;
+    const preview = await openlist.openOpenListPreview({ path: filePath, range });
+    if (preview.status !== 200 && preview.status !== 206) {
+      preview.stream.destroy();
+      sendJson(res, preview.status >= 400 && preview.status < 600 ? preview.status : 502, {
+        error: `预览失败：OpenList 返回 HTTP ${preview.status}`,
+      });
+      return;
+    }
+    res.writeHead(preview.status, preview.headers);
+    req.on("close", () => preview.stream.destroy());
+    preview.stream.on("error", () => res.destroy());
+    preview.stream.pipe(res);
+  } catch (e: unknown) {
+    const err = e as Error & { status?: number };
+    if (!res.headersSent) {
+      sendJson(res, err.status || 500, { error: err.message || "预览失败" });
+    } else {
+      res.destroy();
+    }
+  }
 }
 
 // MTProto 探活缓存：主页自动刷新每 10 秒一次，getMe 不必每次都打；
@@ -472,6 +547,41 @@ async function routeApi(
     return {
       status: 200,
       body: await openlist.listOpenListDirs(url.searchParams.get("path") || undefined),
+    };
+  }
+  if (method === "GET" && p === "/api/openlist/list") {
+    return {
+      status: 200,
+      body: await openlist.listOpenListEntries({
+        path: url.searchParams.get("path") || undefined,
+        page: url.searchParams.get("page") || undefined,
+        perPage: url.searchParams.get("per_page") || undefined,
+        refresh: url.searchParams.get("refresh") || undefined,
+      }),
+    };
+  }
+  if (method === "GET" && p === "/api/openlist/get") {
+    const detail = await openlist.getOpenListEntry(url.searchParams.get("path") || "");
+    return {
+      status: 200,
+      body: {
+        ...detail,
+        previewUrl: detail.entry.isDir
+          ? null
+          : await signPreviewPath(detail.entry.path),
+      },
+    };
+  }
+  if (method === "GET" && p === "/api/openlist/search") {
+    return {
+      status: 200,
+      body: await openlist.searchOpenListEntries({
+        parent: url.searchParams.get("parent") || undefined,
+        keyword: url.searchParams.get("keyword") || "",
+        scope: url.searchParams.get("scope") || undefined,
+        page: url.searchParams.get("page") || undefined,
+        perPage: url.searchParams.get("per_page") || undefined,
+      }),
     };
   }
   if (method === "PUT" && p === "/api/openlist/upload") {
@@ -816,6 +926,11 @@ async function handler(
       // SSE endpoint — handles its own response
       if (method === "GET" && url.pathname === "/api/tpm/update/stream") {
         await handleTpmUpdateStream(req, res);
+        return;
+      }
+      // OpenList preview stream — handles its own response (Range).
+      if (method === "GET" && url.pathname === "/api/openlist/preview") {
+        await handleOpenListPreview(req, res, url);
         return;
       }
       try {
