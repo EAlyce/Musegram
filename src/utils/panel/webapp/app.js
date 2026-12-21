@@ -555,11 +555,6 @@
               <div class="info-label">MTProto</div>
               <div class="info-value" id="dyn-mtproto">-</div>
             </div>
-            <div class="info-row">
-              <div class="info-icon"><span class="material-icons-round">smart_toy</span></div>
-              <div class="info-label">面板 Bot</div>
-              <div class="info-value mono">${status.botUsername ? "@" + escape(status.botUsername) : "未配置"}</div>
-            </div>
           </div>
         </div>
 

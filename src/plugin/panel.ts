@@ -83,7 +83,6 @@ async function statusText(): Promise<string> {
     `<b>🎛️ Panel 状态</b>`,
     `• 开关: ${cfg.enabled ? "✅ 开" : "❌ 关"}`,
     `• Bot: ${cfg.botToken ? maskToken(cfg.botToken) : "未设置"} ${isBotRunning() ? "(运行中)" : "(未运行)"}`,
-    `• Bot 用户名: ${cfg.botUsername ? "@" + htmlEscape(cfg.botUsername) : "未记录"}`,
     `• HTTP: ${isHttpRunning() ? `✅ ${meta?.host}:${meta?.port}` : "❌ 未运行"}`,
     `• Tunnel: ${cfg.tunnelMode === "cloudflare" || cfg.tunnelMode === "auto" ? (tunnelRunning ? `✅ ${tunnelUrl}` : "⏳ 启动中/自动") : cfg.tunnelMode === "manual" ? "手动模式" : "关闭"}`,
     `• 公网: ${cfg.publicBaseUrl ? htmlEscape(cfg.publicBaseUrl) : "未设置"}`,

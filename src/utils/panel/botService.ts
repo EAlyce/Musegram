@@ -200,7 +200,6 @@ async function statusText(): Promise<string> {
     `插件：${pluginCount} 个 / 命令 ${commandCount} 条`,
     `MTProto：${connected}`,
     ...(await systemResourceLines()),
-    cfg.botUsername ? `面板 Bot：@${escapeHtml(cfg.botUsername)}` : "",
   ].filter(Boolean).join("\n");
 }
 
@@ -246,6 +245,24 @@ async function notifyOwnerViaBotApi(token: string, chatId: number, text: string)
 }
 
 function registerMenuHandlers(instance: Telegraf): void {
+  // 白名单门：主人 + 面板管理员（cfg.admins）之外完全不回复，静默忽略。
+  // callback_query 只做无文案 ack，避免客户端按钮一直转圈，不发任何消息。
+  instance.use(async (ctx, next) => {
+    const uid = ctx.from?.id;
+    if (!uid) return;
+    try {
+      const { isPanelAdminUser } = require("./auth");
+      const gate = await isPanelAdminUser(uid);
+      if (!gate.allowed) {
+        if (ctx.callbackQuery) await ctx.answerCbQuery().catch(() => undefined);
+        return;
+      }
+    } catch {
+      return; // 校验异常时 fail-closed，同样静默
+    }
+    return next();
+  });
+
   const replyMenu = async (ctx: any, text?: string) => {
     const cfg = await readPanelConfig();
     await ctx.reply(text || (await statusText()), {
@@ -256,7 +273,6 @@ function registerMenuHandlers(instance: Telegraf): void {
 
   instance.start(async (ctx) => {
     try {
-      if (!(await isOwner(ctx.from?.id))) return; // 非主人静默忽略
       const cfg = await readPanelConfig();
       await ctx.reply(await statusText(), {
         parse_mode: "HTML",
@@ -270,7 +286,6 @@ function registerMenuHandlers(instance: Telegraf): void {
   const textCmd = (name: string, fn: (ctx: any) => Promise<void>) => {
     instance.command(name, async (ctx) => {
       try {
-        if (!(await isOwner(ctx.from?.id))) return;
         await fn(ctx);
       } catch (e) {
         logger.error(`[panel-bot] /${name} failed`, e);
@@ -284,7 +299,7 @@ function registerMenuHandlers(instance: Telegraf): void {
   textCmd("logs", async (ctx) => replyMenu(ctx, logsText()));
   textCmd("help", async (ctx) => replyMenu(ctx, BOT_HELP));
   textCmd("whoami", async (ctx) => {
-    await ctx.reply(`userId: ${ctx.from?.id}\nowner: yes`);
+    await ctx.reply(`userId: ${ctx.from?.id}\nrole: ${(await isOwner(ctx.from?.id)) ? "owner" : "admin"}`);
   });
   textCmd("restart", async (ctx) => {
     await ctx.reply("确认重载 Musegram 插件？（不掉登录，约几秒）", {
@@ -298,7 +313,6 @@ function registerMenuHandlers(instance: Telegraf): void {
   const hearsCmd = (label: string, fn: (ctx: any) => Promise<void>) => {
     instance.hears(label, async (ctx) => {
       try {
-        if (!(await isOwner(ctx.from?.id))) return;
         await fn(ctx);
       } catch (e) {
         logger.error(`[panel-bot] hears ${label} failed`, e);
@@ -319,10 +333,6 @@ function registerMenuHandlers(instance: Telegraf): void {
 
   instance.action(/^panel:(.+)$/, async (ctx) => {
     try {
-      if (!(await isOwner(ctx.from?.id))) {
-        await ctx.answerCbQuery().catch(() => undefined);
-        return;
-      }
       const action = (ctx.match as RegExpMatchArray)[1];
       await ctx.answerCbQuery().catch(() => undefined);
       if (action === "status") return replyMenu(ctx, await statusText());
