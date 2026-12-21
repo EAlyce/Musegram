@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.10
+// @musegram-plugin-version: 1.0.11
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -140,7 +140,7 @@ const K = {
   ZEN_WARN_AFTER:   "zen_warn_after",           // 禅模式自动回复超过该条数发警告
   ZEN_BLOCK_AFTER:  "zen_block_after",          // 禅模式自动回复超过该条数举报骚扰并拉黑
   ZEN_RESET_HOURS:  "zen_reset_hours",          // 禅模式计数无消息重置小时数（0=不自动重置）
-  ZEN_ANTIBURST:    "zen_antiburst",            // 禅模式防爆破开关（短时大量私聊触发批量处置）
+  ZEN_ANTIBURST:    "zen_antiburst",            // 防爆破开关（独立，不依附禅模式；短时大量私聊触发批量处置）
   ZEN_ANTIBURST_AT: "zen_antiburst_threshold",  // 防爆破触发起点：30 秒内私聊用户数（最低 100）
 } as const;
 
@@ -151,11 +151,13 @@ const D = {
   REPORTED:  "reported_users",
   ZEN_COUNTS: "zen_counts",          // 禅模式按用户自动回复计数（持久化）
   ZEN_BURST_QUEUE: "zen_burst_queue", // 防爆破待处理队列（持久化，重启不丢）
+  WL_ADDED: "whitelist_added",        // 白名单加白时间记录 [{id,time}]（面板列表显示最早私聊/加白时间）
 } as const;
 
 interface VerifiedRecord { id: number; name: string; username?: string; time: string }
 interface FailedRecord   { id: number; name: string; username?: string; time: string; reason: "timeout" | "max_tries" | "auto_block" }
 interface ZenCountRecord { id: number; count: number; lastTime: string; punished?: boolean }
+interface WlAddedRecord { id: number; time: string }
 
 const DEFAULT_CONFIG = {
   [K.ENABLED]:         true,
@@ -181,7 +183,7 @@ const DEFAULT_CONFIG = {
   [K.ZEN_WARN_AFTER]:   10,                // 超过 10 条发警告
   [K.ZEN_BLOCK_AFTER]:  20,                // 超过 20 条举报骚扰并拉黑
   [K.ZEN_RESET_HOURS]:  24,                // 24 小时无消息计数重置
-  [K.ZEN_ANTIBURST]:    true,              // 防爆破默认开（仅禅模式开启时生效）
+  [K.ZEN_ANTIBURST]:    true,              // 防爆破默认开（独立开关，不依附禅模式）
   [K.ZEN_ANTIBURST_AT]: 100,               // 30 秒内 100 名用户私聊触发（最低 100）
 };
 
@@ -203,6 +205,7 @@ const DEFAULT_DATA = {
   [D.REPORTED]:  [] as number[],
   [D.ZEN_COUNTS]: [] as ZenCountRecord[],
   [D.ZEN_BURST_QUEUE]: [] as number[],
+  [D.WL_ADDED]: [] as WlAddedRecord[],
 };
 
 // ─── 数据库 ───────────────────────────────────────────────────────────────────
@@ -371,6 +374,7 @@ const cfg = {
     return Number.isFinite(n) ? Math.min(10000, Math.max(100, Math.floor(n))) : 100;
   },
   zenBurstQueue:   () => get<number[]>(D.ZEN_BURST_QUEUE, []),
+  wlAdded:         () => get<WlAddedRecord[]>(D.WL_ADDED, []),
   premium:         (): PremiumStrategy => {
     const v = get<string>(K.PREMIUM, "none");
     return PREMIUM_STRATEGIES.includes(v as PremiumStrategy) ? v as PremiumStrategy : "none";
@@ -388,9 +392,18 @@ const wl = {
       set(D.WHITELIST, list);
       rec.delVerified(id);
     }
+    // 记录加白时间（面板白名单列表显示；已有记录保留最早一次）
+    const added = cfg.wlAdded().filter(r => r && Number(r.id) > 0);
+    if (!added.some(r => Number(r.id) === id)) {
+      added.push({ id, time: new Date().toISOString() });
+      set(D.WL_ADDED, added.slice(-10000));
+    }
   },
-  del:   (id: number) => set(D.WHITELIST, cfg.whitelist().filter(x => x !== id)),
-  clear: ()           => set(D.WHITELIST, [])
+  del:   (id: number) => {
+    set(D.WHITELIST, cfg.whitelist().filter(x => x !== id));
+    set(D.WL_ADDED, cfg.wlAdded().filter(r => Number(r?.id) !== id));
+  },
+  clear: ()           => { set(D.WHITELIST, []); set(D.WL_ADDED, []); }
 };
 
 // ─── 验证记录 ─────────────────────────────────────────────────────────────────
@@ -1433,7 +1446,7 @@ function enqueueZenMode(client: TelegramClient, userId: number): Promise<void> {
 }
 
 
-// ─── 禅模式防爆破 ─────────────────────────────────────────────────────────────
+// ─── 防爆破（独立开关，不依附禅模式） ─────────────────────────────────────────
 // 30 秒窗口内私聊的不同用户数达到触发起点（可自定义，最低 100）即触发：
 // 窗口内全部用户与触发期间新到的私聊用户逐一串行处置——
 // 移入归档 → 举报骚扰 → 拉黑 → 为双方删除（删对话框+聊天记录）。
@@ -1466,7 +1479,7 @@ function savedZenBurstQueue(): number[] {
 
 function stopZenBurst(reason: string) {
   if (zenBurstActive || zenBurstQueue.length) {
-    log(LogLevel.INFO, `Zen anti-burst stopped (${reason}), dropped queue ${zenBurstQueue.length}`);
+    log(LogLevel.INFO, `Anti-burst stopped (${reason}), dropped queue ${zenBurstQueue.length}`);
   }
   zenBurstActive = false;
   zenBurstQueue.length = 0;
@@ -1557,25 +1570,25 @@ async function processZenBurstUser(client: TelegramClient, userId: number) {
     }
     return true;
   });
-  log(LogLevel.INFO, `Zen anti-burst: archived+reported+blocked+deleted ${userId}`);
+  log(LogLevel.INFO, `Anti-burst: archived+reported+blocked+deleted ${userId}`);
 }
 
 async function zenBurstWorker(client: TelegramClient, generation: number) {
   while (zenBurstActive && zenBurstQueue.length) {
     if (generation !== runtimeGeneration) {
       // 插件已重载：停下并保留持久化队列，由新一代实例恢复，不双跑
-      log(LogLevel.WARN, `Zen anti-burst worker generation changed, queue kept (${zenBurstQueue.length})`);
+      log(LogLevel.WARN, `Anti-burst worker generation changed, queue kept (${zenBurstQueue.length})`);
       persistZenBurstQueue(true);
       return;
     }
-    if (!cfg.zen() || !cfg.zenAntiburst()) { stopZenBurst("disabled"); break; }
+    if (!cfg.zenAntiburst()) { stopZenBurst("disabled"); break; }
     const userId = zenBurstQueue.shift()!;
     zenBurstQueued.delete(userId);
     try {
       await processZenBurstUser(client, userId);
       zenBurstProcessed++;
     } catch (e) {
-      log(LogLevel.ERROR, `Zen anti-burst user ${userId} failed`, e);
+      log(LogLevel.ERROR, `Anti-burst user ${userId} failed`, e);
     }
     persistZenBurstQueue();
     await sleepMs(200); // 串行节流，降低触发限流的概率
@@ -1586,8 +1599,8 @@ async function zenBurstWorker(client: TelegramClient, generation: number) {
     zenBurstActive = false;
     zenBurstWindow.clear();
     persistZenBurstQueue(true);
-    log(LogLevel.INFO, `Zen anti-burst finished: ${done}/${total} users processed`);
-    await notifySelf(client, `🧘 禅模式防爆破处理完成：共处置 ${done} 名用户（归档→举报→拉黑→双方删除）`);
+    log(LogLevel.INFO, `Anti-burst finished: ${done}/${total} users processed`);
+    await notifySelf(client, `🛡️ 防爆破处理完成：共处置 ${done} 名用户（归档→举报→拉黑→双方删除）`);
   }
 }
 
@@ -1603,7 +1616,7 @@ function startZenBurstWorker(client: TelegramClient) {
 function enqueueZenBurst(client: TelegramClient, userId: number) {
   if (zenBurstQueued.has(userId)) return;
   if (zenBurstQueue.length >= 20000) {
-    log(LogLevel.WARN, `Zen anti-burst queue full (20000), skip ${userId}`);
+    log(LogLevel.WARN, `Anti-burst queue full (20000), skip ${userId}`);
     return;
   }
   zenBurstQueue.push(userId);
@@ -1613,8 +1626,8 @@ function enqueueZenBurst(client: TelegramClient, userId: number) {
   startZenBurstWorker(client);
 }
 
-// 禅模式私聊到达时先过防爆破判定。返回 true 表示已由防爆破接管
-// （触发中/处理中，不再走逐条自动回复）；false 走普通禅模式。
+// 私聊到达时先过防爆破判定（独立于禅模式，禅模式开/关都计数）。
+// 返回 true 表示已由防爆破接管（触发中/处理中，不再走后续规则）；false 走正常流程。
 function noteZenBurstArrival(client: TelegramClient, userId: number): boolean {
   if (!cfg.zenAntiburst()) return false;
   if (!zenBurstActive) {
@@ -1624,7 +1637,7 @@ function noteZenBurstArrival(client: TelegramClient, userId: number): boolean {
       zenBurstActive = true;
       zenBurstProcessed = 0;
       zenBurstTotal = 0;
-      log(LogLevel.INFO, `Zen anti-burst resumed saved queue: ${saved.length} users`);
+      log(LogLevel.INFO, `Anti-burst resumed saved queue: ${saved.length} users`);
       for (const id of saved) enqueueZenBurst(client, id);
       enqueueZenBurst(client, userId);
       persistZenBurstQueue(true);
@@ -1648,14 +1661,30 @@ function noteZenBurstArrival(client: TelegramClient, userId: number): boolean {
       zenBurstTotal = 0;
       const ids = [...zenBurstWindow.keys()];
       zenBurstWindow.clear();
-      log(LogLevel.WARN, `Zen anti-burst triggered: ${ids.length} users in 30s (threshold ${threshold})`);
-      void notifySelf(client, `🧘 禅模式防爆破触发：30 秒内 ${ids.length} 名用户私聊，开始逐一归档→举报→拉黑→双方删除，遇限制间隔排队等待`);
+      log(LogLevel.WARN, `Anti-burst triggered: ${ids.length} users in 30s (threshold ${threshold})`);
+      void notifySelf(client, `🛡️ 防爆破触发：30 秒内 ${ids.length} 名用户私聊，开始逐一归档→举报→拉黑→双方删除，遇限制间隔排队等待`);
       for (const id of ids) enqueueZenBurst(client, id);
       persistZenBurstQueue(true);
       return true;
     }
   }
   return false;
+}
+
+// 白名单头像缓存：小图 data URL，1 小时有效，上限 500 人
+const wlAvatarCache = new Map<number, { url: string; ts: number }>();
+async function wlAvatarDataUrl(client: TelegramClient, userId: number, user: any): Promise<string | undefined> {
+  const hit = wlAvatarCache.get(userId);
+  if (hit && Date.now() - hit.ts < 3600_000) return hit.url || undefined;
+  let url = "";
+  try {
+    const buf: any = await client.downloadProfilePhoto(user, { isBig: false } as any);
+    if (Buffer.isBuffer(buf) && buf.length > 0 && buf.length <= 512 * 1024) {
+      url = `data:image/jpeg;base64,${buf.toString("base64")}`;
+    }
+  } catch {}
+  boundedSet(wlAvatarCache, userId, { url, ts: Date.now() }, 500);
+  return url || undefined;
 }
 
 // ─── 消息监听 ─────────────────────────────────────────────────────────────────
@@ -1744,12 +1773,13 @@ async function messageListener(message: Api.Message) {
       return;
     }
 
-    // 禅模式最高优先级：包括白名单在内所有私聊一律静音归档并回复；
-    // 防爆破触发/处理中则改走批量处置队列（归档→举报→拉黑→双方删除）
+    // 防爆破独立判定（不依附禅模式）：30 秒内私聊用户数达触发起点即批量处置，
+    // 触发/处理中接管全部私聊（含白名单）；未触发走正常流程。
+    if (noteZenBurstArrival(client, userId)) return;
+
+    // 禅模式最高优先级：包括白名单在内所有私聊一律静音归档并回复
     if (cfg.zen()) {
-      if (!noteZenBurstArrival(client, userId)) {
-        await enqueueZenMode(client, userId);
-      }
+      await enqueueZenMode(client, userId);
       return;
     }
 
@@ -1892,8 +1922,8 @@ function helpText(section?: string): string {
 • <code>${p}pmc set nogroup on/off</code> — 无共同群拒绝私聊（回复+举报+拉黑）
 • <code>${p}pmc zen on/off</code> — 禅模式（最高优先级，拒绝所有私聊含白名单，静音归档并回复；超过 10 条警告，超过 20 条举报骚扰并拉黑）
 • <code>${p}pmc zen reset</code> — 清零禅模式计数
-• <code>${p}pmc zen burst on/off</code> — 禅模式防爆破开关（30 秒内大量用户私聊触发批量归档→举报→拉黑→双方删除）
-• <code>${p}pmc zen burst &lt;数量&gt;</code> — 防爆破触发起点（30 秒内私聊用户数，最低 100）</blockquote>
+• <code>${p}pmc burst on/off</code> — 防爆破开关（独立，不依附禅模式；30 秒内大量用户私聊触发批量归档→举报→拉黑→双方删除）
+• <code>${p}pmc burst &lt;数量&gt;</code> — 防爆破触发起点（30 秒内私聊用户数，最低 100）</blockquote>
 
 <b>ℹ️ 使用说明：</b>
 • 验证失败默认执行静音+归档
@@ -2117,11 +2147,37 @@ const pmcaptcha = async (message: Api.Message) => {
       // ║  验证开关 & 模式  (.pmc captcha …)   ║
       // ╚══════════════════════════════════════╝
 
+      case "burst": {
+        // 防爆破独立命令（.pmc zen burst 仍兼容）
+        const arg = args[1]?.toLowerCase();
+        if (arg === "on" || arg === "off") {
+          set(K.ZEN_ANTIBURST, arg === "on");
+          if (arg === "off") stopZenBurst("antiburst off");
+          await edit(arg === "on"
+            ? `🛡️ 防爆破已开启（独立，不依附禅模式）：30 秒内 ≥${cfg.zenAntiburstAt()} 名用户私聊触发，逐一归档→举报→拉黑→双方删除`
+            : "❌ 防爆破已关闭，待处理队列已清空");
+          break;
+        }
+        const n = Number(arg);
+        if (Number.isFinite(n) && n > 0) {
+          const v = Math.min(10000, Math.max(100, Math.floor(n)));
+          set(K.ZEN_ANTIBURST_AT, v);
+          await edit(`🛡️ 防爆破触发起点：30 秒内 ≥${v} 名用户私聊${n < 100 ? "（最低 100，已按 100 设置）" : ""}`);
+          break;
+        }
+        await edit(
+          `防爆破：${cfg.zenAntiburst() ? "✅ 开启" : "❌ 关闭"}（独立，不依附禅模式；30 秒内 ≥${cfg.zenAntiburstAt()} 名用户私聊触发${zenBurstActive ? `，处理中：队列 ${zenBurstQueue.length} 人，已处置 ${zenBurstProcessed}/${zenBurstTotal}` : ""}）\n\n` +
+          `<code>${mainPrefix}pmc burst on/off</code> — 开关防爆破\n` +
+          `<code>${mainPrefix}pmc burst &lt;数量&gt;</code> — 触发起点（最低 100）`
+        );
+        break;
+      }
+
       case "zen": {
         const sub = args[1]?.toLowerCase();
         if (sub === "on" || sub === "off") {
           set(K.ZEN, sub === "on");
-          if (sub === "off") { clearZenCounts(); stopZenBurst("zen off"); }
+          if (sub === "off") { clearZenCounts(); } // 防爆破独立，关禅模式不停防爆破
           await edit(sub === "on"
             ? `🧘 禅模式已开启：拒绝所有私聊（含白名单），静音归档并回复；自动回复超过 ${cfg.zenWarnAfter()} 条警告，超过 ${cfg.zenBlockAfter()} 条举报骚扰并拉黑`
             : "❌ 禅模式已关闭，计数已清零");
@@ -2138,7 +2194,7 @@ const pmcaptcha = async (message: Api.Message) => {
             set(K.ZEN_ANTIBURST, arg === "on");
             if (arg === "off") stopZenBurst("antiburst off");
             await edit(arg === "on"
-              ? `🧘 防爆破已开启：30 秒内 ≥${cfg.zenAntiburstAt()} 名用户私聊触发，逐一归档→举报→拉黑→双方删除`
+              ? `🛡️ 防爆破已开启：30 秒内 ≥${cfg.zenAntiburstAt()} 名用户私聊触发，逐一归档→举报→拉黑→双方删除`
               : "❌ 防爆破已关闭，待处理队列已清空");
             break;
           }
@@ -2146,13 +2202,13 @@ const pmcaptcha = async (message: Api.Message) => {
           if (Number.isFinite(n) && n > 0) {
             const v = Math.min(10000, Math.max(100, Math.floor(n)));
             set(K.ZEN_ANTIBURST_AT, v);
-            await edit(`🧘 防爆破触发起点：30 秒内 ≥${v} 名用户私聊${n < 100 ? "（最低 100，已按 100 设置）" : ""}`);
+            await edit(`🛡️ 防爆破触发起点：30 秒内 ≥${v} 名用户私聊${n < 100 ? "（最低 100，已按 100 设置）" : ""}`);
             break;
           }
           await edit(
             `防爆破：${cfg.zenAntiburst() ? "✅ 开启" : "❌ 关闭"}（30 秒内 ≥${cfg.zenAntiburstAt()} 名用户私聊触发${zenBurstActive ? `，处理中：队列 ${zenBurstQueue.length} 人，已处置 ${zenBurstProcessed}/${zenBurstTotal}` : ""}）\n\n` +
-            `<code>${mainPrefix}pmc zen burst on/off</code> — 开关防爆破\n` +
-            `<code>${mainPrefix}pmc zen burst &lt;数量&gt;</code> — 触发起点（最低 100）`
+            `<code>${mainPrefix}pmc burst on/off</code> — 开关防爆破\n` +
+            `<code>${mainPrefix}pmc burst &lt;数量&gt;</code> — 触发起点（最低 100）`
           );
           break;
         }
@@ -2162,8 +2218,8 @@ const pmcaptcha = async (message: Api.Message) => {
           `防爆破：${cfg.zenAntiburst() ? `✅ 30 秒内 ≥${cfg.zenAntiburstAt()} 名用户私聊触发批量归档→举报→拉黑→双方删除${zenBurstActive ? `（处理中：队列 ${zenBurstQueue.length} 人，已处置 ${zenBurstProcessed}/${zenBurstTotal}）` : ""}` : "❌ 关闭"}\n\n` +
           `<code>${mainPrefix}pmc zen on/off</code> — 开关禅模式（关闭清零计数）\n` +
           `<code>${mainPrefix}pmc zen reset</code> — 清零全部计数\n` +
-          `<code>${mainPrefix}pmc zen burst on/off</code> — 防爆破开关\n` +
-          `<code>${mainPrefix}pmc zen burst &lt;数量&gt;</code> — 防爆破触发起点（最低 100）\n` +
+          `<code>${mainPrefix}pmc burst on/off</code> — 防爆破开关\n` +
+          `<code>${mainPrefix}pmc burst &lt;数量&gt;</code> — 防爆破触发起点（最低 100）\n` +
           `最高优先级覆盖全部规则，所有私聊静音归档并回复「${ZEN_REPLY}」`
         );
         break;
@@ -2885,8 +2941,8 @@ class PMCaptchaPlugin extends Plugin {
       `• <code>${p}pmc captcha emoji</code> - 表情验证（任意贴纸或表情 emoji）`,
       `• <code>${p}pmc zen on/off</code> - 禅模式（最高优先级拒绝所有私聊，超过 10 条警告，超过 20 条举报拉黑）`,
       `• <code>${p}pmc zen reset</code> - 清零禅模式计数`,
-      `• <code>${p}pmc zen burst on/off</code> - 禅模式防爆破（30 秒内大量私聊触发批量归档→举报→拉黑→双方删除）`,
-      `• <code>${p}pmc zen burst &lt;数量&gt;</code> - 防爆破触发起点（最低 100）`,
+      `• <code>${p}pmc burst on/off</code> - 防爆破（独立，不依附禅模式；30 秒内大量私聊触发批量归档→举报→拉黑→双方删除）`,
+      `• <code>${p}pmc burst &lt;数量&gt;</code> - 防爆破触发起点（最低 100）`,
       ``,
       `<b>⚙️ 参数设置:</b>`,
       `• <code>${p}pmc set time &lt;秒&gt;</code> - 验证超时（默认30秒）`,
@@ -2920,7 +2976,7 @@ class PMCaptchaPlugin extends Plugin {
   panelAdapter: PanelSettingsAdapter = {
     id: "pmcaptcha",
     title: "pmcaptcha 私聊验证",
-    description: "陌生人私聊验证：禅模式（计数警告/举报拉黑/防爆破批量处置）、表情 / 个位算数、自动过白规则、失败与通过动作",
+    description: "陌生人私聊验证：禅模式（计数警告/举报拉黑）、独立防爆破批量处置、表情 / 个位算数、自动过白规则、失败与通过动作",
     category: "插件配置",
     icon: "🛡️",
     getSchema: (): PanelSettingField[] => [
@@ -2931,8 +2987,8 @@ class PMCaptchaPlugin extends Plugin {
       { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: K.ZEN_BLOCK_AFTER, label: "禅模式拉黑阈值（条）", type: "number", min: 2, max: 1000, default: 20, description: "自动回复超过该条数举报骚扰并拉黑；必须大于警告阈值" },
       { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: K.ZEN_RESET_HOURS, label: "禅模式计数重置（小时）", type: "number", min: 0, max: 8760, default: 24, description: "无新消息超过该时长计数重置；0 = 不自动重置" },
       { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: "zen_reset_counts", label: "立即清零禅模式计数", type: "boolean", description: "打开即清零全部用户计数并自动复位" },
-      { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: K.ZEN_ANTIBURST, label: "禅模式防爆破", type: "boolean", description: "30 秒内私聊用户数达到触发起点时，逐一归档→举报→拉黑→双方删除；遇操作限制间隔排队等待，不丢队列" },
-      { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: K.ZEN_ANTIBURST_AT, label: "防爆破触发起点（30 秒内用户数）", type: "number", min: 100, max: 10000, default: 100, description: "30 秒内同时私聊的不同用户数达到该值触发防爆破；最低 100" },
+      { key: K.ZEN_ANTIBURST, label: "防爆破", type: "boolean", description: "独立开关，不依附禅模式：30 秒内私聊用户数达到触发起点时，逐一归档→举报→拉黑→双方删除；遇操作限制间隔排队等待，不丢队列" },
+      { disabledWhen: { key: K.ZEN_ANTIBURST, equals: false, hint: "防爆破未开启，此功能临时失效" }, key: K.ZEN_ANTIBURST_AT, label: "防爆破触发起点（30 秒内用户数）", type: "number", min: 100, max: 10000, default: 100, description: "30 秒内同时私聊的不同用户数达到该值触发防爆破；最低 100" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_ENABLED, label: "启用验证", type: "boolean", description: "陌生人私聊时发送验证题" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.REJECT_BOT, label: "不接受bot私聊", type: "boolean", description: "bot 类型用户私聊回复拒绝后举报并拉黑；白名单、已验证及有我方历史消息的常用 bot 豁免加白" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.NO_GROUP_REJECT, label: "无共同群直接拒绝", type: "boolean", description: "无共同群的陌生人回复拒绝说明后举报并拉黑，不走验证；查不到共同群数时不误伤" },
@@ -2953,7 +3009,7 @@ class PMCaptchaPlugin extends Plugin {
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "pass_wl", label: "通过动作：加入白名单", type: "boolean", description: "验证通过后加入白名单，下次免验证" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.INITIATIVE, label: "主动发出的消息加白", type: "boolean", description: "我方主动发出消息时，对方自动加入白名单放行" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.HISTORY_WL, label: "有历史对话加白", type: "boolean", description: "历史对话中存在我方发出的消息（主动发过/聊过）时自动加入白名单放行" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "whitelist_users", label: "白名单列表", type: "user-list", description: "白名单用户（名字 / 用户名 / ID）；点刷新实时拉取，点 × 移除单项" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "whitelist_users", label: "白名单列表", type: "user-list", description: "头像 / 昵称 / 用户名 / ID / 最早私聊时间（加白时间）；无头像显示 Musegram 图标；点刷新实时拉取，点 × 移除单项" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.HISTORY_COUNT, label: "聊天记录过白阈值", type: "number", min: -1, max: 1000, default: -1, description: "历史消息数达到该值自动通过；-1 = 禁用" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.GROUPS_IN_COMMON, label: "共同群过白阈值", type: "number", min: -1, max: 10000, default: -1, description: "共同群达到该值自动通过；-1 = 禁用" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.WL_WORDS, label: "白名单关键词", type: "tag-list", tagPlaceholder: "添加关键词", description: "首条消息包含任一关键词自动通过" },
@@ -2967,29 +3023,61 @@ class PMCaptchaPlugin extends Plugin {
     ],
     getValues: async (): Promise<Record<string, unknown>> => {
       await waitDb();
-      // 白名单可视化列表：名字/用户名/ID（缓存优先，缺失时实时解析，记录兜底）
+      // 白名单可视化列表：头像/昵称/用户名/ID/最早私聊时间（加白时间）
+      // 头像下载小图转 data URL（内存缓存 1 小时）；无头像前端显示 Musegram 官方图标。
+      // 时间：加白记录优先；旧白名单无记录时查最早一条私聊消息时间并回填保存。
       const whitelistUsers = await (async () => {
         const ids = cfg.whitelist().filter(id => id > 0).slice(-500);
         const verifiedById = new Map(cfg.verified().map((r: any) => [r.id, r]));
+        const addedById = new Map(cfg.wlAdded().filter(r => r && Number(r.id) > 0).map(r => [Number(r.id), r.time]));
         let client: TelegramClient | null = null;
         try { client = await getGlobalClient(); } catch {}
-        const rows: Array<{ id: number; name: string; username?: string }> = [];
-        for (let i = 0; i < ids.length; i += 20) {
-          const batch = ids.slice(i, i + 20);
+        const rows: Array<{ id: number; name: string; username?: string; avatar?: string; time?: string }> = [];
+        let backfilled = false;
+        for (let i = 0; i < ids.length; i += 10) {
+          const batch = ids.slice(i, i + 10);
           const resolved = await Promise.all(batch.map(async (id) => {
             let name = nameCache.get(id);
             let username = usernameCache.get(id);
-            if ((!name || !username) && client) {
-              const user = await fetchUserInfo(client, id).catch(() => null);
+            let user: any = null;
+            if (client) {
+              user = await fetchUserInfo(client, id).catch(() => null);
               if (user) {
                 name = [user.firstName, user.lastName].filter(Boolean).join(" ").trim() || name;
                 username = user.username || username;
               }
             }
+            let time = addedById.get(id);
+            if (!time && client) {
+              // 最早私聊时间：reverse 取最旧一条消息（等同加白时间口径），回填后不再查
+              try {
+                const msgs: any = await client.getMessages(peerTarget(id), { limit: 1, reverse: true } as any);
+                const first = Array.isArray(msgs) ? msgs[0] : null;
+                const ts = Number(first?.date);
+                if (Number.isFinite(ts) && ts > 0) {
+                  time = new Date(ts * 1000).toISOString();
+                  addedById.set(id, time);
+                  backfilled = true;
+                }
+              } catch {}
+            }
+            const avatar = client && user?.photo ? await wlAvatarDataUrl(client, id, user).catch(() => undefined) : undefined;
             const rec: any = verifiedById.get(id);
-            return { id, name: name || rec?.name || String(id), username: username || rec?.username || undefined };
+            return {
+              id,
+              name: name || rec?.name || String(id),
+              username: username || rec?.username || undefined,
+              ...(avatar ? { avatar } : {}),
+              ...(time ? { time } : {}),
+            };
           }));
           rows.push(...resolved);
+        }
+        if (backfilled) {
+          const keep = new Set(cfg.whitelist());
+          set(D.WL_ADDED, [...addedById.entries()]
+            .filter(([id]) => keep.has(id))
+            .map(([id, time]) => ({ id, time })).slice(-10000));
         }
         return rows;
       })();
@@ -3034,6 +3122,8 @@ class PMCaptchaPlugin extends Plugin {
       await waitDb();
       // 禅模式开启时其余功能临时失效：面板变灰禁用，后端同步忽略对失效项的写入
       const zenEffective = typeof patch[K.ZEN] === "boolean" ? patch[K.ZEN] : cfg.zen();
+      // 防爆破独立开关：禅模式开/关都可操作；触发起点仅防爆破开启时可写（关时变灰）
+      const burstEffective = typeof patch[K.ZEN_ANTIBURST] === "boolean" ? patch[K.ZEN_ANTIBURST] : cfg.zenAntiburst();
       if (zenEffective) {
         const zenKeys = new Set<string>([K.ENABLED, K.ZEN, K.ZEN_ESCALATION, K.ZEN_WARN_AFTER,
           K.ZEN_BLOCK_AFTER, K.ZEN_RESET_HOURS, "zen_reset_counts", K.ZEN_ANTIBURST, K.ZEN_ANTIBURST_AT]);
@@ -3041,14 +3131,15 @@ class PMCaptchaPlugin extends Plugin {
       } else {
         // 禅模式关闭时其相关功能临时失效：面板变灰禁用，后端同步忽略对禅模式子项的写入（禅模式开关本身可操作）
         const zenSubKeys = new Set<string>([K.ZEN_ESCALATION, K.ZEN_WARN_AFTER,
-          K.ZEN_BLOCK_AFTER, K.ZEN_RESET_HOURS, "zen_reset_counts", K.ZEN_ANTIBURST, K.ZEN_ANTIBURST_AT]);
+          K.ZEN_BLOCK_AFTER, K.ZEN_RESET_HOURS, "zen_reset_counts"]);
         patch = Object.fromEntries(Object.entries(patch).filter(([k]) => !zenSubKeys.has(k)));
       }
+      if (!burstEffective) delete patch[K.ZEN_ANTIBURST_AT];
       const boolKeys = [K.ENABLED, K.ZEN, K.ZEN_ESCALATION, K.ZEN_ANTIBURST, K.CAP_ENABLED, K.NO_GROUP_REJECT, K.REJECT_BOT, K.HISTORY_WL, K.INITIATIVE] as const;
       for (const k of boolKeys) {
         if (typeof patch[k] === "boolean") set(k, patch[k]);
       }
-      if (patch[K.ZEN] === false) { clearZenCounts(); stopZenBurst("zen off"); }
+      if (patch[K.ZEN] === false) { clearZenCounts(); } // 防爆破独立，关禅模式不停防爆破
       if (patch[K.ZEN_ANTIBURST] === false) stopZenBurst("antiburst off");
       if (patch["zen_reset_counts"] === true) clearZenCounts();
       const patchedMode = normalizeCaptchaMode(patch[K.CAP_MODE]);
@@ -3100,7 +3191,9 @@ class PMCaptchaPlugin extends Plugin {
         const current = new Set(cfg.whitelist());
         const keep = (patch["whitelist_users"] as unknown[])
           .map(v => Number(v)).filter(id => Number.isInteger(id) && id > 0 && current.has(id));
-        set(D.WHITELIST, [...new Set(keep)].slice(0, 10000));
+        const keepSet = new Set(keep);
+        set(D.WHITELIST, [...keepSet].slice(0, 10000));
+        set(D.WL_ADDED, cfg.wlAdded().filter(r => keepSet.has(Number(r?.id))));
       }
       if (typeof patch[K.PREMIUM] === "string" &&
           PREMIUM_STRATEGIES.includes(patch[K.PREMIUM] as PremiumStrategy)) {

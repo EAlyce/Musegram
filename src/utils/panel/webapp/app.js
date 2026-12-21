@@ -2020,16 +2020,28 @@
 
 
   /* user-list: visual user list with refresh + per-item remove.
-     Value shape: [{ id, name, username }] from getValues; remove PUTs
+     Value shape: [{ id, name, username, avatar, time }] from getValues;
+     avatar is a data URL (absent -> Musegram official icon), time is the
+     earliest private-chat / whitelist-added ISO time. Remove PUTs
      { [key]: remainingIds } and the provider applies it. */
+  function userListTime(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    const pad = (n) => String(n).padStart(2, "0");
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) +
+      " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+  }
   function userListRows(users) {
     if (!Array.isArray(users) || !users.length) {
       return `<div class="user-list-empty">列表为空</div>`;
     }
     return users.map((u) => {
       const name = u.name || String(u.id);
-      const sub = [u.username ? "@" + u.username : "", "ID " + u.id].filter(Boolean).join(" · ");
+      const sub = [u.username ? "@" + u.username : "", "ID " + u.id, userListTime(u.time)].filter(Boolean).join(" · ");
+      const avatar = typeof u.avatar === "string" && u.avatar.startsWith("data:image/") ? u.avatar : "/logo-circle.png";
       return `<div class="user-list-row" data-user-id="${escape(String(u.id))}">
+        <img class="user-list-avatar" src="${escape(avatar)}" alt="" loading="lazy" onerror="this.onerror=null;this.src='/logo-circle.png'" />
         <div class="user-list-main"><div class="user-list-name">${escape(name)}</div><div class="user-list-sub">${escape(sub)}</div></div>
         <button type="button" class="btn sm text remove-user" title="移除"><span class="material-icons-round">close</span></button>
       </div>`;
