@@ -65,6 +65,10 @@ export interface PanelSettingField {
   required?: boolean;
   min?: number;
   max?: number;
+  /** Numeric step; defaults to 1 (0.1 for small ranges). */
+  step?: number;
+  /** Max string length; defaults by field type. */
+  maxLength?: number;
   /** For provider-list: pipe-separated columns to show */
   providerColumns?: string;
   /** For provider-list: label for add button */
@@ -114,6 +118,8 @@ export interface PanelStatusSnapshot {
   version: string;
   pluginCount: number;
   commandCount: number;
+  builtinCount: number;
+  prefixes: string[];
   /** 最近一次 setChatMenuButton 是否成功 */
   menuButtonBound: boolean;
   /** 已绑定的 https URL；未绑定时为空字符串 */

@@ -430,3 +430,12 @@ body.tg-dark .log-ERROR{color:#ef9a9a}
   .stream-box,.stream-line,.stream-dot,.stream-fill.indeterminate,.chip.loading,.chip.loading::before{
     animation:none!important;transition:none!important}
 }
+/* Hot save: rotating spinner on the edited control + saved flash */
+.hot-note{margin:0 0 10px}
+.field-group,.switch{position:relative}
+.hot-saving::after{content:"";position:absolute;top:8px;right:8px;width:15px;height:15px;
+  border-radius:50%;border:2px solid rgba(127,127,127,.3);border-top-color:var(--accent,#0a84ff);
+  animation:spin .7s linear infinite;pointer-events:none;z-index:2}
+.hot-saved{outline:2px solid rgba(52,199,89,.55);outline-offset:2px;border-radius:12px;transition:outline-color .9s}
+.prefix-tag.locked .remove-prefix{opacity:.25;pointer-events:none}
+@media (prefers-reduced-motion:reduce){.hot-saving::after{animation:none!important}}

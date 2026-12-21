@@ -250,18 +250,69 @@
     return d.innerHTML;
   }
 
-  function hideSettingsSave() {
-    const btn = $("#settings-save");
-    if (btn) btn.style.display = "none";
-    const actions = btn?.closest(".form-actions");
-    if (actions) actions.style.display = "none";
+  /* ===== Hot save: every control applies immediately, no save button ===== */
+  const hotQueues = {};
+  function hotSave(id, patch, el, label) {
+    const host = el?.closest?.(".field-group,.switch,.alias-editor,.prefix-editor,.sudo-editor,.card") || el;
+    host?.classList?.add("hot-saving");
+    const run = async () => {
+      try {
+        await put("/settings/" + encodeURIComponent(id), patch);
+        host?.classList?.remove("hot-saving");
+        host?.classList?.add("hot-saved");
+        setTimeout(() => host?.classList?.remove("hot-saved"), 900);
+        toast("✅ " + (label || "已生效"), 1600);
+        try { tg?.HapticFeedback?.notificationOccurred("success"); } catch {}
+        return true;
+      } catch (e) {
+        host?.classList?.remove("hot-saving");
+        toast("❌ " + e.message, 4000);
+        try { tg?.HapticFeedback?.notificationOccurred("error"); } catch {}
+        return false;
+      }
+    };
+    hotQueues[id] = (hotQueues[id] || Promise.resolve()).then(run, run);
+    return hotQueues[id];
   }
-  function showSettingsSave() {
-    const btn = $("#settings-save");
-    if (btn) btn.style.display = "";
-    const actions = btn?.closest(".form-actions");
-    if (actions) actions.style.display = "";
+  const hotTimers = {};
+  function hotSaveDebounced(key, fn, ms) {
+    clearTimeout(hotTimers[key]);
+    hotTimers[key] = setTimeout(fn, ms || 800);
   }
+  /* Bounds + defaults for every fillable field: no overflow, ever. */
+  function fieldBounds(f) {
+    const min = f.min != null ? f.min : -1000000000;
+    const max = f.max != null ? f.max : 1000000000;
+    const step = f.step != null ? f.step : (max - min <= 10 ? 0.1 : 1);
+    const def = f.default != null ? f.default : min;
+    return { min, max, step, def };
+  }
+  function clampNumber(f, raw) {
+    const b = fieldBounds(f);
+    let n = Number(raw);
+    if (!isFinite(n)) n = Number(b.def);
+    n = Math.min(b.max, Math.max(b.min, n));
+    if (Number.isInteger(b.step)) n = Math.round(n);
+    else n = Math.round((Math.round(n / b.step) * b.step) * 1e6) / 1e6;
+    return n;
+  }
+  function fieldValue(f, values) {
+    const v = values[f.key];
+    if (f.type === "number") return clampNumber(f, v == null || v === "" ? fieldBounds(f).def : v);
+    if (v != null && v !== "") return v;
+    return f.default != null ? f.default : "";
+  }
+  function numberAttrs(f) {
+    const b = fieldBounds(f);
+    return `type="number" inputmode="decimal" min="${b.min}" max="${b.max}" step="${b.step}"`;
+  }
+  function rangeHint(f) {
+    if (f.type !== "number") return "";
+    const b = fieldBounds(f);
+    return `范围 ${b.min} ~ ${b.max}，默认 ${b.def}`;
+  }
+  function hideSettingsSave() {}
+  function showSettingsSave() {}
 
   /* ===== Auth ===== */
   async function doAuth() {
@@ -422,7 +473,6 @@
     const r = status.resources || {};
     setText("dyn-uptime", fmtUptime(status.uptimeSec));
     setText("dyn-mtproto", status.mtproto?.label || "未知");
-    setText("dyn-plugins", `${status.pluginCount ?? "-"} 个 / 命令 ${status.commandCount ?? "-"} 条`);
     if (r.cpu) setRes("cpu", r.cpu.percent, pct1(r.cpu.percent), `${r.cpu.cores} 核总和`);
     if (r.memory) setRes("mem", r.memory.percent, pct1(r.memory.percent), `${fmtBytes(r.memory.used)} / ${fmtBytes(r.memory.total)}`);
     if (r.disk) setRes("disk", r.disk.percent, pct1(r.disk.percent), `${fmtBytes(r.disk.used)} / ${fmtBytes(r.disk.total)}`);
@@ -469,8 +519,10 @@
 
       const stats = [
         { label: "版本", value: escape(status.version || "-") },
-        { label: "命令数", value: status.commandCount ?? "-" },
         { label: "插件数", value: status.pluginCount ?? "-" },
+        { label: "命令数", value: status.commandCount ?? "-" },
+        { label: "内置", value: status.builtinCount ?? "-" },
+        { label: "前缀", value: escape((status.prefixes || ["."]).join(" ")) },
         { label: "管理员", value: status.adminCount ?? "-" },
       ].map(s => `<div class="stat"><div class="label">${s.label}</div><div class="value">${s.value}</div></div>`).join("");
 
@@ -490,22 +542,13 @@
         </div>
 
         <div class="card info-card elevation-1">
-          <div class="info-section-title">系统概览</div>
+          <div class="info-section-title">概览</div>
           <div class="stats">${stats}</div>
-        </div>
-
-        <div class="card info-card elevation-1">
-          <div class="info-section-title">运行状态</div>
           <div class="info-rows">
             <div class="info-row">
               <div class="info-icon"><span class="material-icons-round">schedule</span></div>
               <div class="info-label">运行时长</div>
               <div class="info-value" id="dyn-uptime">-</div>
-            </div>
-            <div class="info-row">
-              <div class="info-icon"><span class="material-icons-round">extension</span></div>
-              <div class="info-label">插件 / 命令</div>
-              <div class="info-value" id="dyn-plugins">-</div>
             </div>
             <div class="info-row">
               <div class="info-icon"><span class="material-icons-round">hub</span></div>
@@ -1213,17 +1256,7 @@
       helpGroups = allData.groups || [];
       helpPrefix = allData.prefix || ".";
       pluginsData = helpGroups;
-      const overview = $("#plugins-overview");
-      const builtinCount = helpGroups.filter((g) => g.isBuiltin).length;
-      overview.innerHTML = `<div class="plugins-overview">
-        <div class="stat-row">
-          <div class="stat-item"><div class="stat-label">版本</div><div class="stat-value">${escape(helpData.version)}</div></div>
-          <div class="stat-item"><div class="stat-label">命令数</div><div class="stat-value">${helpData.commandCount}</div></div>
-          <div class="stat-item"><div class="stat-label">插件数</div><div class="stat-value">${helpGroups.length}</div></div>
-          <div class="stat-item"><div class="stat-label">内置</div><div class="stat-value">${builtinCount}</div></div>
-          <div class="stat-item"><div class="stat-label">前缀</div><div class="stat-value">${escape(helpData.prefixes.join(" "))}</div></div>
-        </div>
-      </div>`;
+      void helpData;
       renderPluginsList($("#plugins-q")?.value || "");
     } catch (e) {
       if (opts?.rethrow) throw e;
@@ -1329,7 +1362,7 @@
       const filled = await new Promise((resolve) => {
         modal("运行指令 " + helpPrefix + name,
           `<div class="plugin-meta">用法：<code>${escape(helpPrefix + name + (hint ? " " + hint : ""))}</code></div>
-           <input type="text" id="run-cmd-args" value="${escape(prefill)}"
+           <input type="text" maxlength="2000" id="run-cmd-args" value="${escape(prefill)}"
              placeholder="${escape(hint || "参数")}" style="width:100%;margin-top:10px" />` +
           (dangerous ? '<div class="plugin-meta">⚠️ 危险指令，确认后以主人身份执行。</div>' : ""),
           [
@@ -1439,6 +1472,49 @@
     // 权限组下方不再内嵌管理员卡片
   }
 
+  function renderGenericField(f, values) {
+    const val = fieldValue(f, values);
+    let input = "";
+    if (f.type === "boolean") {
+      input = `<div class="switch"><span>${escape(f.label)}</span><input type="checkbox" name="${escape(f.key)}" ${val ? "checked" : ""} /></div>`;
+    } else if (f.type === "select" && f.options?.length) {
+      const cur = f.options.some((o) => o.value === String(val)) ? String(val) : (f.default != null ? String(f.default) : f.options[0].value);
+      const opts = f.options.map((o) => `<option value="${escape(o.value)}"${cur === o.value ? " selected" : ""}>${escape(o.label)}</option>`).join("");
+      input = `<select name="${escape(f.key)}">${opts}</select>`;
+    } else if (f.type === "number") {
+      input = `<input ${numberAttrs(f)} name="${escape(f.key)}" value="${escape(String(val))}" placeholder="${escape(f.placeholder || String(fieldBounds(f).def))}" />`;
+    } else if (f.type === "textarea") {
+      input = `<textarea name="${escape(f.key)}" maxlength="${f.maxLength || 10000}" placeholder="${escape(f.placeholder || "")}">${escape(String(val))}</textarea>`;
+    } else {
+      input = `<input type="${f.secret ? "password" : "text"}" name="${escape(f.key)}" maxlength="${f.maxLength || 500}" value="${escape(String(val))}" placeholder="${escape(f.placeholder || "")}" />`;
+    }
+    const hints = [f.description, rangeHint(f)].filter(Boolean).join(" · ");
+    const hint = hints ? `<div class="hint">${escape(hints)}</div>` : "";
+    return `<div class="field-group"><label>${escape(f.label)}</label>${input}${hint}</div>`;
+  }
+
+  /* Every control hot-applies: switches/selects instantly, text/number debounced. */
+  function wireHotFields(id, schema, form) {
+    schema.forEach((f) => {
+      const el = form.elements[f.key];
+      if (!el || el.dataset.hotWired) return;
+      el.dataset.hotWired = "1";
+      const apply = () => {
+        let v;
+        if (f.type === "boolean") v = el.checked;
+        else if (f.type === "number") { v = clampNumber(f, el.value); el.value = v; }
+        else v = String(el.value).slice(0, f.maxLength || (f.type === "textarea" ? 10000 : 500));
+        hotSave(id, { [f.key]: v }, el, f.label + " 已生效");
+      };
+      if (f.type === "boolean" || f.type === "select") {
+        el.addEventListener("change", apply);
+      } else {
+        el.addEventListener("input", () => hotSaveDebounced(id + ":" + f.key, apply));
+        el.addEventListener("blur", () => { clearTimeout(hotTimers[id + ":" + f.key]); apply(); });
+      }
+    });
+  }
+
   async function loadSettingsDetail(id, opts) {
     currentSettingsId = id;
     page("settings-detail");
@@ -1448,6 +1524,7 @@
       $("#settings-detail-desc").textContent = data.description || "";
 
       const form = $("#settings-form");
+      form.onsubmit = (e) => e.preventDefault();
       const schema = data.schema || [];
       const values = data.values || {};
 
@@ -1490,38 +1567,8 @@
         return;
       }
       
-      form.innerHTML = schema.map((f) => {
-        const val = values[f.key];
-        let input = "";
-        if (f.type === "boolean") {
-          input = `<div class="switch"><span>${escape(f.label)}</span><input type="checkbox" name="${escape(f.key)}" ${val ? "checked" : ""} /></div>`;
-        } else if (f.type === "select" && f.options?.length) {
-          const opts = f.options.map((o) => `<option value="${escape(o.value)}"${String(val) === o.value ? " selected" : ""}>${escape(o.label)}</option>`).join("");
-          input = `<select name="${escape(f.key)}">${opts}</select>`;
-        } else if (f.type === "textarea") {
-          input = `<textarea name="${escape(f.key)}" placeholder="${escape(f.placeholder || "")}">${val != null ? escape(String(val)) : ""}</textarea>`;
-        } else {
-          input = `<input type="${f.secret ? "password" : "text"}" name="${escape(f.key)}" value="${val != null ? escape(String(val)) : ""}" placeholder="${escape(f.placeholder || "")}" />`;
-        }
-        const hint = f.description ? `<div class="hint">${escape(f.description)}</div>` : "";
-        return `<div class="field-group"><label>${escape(f.label)}</label>${input}${hint}</div>`;
-      }).join("");
-      $("#settings-save").onclick = async () => {
-        const fd = new FormData(form);
-        const patch = {};
-        schema.forEach((f) => {
-          const el = form.elements[f.key];
-          if (!el) return;
-          if (f.type === "boolean") patch[f.key] = el.checked;
-          else if (f.type === "number") patch[f.key] = Number(el.value);
-          else patch[f.key] = el.value;
-        });
-        try {
-          await put("/settings/" + encodeURIComponent(id), patch);
-          toast("✅ 已保存");
-          loadSettingsDetail(id);
-        } catch (e) { toast("❌ " + e.message); }
-      };
+      form.innerHTML = schema.map((f) => renderGenericField(f, values)).join("");
+      wireHotFields(id, schema, form);
     } catch (e) {
       if (opts?.rethrow) throw e;
       $("#settings-form").innerHTML = `<div class="empty">❌ ${escape(e.message)}</div>`;
@@ -1537,34 +1584,29 @@
       return `<div class="alias-editor" id="alias-editor">
         <div class="alias-empty">暂无别名，添加一个</div>
         <div class="alias-entry">
-          <input type="text" placeholder="原命令" class="alias-from" />
+          <input type="text" maxlength="64" placeholder="原命令" class="alias-from" />
           <span class="material-icons-round">arrow_forward</span>
-          <input type="text" placeholder="目标命令" class="alias-to" />
+          <input type="text" maxlength="64" placeholder="目标命令" class="alias-to" />
           <button class="btn sm filled add-alias-row">+</button>
-        </div>
-        <div class="alias-actions">
-          <button class="btn filled" id="alias-save-btn">保存</button>
         </div>
       </div>`;
     }
     let html = `<div class="alias-editor" id="alias-editor">`;
     keys.forEach((k) => {
       html += `<div class="alias-entry">
-        <input type="text" value="${escape(k)}" class="alias-from" />
+        <input type="text" maxlength="64" value="${escape(k)}" class="alias-from" />
         <span class="material-icons-round">arrow_forward</span>
-        <input type="text" value="${escape(entries[k])}" class="alias-to" />
+        <input type="text" maxlength="64" value="${escape(entries[k])}" class="alias-to" />
         <button class="btn sm text remove-alias-row"><span class="material-icons-round">close</span></button>
       </div>`;
     });
     html += `<div class="alias-entry">
-      <input type="text" placeholder="原命令" class="alias-from" />
+      <input type="text" maxlength="64" placeholder="原命令" class="alias-from" />
       <span class="material-icons-round">arrow_forward</span>
-      <input type="text" placeholder="目标命令" class="alias-to" />
+      <input type="text" maxlength="64" placeholder="目标命令" class="alias-to" />
       <button class="btn sm filled add-alias-row">+</button>
     </div>
-    <div class="alias-actions">
-      <button class="btn filled" id="alias-save-btn">保存</button>
-    </div></div>`;
+    </div>`;
     return html;
   }
 
@@ -1590,19 +1632,19 @@
         return;
       }
     });
-    $("#alias-save-btn").onclick = async () => {
+    const applyAlias = () => {
       const entries = {};
       container.querySelectorAll(".alias-entry").forEach((row) => {
-        const from = row.querySelector(".alias-from").value.trim();
-        const to = row.querySelector(".alias-to").value.trim();
+        const from = row.querySelector(".alias-from").value.trim().slice(0, 64);
+        const to = row.querySelector(".alias-to").value.trim().slice(0, 64);
         if (from && to) entries[from] = to;
       });
-      try {
-        await put("/settings/" + encodeURIComponent(id), { entries: JSON.stringify(entries) });
-        toast("✅ 已保存");
-        loadSettingsDetail(id);
-      } catch (e) { toast("❌ " + e.message); }
+      hotSave(id, { entries: JSON.stringify(entries) }, container, "命令别名已生效");
     };
+    container.addEventListener("input", () => hotSaveDebounced(id + ":alias", applyAlias));
+    container.addEventListener("click", (e) => {
+      if (e.target.closest(".remove-alias-row")) setTimeout(applyAlias, 0);
+    });
   }
 
   function renderPrefixEditor(values) {
@@ -1617,7 +1659,7 @@
       <input type="text" id="prefix-new-input" placeholder="输入新前缀" maxlength="2" />
       <button class="btn sm filled" id="add-prefix-btn">添加</button>
     </div>`;
-    html += `<div class="alias-actions"><button class="btn filled" id="prefix-save-btn">保存</button></div>`;
+    html += `<div class="hint">至少保留一个前缀，最后一个不能删除；最多 10 个，每个 1~2 个字符</div>`;
     html += `</div>`;
     return html;
   }
@@ -1626,19 +1668,37 @@
     const container = $("#prefix-editor");
     const tagContainer = container.querySelector(".prefix-tags");
 
-    // Remove prefix tag
+    const applyPrefixes = () => {
+      const prefixes = [...tagContainer.querySelectorAll(".prefix-tag")].map((t) => t.querySelector("span").textContent).join(" ");
+      if (!prefixes) { toast("至少保留一个前缀"); return; }
+      hotSave(id, { prefixes }, container, "命令前缀已生效");
+    };
+    const syncPrefixLocks = () => {
+      const tags = [...tagContainer.querySelectorAll(".prefix-tag")];
+      tags.forEach((t) => t.classList.toggle("locked", tags.length <= 1));
+    };
+    syncPrefixLocks();
+    // Remove prefix tag (the last one can never be removed)
     container.addEventListener("click", (e) => {
       const rm = e.target.closest(".remove-prefix");
       if (rm) {
+        if (tagContainer.querySelectorAll(".prefix-tag").length <= 1) {
+          toast("至少保留一个前缀，最后一个不能删除");
+          try { tg?.HapticFeedback?.notificationOccurred("error"); } catch {}
+          return;
+        }
         rm.closest(".prefix-tag").remove();
+        syncPrefixLocks();
+        applyPrefixes();
       }
     });
 
     // Add prefix
     $("#add-prefix-btn").onclick = () => {
       const input = $("#prefix-new-input");
-      const val = input.value.trim();
-      if (!val) return;
+      const val = input.value.trim().slice(0, 2);
+      if (!val || /\s/.test(val)) { toast("前缀不能包含空格"); return; }
+      if (tagContainer.querySelectorAll(".prefix-tag").length >= 10) { toast("最多 10 个前缀"); return; }
       // Check duplicate
       const existing = [...tagContainer.querySelectorAll(".prefix-tag span:first-child")].map(s => s.textContent);
       if (existing.includes(val)) { toast("已存在"); return; }
@@ -1648,17 +1708,12 @@
       tagContainer.appendChild(tag);
       input.value = "";
       input.focus();
+      syncPrefixLocks();
+      applyPrefixes();
     };
     $("#prefix-new-input").onkeydown = (e) => { if (e.key === "Enter") $("#add-prefix-btn").click(); };
 
-    // Save
-    $("#prefix-save-btn").onclick = async () => {
-      const prefixes = [...tagContainer.querySelectorAll(".prefix-tag")].map(t => t.querySelector("span").textContent).join(" ");
-      try {
-        await put("/settings/"+encodeURIComponent(id), { prefixes });
-        toast("✅ 前缀已保存");
-      } catch (e) { toast("❌ " + e.message); }
-    };
+
   }
 
   function renderSudoEditor(values) {
@@ -1670,21 +1725,20 @@
     html += `<div class="sudo-section"><div class="sudo-section-title">👤 Sudo 用户</div>`;
     if (!users.length) html += `<div class="sudo-empty">暂无 Sudo 用户</div>`;
     users.forEach((u) => {
-      html += `<div class="sudo-entry"><input type="number" value="${u.uid}" class="sudo-uid" placeholder="UID" /><input type="text" value="${escape(u.username || "")}" class="sudo-name" placeholder="用户名" /><button class="btn sm text remove-sudo-user"><span class="material-icons-round">close</span></button></div>`;
+      html += `<div class="sudo-entry"><input type="number" value="${u.uid}" class="sudo-uid" min="1" max="99999999999" step="1" placeholder="UID" /><input type="text" value="${escape(u.username || "")}" class="sudo-name" placeholder="用户名" /><button class="btn sm text remove-sudo-user"><span class="material-icons-round">close</span></button></div>`;
     });
-    html += `<div class="sudo-entry"><input type="number" class="sudo-uid" placeholder="Telegram UID" /><input type="text" class="sudo-name" placeholder="用户名" /><button class="btn sm filled add-sudo-user">+</button></div>`;
+    html += `<div class="sudo-entry"><input type="number" class="sudo-uid" min="1" max="99999999999" step="1" placeholder="Telegram UID" /><input type="text" class="sudo-name" placeholder="用户名" /><button class="btn sm filled add-sudo-user">+</button></div>`;
     html += `</div>`;
 
     // Chats
     html += `<div class="sudo-section"><div class="sudo-section-title">💬 对话白名单</div>`;
     if (!chats.length) html += `<div class="sudo-empty">暂无白名单对话</div>`;
     chats.forEach((c) => {
-      html += `<div class="sudo-entry"><input type="number" value="${c.id}" class="sudo-chat-id" placeholder="Chat ID" /><input type="text" value="${escape(c.name || "")}" class="sudo-chat-name" placeholder="名称" /><button class="btn sm text remove-sudo-chat"><span class="material-icons-round">close</span></button></div>`;
+      html += `<div class="sudo-entry"><input type="number" value="${c.id}" class="sudo-chat-id" min="-9999999999999" max="99999999999" step="1" placeholder="Chat ID" /><input type="text" value="${escape(c.name || "")}" class="sudo-chat-name" placeholder="名称" /><button class="btn sm text remove-sudo-chat"><span class="material-icons-round">close</span></button></div>`;
     });
-    html += `<div class="sudo-entry"><input type="number" class="sudo-chat-id" placeholder="Chat ID" /><input type="text" class="sudo-chat-name" placeholder="名称" /><button class="btn sm filled add-sudo-chat">+</button></div>`;
+    html += `<div class="sudo-entry"><input type="number" class="sudo-chat-id" min="-9999999999999" max="99999999999" step="1" placeholder="Chat ID" /><input type="text" class="sudo-chat-name" placeholder="名称" /><button class="btn sm filled add-sudo-chat">+</button></div>`;
     html += `</div>`;
 
-    html += `<div class="sudo-actions"><button class="btn filled" id="sudo-save-btn">保存</button></div>`;
     html += `</div>`;
     return html;
   }
@@ -1736,11 +1790,10 @@
       }
     });
 
-    // Save
-    $("#sudo-save-btn").onclick = async () => {
+    const applySudo = () => {
       const users = [];
       container.querySelectorAll(".sudo-section:first-child .sudo-entry").forEach((row) => {
-        const uid = parseInt(row.querySelector(".sudo-uid").value);
+        const uid = Math.min(99999999999, Math.max(1, parseInt(row.querySelector(".sudo-uid").value) || 0));
         const name = row.querySelector(".sudo-name").value.trim();
         if (uid) users.push({ uid, username: name });
       });
@@ -1748,39 +1801,35 @@
       const sections = container.querySelectorAll(".sudo-section");
       if (sections.length > 1) {
         sections[1].querySelectorAll(".sudo-entry").forEach((row) => {
-          const id = parseInt(row.querySelector(".sudo-chat-id").value);
+          const id = Math.min(99999999999, Math.max(-9999999999999, parseInt(row.querySelector(".sudo-chat-id").value) || 0));
           const name = row.querySelector(".sudo-chat-name").value.trim();
           if (id) chats.push({ id, name });
         });
       }
-      try {
-        await put("/settings/" + encodeURIComponent(id), { users: JSON.stringify(users), chats: JSON.stringify(chats) });
-        toast("✅ 已保存");
-        loadSettingsDetail(id);
-      } catch (e) { toast("❌ " + e.message); }
+      hotSave(id, { users: JSON.stringify(users), chats: JSON.stringify(chats) }, container, "Sudo 已生效");
     };
+    container.addEventListener("input", () => hotSaveDebounced(id + ":sudo", applySudo));
+    container.addEventListener("click", (e) => {
+      if (e.target.closest(".remove-sudo-user,.remove-sudo-chat")) setTimeout(applySudo, 0);
+    });
   }
 
   function renderStatusEditor(values) {
     const tmpl = values.template || "";
     const tags = ["{cpu}", "{mem}", "{uptime}", "{musegram}", "{process}", "{node}", "{proxy}", "{platform}", "{os}", "{disk}", "{network}", "{plugins}", "{commands}", "{prefixes}", "{version}", "{session}", "{dc}", "{ping}"];
-    let html = `<div class="field-group"><label>状态模板</label><textarea name="template" placeholder="输入模板文本">${escape(tmpl)}</textarea></div>`;
+    let html = `<div class="field-group"><label>状态模板</label><textarea name="template" maxlength="2000" placeholder="输入模板文本">${escape(tmpl)}</textarea></div>`;
     html += `<div class="status-tags"><div class="status-tags-title">可用标签（点击复制）</div>`;
     tags.forEach((t) => { html += `<span class="status-tag" onclick="navigator.clipboard?.writeText('${t}'); toast('已复制 ${t}')">${escape(t)}</span>`; });
     html += `</div>`;
-    html += `<div class="form-actions"><button class="btn filled" id="status-save-btn">保存</button></div>`;
     return html;
   }
 
   function wireStatusEditor(id) {
-    $("#status-save-btn").onclick = async () => {
-      const template = document.querySelector("#settings-form textarea[name='template']").value;
-      try {
-        await put("/settings/" + encodeURIComponent(id), { template });
-        toast("✅ 已保存");
-        loadSettingsDetail(id);
-      } catch (e) { toast("❌ " + e.message); }
-    };
+    const ta = document.querySelector("#settings-form textarea[name='template']");
+    if (!ta) return;
+    const apply = () => hotSave(id, { template: ta.value.slice(0, 2000) }, ta, "状态模板已生效");
+    ta.addEventListener("input", () => hotSaveDebounced(id + ":template", apply));
+    ta.addEventListener("blur", () => { clearTimeout(hotTimers[id + ":template"]); apply(); });
   }
 
   async function loadAdminsTab(opts) {
@@ -1837,7 +1886,7 @@
     
     let html = `<div class="provider-list-editor" data-field-key="${escape(field.key)}">`;
     html += `<div class="provider-list-header">${escape(headers)}</div>`;
-    html += `<textarea class="provider-list-textarea" placeholder="每行一个供应商，用 | 分隔${field.description ? ` — ${escape(field.description)}` : ''}">${escape(values[field.key] || "")}</textarea>`;
+    html += `<textarea maxlength="20000" class="provider-list-textarea" placeholder="每行一个供应商，用 | 分隔${field.description ? ` — ${escape(field.description)}` : ''}">${escape(values[field.key] || "")}</textarea>`;
     html += `<div class="provider-list-hint">列顺序: ${escape(field.providerColumns || "name|base_url|api_key|model|type")} | 留空 Key 保持原值</div>`;
     html += `</div>`;
     return html;
@@ -1858,14 +1907,14 @@
         html += `<div class="prompt-map-empty">暂无预设，添加一个</div>`;
       } else {
         entries.forEach(([k, v]) => {
-          html += `<div class="prompt-map-entry"><input class="prompt-map-key" value="${escape(k)}" placeholder="${escape(field.promptKeyPlaceholder || "简写")}" /><span class="material-icons-round">arrow_forward</span><textarea class="prompt-map-value" placeholder="${escape(field.promptValuePlaceholder || "Prompt 文本")}">${escape(v)}</textarea><button class="btn sm text remove-prompt-map"><span class="material-icons-round">close</span></button></div>`;
+          html += `<div class="prompt-map-entry"><input maxlength="100" class="prompt-map-key" value="${escape(k)}" placeholder="${escape(field.promptKeyPlaceholder || "简写")}" /><span class="material-icons-round">arrow_forward</span><textarea maxlength="5000" class="prompt-map-value" placeholder="${escape(field.promptValuePlaceholder || "Prompt 文本")}">${escape(v)}</textarea><button class="btn sm text remove-prompt-map"><span class="material-icons-round">close</span></button></div>`;
         });
       }
-      html += `<div class="prompt-map-entry"><input class="prompt-map-key" placeholder="${escape(field.promptKeyPlaceholder || "简写")}" /><span class="material-icons-round">arrow_forward</span><textarea class="prompt-map-value" placeholder="${escape(field.promptValuePlaceholder || "Prompt 文本")}"></textarea><button class="btn sm filled add-prompt-map">+</button></div>`;
+      html += `<div class="prompt-map-entry"><input maxlength="100" class="prompt-map-key" placeholder="${escape(field.promptKeyPlaceholder || "简写")}" /><span class="material-icons-round">arrow_forward</span><textarea maxlength="5000" class="prompt-map-value" placeholder="${escape(field.promptValuePlaceholder || "Prompt 文本")}"></textarea><button class="btn sm filled add-prompt-map">+</button></div>`;
       html += `</div>`;
       return html;
     } catch {
-      return `<div class="prompt-map-editor" data-field-key="${escape(field.key)}"><textarea class="prompt-map-textarea" placeholder="JSON 格式: {\"简写\": \"prompt文本\"}">${escape(values[field.key] || "")}</textarea></div>`;
+      return `<div class="prompt-map-editor" data-field-key="${escape(field.key)}"><textarea maxlength="20000" class="prompt-map-textarea" placeholder="JSON 格式: {\"简写\": \"prompt文本\"}">${escape(values[field.key] || "")}</textarea></div>`;
     }
   }
 
@@ -1952,67 +2001,57 @@
     if (field.type === "tag-list") {
       return `<div class="field-group"><label>${escape(field.label)}</label>${renderTagListEditor(values, field)}${hint}</div>`;
     }
-    // Fallback to generic
-    let input = "";
-    if (field.type === "boolean") {
-      input = `<div class="switch"><span>${escape(field.label)}</span><input type="checkbox" name="${escape(field.key)}" ${val ? "checked" : ""} /></div>`;
-    } else if (field.type === "select" && field.options?.length) {
-      const opts = field.options.map((o) => `<option value="${escape(o.value)}"${String(val) === o.value ? " selected" : ""}>${escape(o.label)}</option>`).join("");
-      input = `<select name="${escape(field.key)}">${opts}</select>`;
-    } else if (field.type === "textarea") {
-      input = `<textarea name="${escape(field.key)}" placeholder="${escape(field.placeholder || "")}">${val != null ? escape(String(val)) : ""}</textarea>`;
-    } else {
-      input = `<input type="${field.secret ? "password" : "text"}" name="${escape(field.key)}" value="${val != null ? escape(String(val)) : ""}" placeholder="${escape(field.placeholder || "")}" />`;
-    }
-    return `<div class="field-group"><label>${escape(field.label)}</label>${input}${hint}</div>`;
+    return renderGenericField(field, values);
   }
   
+  function collectCustomValue(f, form) {
+    if (f.type === "provider-list") {
+      const ta = form.querySelector(`.provider-list-textarea[data-field-key="${f.key}"]`);
+      return ta ? ta.value.slice(0, 20000) : undefined;
+    }
+    if (f.type === "prompt-map") {
+      const c = form.querySelector(`.prompt-map-editor[data-field-key="${f.key}"]`);
+      if (!c) return undefined;
+      const obj = {};
+      c.querySelectorAll(".prompt-map-entry").forEach((entry) => {
+        const key = entry.querySelector(".prompt-map-key").value.trim().slice(0, 100);
+        const val = entry.querySelector(".prompt-map-value").value.trim().slice(0, 5000);
+        if (key && val) obj[key] = val;
+      });
+      return JSON.stringify(obj);
+    }
+    if (f.type === "tag-list") {
+      const c = form.querySelector(`.tag-list-editor[data-field-key="${f.key}"]`);
+      if (!c) return undefined;
+      return [...c.querySelectorAll(".tag-item span:first-child")].map((x) => x.textContent).join(" ");
+    }
+    return undefined;
+  }
+
   function wireCustomFields(id, schema, form) {
     schema.forEach((f) => {
       if (f.type === "provider-list") wireProviderListEditor(form, f);
       else if (f.type === "prompt-map") wirePromptMapEditor(form, f);
       else if (f.type === "tag-list") wireTagListEditor(form, f);
     });
-    
-    $("#settings-save").onclick = async () => {
-      const patch = {};
-      schema.forEach((f) => {
-        const el = form.elements[f.key];
-        if (!el) return;
-        if (f.type === "provider-list") {
-          const textarea = form.querySelector(`.provider-list-textarea[data-field-key="${f.key}"]`);
-          if (textarea) patch[f.key] = textarea.value;
-        } else if (f.type === "prompt-map") {
-          const container = form.querySelector(`.prompt-map-editor[data-field-key="${f.key}"]`);
-          if (container) {
-            const obj = {};
-            container.querySelectorAll(".prompt-map-entry").forEach((entry) => {
-              const key = entry.querySelector(".prompt-map-key").value.trim();
-              const val = entry.querySelector(".prompt-map-value").value.trim();
-              if (key && val) obj[key] = val;
-            });
-            patch[f.key] = JSON.stringify(obj);
-          }
-        } else if (f.type === "tag-list") {
-          const container = form.querySelector(`.tag-list-editor[data-field-key="${f.key}"]`);
-          if (container) {
-            const tags = [...container.querySelectorAll(".tag-item span:first-child")].map(s => s.textContent);
-            patch[f.key] = tags.join(" ");
-          }
-        } else if (f.type === "boolean") {
-          patch[f.key] = el.checked;
-        } else if (f.type === "number") {
-          patch[f.key] = Number(el.value);
-        } else {
-          patch[f.key] = el.value;
+    // Generic fields hot-apply; custom editors hot-apply on any edit.
+    wireHotFields(id, schema.filter((f) => !["provider-list", "prompt-map", "tag-list"].includes(f.type)), form);
+    schema.filter((f) => ["provider-list", "prompt-map", "tag-list"].includes(f.type)).forEach((f) => {
+      const apply = (el) => {
+        const v = collectCustomValue(f, form);
+        if (v !== undefined) hotSave(id, { [f.key]: v }, el || form, f.label + " 已生效");
+      };
+      form.addEventListener("input", (e) => {
+        if (e.target.closest(`[data-field-key="${f.key}"]`)) {
+          hotSaveDebounced(id + ":" + f.key, () => apply(e.target));
         }
       });
-      try {
-        await put("/settings/" + encodeURIComponent(id), patch);
-        toast("✅ 已保存");
-        loadSettingsDetail(id);
-      } catch (e) { toast("❌ " + e.message); }
-    };
+      form.addEventListener("click", (e) => {
+        if (e.target.closest(`[data-field-key="${f.key}"] .remove-tag, [data-field-key="${f.key}"] .add-tag, [data-field-key="${f.key}"] .remove-prompt-map, [data-field-key="${f.key}"] .add-prompt-map`)) {
+          setTimeout(() => apply(e.target), 0);
+        }
+      });
+    });
   }
 
   /* ===== Wiring ===== */
@@ -2086,7 +2125,7 @@
         modal("插件源",
           rows +
           `<div style="margin-top:12px">
-             <input type="text" id="new-source-url" placeholder="添加第三方源：GitHub 仓库或清单 URL" style="width:100%" />
+             <input type="text" maxlength="500" id="new-source-url" placeholder="添加第三方源：GitHub 仓库或清单 URL" style="width:100%" />
              <div class="plugin-meta">标准格式见仓库 docs/third-party-plugin-source.md；添加前会校验清单。</div>
            </div>`,
           [
@@ -2191,14 +2230,17 @@
     $("#admin-add").onclick = async () => {
       const uid = $("#admin-uid").value.trim();
       const note = $("#admin-note").value.trim();
-      if (!uid) { toast("请输入 userId"); return; }
+      const uidNum = Math.min(99999999999, Math.max(1, Math.floor(Number(uid)) || 0));
+      if (!uidNum) { toast("请输入有效的 userId"); return; }
+      const done = setBtnLoading($("#admin-add"), "添加中…");
       try {
-        await post("/admins", { userId: Number(uid), note });
+        await post("/admins", { userId: uidNum, note: note.slice(0, 100) });
         toast("✅ 已添加");
         $("#admin-uid").value = "";
         $("#admin-note").value = "";
         loadAdminsTab();
       } catch (e) { toast("❌ " + e.message); }
+      finally { done(); }
     };
   }
 

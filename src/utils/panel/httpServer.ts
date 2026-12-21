@@ -10,7 +10,7 @@ import path from "path";
 import { URL } from "url";
 import { logger } from "@utils/logger";
 import { readDisplayVersion } from "@utils/musegramInfoHelper";
-import { listCommands } from "@utils/pluginManager";
+import { listCommands, getPrefixes } from "@utils/pluginManager";
 import {
   readPanelConfig,
   updatePanelConfig,
@@ -178,11 +178,13 @@ async function buildStatus(manual = false): Promise<PanelStatusSnapshot> {
   const ownerId = await getOwnerId();
   const { isBotRunning } = require("./botService");
   const mb = getMenuButtonState();
-  const [resources, mtproto, pluginCount] = await Promise.all([
+  const [resources, mtproto, loaded] = await Promise.all([
     sampleSystemResources(),
     probeMtproto(manual),
-    help.listLoadedPlugins().then((x) => x.length).catch(() => 0),
+    help.listLoadedPlugins().catch(() => []),
   ]);
+  const pluginCount = loaded.length;
+  const builtinCount = loaded.filter((x) => x.isSystem).length;
   return {
     enabled: cfg.enabled,
     botConfigured: !!cfg.botToken,
@@ -195,6 +197,8 @@ async function buildStatus(manual = false): Promise<PanelStatusSnapshot> {
     version: readDisplayVersion(),
     pluginCount,
     commandCount: listCommands().length,
+    builtinCount,
+    prefixes: getPrefixes(),
     menuButtonBound: mb.bound,
     menuButtonUrl: mb.url,
     menuButtonError: mb.error,

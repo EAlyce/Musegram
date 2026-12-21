@@ -92,6 +92,32 @@ export async function applyProviderValues(
     if (v === "••••••••") continue;
     clean[k] = v;
   }
+  // Bound every fillable field server-side: reasonable defaults, no overflow.
+  const schema = await Promise.resolve(p.getSchema()).catch(() => [] as PanelSettingField[]);
+  for (const f of schema) {
+    if (!(f.key in clean)) continue;
+    const v = clean[f.key];
+    if (f.type === "number") {
+      const min = f.min ?? -1_000_000_000;
+      const max = f.max ?? 1_000_000_000;
+      let n = typeof v === "number" ? v : Number(v);
+      if (!Number.isFinite(n)) n = typeof f.default === "number" ? f.default : min;
+      n = Math.min(max, Math.max(min, n));
+      if (Number.isInteger(min) && Number.isInteger(max) && (f.step == null || Number.isInteger(f.step))) {
+        n = Math.round(n);
+      }
+      clean[f.key] = n;
+    } else if (f.type === "boolean") {
+      clean[f.key] = v === true || v === "true" || v === 1;
+    } else if (f.type === "select" && f.options?.length) {
+      if (!f.options.some((o) => o.value === String(v))) {
+        clean[f.key] = typeof f.default === "string" ? f.default : f.options[0].value;
+      }
+    } else if (typeof v === "string") {
+      const cap = f.maxLength ?? (f.type === "textarea" || f.type === "provider-list" ? 20000 : 2000);
+      clean[f.key] = v.slice(0, cap);
+    }
+  }
   await p.setValues(clean);
   const snap = await getProviderSnapshot(id);
   return snap.values;

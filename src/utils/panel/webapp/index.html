@@ -116,7 +116,6 @@
             </div>
             <button class="btn tonal" id="plugins-search-btn">搜索</button>
           </div>
-          <div class="card elevation-1" id="plugins-overview"></div>
           <div class="list" id="plugins-list"></div>
         </div>
 
@@ -151,10 +150,8 @@
           <div class="card elevation-1">
             <div class="card-title" id="settings-detail-title">设置</div>
             <p class="muted" id="settings-detail-desc"></p>
+            <p class="muted small hot-note">修改即时生效，无需手动保存</p>
             <form id="settings-form" class="form"></form>
-            <div class="form-actions">
-              <button type="submit" form="settings-form" class="btn filled" id="settings-save">保存</button>
-            </div>
           </div>
         </div>
         <div class="page hidden" data-page="settings-admin">
@@ -164,8 +161,8 @@
           <div class="card elevation-1">
             <div class="card-title">管理员管理</div>
             <div class="form-row">
-              <input id="admin-uid" type="number" inputmode="numeric" placeholder="Telegram user id" class="field" />
-              <input id="admin-note" type="text" placeholder="备注（可选）" class="field" />
+              <input id="admin-uid" type="number" inputmode="numeric" min="1" max="99999999999" step="1" placeholder="Telegram user id" class="field" />
+              <input id="admin-note" type="text" maxlength="100" placeholder="备注（可选）" class="field" />
               <button class="btn filled" id="admin-add">添加</button>
             </div>
             <p class="muted small">仅 owner 可增删。Owner 始终拥有权限。</p>
