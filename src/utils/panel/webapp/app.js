@@ -137,7 +137,7 @@
       btn.textContent = old;
     };
   }
-  /* ===== 流式进度小窗：只保留最近三条，可关闭，关闭不中断后台任务 ===== */
+  /* ===== 流式进度弹窗：居中，内框显示五条可上下滑动查阅全部日志，可关闭，关闭不中断后台任务 ===== */
   function createStreamBox(title) {
     document.querySelectorAll(".stream-box").forEach((el) => el.remove());
     const box = document.createElement("div");
@@ -151,7 +151,7 @@
         '<button class="stream-close" type="button" aria-label="关闭">✕</button>' +
       "</div>" +
       '<div class="stream-bar"><div class="stream-fill indeterminate"></div></div>' +
-      '<div class="stream-lines"></div>';
+      '<div class="stream-lines" tabindex="0" aria-label="日志，可上下滑动查阅"></div>';
     box.querySelector(".stream-title").textContent = title;
     document.body.appendChild(box);
     requestAnimationFrame(() => box.classList.add("stream-in"));
@@ -171,6 +171,11 @@
       close();
       if (!finished) toast(title + "在后台继续，完成会提示");
     };
+    // 用户上滑查阅时暂停自动滚底，回到底部附近恢复跟随
+    let stickBottom = true;
+    linesEl.addEventListener("scroll", () => {
+      stickBottom = linesEl.scrollHeight - linesEl.scrollTop - linesEl.clientHeight < 24;
+    }, { passive: true });
     return {
       push(line) {
         if (closed) return;
@@ -178,10 +183,7 @@
         div.className = "stream-line";
         div.textContent = line;
         linesEl.appendChild(div);
-        while (linesEl.children.length > 3) linesEl.firstChild.remove();
-        [...linesEl.children].forEach((el, i, arr) => {
-          el.style.opacity = String(0.45 + 0.55 * ((i + 1) / arr.length));
-        });
+        if (stickBottom) linesEl.scrollTop = linesEl.scrollHeight;
       },
       setProgress(done, total) {
         if (closed || !total) return;
@@ -1045,7 +1047,68 @@
     loadTpm("remote");
   }
 
-  /* ===== SSE-based TPM update all (stream box, last 3 lines) ===== */
+  /* ===== Uninstall all installed feature plugins (config in assets/ untouched) ===== */
+  async function startTpmUninstallAll() {
+    const btn = $("#tpm-uninstall-all");
+    if (!btn || btn.disabled) return;
+    haptic();
+    let targets = [];
+    try {
+      const data = await get("/tpm/installed");
+      targets = (data.items || data.plugins || [])
+        .map((x) => x.name)
+        .filter(Boolean);
+    } catch (e) {
+      toast("❌ 读取已安装列表失败：" + e.message);
+      return;
+    }
+    if (!targets.length) {
+      toast("没有已安装的功能插件");
+      return;
+    }
+    const ok = await new Promise((resolve) => {
+      modal("全部卸载",
+        `将卸载全部 <b>${targets.length}</b> 个已安装功能插件（官方移回可用目录，第三方移入备份）。` +
+        `<br>插件配置保留不变，重装即可恢复；内置插件不受影响。确认继续？`,
+        [
+          { label: "取消", primary: false, action: () => resolve(false) },
+          { label: "全部卸载", primary: true, action: () => resolve(true) },
+        ],
+        () => resolve(false));
+    });
+    if (!ok) return;
+    const doneBtn = setBtnLoading(btn, "卸载中…");
+    const stream = createStreamBox("全部卸载");
+    stream.push(`开始卸载 ${targets.length} 个插件…`);
+    let okCount = 0;
+    const failed = [];
+    for (let i = 0; i < targets.length; i++) {
+      const name = targets[i];
+      stream.setProgress(i, targets.length);
+      stream.push(`⏳ 卸载 ${name}…`);
+      try {
+        const r = await post("/tpm/uninstall", { names: [name] });
+        if (r.failed?.length) {
+          failed.push(name + "：" + r.failed[0].error);
+          stream.push(`❌ 失败 ${name}：${r.failed[0].error}`);
+        } else {
+          okCount++;
+          stream.push(`✅ 已卸载 ${name}（配置保留）`);
+        }
+      } catch (e) {
+        failed.push(name + "：" + e.message);
+        stream.push(`❌ 失败 ${name}：${e.message}`);
+      }
+      stream.setProgress(i + 1, targets.length);
+    }
+    let summary = `📊 全部卸载完成：成功 ${okCount}/${targets.length}，失败 ${failed.length}；配置保留，重装可恢复`;
+    if (failed.length) summary += `；失败：${failed.join("；")}`;
+    stream.finish(summary);
+    doneBtn();
+    loadTpm(tpmTab === "builtin" ? "remote" : tpmTab);
+  }
+
+  /* ===== SSE-based TPM update all (stream box, 5 visible lines, scrollable log) ===== */
   function startTpmUpdateStream() {
     const btn = $("#tpm-update-all");
     if (!btn || btn.disabled) return;
@@ -1993,6 +2056,7 @@
     // TPM update all — SSE streaming
     $("#tpm-update-all").onclick = startTpmUpdateStream;
     $("#tpm-install-all").onclick = startTpmInstallAll;
+    $("#tpm-uninstall-all").onclick = startTpmUninstallAll;
 
     // TPM source
     $("#tpm-source-btn").onclick = async () => {

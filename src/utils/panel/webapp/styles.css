@@ -386,7 +386,7 @@ body.tg-dark .log-ERROR{color:#ef9a9a}
 .res-detail { font-size: 0.8rem; opacity: 0.62; font-variant-numeric: tabular-nums; }
 .res-sampled { font-size: 0.78rem; opacity: 0.55; padding-top: 8px; }
 
-/* ===== Stream progress box: small floating window, last 3 lines ===== */
+/* ===== Stream progress box: centered, inner log shows 5 lines, scrollable ===== */
 .stream-box{position:fixed;left:50%;top:50%;z-index:55;
   width:min(92vw,420px);background:var(--card);border:1px solid var(--sep);
   border-radius:20px;padding:12px 16px 10px;box-shadow:0 14px 40px rgba(0,0,0,.22);
@@ -411,9 +411,15 @@ body.tg-dark .log-ERROR{color:#ef9a9a}
 .stream-box.stream-done .stream-fill{background:var(--ios-green)}
 .stream-fill.indeterminate{width:38%!important;animation:streamSlide 1.15s ease-in-out infinite}
 @keyframes streamSlide{0%{transform:translateX(-110%)}100%{transform:translateX(280%)}}
-.stream-lines{height:66px;display:flex;flex-direction:column;justify-content:flex-end;overflow:hidden}
+.stream-lines{height:110px;overflow-y:auto;overscroll-behavior:contain;
+  -webkit-overflow-scrolling:touch;scrollbar-width:thin;
+  background:var(--fill);border:1px solid var(--sep);border-radius:12px;
+  padding:6px 10px;box-sizing:border-box}
+.stream-lines::-webkit-scrollbar{width:5px}
+.stream-lines::-webkit-scrollbar-thumb{background:var(--sep);border-radius:999px}
 .stream-line{font-size:13.5px;line-height:22px;color:var(--text);white-space:nowrap;
   overflow:hidden;text-overflow:ellipsis;animation:streamLineIn .3s cubic-bezier(.32,.72,.24,1)}
+.chip.danger{background:#ff3b30;color:#fff}
 @keyframes streamLineIn{from{opacity:0;transform:translateY(10px)}to{transform:none}}
 /* Chip button loading: single spinner + label stays visible */
 .chip.loading{position:relative;pointer-events:none;opacity:1}
