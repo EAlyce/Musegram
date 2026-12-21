@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.3
+// @musegram-plugin-version: 1.0.4
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -40,7 +40,15 @@ function log(level: LogLevel, message: string, data?: any) {
 
 enum CaptchaMode {
   MATH    = "math",     // 个位算数（纯文字）
-  STICKER = "sticker",  // 贴纸验证（发送指定表情的贴纸）
+  EMOJI   = "emoji",    // 表情验证（任意贴纸或表情 emoji 均可通过）
+}
+
+/** 旧模式名 sticker 兼容映射到表情验证 */
+function normalizeCaptchaMode(v: unknown): CaptchaMode | null {
+  if (v === "sticker") return CaptchaMode.EMOJI;
+  return (Object.values(CaptchaMode) as string[]).includes(v as string)
+    ? v as CaptchaMode
+    : null;
 }
 
 enum FailAction {
@@ -286,10 +294,7 @@ const cfg = {
   pluginOn:    () => get(K.ENABLED, true),
   captchaOn:   () => get(K.CAP_ENABLED, false),
   mode:        () => {
-    const v = get<string>(K.CAP_MODE, CaptchaMode.MATH);
-    return (Object.values(CaptchaMode) as string[]).includes(v)
-      ? v as CaptchaMode
-      : CaptchaMode.MATH;
+    return normalizeCaptchaMode(get<string>(K.CAP_MODE, CaptchaMode.MATH)) ?? CaptchaMode.MATH;
   },
   timeout:     () => {
     const n = Number(get<number>(K.CAP_TIMEOUT, 30));
@@ -662,7 +667,7 @@ type CaptchaTimer = ReturnType<GenerationContext["setTimeout"]>;
 
 interface CaptchaState {
   answer:   string;                             // 正确答案
-  question: string;                             // 题目 / 贴纸表情（用于刷新消息）
+  question: string;                             // 题目 / 表情验证提示（用于刷新消息）
   tries:    number;                             // 已尝试次数
   timer:    CaptchaTimer | null;
   msgIds:   number[];                           // 所有验证消息 ID
@@ -749,11 +754,11 @@ function rebuildCaptchaText(state: CaptchaState): string {
         ? htmlEscape(custom).replace("{question}", htmlEscape(state.question))
         : `🔒 <b>人机验证</b>\n\n请回复以下算式的答案：\n\n${codeTag(`${state.question} = ?`)}${footer}`;
     }
-    case CaptchaMode.STICKER: {
+    case CaptchaMode.EMOJI: {
       const footer = buildFooter();
       return custom
         ? htmlEscape(custom).replace("{question}", htmlEscape(state.question))
-        : `🔒 <b>人机验证</b>\n\n请发送一张表情为 ${htmlEscape(state.question)} 的贴纸以证明你不是机器人${footer}`;
+        : `🔒 <b>人机验证</b>\n\n请发送任意贴纸或表情 emoji 以证明你不是机器人${footer}`;
     }
     default:
       return "";
@@ -784,7 +789,7 @@ async function refreshActiveCaptchas(client: TelegramClient): Promise<void> {
 function modeLabel(m: CaptchaMode): string {
   return {
     [CaptchaMode.MATH]:    "个位算数验证",
-    [CaptchaMode.STICKER]: "贴纸验证",
+    [CaptchaMode.EMOJI]:   "表情验证",
   }[m] ?? m;
 }
 
@@ -801,28 +806,17 @@ function mathQuestion(): { question: string; answer: string } {
   return { question: `${a} × ${b}`, answer: String(a * b) };
 }
 
-const STICKER_EMOJIS = ["😀", "😂", "🥰", "😎", "🤔", "👍", "❤️", "🔥", "🎉", "🐱", "🐶", "🌸", "🍎", "⭐", "🎈"];
+const EMOJI_TEXT_RE = /[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u20E3]/u;
 
-function stickerQuestion(): { question: string; answer: string } {
-  const emoji = STICKER_EMOJIS[randomInt(STICKER_EMOJIS.length)];
-  return { question: emoji, answer: emoji };
-}
-
-/** 从消息中提取贴纸的关联表情（非贴纸消息返回 null） */
-function stickerAltOf(message: Api.Message): string | null {
+/** 消息是否为贴纸 / 骰子表情 / 自定义表情（任意一种均算表情回复） */
+function isEmojiMessage(message: Api.Message): boolean {
   const media: any = (message as any).media;
+  if (media instanceof Api.MessageMediaDice) return true;
   const doc: any = media?.document;
-  if (!doc || !Array.isArray(doc.attributes)) return null;
-  for (const attr of doc.attributes) {
-    if (attr instanceof Api.DocumentAttributeSticker) {
-      return typeof attr.alt === "string" && attr.alt ? attr.alt : "";
-    }
-  }
-  return null;
-}
-
-function normalizeEmoji(v: string): string {
-  return v.replace(/\uFE0F/g, "").trim();
+  if (doc && Array.isArray(doc.attributes)
+      && doc.attributes.some((a: any) => a instanceof Api.DocumentAttributeSticker)) return true;
+  const entities: any[] = (message as any).entities ?? [];
+  return entities.some((e: any) => e instanceof Api.MessageEntityCustomEmoji);
 }
 
 async function sendCaptcha(client: TelegramClient, userId: number): Promise<void> {
@@ -872,14 +866,13 @@ async function sendCaptcha(client: TelegramClient, userId: number): Promise<void
         break;
       }
 
-      case CaptchaMode.STICKER: {
-        const { question: q, answer: ans } = stickerQuestion();
-        answer   = ans;
-        question = q;
+      case CaptchaMode.EMOJI: {
+        answer   = "emoji";
+        question = "任意贴纸或表情 emoji";
         const footer = buildFooter();
         const text = custom
-          ? htmlEscape(custom).replace("{question}", htmlEscape(q))
-          : `🔒 <b>人机验证</b>\n\n请发送一张表情为 ${htmlEscape(q)} 的贴纸以证明你不是机器人${footer}`;
+          ? htmlEscape(custom).replace("{question}", htmlEscape(question))
+          : `🔒 <b>人机验证</b>\n\n请发送任意贴纸或表情 emoji 以证明你不是机器人${footer}`;
         const m = await client.sendMessage(peerTarget(userId), { message: text, parseMode: "html" });
         msgIds.push(m.id);
         break;
@@ -937,12 +930,12 @@ async function sendCaptcha(client: TelegramClient, userId: number): Promise<void
 
 // ─── 处理验证回复 ─────────────────────────────────────────────────────────────
 
-async function handleReply(client: TelegramClient, userId: number, input: string, incomingMsgId: number, stickerAlt: string | null = null): Promise<void> {
+async function handleReply(client: TelegramClient, userId: number, input: string, incomingMsgId: number, emojiReply: boolean = false): Promise<void> {
   const state = states.get(userId);
   if (!state || !isStateCurrent(state)) return;
 
-  const isStickerMode = state.mode === CaptchaMode.STICKER;
-  if (!input.trim() && stickerAlt === null) return;
+  const isEmojiMode = normalizeCaptchaMode(state.mode) === CaptchaMode.EMOJI;
+  if (!input.trim() && !emojiReply) return;
 
   if (incomingMsgId && state.msgIds.length < 200) state.msgIds.push(incomingMsgId);
 
@@ -954,8 +947,8 @@ async function handleReply(client: TelegramClient, userId: number, input: string
     return;
   }
 
-  const correct = isStickerMode
-    ? stickerAlt !== null && normalizeEmoji(stickerAlt) === normalizeEmoji(state.answer)
+  const correct = isEmojiMode
+    ? emojiReply || EMOJI_TEXT_RE.test(input)
     : input.trim().length <= 64 && input.trim() === state.answer.trim();
 
   if (correct) {
@@ -994,7 +987,7 @@ async function handleReply(client: TelegramClient, userId: number, input: string
   } else {
     const hint = remaining === Infinity ? "请重试。" : `请重试（剩余次数：${remaining}）`;
     try {
-      const wrongText = isStickerMode ? `❌ 贴纸表情不对，请发送表情为 ${htmlEscape(state.question)} 的贴纸，${htmlEscape(hint)}` : `❌ 答案错误，${htmlEscape(hint)}`;
+      const wrongText = isEmojiMode ? `❌ 请发送任意贴纸或表情 emoji，${htmlEscape(hint)}` : `❌ 答案错误，${htmlEscape(hint)}`;
       const hintMsg = await client.sendMessage(peerTarget(userId), { message: wrongText, parseMode: "html" });
       if (!isStateCurrent(state)) return;
       state.msgIds.push(hintMsg.id);
@@ -1338,7 +1331,7 @@ async function messageListener(message: Api.Message) {
     if (wl.has(userId)) return;
 
     if (states.has(userId)) {
-      await handleReply(client, userId, message.text || "", message.id, stickerAltOf(message));
+      await handleReply(client, userId, message.text || "", message.id, isEmojiMessage(message));
       return;
     }
 
@@ -1411,8 +1404,8 @@ function helpText(section?: string): string {
   开启或关闭验证功能
 • <code>${p}pmc captcha math</code>
   个位算数验证（默认，两个一位数的加/减/乘）
-• <code>${p}pmc captcha sticker</code>
-  贴纸验证（发送指定表情的贴纸）</blockquote>
+• <code>${p}pmc captcha emoji</code>
+  表情验证（任意贴纸或表情 emoji 均可，sticker 为兼容别名）</blockquote>
 
 <b>⚙️ 参数设置：</b>
 <blockquote expandable>• <code>${p}pmc set time <秒></code>
@@ -1421,7 +1414,7 @@ function helpText(section?: string): string {
   最大尝试次数（0 = 不限，默认 3）
 • <code>${p}pmc set prompt <文本></code>
   自定义验证提示（留空恢复默认）
-  └ {question} → 题目/贴纸表情占位符
+  └ {question} → 题目/表情验证提示占位符
 • <code>${p}pmc set fail 屏蔽/删除/举报/静音/归档/无</code>
   失败后动作（可多选，空格分隔）
   示例：<code>${p}pmc set fail 屏蔽 举报</code>
@@ -1499,8 +1492,8 @@ function helpText(section?: string): string {
 <b>模式</b>
 • <code>${p}pmc captcha math</code>
   个位算数验证（默认，两个一位数的加/减/乘）
-• <code>${p}pmc captcha sticker</code>
-  贴纸验证（发送指定表情的贴纸）</blockquote>`,
+• <code>${p}pmc captcha emoji</code>
+  表情验证（任意贴纸或表情 emoji 均可，sticker 为兼容别名）</blockquote>`,
 
     set: `<b>⚙️ 参数设置</b>
 
@@ -1511,7 +1504,7 @@ function helpText(section?: string): string {
   最大尝试次数（0 = 不限，默认 3）
 • <code>${p}pmc set prompt &lt;文本&gt;</code>
   自定义验证提示（留空恢复默认）
-  └ <code>{question}</code> → 题目/贴纸表情占位符
+  └ <code>{question}</code> → 题目/表情验证提示占位符
 
 <b>失败/通过操作</b>（可复选，空格分隔）
 • <code>${p}pmc set fail block</code> / <code>屏蔽</code> — 屏蔽用户
@@ -1644,7 +1637,7 @@ const pmcaptcha = async (message: Api.Message) => {
         const fa  = cfg.failActions();
         const pa  = cfg.passActions();
         const rawMode = get<string>(K.CAP_MODE, CaptchaMode.MATH);
-        const modeInvalid = !(Object.values(CaptchaMode) as string[]).includes(rawMode);
+        const modeInvalid = normalizeCaptchaMode(rawMode) === null;
         
         // 自动过白规则状态
         const autoRulesStatus = [
@@ -1717,30 +1710,30 @@ const pmcaptcha = async (message: Api.Message) => {
           break;
         }
 
-        // 直接用模式名作为三级命令（math / sticker）
-        const validModes = Object.values(CaptchaMode) as string[];
-        if (sub && validModes.includes(sub)) {
-          set(K.CAP_MODE, sub);
-          await edit(`✅ 验证模式：<b>${htmlEscape(modeLabel(sub as CaptchaMode))}</b>`);
+        // 直接用模式名作为三级命令（math / emoji，sticker 为兼容别名）
+        const directMode = sub ? normalizeCaptchaMode(sub) : null;
+        if (directMode) {
+          set(K.CAP_MODE, directMode);
+          await edit(`✅ 验证模式：<b>${htmlEscape(modeLabel(directMode))}</b>`);
           break;
         }
 
         // mode &lt;模式&gt; 别名
         if (sub === "mode") {
-          const m = args[2]?.toLowerCase();
-          if (!m || !validModes.includes(m as CaptchaMode)) {
+          const m = normalizeCaptchaMode(args[2]?.toLowerCase());
+          if (!m) {
             const current = cfg.mode();
             await edit(
               `当前模式：<b>${htmlEscape(modeLabel(current))}</b>（${codeTag(current)}）\n\n` +
               `可用模式：\n` +
-              `<code>math</code>    — 个位算数验证（默认）\n` +
-              `<code>sticker</code> — 贴纸验证（发送指定表情的贴纸）\n\n` +
+              `<code>math</code>  — 个位算数验证（默认）\n` +
+              `<code>emoji</code> — 表情验证（任意贴纸或表情 emoji 均可，sticker 为兼容别名）\n\n` +
               `用法：<code>${mainPrefix}pmc captcha &lt;模式&gt;</code>`
             );
             break;
           }
           set(K.CAP_MODE, m);
-          await edit(`✅ 验证模式：<b>${htmlEscape(modeLabel(m as CaptchaMode))}</b>`);
+          await edit(`✅ 验证模式：<b>${htmlEscape(modeLabel(m))}</b>`);
           break;
         }
 
@@ -1749,8 +1742,8 @@ const pmcaptcha = async (message: Api.Message) => {
           `验证功能：${cfg.captchaOn() ? "✅ 开启" : "❌ 关闭"}\n` +
           `当前模式：<b>${htmlEscape(modeLabel(cfg.mode()))}</b>\n\n` +
           `<code>${mainPrefix}pmc captcha on/off</code>           — 开关验证\n` +
-          `<code>${mainPrefix}pmc captcha math</code>    — 个位算数验证\n` +
-          `<code>${mainPrefix}pmc captcha sticker</code> — 贴纸验证\n\n` +
+          `<code>${mainPrefix}pmc captcha math</code>  — 个位算数验证\n` +
+          `<code>${mainPrefix}pmc captcha emoji</code> — 表情验证（任意贴纸或表情 emoji）\n\n` +
           ``
         );
         break;
@@ -1822,7 +1815,7 @@ const pmcaptcha = async (message: Api.Message) => {
             if (val.length > 1000) { await edit("❌ 提示语过长（上限 1000 字）"); break; }
             set(K.CAP_PROMPT, val);
             await edit(val
-              ? `✅ 自定义提示语已设置\n占位符：<code>{question}</code> 为题目/贴纸表情`
+              ? `✅ 自定义提示语已设置\n占位符：<code>{question}</code> 为题目/表情验证提示`
               : "✅ 提示语已恢复默认");
             break;
           }
@@ -2387,7 +2380,7 @@ class PMCaptchaPlugin extends Plugin {
       `<b>🔐 验证设置:</b>`,
       `• <code>${p}pmc captcha on/off</code> - 开启/关闭验证`,
       `• <code>${p}pmc captcha math</code> - 个位算数验证`,
-      `• <code>${p}pmc captcha sticker</code> - 贴纸验证`,
+      `• <code>${p}pmc captcha emoji</code> - 表情验证（任意贴纸或表情 emoji）`,
       `• <code>${p}pmc zen on/off</code> - 禅模式（最高优先级拒绝所有私聊）`,
       ``,
       `<b>⚙️ 参数设置:</b>`,
@@ -2422,7 +2415,7 @@ class PMCaptchaPlugin extends Plugin {
   panelAdapter: PanelSettingsAdapter = {
     id: "pmcaptcha",
     title: "pmcaptcha 私聊验证",
-    description: "陌生人私聊验证：禅模式、贴纸 / 个位算数、自动过白规则、失败与通过动作",
+    description: "陌生人私聊验证：禅模式、表情 / 个位算数、自动过白规则、失败与通过动作",
     category: "插件配置",
     icon: "🛡️",
     getSchema: (): PanelSettingField[] => [
@@ -2430,13 +2423,13 @@ class PMCaptchaPlugin extends Plugin {
       { key: K.ZEN, label: "禅模式", type: "boolean", description: "优先级最高，覆盖全部规则：拒绝所有私聊（含白名单），静音归档并回复在共同群中联系" },
       { key: K.CAP_ENABLED, label: "启用验证", type: "boolean", description: "陌生人私聊时发送验证题" },
       { key: K.NO_GROUP_REJECT, label: "无共同群直接拒绝", type: "boolean", description: "无共同群的陌生人回复拒绝说明后举报并拉黑，不走验证；查不到共同群数时不误伤" },
-      { key: K.CAP_MODE, label: "验证方式", type: "select", description: "只保留贴纸与个位算数两种", options: [
-        { value: CaptchaMode.STICKER, label: "贴纸验证（发送指定表情的贴纸）" },
+      { key: K.CAP_MODE, label: "验证方式", type: "select", description: "只保留表情与个位算数两种", options: [
+        { value: CaptchaMode.EMOJI, label: "表情验证（任意贴纸或表情 emoji）" },
         { value: CaptchaMode.MATH, label: "个位算数（两个一位数加/减/乘）" },
       ] },
       { key: K.CAP_TIMEOUT, label: "验证超时（秒）", type: "number", min: 0, max: 86400, default: 30, description: "0 = 不限时" },
       { key: K.CAP_TRIES, label: "最大尝试次数", type: "number", min: 0, max: 100, default: 3, description: "0 = 不限次数" },
-      { key: K.CAP_PROMPT, label: "自定义验证提示", type: "textarea", description: "留空恢复默认；{question} 为题目/贴纸表情占位符" },
+      { key: K.CAP_PROMPT, label: "自定义验证提示", type: "textarea", description: "留空恢复默认；{question} 为题目/表情验证提示占位符" },
       { key: "fail_block", label: "失败动作：屏蔽", type: "boolean", description: "验证失败/超时后屏蔽用户" },
       { key: "fail_report", label: "失败动作：举报", type: "boolean", description: "举报陌生人骚扰诈骗（固定顺序：举报→拉黑→删对话）" },
       { key: "fail_delete", label: "失败动作：删除对话", type: "boolean", description: "双方删除全部消息并完全删除对话框" },
@@ -2492,10 +2485,8 @@ class PMCaptchaPlugin extends Plugin {
       for (const k of boolKeys) {
         if (typeof patch[k] === "boolean") set(k, patch[k]);
       }
-      if (typeof patch[K.CAP_MODE] === "string" &&
-          (Object.values(CaptchaMode) as string[]).includes(patch[K.CAP_MODE] as string)) {
-        set(K.CAP_MODE, patch[K.CAP_MODE]);
-      }
+      const patchedMode = normalizeCaptchaMode(patch[K.CAP_MODE]);
+      if (patchedMode) set(K.CAP_MODE, patchedMode);
       const num = (key: string, min: number, max: number) => {
         if (patch[key] === undefined || patch[key] === null || patch[key] === "") return;
         const n = Number(patch[key]);
