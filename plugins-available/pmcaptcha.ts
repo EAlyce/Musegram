@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.0
+// @musegram-plugin-version: 1.1.1
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -16,7 +16,7 @@ import { safeGetMessages } from "@utils/safeGetMessages";
 import { safeGetMe } from "@utils/authGuards";
 import { htmlEscape } from "@utils/htmlEscape";
 
-const PLUGIN_VERSION = "5.0.8";
+const PLUGIN_VERSION = "5.0.9";
 const REPORT_MESSAGE = "陌生人骚扰诈骗";
 
 function codeTag(value: any): string {
@@ -134,7 +134,7 @@ const K = {
   PREMIUM:          "auto_premium",            // Premium 用户策略: "allow"|"ban"|"only"|"none"
   NO_AVATAR:        "auto_no_avatar",          // 无头像用户策略: "none"|"allow"|"verify"|"ban"
   NO_USERNAME:      "auto_no_username",        // 无用户名用户策略: "none"|"allow"|"verify"|"ban"
-  NO_GROUP_REJECT:  "reject_no_common_group",  // 无共同群直接拒绝私聊（回复+举报+拉黑）
+  NO_GROUP_REJECT:  "reject_no_common_group",  // 无共同群直接拒绝私聊（回复后按验证失败动作处置）
   REJECT_BOT:       "reject_bot_users",        // 不接受 bot 类型用户私聊（回复+举报+拉黑；验证只针对人类账号，bot 不进白名单/已验证，有我方历史消息的常用 bot 仅放行不加白）
   HISTORY_WL:       "auto_history_whitelist",  // 有历史对话加白：历史中存在我方发出的消息则自动加入白名单
   ZEN:              "zen_mode",                 // 禅模式：最高优先级拒绝所有私聊（静音+归档+回复）
@@ -307,6 +307,11 @@ function get<T>(key: string, def: T): T {
   // 历史数据可能把数组写成对象（带数字键/嵌套同名字段），归一化后再用，
   // 否则 .some/.filter 直接抛错，监听器整条失效、陌生人广告直达。
   if (Array.isArray(def) && !Array.isArray(v)) return normalizeList(v, key) as T;
+  // Return a plain copy of stored lists: callers push/splice/slice then
+  // set() the whole list back, and must not mutate the store's recording
+  // proxy in place (a proxy list once lost its array methods after push
+  // and set(key, list) persisted the root object into the list key).
+  if (Array.isArray(v)) return [...v] as T;
   return v;
 }
 
@@ -971,27 +976,37 @@ async function unblockUser(client: TelegramClient, userId: number): Promise<bool
   }
 }
 
-async function deleteHistory(client: TelegramClient, userId: number) {
+async function deleteHistory(client: TelegramClient, userId: number): Promise<boolean> {
   try {
-    const peer = await resolveInputPeer(client, userId);
     // 双方删除：revoke=true 双方撤回全部消息；justClear=false 删除对话本身
     // （justClear=true 只清记录、对话框还在）；affectedHistory.offset>0 表示
     // 还有剩余，循环调用直到 offset=0 才算完全删除对话框和聊天记录。
-    let rounds = 0;
-    for (;;) {
-      const res: any = await client.invoke(new Api.messages.DeleteHistory({
-        peer, justClear: false, revoke: true, maxId: 0,
-      }));
-      rounds++;
-      const offset = Number(res?.offset ?? 0);
-      if (!Number.isFinite(offset) || offset <= 0) break;
-      if (rounds >= 100) {
-        log(LogLevel.WARN, `delete history ${userId}: offset still ${offset} after ${rounds} rounds, stop`);
-        break;
+    // 整段可重入：FLOOD_WAIT/瞬时错误由 withRetry 等满重试，不吞错误。
+    const rounds = await withRetry(`delete history ${userId}`, async () => {
+      const peer = await resolveInputPeer(client, userId);
+      let n = 0;
+      for (;;) {
+        const res: any = await client.invoke(new Api.messages.DeleteHistory({
+          peer, justClear: false, revoke: true, maxId: 0,
+        }));
+        n++;
+        const offset = Number(res?.offset ?? 0);
+        log(LogLevel.INFO, `DeleteHistory ${userId} round ${n}: pts=${res?.pts} offset=${offset}`);
+        if (!Number.isFinite(offset) || offset <= 0) break;
+        if (n >= 100) {
+          log(LogLevel.WARN, `delete history ${userId}: offset still ${offset} after ${n} rounds, stop`);
+          break;
+        }
       }
-    }
+      return n;
+    });
     log(LogLevel.INFO, `Deleted history and dialog (revoke both sides, ${rounds} round(s)) ${userId}`);
-  } catch (e) { log(LogLevel.ERROR, `delete history failed ${userId}`, e); }
+    return true;
+  } catch (e) {
+    log(LogLevel.ERROR, `delete history failed after retries ${userId}`, e);
+    await notifySelf(client, `❌ PMCaptcha 删除对话失败：${userId}\n${htmlEscape(String((e as any)?.message ?? e))}`);
+    return false;
+  }
 }
 
 const reportInFlight = new Set<number>();
@@ -1662,7 +1677,9 @@ async function runAutoRules(client: TelegramClient, userId: number, message: Api
     return { log: "自动拦截处置" };
   }
 
-  // 规则 2.5: 无共同群直接拒绝（回复说明 → 举报 → 拉黑，不走验证）
+  // 规则 2.5: 无共同群直接拒绝（回复说明后等同验证失败：走失败动作处置链
+  // 静音+归档默认执行，屏蔽/举报/双方删除/静音/归档按失败动作开关，
+  // 固定顺序举报→拉黑→删对话；不再硬编码举报拉黑，不走验证）
   if (cfg.noGroupReject()) {
     try {
       const result = await client.invoke(
@@ -1676,11 +1693,10 @@ async function runAutoRules(client: TelegramClient, userId: number, message: Api
             message: "您与当前用户不存在共同群，该用户拒绝私聊。请您通过其他方式联系。",
           });
         } catch (e) { log(LogLevel.WARN, `no-group reply failed ${userId}`, e); }
-        await reportSpam(client, userId);
-        await blockUser(client, userId);
         const name = await getDisplayName(client, userId).catch(() => String(userId));
+        await runFailActions(client, userId);
         rec.addFailed(userId, name, "auto_block", usernameCache.get(userId));
-        return { log: "无共同群拒绝，举报并拉黑" };
+        return { log: "无共同群拒绝，按验证失败动作处置" };
       }
     } catch (e) {
       // 查不到共同群数时不误伤，放行到后续规则/验证
@@ -2381,7 +2397,7 @@ function helpText(section?: string): string {
 • <code>${p}pmc set premium allow/ban/only/none</code> — Premium 策略
 • <code>${p}pmc set noavatar none/allow/verify/ban</code> — 无头像用户策略
 • <code>${p}pmc set nousername none/allow/verify/ban</code> — 无用户名用户策略
-• <code>${p}pmc set nogroup on/off</code> — 无共同群拒绝私聊（回复+举报+拉黑）
+• <code>${p}pmc set nogroup on/off</code> — 无共同群拒绝私聊（回复后按验证失败动作处置）
 • <code>${p}pmc zen on/off</code> — 禅模式（最高优先级，拒绝所有私聊含白名单，静音归档并回复；超过 10 条警告，超过 20 条举报骚扰并拉黑）
 • <code>${p}pmc zen reset</code> — 清零禅模式计数
 • <code>${p}pmc burst on/off</code> — 防爆破开关（独立，不依附禅模式；30 秒内大量用户私聊触发批量归档→举报→拉黑→双方删除）
@@ -2968,7 +2984,7 @@ const pmcaptcha = async (message: Api.Message) => {
               await edit(
                 `当前设置：${cfg.noGroupReject() ? "✅ 启用" : "❌ 禁用"}\n\n` +
                 `用法：<code>${mainPrefix}pmc set nogroup on/off</code>\n\n` +
-                `说明：启用后，没有共同群的陌生人私聊将收到拒绝回复，随后被举报并拉黑，不走验证`
+                `说明：启用后，没有共同群的陌生人私聊将收到拒绝回复，随后等同验证失败，按失败动作开关处置（屏蔽/举报/双方删除/静音/归档），不走验证`
               );
               break;
             }
@@ -3503,7 +3519,7 @@ class PMCaptchaPlugin extends Plugin {
       { key: "pm_log_users", label: "最近私聊日志", type: "user-list", userListReadonly: true, userListCountUnit: "条", description: "最近私聊记录：头像 / 昵称 / 用户名 / ID / 时间 / 处置结果；无头像显示 Musegram 图标；点刷新实时拉取" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_ENABLED, label: "启用验证", type: "boolean", description: "陌生人私聊时发送验证题" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.REJECT_BOT, label: "不接受bot私聊", type: "boolean", description: "bot 类型用户私聊回复拒绝后举报并拉黑；验证只针对人类账号，bot 不进白名单/已验证，有我方历史消息的常用 bot 仅放行不加白" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.NO_GROUP_REJECT, label: "无共同群直接拒绝", type: "boolean", description: "无共同群的陌生人回复拒绝说明后举报并拉黑，不走验证；查不到共同群数时不误伤" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.NO_GROUP_REJECT, label: "无共同群直接拒绝", type: "boolean", description: "无共同群的陌生人回复拒绝说明后等同验证失败，按失败动作开关处置（屏蔽/举报/双方删除/静音/归档），不走验证；查不到共同群数时不误伤" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_MODE, label: "验证方式", type: "select", description: "只保留表情与个位算数两种", options: [
         { value: CaptchaMode.EMOJI, label: "表情验证（任意贴纸或表情 emoji）" },
         { value: CaptchaMode.MATH, label: "个位算数（两个一位数加/减/乘）" },
@@ -3700,17 +3716,28 @@ class PMCaptchaPlugin extends Plugin {
         fail_archive: FailAction.ARCHIVE,
       };
       if (Object.keys(failMap).some(k => typeof patch[k] === "boolean")) {
-        // 保留面板未覆盖的旧动作（如 kick/ban），只按开关增删五项
-        const kept = cfg.failActions().filter(a => !Object.values(failMap).includes(a));
-        const next = [...kept, ...Object.entries(failMap).filter(([k]) => patch[k] === true).map(([, v]) => v)];
-        set(K.CAP_ACTIONS, next);
+        // 面板逐个开关单独回传 patch（如只带 fail_delete）：必须在当前
+        // 动作集上增删，未出现在 patch 里的开关保持原状态。旧实现按
+        // patch 里为 true 的项重建整表，逐个打开开关会互相覆盖，
+        // 最后只剩最后一个（如只剩屏蔽，双方删除从未真正生效）。
+        const next = new Set<FailAction>(cfg.failActions());
+        for (const [k, v] of Object.entries(failMap)) {
+          if (patch[k] === true) next.add(v);
+          else if (patch[k] === false) next.delete(v);
+        }
+        set(K.CAP_ACTIONS, [...next]);
       }
       const passMap: Record<string, PassAction> = {
         pass_unmute: PassAction.UNMUTE, pass_unarchive: PassAction.UNARCHIVE, pass_wl: PassAction.WL,
       };
       if (Object.keys(passMap).some(k => typeof patch[k] === "boolean")) {
-        set(K.CAP_PASS_ACTIONS,
-          Object.entries(passMap).filter(([k]) => patch[k] === true).map(([, v]) => v));
+        // 同失败动作：单开关 patch 在当前集合上增删，不重建整表
+        const next = new Set<PassAction>(cfg.passActions());
+        for (const [k, v] of Object.entries(passMap)) {
+          if (patch[k] === true) next.add(v);
+          else if (patch[k] === false) next.delete(v);
+        }
+        set(K.CAP_PASS_ACTIONS, [...next]);
       }
       const words = (key: string) => {
         const v = patch[key];

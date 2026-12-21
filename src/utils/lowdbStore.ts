@@ -88,6 +88,7 @@ function recording(
   resolve: (p: string[]) => any,
   ensureSpine: (p: string[]) => void,
   ops: (Op | RootOp)[],
+  materialize: (p: string[]) => any,
 ): any {
   const proxies = new Map<string, any>();
   function view(path: string[]): any {
@@ -98,7 +99,10 @@ function recording(
       const target = Array.isArray(current) ? [] : {};
       proxy = new Proxy(target, {
         get(_t, prop) {
-          if (prop === "toJSON") return () => resolve(path);
+          // Materialize overlay-aware: resolve(path) alone is a shallow
+          // overlay copy whose nested refs still point at pre-mutation
+          // engine values, so clone(proxy) would drop nested edits.
+          if (prop === "toJSON") return () => materialize(path);
           const node = resolve(path);
           if (node == null) return undefined;
           if (typeof prop === "symbol") return Reflect.get(node, prop);
@@ -196,8 +200,13 @@ export async function openStore<T extends object>(file: string, init: T): Promis
     for (let i = 0; i <= p.length; i++) {
       const key = keyOf(p.slice(0, i));
       if (!overlay.has(key)) {
-        const parent = i === 0 ? (overlay.get(keyOf([])) ?? db.data) : resolve(p.slice(0, i - 1));
-        overlay.set(key, Array.isArray(parent) ? parent.slice() : { ...parent });
+        // Copy the node AT this path, not its parent: copying the parent
+        // turned e.g. overlay["reported_users"] into a spread of the root
+        // object, so after list.push() the in-memory list lost its array
+        // methods (list.slice is not a function) and set(key, list) wrote
+        // the root object into that key, corrupting the stored list.
+        const node = resolve(p.slice(0, i));
+        overlay.set(key, Array.isArray(node) ? node.slice() : { ...node });
       }
     }
   }
@@ -212,7 +221,19 @@ export async function openStore<T extends object>(file: string, init: T): Promis
       void store.write().catch((e) => console.error("[lowdbStore] auto-flush failed:", e));
     });
   };
-  const rec = recording(resolve, ensureSpine, ops);
+  function materialize(p: string[]): any {
+    const node = resolve(p);
+    if (Array.isArray(node)) {
+      return node.map((_, i) => materialize([...p, String(i)]));
+    }
+    if (node && typeof node === "object") {
+      const out: Record<string, any> = {};
+      for (const k of Object.keys(node)) out[k] = materialize([...p, k]);
+      return out;
+    }
+    return node;
+  }
+  const rec = recording(resolve, ensureSpine, ops, materialize);
   const data = rec.view;
   const store: Store<T> = {
     get data() {

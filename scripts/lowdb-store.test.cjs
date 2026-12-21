@@ -148,6 +148,51 @@ test('plain snapshots survive a root replace; stale views degrade to undefined',
   }
 });
 
+test('nested list push keeps array methods and whole-list set stays a list', async () => {
+  const dir = tmpDir();
+  try {
+    const file = path.join(dir, 'pmc.json');
+    const db = await openStore(file, {
+      reported_users: [],
+      failed_users: [{ id: 1, name: 'a' }, { id: 2, name: 'b' }],
+      whitelist_user_ids: [],
+    });
+    // pmcaptcha reportSpam pattern: push then slice in the same tick.
+    const reported = db.data.reported_users;
+    reported.push(123456789);
+    assert.equal(reported.length, 1);
+    assert.deepEqual(reported.slice(-5000), [123456789]);
+    db.data.reported_users = reported.slice(-5000);
+    // pmcaptcha addFailed pattern: replace an element, then set the whole
+    // list back; the stored value must remain the list, not the root object.
+    const failed = db.data.failed_users;
+    const idx = failed.findIndex((r) => r.id === 2);
+    failed[idx] = { id: 2, name: 'B2' };
+    db.data.failed_users = failed;
+    assert.ok(Array.isArray(db.data.failed_users));
+    assert.deepEqual(JSON.parse(JSON.stringify(db.data.failed_users)), [
+      { id: 1, name: 'a' },
+      { id: 2, name: 'B2' },
+    ]);
+    // Mutating an existing element field, then setting the whole list,
+    // must not resurrect the pre-mutation element.
+    const failed2 = db.data.failed_users;
+    failed2[0].name = 'A2';
+    db.data.failed_users = failed2;
+    await db.write();
+    const again = await openStore(file, {});
+    assert.deepEqual(JSON.parse(JSON.stringify(again.data.reported_users)), [123456789]);
+    assert.deepEqual(JSON.parse(JSON.stringify(again.data.failed_users)), [
+      { id: 1, name: 'A2' },
+      { id: 2, name: 'B2' },
+    ]);
+    assert.deepEqual(JSON.parse(JSON.stringify(again.data.whitelist_user_ids)), []);
+    again.close();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test(':memory: stores stay independent of the registry', async () => {
   const a = await openStore(':memory:', { x: 1 });
   const b = await openStore(':memory:', { x: 2 });
