@@ -492,6 +492,13 @@ const DEFAULT_TEMPLATE = `<b>📊 Musegram 运行状态</b>
 
 const EXEC_TIMEOUT = 5000;
 
+/** 改名前的存量模板迁移：旧名与旧占位符一次性改写并落盘。 */
+function migrateStatusTemplate(template: string): string {
+  return template
+    .replace(/\{telebox\}/g, "{musegram}")
+    .replace(/TeleBox/g, "Musegram");
+}
+
 interface StatusData {
   hostname: string;
   platform: string;
@@ -657,6 +664,14 @@ class MemoryPlugin extends Plugin {
       this.statusDb = await openStore(this.STATUS_DB_PATH, {
         template: DEFAULT_TEMPLATE,
       });
+      const stored = this.statusDb.data?.template;
+      if (typeof stored === "string") {
+        const migrated = migrateStatusTemplate(stored);
+        if (migrated !== stored) {
+          this.statusDb.data.template = migrated;
+          await this.statusDb.write();
+        }
+      }
     } catch (error) {
       console.error("[Memory] 状态数据库初始化失败:", error);
       throw new Error(`数据库初始化失败: ${error instanceof Error ? error.message : "未知错误"}`);
@@ -1049,7 +1064,7 @@ class MemoryPlugin extends Plugin {
     }
     if (!this.statusDb) await this.initStatusDB();
 
-    this.statusDb.data.template = replyMsg.text;
+    this.statusDb.data.template = migrateStatusTemplate(replyMsg.text);
     await this.statusDb.write();
 
     await msg.edit({
@@ -1456,21 +1471,33 @@ Scan Time: ${scanTime}ms
   }
 
   private async getVersionInfo(): Promise<VersionInfo> {
+    return {
+      nodejs: process.version,
+      teleproto: this.readTeleprotoVersion(),
+      musegram: readDisplayVersion(),
+    };
+  }
+
+  /** 显示短版本号：优先读已安装包，依赖写的是 tarball URL 时从中提取。 */
+  private readTeleprotoVersion(): string {
     try {
-      const packageJsonPath = path.join(process.cwd(), 'package.json');
-      const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'));
-      return {
-        nodejs: process.version,
-        teleproto: packageJson.dependencies?.teleproto?.replace('^', '') || 'unknown',
-        musegram: readDisplayVersion()
-      };
-    } catch {
-      return {
-        nodejs: process.version,
-        teleproto: 'unknown',
-        musegram: readDisplayVersion()
-      };
-    }
+      const installed = JSON.parse(
+        fs.readFileSync(
+          path.join(process.cwd(), "node_modules", "teleproto", "package.json"),
+          "utf8",
+        ),
+      );
+      if (installed.version) return String(installed.version);
+    } catch {}
+    try {
+      const packageJson = JSON.parse(
+        fs.readFileSync(path.join(process.cwd(), "package.json"), "utf8"),
+      );
+      const spec = String(packageJson.dependencies?.teleproto || "");
+      const match = spec.match(/(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/);
+      if (match) return match[1];
+    } catch {}
+    return "unknown";
   }
 
   private getMainInterface(): string {
