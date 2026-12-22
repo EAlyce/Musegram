@@ -27,6 +27,8 @@ const DEFAULT_CONFIG: PanelConfig = {
   provisionedAt: 0,
   lastProvisionAttemptAt: 0,
   replyKeyboardVersion: 0,
+  appTokenSecret: "",
+  appTokenCreatedAt: 0,
 };
 
 let db: Store<PanelConfig> | null = null;

@@ -167,3 +167,63 @@ export async function isPanelAdminUser(userId: number): Promise<{
   }
   return { allowed: false, isOwner: false, reason: "非 panel 管理员" };
 }
+
+/* ===== App (APK) pairing token =====
+ * The panel homepage shows an AES-256-GCM wrapped pairing token:
+ *   mg1.<b64url(iv)>.<b64url(ciphertext+tag)>
+ * plaintext JSON: { v:1, u: publicBaseUrl, s: appTokenSecret }
+ * The wrap key is derived from a fixed app constant, so the wrap is
+ * obfuscation against casual exposure (screenshots/logs), not a
+ * substitute for secrecy: possession of the token = owner login.
+ * Real protections: HTTPS transport, 256-bit random secret,
+ * owner-only generation/rotation, rotate = instant revocation,
+ * per-IP rate limit on the exchange endpoint.
+ */
+const APP_PAIRING_KEY = crypto
+  .createHash("sha256")
+  .update("musegram-app-pairing-v1")
+  .digest();
+
+export function generateAppTokenSecret(): string {
+  return b64url(crypto.randomBytes(32));
+}
+
+export function buildAppPairingToken(publicBaseUrl: string, secret: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", APP_PAIRING_KEY, iv);
+  const plain = JSON.stringify({ v: 1, u: publicBaseUrl, s: secret });
+  const enc = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `mg1.${b64url(iv)}.${b64url(Buffer.concat([enc, tag]))}`;
+}
+
+/** Accept either the wrapped pairing token or the raw secret. */
+export function extractAppTokenSecret(input: string): string | null {
+  const t = (input || "").trim();
+  if (!t) return null;
+  if (!t.startsWith("mg1.")) return t;
+  try {
+    const parts = t.split(".");
+    if (parts.length !== 3) return null;
+    const iv = b64urlDecode(parts[1]);
+    const data = b64urlDecode(parts[2]);
+    if (iv.length !== 12 || data.length <= 16) return null;
+    const enc = data.subarray(0, data.length - 16);
+    const tag = data.subarray(data.length - 16);
+    const decipher = crypto.createDecipheriv("aes-256-gcm", APP_PAIRING_KEY, iv);
+    decipher.setAuthTag(tag);
+    const plain = Buffer.concat([decipher.update(enc), decipher.final()]).toString("utf8");
+    const obj = JSON.parse(plain) as { s?: string };
+    return obj.s ? String(obj.s) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function verifyAppTokenSecret(input: string): Promise<boolean> {
+  const secret = extractAppTokenSecret(input);
+  if (!secret) return false;
+  const cfg = await readPanelConfig();
+  if (!cfg.appTokenSecret) return false;
+  return timingSafeEqualStr(secret, cfg.appTokenSecret);
+}

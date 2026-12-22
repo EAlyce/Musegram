@@ -1,0 +1,441 @@
+package com.ar.musegram;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.Base64;
+import android.view.Gravity;
+import android.view.View;
+import android.webkit.CookieManager;
+import android.webkit.DownloadListener;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+
+/**
+ * Musegram App: paste the pairing token shown on the panel homepage,
+ * exchange it for a 30-day session, then load the panel in a WebView.
+ * Pairing token is AES-256-GCM wrapped (mg1.<iv>.<cipher+tag>) and
+ * stored on-device encrypted with an Android Keystore key.
+ */
+public class MainActivity extends Activity {
+    private static final int REQ_FILE = 1001;
+    private final ExecutorService exec = Executors.newSingleThreadExecutor();
+    private WebView web;
+    private FrameLayout root;
+    private EditText tokenInput;
+    private TextView status;
+    private Button connectBtn;
+    private ValueCallback<Uri[]> fileCallback;
+    private String panelHost = "";
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        root = new FrameLayout(this);
+        setContentView(root);
+        String stored = loadStoredToken();
+        if (stored != null && !stored.isEmpty()) {
+            showLogin(stored);
+            connect(stored);
+        } else {
+            showLogin("");
+        }
+    }
+
+    private boolean dark() {
+        return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private GradientDrawable round(int color, float radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(radiusDp * getResources().getDisplayMetrics().density);
+        return d;
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private void showLogin(String prefill) {
+        root.removeAllViews();
+        web = null;
+        boolean dark = dark();
+        int bg = dark ? Color.parseColor("#000000") : Color.parseColor("#F2F2F7");
+        int card = dark ? Color.parseColor("#1C1C1E") : Color.WHITE;
+        int text = dark ? Color.WHITE : Color.parseColor("#1C1C1E");
+        int sub = dark ? Color.parseColor("#98989F") : Color.parseColor("#6C6C70");
+        int field = dark ? Color.parseColor("#2C2C2E") : Color.parseColor("#F2F2F7");
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(bg);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(24), dp(64), dp(24), dp(24));
+        scroll.addView(col);
+
+        TextView logo = new TextView(this);
+        logo.setText("M");
+        logo.setTextSize(40);
+        logo.setTypeface(Typeface.DEFAULT_BOLD);
+        logo.setTextColor(Color.WHITE);
+        logo.setGravity(Gravity.CENTER);
+        logo.setBackground(round(Color.parseColor("#0EA5E9"), 24));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(84), dp(84));
+        lp.gravity = Gravity.CENTER_HORIZONTAL;
+        col.addView(logo, lp);
+
+        TextView title = new TextView(this);
+        title.setText("Musegram");
+        title.setTextSize(28);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(text);
+        title.setGravity(Gravity.CENTER);
+        title.setPadding(0, dp(16), 0, dp(4));
+        col.addView(title);
+
+        TextView hint = new TextView(this);
+        hint.setText("粘贴面板首页的 App 登录 Token");
+        hint.setTextSize(14);
+        hint.setTextColor(sub);
+        hint.setGravity(Gravity.CENTER);
+        hint.setPadding(0, 0, 0, dp(24));
+        col.addView(hint);
+
+        LinearLayout cardBox = new LinearLayout(this);
+        cardBox.setOrientation(LinearLayout.VERTICAL);
+        cardBox.setBackground(round(card, 20));
+        cardBox.setPadding(dp(16), dp(16), dp(16), dp(16));
+        col.addView(cardBox);
+
+        tokenInput = new EditText(this);
+        tokenInput.setHint("mg1.…");
+        tokenInput.setText(prefill);
+        tokenInput.setTextSize(13);
+        tokenInput.setTextColor(text);
+        tokenInput.setHintTextColor(sub);
+        tokenInput.setBackground(round(field, 14));
+        tokenInput.setPadding(dp(14), dp(12), dp(14), dp(12));
+        tokenInput.setMinLines(3);
+        tokenInput.setGravity(Gravity.TOP);
+        cardBox.addView(tokenInput);
+
+        Button paste = new Button(this);
+        paste.setText("从剪贴板粘贴");
+        paste.setAllCaps(false);
+        paste.setTextColor(Color.parseColor("#0EA5E9"));
+        paste.setBackground(round(field, 14));
+        LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
+        pp.topMargin = dp(10);
+        paste.setOnClickListener(v -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            ClipData cd = cm != null ? cm.getPrimaryClip() : null;
+            if (cd != null && cd.getItemCount() > 0) {
+                CharSequence t = cd.getItemAt(0).coerceToText(this);
+                if (t != null) tokenInput.setText(t.toString().trim());
+            } else {
+                Toast.makeText(this, "剪贴板为空", Toast.LENGTH_SHORT).show();
+            }
+        });
+        cardBox.addView(paste, pp);
+
+        connectBtn = new Button(this);
+        connectBtn.setText("连接");
+        connectBtn.setAllCaps(false);
+        connectBtn.setTextSize(16);
+        connectBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        connectBtn.setTextColor(Color.WHITE);
+        connectBtn.setBackground(round(Color.parseColor("#0EA5E9"), 14));
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
+        cp.topMargin = dp(10);
+        connectBtn.setOnClickListener(v -> connect(tokenInput.getText().toString().trim()));
+        cardBox.addView(connectBtn, cp);
+
+        status = new TextView(this);
+        status.setTextSize(13);
+        status.setTextColor(sub);
+        status.setGravity(Gravity.CENTER);
+        status.setPadding(0, dp(16), 0, 0);
+        col.addView(status);
+
+        root.addView(scroll);
+    }
+
+    private void setStatus(String s) {
+        runOnUiThread(() -> {
+            if (status != null) status.setText(s);
+            if (connectBtn != null) connectBtn.setEnabled(true);
+        });
+    }
+
+    /** Decrypt mg1 pairing token -> {u, s}. Returns null on failure. */
+    static JSONObject decryptPairing(String token) throws Exception {
+        String[] parts = token.trim().split("\\.");
+        if (parts.length != 3 || !"mg1".equals(parts[0])) return null;
+        byte[] iv = Base64.decode(parts[1], Base64.URL_SAFE);
+        byte[] data = Base64.decode(parts[2], Base64.URL_SAFE);
+        byte[] key = MessageDigest.getInstance("SHA-256")
+                .digest("musegram-app-pairing-v1".getBytes(StandardCharsets.UTF_8));
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"),
+                new GCMParameterSpec(128, iv));
+        byte[] plain = c.doFinal(data);
+        return new JSONObject(new String(plain, StandardCharsets.UTF_8));
+    }
+
+    private void connect(String pairingToken) {
+        if (pairingToken == null || pairingToken.isEmpty()) {
+            setStatus("请先粘贴 Token");
+            return;
+        }
+        if (connectBtn != null) connectBtn.setEnabled(false);
+        setStatus("正在连接…");
+        if (connectBtn != null) connectBtn.setEnabled(false);
+        exec.execute(() -> {
+            try {
+                JSONObject obj = decryptPairing(pairingToken);
+                if (obj == null) {
+                    setStatus("Token 格式不对，请从面板首页重新复制");
+                    return;
+                }
+                String base = obj.optString("u", "").replaceAll("/+$", "");
+                String secret = obj.optString("s", "");
+                if (!base.startsWith("https://") || secret.isEmpty()) {
+                    setStatus("Token 里没有有效的面板地址，请在面板首页重新生成");
+                    return;
+                }
+                String session = exchange(base, secret);
+                storeToken(pairingToken);
+                runOnUiThread(() -> openPanel(base, session));
+            } catch (Exception e) {
+                setStatus("连接失败：" + e.getMessage());
+            }
+        });
+    }
+
+    private String exchange(String base, String secret) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(base + "/api/auth/app").openConnection();
+        conn.setRequestMethod("POST");
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(15000);
+        conn.setDoOutput(true);
+        conn.setRequestProperty("Content-Type", "application/json");
+        JSONObject body = new JSONObject();
+        body.put("token", secret);
+        try (OutputStream os = conn.getOutputStream()) {
+            os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+        }
+        int code = conn.getResponseCode();
+        InputStream is = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
+        StringBuilder sb = new StringBuilder();
+        if (is != null) {
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+            }
+        }
+        JSONObject res = new JSONObject(sb.toString());
+        if (code != 200) {
+            throw new Exception(res.optString("error", "HTTP " + code));
+        }
+        String session = res.optString("token", "");
+        if (session.isEmpty()) throw new Exception("服务器未返回会话");
+        return session;
+    }
+
+    private void openPanel(String base, String session) {
+        panelHost = Uri.parse(base).getHost();
+        root.removeAllViews();
+        web = new WebView(this);
+        WebSettings ws = web.getSettings();
+        ws.setJavaScriptEnabled(true);
+        ws.setDomStorageEnabled(true);
+        ws.setDatabaseEnabled(true);
+        ws.setAllowFileAccess(false);
+        ws.setMediaPlaybackRequiresUserGesture(false);
+        ws.setSupportMultipleWindows(false);
+        CookieManager.getInstance().setAcceptCookie(true);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+                Uri u = req.getUrl();
+                String scheme = u.getScheme();
+                if ("https".equals(scheme) && panelHost != null && panelHost.equals(u.getHost())) {
+                    return false;
+                }
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, u));
+                } catch (Exception ignored) {
+                }
+                return true;
+            }
+        });
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                             FileChooserParams params) {
+                if (fileCallback != null) fileCallback.onReceiveValue(null);
+                fileCallback = callback;
+                Intent intent = params.createIntent();
+                try {
+                    startActivityForResult(intent, REQ_FILE);
+                } catch (Exception e) {
+                    fileCallback = null;
+                    return false;
+                }
+                return true;
+            }
+        });
+        web.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            } catch (Exception e) {
+                Toast.makeText(this, "无法打开下载链接", Toast.LENGTH_SHORT).show();
+            }
+        });
+        root.addView(web, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        web.loadUrl(base + "/#panel_token=" + Uri.encode(session));
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_FILE && fileCallback != null) {
+            Uri[] result = null;
+            if (resultCode == RESULT_OK && data != null) {
+                if (data.getClipData() != null) {
+                    int n = data.getClipData().getItemCount();
+                    result = new Uri[n];
+                    for (int i = 0; i < n; i++) result[i] = data.getClipData().getItemAt(i).getUri();
+                } else if (data.getData() != null) {
+                    result = new Uri[]{data.getData()};
+                }
+            }
+            fileCallback.onReceiveValue(result);
+            fileCallback = null;
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (web != null && web.canGoBack()) {
+            web.goBack();
+            return;
+        }
+        if (web != null) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Musegram")
+                    .setMessage("断开连接并清除本机保存的 Token？")
+                    .setPositiveButton("断开", (d, w) -> {
+                        clearStoredToken();
+                        if (web != null) {
+                            web.clearCache(true);
+                            web.destroy();
+                        }
+                        showLogin("");
+                    })
+                    .setNegativeButton("退出 App", (d, w) -> finish())
+                    .setNeutralButton("取消", null)
+                    .show();
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    /* ===== Token at rest: Android Keystore AES-GCM ===== */
+    private SecretKey keystoreKey() throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        if (ks.containsAlias("musegram_token")) {
+            return ((KeyStore.SecretKeyEntry) ks.getEntry("musegram_token", null)).getSecretKey();
+        }
+        KeyGenerator gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        gen.init(new KeyGenParameterSpec.Builder("musegram_token",
+                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .build());
+        return gen.generateKey();
+    }
+
+    private void storeToken(String token) {
+        try {
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.ENCRYPT_MODE, keystoreKey());
+            byte[] enc = c.doFinal(token.getBytes(StandardCharsets.UTF_8));
+            SharedPreferences sp = getSharedPreferences("musegram", MODE_PRIVATE);
+            sp.edit()
+                    .putString("iv", Base64.encodeToString(c.getIV(), Base64.NO_WRAP))
+                    .putString("token", Base64.encodeToString(enc, Base64.NO_WRAP))
+                    .apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private String loadStoredToken() {
+        try {
+            SharedPreferences sp = getSharedPreferences("musegram", MODE_PRIVATE);
+            String iv = sp.getString("iv", null);
+            String enc = sp.getString("token", null);
+            if (iv == null || enc == null) return null;
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.DECRYPT_MODE, keystoreKey(),
+                    new GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)));
+            return new String(c.doFinal(Base64.decode(enc, Base64.NO_WRAP)), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void clearStoredToken() {
+        getSharedPreferences("musegram", MODE_PRIVATE).edit().clear().apply();
+    }
+}

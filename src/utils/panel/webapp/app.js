@@ -565,6 +565,36 @@
     $("#app-sub").textContent = `v${status.version}`;
   }
 
+  async function wireAppTokenCard() {
+    const val = $("#app-token-value");
+    if (!val) return;
+    const show = (d) => {
+      val.textContent = d && d.configured ? d.pairingToken : "未生成，点「重新生成」创建";
+      val.dataset.token = d && d.configured ? d.pairingToken : "";
+    };
+    try { show(await get("/app-token")); }
+    catch (e) { val.textContent = "仅 Owner 可见"; }
+    const copyBtn = $("#app-token-copy");
+    if (copyBtn) copyBtn.onclick = async () => {
+      const t = val.dataset.token || "";
+      if (!t) { toast("暂无 Token"); return; }
+      try { await navigator.clipboard.writeText(t); toast("✅ Token 已复制"); }
+      catch { toast("复制失败，请长按手动复制"); }
+    };
+    const rotBtn = $("#app-token-rotate");
+    if (rotBtn) rotBtn.onclick = async () => {
+      if (!confirm("重新生成后，旧 Token 和已登录 App 将失效，确定？")) return;
+      try { show(await post("/app-token", {})); toast("✅ 已生成新 Token"); }
+      catch (e) { toast("❌ " + e.message); }
+    };
+    const revBtn = $("#app-token-revoke");
+    if (revBtn) revBtn.onclick = async () => {
+      if (!confirm("撤销后 App 将无法登录，确定？")) return;
+      try { show(await api("DELETE", "/app-token")); toast("✅ 已撤销"); }
+      catch (e) { toast("❌ " + e.message); }
+    };
+  }
+
   async function loadHome(opts) {
     if (homeLoading && opts?.silent) return;
     homeLoading = true;
@@ -615,6 +645,17 @@
           <div class="hero-status">
             <span class="status-dot ${statusClass}"></span>
             ${escape(statusText)}
+          </div>
+        </div>
+
+        <div class="card info-card elevation-1" id="app-token-card">
+          <div class="info-section-title">App 登录 Token</div>
+          <div class="muted" style="font-size:13px;margin-bottom:8px">复制到 Musegram App 输入即可连接。持有 Token 等于 Owner 登录，勿外泄；轮换后旧 Token 立即失效。</div>
+          <div class="mono" id="app-token-value" style="word-break:break-all;font-size:12px;background:var(--surface-2,rgba(127,127,127,.12));border-radius:12px;padding:10px;min-height:38px">加载中…</div>
+          <div style="display:flex;gap:8px;margin-top:10px">
+            <button class="btn filled" id="app-token-copy" style="flex:1">复制 Token</button>
+            <button class="btn" id="app-token-rotate">重新生成</button>
+            <button class="btn" id="app-token-revoke" style="color:#e5484d">撤销</button>
           </div>
         </div>
 
@@ -698,6 +739,7 @@
       `;
       homeRendered = true;
       updateHomeDynamic(status);
+      wireAppTokenCard();
     } catch (e) {
       if (opts?.rethrow) throw e;
       if (!opts?.silent) toast("加载首页失败: " + e.message);
@@ -4147,6 +4189,14 @@
   /* ===== Boot ===== */
   async function boot() {
     view("view-boot");
+    // APK hands the session token over via URL fragment (never sent to server).
+    try {
+      const m = /[#&]panel_token=([^&]+)/.exec(location.hash || "");
+      if (m) {
+        localStorage.setItem("panel_token", decodeURIComponent(m[1]));
+        history.replaceState(null, "", location.pathname + location.search);
+      }
+    } catch {}
     if (await tryStoredToken()) return;
     doAuth();
   }

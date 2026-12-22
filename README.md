@@ -107,6 +107,7 @@ pnpm start
 - `plugins.json`：官方插件清单（名称、版本、描述、哈希、来源、地址）
 - `backups/third-party/`：第三方插件备份（不入库）
 - `scripts/`：启动与工具脚本（含插件清单工具）
+- `android/`：面板 Android 客户端源码（arm64-v8a，APK 随 Release 发布）
 - `assets/`：运行时数据（不入库）
 - `config.json`：登录配置（不入库，切勿提交）
 
@@ -232,6 +233,13 @@ Cloudflare quick tunnel 并绑定 bot 菜单按钮，地址变化时自动更新
 `.panel url https://你的域名` 与 `.panel tunnel manual` 切换；
 `.panel tunnel auto` 切回自动隧道，`.panel tunnel off` 关闭小程序
 入口。域名公开不等于面板公开，验签与主人校验不变。
+
+面板另有 Android 客户端（`android/`，arm64-v8a）：小程序首页
+「App 登录 Token」卡片生成 AES-256-GCM 包装的配对 Token，App 输入
+Token 换取 30 天会话后载入面板，无需经过 Telegram 小程序。Token
+仅 Owner 可生成、轮换、撤销，轮换后旧 Token 立即失效；持有 Token
+等于 Owner 登录，勿外泄。APK 随 GitHub Release 发布，构建方式见
+`android/README.md`。
 
 ## 掉线看门狗（watchdog，内置）
 

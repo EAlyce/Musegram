@@ -40,6 +40,10 @@ export interface PanelConfig {
   lastProvisionAttemptAt: number;
   /** Reply-keyboard layout version already pushed to the owner chat (0 = never). */
   replyKeyboardVersion: number;
+  /** App (APK) pairing secret; empty = app login disabled. Local-only, file is 600. */
+  appTokenSecret: string;
+  /** When the app pairing secret was generated (ms epoch, 0 = never). */
+  appTokenCreatedAt: number;
 }
 
 export type PanelFieldType =

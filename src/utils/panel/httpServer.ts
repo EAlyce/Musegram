@@ -26,6 +26,9 @@ import {
   issueSessionToken,
   verifySessionToken,
   isPanelAdminUser,
+  generateAppTokenSecret,
+  buildAppPairingToken,
+  verifyAppTokenSecret,
 } from "./auth";
 import { getOwnerId } from "./owner";
 import {
@@ -390,6 +393,20 @@ export async function startTunnelRobust(port: number): Promise<string | null> {
   }
 }
 
+/* App-token exchange rate limit: 5 failures / 10 min per IP. */
+const appAuthFails = new Map<string, number[]>();
+function appAuthRateOk(ip: string): boolean {
+  const now = Date.now();
+  const arr = (appAuthFails.get(ip) || []).filter((t) => now - t < 600_000);
+  appAuthFails.set(ip, arr);
+  return arr.length < 5;
+}
+function appAuthRecordFail(ip: string): void {
+  const arr = appAuthFails.get(ip) || [];
+  arr.push(Date.now());
+  appAuthFails.set(ip, arr);
+}
+
 async function routeApi(
   req: http.IncomingMessage,
   url: URL,
@@ -428,6 +445,35 @@ async function routeApi(
     };
   }
 
+  // Auth: exchange app (APK) pairing token → long-lived session token
+  if (method === "POST" && p === "/api/auth/app") {
+    const ip = req.socket.remoteAddress || "unknown";
+    if (!appAuthRateOk(ip)) {
+      return { status: 429, body: { error: "尝试过于频繁，请稍后再试" } };
+    }
+    const body = await parseJsonBody(req);
+    const cfg = await readPanelConfig();
+    if (!cfg.enabled) return { status: 503, body: { error: "Panel 未启用" } };
+    if (!cfg.appTokenSecret) {
+      return { status: 503, body: { error: "App 登录未启用，请先在面板首页生成 Token" } };
+    }
+    const ok = await verifyAppTokenSecret(String(body.token || ""));
+    if (!ok) {
+      appAuthRecordFail(ip);
+      return { status: 401, body: { error: "Token 无效或已轮换" } };
+    }
+    const ownerId = await getOwnerId();
+    if (!ownerId) return { status: 503, body: { error: "Owner 未知，无法签发会话" } };
+    const exp = Date.now() + 30 * 24 * 60 * 60 * 1000;
+    const token = await issueSessionToken({
+      userId: ownerId,
+      username: "app",
+      firstName: "Musegram App",
+      exp,
+    });
+    return { status: 200, body: { token, exp } };
+  }
+
   // Public health (no auth) — minimal
   if (method === "GET" && p === "/api/health") {
     const cfg = await readPanelConfig();
@@ -454,6 +500,32 @@ async function routeApi(
         firstName: session.firstName,
         isOwner: gate.isOwner,
         exp: session.exp,
+      },
+    };
+  }
+
+  // ---- App (APK) pairing token: owner only, shown on homepage ----
+  if (p === "/api/app-token" && (method === "GET" || method === "POST" || method === "DELETE")) {
+    const gate = await isPanelAdminUser(session.userId);
+    if (!gate.isOwner) return { status: 403, body: { error: "仅 Owner 可管理 App Token" } };
+    let cfg = await readPanelConfig();
+    if (method === "DELETE") {
+      cfg = await updatePanelConfig({ appTokenSecret: "", appTokenCreatedAt: 0 });
+      return { status: 200, body: { configured: false } };
+    }
+    if (method === "POST" || !cfg.appTokenSecret) {
+      cfg = await updatePanelConfig({
+        appTokenSecret: generateAppTokenSecret(),
+        appTokenCreatedAt: Date.now(),
+      });
+    }
+    return {
+      status: 200,
+      body: {
+        configured: true,
+        pairingToken: buildAppPairingToken(cfg.publicBaseUrl, cfg.appTokenSecret),
+        publicBaseUrl: cfg.publicBaseUrl,
+        createdAt: cfg.appTokenCreatedAt,
       },
     };
   }
