@@ -896,6 +896,41 @@ async function unloadPluginsForRuntime(runtime: MusegramRuntime) {
   purgeModuleCache(oldPluginFiles);
 }
 
+
+/**
+ * 常用懒插件空闲预热：启动后逐个加载（默认 aban/ids/openlist，
+ * MUSEGRAM_WARM_PLUGINS 逗号分隔覆盖，空串关闭），首次指令零等待。
+ * 内存守卫：heap 超过上限 50% 就停，不为速度挤爆 512MB 机器。
+ */
+function scheduleWarmPlugins(): void {
+  const raw = process.env.MUSEGRAM_WARM_PLUGINS;
+  const names = (raw === undefined ? "aban,ids,openlist" : raw)
+    .split(",").map((x) => x.trim()).filter(Boolean);
+  if (!names.length) return;
+  const timer = setTimeout(async () => {
+    for (const name of names) {
+      const record = [...pluginRecords.values()].find(
+        (r) => r.lazy && !r.loaded && r.plugin.name === name
+      );
+      if (!record) continue;
+      try {
+        const v8 = require("v8") as typeof import("v8");
+        const limit = v8.getHeapStatistics().heap_size_limit;
+        if (process.memoryUsage().heapUsed > limit * 0.5) {
+          console.log(`[WARM] heap 已超上限 50%，跳过预热 ${name}`);
+          break;
+        }
+        const t0 = Date.now();
+        await ensurePluginLoaded(record);
+        console.log(`[WARM] ${name} 预热完成 (${Date.now() - t0}ms)`);
+      } catch (e) {
+        console.error(`[WARM] ${name} 预热失败:`, e);
+      }
+    }
+  }, 5000);
+  timer.unref();
+}
+
 async function loadPluginsForRuntime(runtime: MusegramRuntime) {
   pluginLoadDepth++;
   try {
@@ -938,6 +973,7 @@ async function loadPluginsForRuntime(runtime: MusegramRuntime) {
   dealListenMessagePlugin(runtime);
   dealCronPlugin(runtime);
   console.log(`[RELOAD] Event handlers registered after reload`);
+  scheduleWarmPlugins();
 }
 
 // ── Incremental single-plugin load/unload (panel install/uninstall) ──

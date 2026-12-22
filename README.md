@@ -92,7 +92,8 @@ pnpm start
 - **Telegram 协议**：musegram-proto（自有 MTProto 协议层，包名
   `teleproto`，以 GitHub Release tarball 锁定版本）
 - **数据存储**：lowdb（运行时数据位于 `assets/`，不入库）
-- **进程管理**：pm2（`ecosystem.config.js`，内存上限 512M 自动重启）
+- **进程管理**：pm2（`ecosystem.config.js`）
+- **内存预算**：默认按 512MB 小机器口径（heap 上限 307MB、pm2 435MB 自动重启），`MUSEGRAM_MEMORY_MB` 可调总预算，`MUSEGRAM_HEAP_MB` 单独调 heap；常用懒插件启动后空闲预热（`MUSEGRAM_WARM_PLUGINS`，默认 aban/ids/openlist，空串关闭）
 - **原生模块**：sharp、canvas、better-sqlite3；更换 Node 大版本时
   须执行 `pnpm rebuild` 或重装依赖
 

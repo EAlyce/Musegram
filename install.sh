@@ -183,6 +183,8 @@ if [ -f pnpm-lock.yaml ]; then
 else
   pnpm install --prod
 fi
+echo "==> precompile plugins (first-load zero transpile)"
+node scripts/precompile-plugins.cjs || true
 
 # --- session import (optional) ---
 if [ -z "$SESSION_FILE" ] && [ -t 0 ]; then

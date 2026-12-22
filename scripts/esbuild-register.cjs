@@ -44,16 +44,13 @@ const HELPERS_PATH = path.join(__dirname, 'cjs-helpers.js');
 
 // Strip esbuild's inline CJS helpers (replaced by shared cjs-helpers.js module)
 function stripHelpers(code) {
-  if (!code.startsWith('var __')) {
-    return code; // no helpers to strip
-  }
-  // Find the first 'var ' line that doesn't start with 'var __'
-  // This marks the end of the esbuild CJS helper block
+  if (!code.startsWith('var __')) return code;
+  // helpers 块以第一个非 __ 的 var 结束（xxx_exports）；压缩后全在一行，
+  // 旧的按行正则会误切，故按 exports 标记定位。
+  const m = /(?:^|;)var [A-Za-z_$][\w$]*_exports=/.exec(code);
+  if (m) return code.slice(m.index + (code[m.index] === ';' ? 1 : 0));
   const match = code.match(/^var [^_]/m);
-  if (match) {
-    return code.slice(match.index);
-  }
-  return code;
+  return match ? code.slice(match.index) : code;
 }
 
 function cachePathFor(filename) {
@@ -67,15 +64,20 @@ function cachePathFor(filename) {
   return path.join(CACHE_DIR, relPath.replace(/\.tsx?$/, '.js'));
 }
 
+const statMemo = new Map(); // filename -> {srcMtime, cachePath}
 function getCachedPluginPath(filename) {
   const cachePath = cachePathFor(filename);
-  if (!cachePath || !fs.existsSync(cachePath)) return null;
+  if (!cachePath) return null;
+  let srcMtime;
+  try { srcMtime = fs.statSync(filename).mtimeMs; } catch { return null; }
+  const memo = statMemo.get(filename);
+  if (memo && memo.srcMtime === srcMtime) return memo.cachePath;
+  let ok = null;
   try {
-    if (fs.statSync(path.resolve(filename)).mtimeMs > fs.statSync(cachePath).mtimeMs) {
-      return null; // 源文件比缓存新 -> 即时编译并回写缓存
-    }
-  } catch { /* stat 失败则继续用缓存 */ }
-  return cachePath;
+    if (srcMtime <= fs.statSync(cachePath).mtimeMs) ok = cachePath;
+  } catch { /* 无缓存 -> 即时编译并回写 */ }
+  statMemo.set(filename, { srcMtime, cachePath: ok });
+  return ok;
 }
 
 /**
@@ -101,6 +103,8 @@ function compileTS(module, filename) {
     target: target,
     format: 'cjs',
     sourcemap: false,
+    minifyWhitespace: true,
+    minifySyntax: true,
     sourcefile: filename,
   });
 

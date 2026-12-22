@@ -47,7 +47,8 @@ if (majorVersion >= 22) {
 // OOM crashes. 512 MB matches PM2 max_memory_restart for graceful restart.
 // Replace any existing --max-old-space-size so an inherited mtcute-era
 // NODE_OPTIONS (e.g. --max-semi-space-size) cannot confuse V8 heap config.
-const heapFlag = '--max-old-space-size=512';
+const { memoryBudget } = require('./memory-budget.cjs');
+const heapFlag = `--max-old-space-size=${memoryBudget().heapMB}`;
 let existingOpts = (env.NODE_OPTIONS || '').trim();
 existingOpts = existingOpts.replace(/--max-old-space-size=\d+/g, '').trim();
 env.NODE_OPTIONS = existingOpts ? `${existingOpts} ${heapFlag} --expose-gc` : `${heapFlag} --expose-gc`;
@@ -62,14 +63,16 @@ env.NODE_OPTIONS = existingOpts ? existingOpts : env.NODE_OPTIONS;
 // Use esbuild-register instead of tsx to eliminate heap waste from
 // inline source maps, CJS polyfill duplication, and source string retention.
 // Precompile plugins to shared-helpers cache if cache is missing.
-const cacheDir = path.join(root, '.plugin-cache');
-if (!fs.existsSync(path.join(cacheDir, 'cjs-helpers.js'))) {
-  console.log('[run-tsx] Plugin cache missing, precompiling...');
+// 每次启动增量预编译：只转译变更文件，缓存全命中时仅 stat 扫描。
+{
+  const pre0 = Date.now();
   const pre = spawnSync(process.execPath, [path.join(__dirname, 'precompile-plugins.cjs')], {
     cwd: root, stdio: 'inherit',
   });
   if (pre.status !== 0) {
     console.error('[run-tsx] Precompile failed, continuing with on-the-fly compilation');
+  } else if (Date.now() - pre0 > 300) {
+    console.log(`[run-tsx] Precompile check ${Date.now() - pre0}ms`);
   }
 }
 

@@ -4,14 +4,14 @@
  * Run this script to generate the plugin cache.
  * Usage: node scripts/precompile-plugins.cjs
  */
-const esbuild = require('esbuild');
+let esbuild = null; // 懒加载：缓存全命中时不加载 esbuild 本体
 const fs = require('node:fs');
 const path = require('node:path');
 
 const PROJECT_ROOT = path.join(__dirname, '..');
 const PLUGIN_DIRS = [
   path.join(PROJECT_ROOT, 'plugins'),
-  path.join(PROJECT_ROOT, 'src', 'plugin'),
+  path.join(PROJECT_ROOT, 'src'),
 ];
 const HELPERS_PATH = path.join(PROJECT_ROOT, 'scripts', 'cjs-helpers.js');
 const CACHE_DIR = path.join(PROJECT_ROOT, '.plugin-cache');
@@ -28,19 +28,17 @@ try {
 }
 
 function stripHelpers(code) {
-  if (!code.startsWith('var __')) {
-    return code; // no helpers to strip
-  }
-  // Find the first 'var ' line that doesn't start with 'var __'
-  // This marks the end of the esbuild CJS helper block
+  if (!code.startsWith('var __')) return code;
+  // helpers 块以第一个非 __ 的 var 结束（xxx_exports）；压缩后全在一行，
+  // 旧的按行正则会误切，故按 exports 标记定位。
+  const m = /(?:^|;)var [A-Za-z_$][\w$]*_exports=/.exec(code);
+  if (m) return code.slice(m.index + (code[m.index] === ';' ? 1 : 0));
   const match = code.match(/^var [^_]/m);
-  if (match) {
-    return code.slice(match.index);
-  }
-  return code;
+  return match ? code.slice(match.index) : code;
 }
 
 function precompileFile(tsPath, relPath) {
+  if (!esbuild) esbuild = require('esbuild');
   const source = fs.readFileSync(tsPath, 'utf8');
   const ext = path.extname(tsPath);
   const result = esbuild.transformSync(source, {
@@ -48,6 +46,8 @@ function precompileFile(tsPath, relPath) {
     target: target,
     format: 'cjs',
     sourcemap: false,
+    minifyWhitespace: true,
+    minifySyntax: true,
     sourcefile: tsPath,
   });
 
@@ -69,47 +69,42 @@ function precompileFile(tsPath, relPath) {
   return cachePath;
 }
 
-function main() {
-  console.log('[precompile] Starting plugin precompilation...');
-  console.log('[precompile] Cache dir:', CACHE_DIR);
-
-  // Clean cache dir
-  if (fs.existsSync(CACHE_DIR)) {
-    fs.rmSync(CACHE_DIR, { recursive: true });
+function walk(dir, out) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (e.name === 'node_modules') continue;
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) walk(full, out);
+    else if (/\.tsx?$/.test(e.name) && !e.name.endsWith('.d.ts')) out.push(full);
   }
+  return out;
+}
+
+function main() {
+  const t0 = Date.now();
   fs.mkdirSync(CACHE_DIR, { recursive: true });
-
-  // Copy shared helpers to cache dir
-  const helpersSrc = path.join(PROJECT_ROOT, 'scripts', 'cjs-helpers.js');
-  const helpersDst = path.join(CACHE_DIR, 'cjs-helpers.js');
-  fs.copyFileSync(helpersSrc, helpersDst);
-  console.log('[precompile] Copied shared helpers to cache');
-
-  let totalFiles = 0;
-  let totalSize = 0;
-
+  fs.copyFileSync(path.join(PROJECT_ROOT, 'scripts', 'cjs-helpers.js'),
+    path.join(CACHE_DIR, 'cjs-helpers.js'));
+  // 缓存格式版本：转译选项变更时全量重编，避免旧缓存长期命中
+  const stamp = path.join(CACHE_DIR, ".version");
+  const CACHE_VERSION = "3-minify-strip";
+  let forceAll = true;
+  try { forceAll = fs.readFileSync(stamp, "utf8") !== CACHE_VERSION; } catch {}
+  let compiled = 0, skipped = 0, failed = 0;
   for (const dir of PLUGIN_DIRS) {
     if (!fs.existsSync(dir)) continue;
-    const files = fs.readdirSync(dir).filter(f => f.endsWith('.ts'));
-    console.log(`[precompile] Found ${files.length} .ts files in ${path.relative(PROJECT_ROOT, dir)}`);
-
-    for (const file of files) {
-      const tsPath = path.join(dir, file);
+    for (const tsPath of walk(dir, [])) {
       const relPath = path.relative(PROJECT_ROOT, tsPath);
+      const cachePath = path.join(CACHE_DIR, relPath.replace(/\.tsx?$/, '.js'));
       try {
-        const cachePath = precompileFile(tsPath, relPath);
-        const size = fs.statSync(cachePath).size;
-        totalFiles++;
-        totalSize += size;
-        console.log(`  ✓ ${relPath} → ${(size/1024).toFixed(1)} KB`);
-      } catch (err) {
-        console.error(`  ✗ ${relPath}: ${err.message}`);
-      }
+        // 增量：缓存不旧于源文件则跳过（启动/reload 零转译）
+        if (!forceAll && fs.statSync(cachePath).mtimeMs >= fs.statSync(tsPath).mtimeMs) { skipped++; continue; }
+      } catch { /* 无缓存，编译 */ }
+      try { precompileFile(tsPath, relPath); compiled++; }
+      catch (err) { failed++; console.error(`  x ${relPath}: ${err.message}`); }
     }
   }
-
-  console.log(`\n[precompile] Done! ${totalFiles} files, ${(totalSize/1024/1024).toFixed(2)} MB total`);
-  console.log('[precompile] Cache ready at:', CACHE_DIR);
+  if (!failed) fs.writeFileSync(stamp, CACHE_VERSION);
+  console.log(`[precompile] compiled ${compiled}, cached ${skipped}, failed ${failed}, ${Date.now() - t0}ms`);
 }
 
 main();

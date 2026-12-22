@@ -1,7 +1,9 @@
 const path = require("path");
+const { memoryBudget } = require("./scripts/memory-budget.cjs");
+const budget = memoryBudget();
 const major = Number(process.versions.node.split(".")[0]);
 const nodeOptions = [
-  "--max-old-space-size=512",
+  `--max-old-space-size=${budget.heapMB}`,
   "--expose-gc",
   // Node 22+ localStorage 文件（teleproto/store2 加载时触碰）
   ...(major >= 22
@@ -30,7 +32,7 @@ module.exports = {
       min_uptime: "10s",
       restart_delay: 500,
       kill_timeout: 8000,
-      max_memory_restart: "512M",
+      max_memory_restart: `${budget.restartMB}M`,
       env: {
         NODE_ENV: "production",
         NODE_OPTIONS: nodeOptions,
