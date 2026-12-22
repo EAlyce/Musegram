@@ -56,6 +56,8 @@ export interface PanelSettingField {
   required?: boolean;
   min?: number;
   max?: number;
+  /** For string/textarea: max input length (frontend maxlength + server cap) */
+  maxLength?: number;
   /** For provider-list: pipe-separated columns */
   providerColumns?: string;
   /** For provider-list: add button label */

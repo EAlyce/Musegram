@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.2
+// @musegram-plugin-version: 1.1.0
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import path from "path";
 import Database from "better-sqlite3";
@@ -1257,6 +1257,772 @@ async function shiftMessageListener(
 ): Promise<void> {
   await handleIncomingMessage(message, options?.isEdited);
 }
+// ==================== Panel 配置适配器（全量集成） ====================
+// 面板字段与命令一一对应、语义不变：规则列表/暂停/恢复/删除、新增规则、
+// 过滤词、白名单开关与正则、全局配置、统计与备份状态展示、导出/导入
+// （覆盖导入需单独打开确认开关，与命令 import 的覆盖语义一致）。
+// 触发型动作（新增/删除/导入/清理/迁移/备份）用布尔开关实现：打开即执行
+// 并自动复位，避免文本域热保存把未填完的内容误当指令执行。
+
+interface ShiftGlobalConfig {
+  autoCleanOldStats: boolean;
+  statsRetentionDays: number;
+  enableChainForwarding: boolean;
+}
+
+const DEFAULT_SHIFT_CONFIG: ShiftGlobalConfig = {
+  autoCleanOldStats: true,
+  statsRetentionDays: 30,
+  enableChainForwarding: true,
+};
+
+let shiftConfigCache: { value: ShiftGlobalConfig; at: number } | null = null;
+
+function getShiftConfig(): ShiftGlobalConfig {
+  if (shiftConfigCache && Date.now() - shiftConfigCache.at < 5000) {
+    return shiftConfigCache.value;
+  }
+  let value: ShiftGlobalConfig = { ...DEFAULT_SHIFT_CONFIG };
+  try {
+    if (useLowdb && lowdb?.data?.config) {
+      const c = lowdb.data.config;
+      value = {
+        autoCleanOldStats: c.autoCleanOldStats !== false,
+        statsRetentionDays: Math.min(365, Math.max(1, Number(c.statsRetentionDays) || 30)),
+        enableChainForwarding: c.enableChainForwarding !== false,
+      };
+    } else if (sqliteDb) {
+      sqliteDb.exec(
+        "CREATE TABLE IF NOT EXISTS shift_config (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+      );
+      const row = sqliteDb
+        .prepare("SELECT value FROM shift_config WHERE key = 'global'")
+        .get() as any;
+      if (row?.value) {
+        const c = JSON.parse(row.value);
+        value = {
+          autoCleanOldStats: c.autoCleanOldStats !== false,
+          statsRetentionDays: Math.min(365, Math.max(1, Number(c.statsRetentionDays) || 30)),
+          enableChainForwarding: c.enableChainForwarding !== false,
+        };
+      }
+    }
+  } catch (error) {
+    console.error("[SHIFT] 读取全局配置失败，使用默认值:", error);
+  }
+  shiftConfigCache = { value, at: Date.now() };
+  return value;
+}
+
+async function saveShiftConfig(patch: Partial<ShiftGlobalConfig>): Promise<void> {
+  const next: ShiftGlobalConfig = { ...getShiftConfig(), ...patch };
+  next.statsRetentionDays = Math.min(365, Math.max(1, Math.round(next.statsRetentionDays) || 30));
+  if (useLowdb && lowdb) {
+    lowdb.data.config = { ...(lowdb.data.config || {}), ...next, useLowdb: true };
+    await lowdb.write();
+  } else if (sqliteDb) {
+    sqliteDb.exec(
+      "CREATE TABLE IF NOT EXISTS shift_config (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+    );
+    sqliteDb
+      .prepare("INSERT OR REPLACE INTO shift_config (key, value) VALUES ('global', ?)")
+      .run(JSON.stringify(next));
+  } else {
+    throw new Error("数据库尚未就绪，请稍后重试");
+  }
+  shiftConfigCache = { value: next, at: Date.now() };
+  pruneOldStats();
+}
+
+/** autoCleanOldStats 生效点：删除超过 statsRetentionDays 的按日统计。 */
+function pruneOldStats(): void {
+  try {
+    const cfg = getShiftConfig();
+    if (!cfg.autoCleanOldStats) return;
+    const cutoff = new Date(Date.now() - cfg.statsRetentionDays * 86400000)
+      .toISOString()
+      .split("T")[0];
+    if (useLowdb && lowdb?.data?.stats) {
+      let changed = false;
+      for (const date of Object.keys(lowdb.data.stats)) {
+        if (date < cutoff) {
+          delete lowdb.data.stats[date];
+          changed = true;
+        }
+      }
+      if (changed) void lowdb.write().catch(() => undefined);
+    } else if (sqliteDb) {
+      const rows = sqliteDb.prepare("SELECT stats_key FROM shift_stats").all() as any[];
+      const del = sqliteDb.prepare("DELETE FROM shift_stats WHERE stats_key = ?");
+      for (const row of rows) {
+        const date = String(row.stats_key).split(".")[3];
+        if (date && date < cutoff) del.run(row.stats_key);
+      }
+    }
+  } catch (error) {
+    console.error("[SHIFT] 清理旧统计失败:", error);
+  }
+}
+
+// 面板表单待提交状态（新增规则 / 导入 / 备份的输入项，内存保存不落盘）
+const panelPending = {
+  newSource: "",
+  newTarget: "",
+  newSilent: false,
+  newHandleEdited: false,
+  newTypes: [] as string[],
+  newTopic: "",
+  importData: "",
+  backupSource: "",
+  backupTarget: "",
+  backupAsc: false,
+  backupResumeId: "",
+};
+
+function stripHtmlText(s: string): string {
+  return String(s || "")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&")
+    .trim();
+}
+
+function ruleSourceLabel(sourceId: number, rule: ShiftRule): string {
+  return stripHtmlText(rule.source_display || "") || String(sourceId);
+}
+
+function ruleTargetLabel(rule: ShiftRule): string {
+  return stripHtmlText(rule.target_display || "") || String(rule.target_id);
+}
+
+function ruleSummary(sourceId: number, rule: ShiftRule): string {
+  const parts = [
+    rule.paused ? "⏸️ 已暂停" : "▶️ 运行中",
+    `选项: ${(rule.options || []).join(" ") || "all"}`,
+    rule.whitelistMode
+      ? `白名单: ${(rule.whitelistPatterns || []).length} 个正则`
+      : `过滤: ${(rule.filters || []).length} 个关键词`,
+  ];
+  return parts.join(" · ");
+}
+
+function panelRuleKey(sourceId: number, field: string): string {
+  return `rule_${String(sourceId).replace("-", "m")}_${field}`;
+}
+
+function parsePanelRuleKey(
+  key: string
+): { sourceId: number; field: string } | null {
+  const m = key.match(/^rule_(m?\d+)_(paused|options|filters|whitelist|patterns|delete)$/);
+  if (!m) return null;
+  return { sourceId: Number(m[1].replace(/^m/, "-")), field: m[2] };
+}
+
+function splitPanelLines(value: unknown): string[] {
+  return String(value ?? "")
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function splitPanelTags(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map((v) => String(v).trim()).filter(Boolean);
+  return String(value ?? "").split(/\s+/).filter(Boolean);
+}
+
+/** 面板输入的对话标识：@用户名 / 数字 ID / t.me 链接（邀请链接不支持）。 */
+function normalizePanelChatInput(raw: string): string {
+  const s = String(raw || "").trim();
+  const m = s.match(/^https?:\/\/t\.me\/(.+)$/i);
+  if (m && !m[1].startsWith("+")) return m[1].split("/")[0];
+  return s;
+}
+
+function buildStatsOverview(): string {
+  const bySource = new Map<string, { total: number; dates: Map<string, number> }>();
+  const add = (sourceId: string, date: string, total: number) => {
+    if (!bySource.has(sourceId)) bySource.set(sourceId, { total: 0, dates: new Map() });
+    const entry = bySource.get(sourceId)!;
+    entry.total += total;
+    entry.dates.set(date, (entry.dates.get(date) || 0) + total);
+  };
+  try {
+    if (useLowdb && lowdb?.data?.stats) {
+      for (const [date, sources] of Object.entries(lowdb.data.stats)) {
+        for (const [sourceId, data] of Object.entries(sources as any)) {
+          add(sourceId, date, Number((data as any)?.total) || 0);
+        }
+      }
+    } else if (sqliteDb) {
+      const rows = sqliteDb.prepare("SELECT * FROM shift_stats").all() as any[];
+      for (const row of rows) {
+        const parts = String(row.stats_key).split(".");
+        if (parts.length < 4) continue;
+        try {
+          add(parts[2], parts[3], Number(JSON.parse(row.stats_data)?.total) || 0);
+        } catch {}
+      }
+    }
+  } catch (error) {
+    return `统计读取失败: ${error instanceof Error ? error.message : String(error)}`;
+  }
+  if (!bySource.size) return "暂无转发统计数据";
+  const rules = new Map(getAllShiftRules().map((r) => [String(r.sourceId), r.rule]));
+  const lines: string[] = [];
+  for (const [sourceId, entry] of bySource) {
+    const rule = rules.get(sourceId);
+    const label = rule ? ruleSourceLabel(Number(sourceId), rule) : `ID ${sourceId}`;
+    lines.push(`源: ${label} · 总转发: ${entry.total} 条`);
+    const recent = [...entry.dates.keys()].sort().reverse().slice(0, 7);
+    for (const date of recent) lines.push(`  ${date}: ${entry.dates.get(date)} 条`);
+  }
+  return lines.join("\n");
+}
+
+function buildBackupsOverview(): string {
+  const tasks = new Map<string, BackupTask>();
+  try {
+    if (useLowdb && lowdb?.data?.backups) {
+      for (const [id, task] of Object.entries(lowdb.data.backups)) {
+        tasks.set(id, task as BackupTask);
+      }
+    }
+    const live = (BackupManager as any).tasks as Map<string, OwnedBackupTask> | undefined;
+    if (live) for (const [id, owned] of live) tasks.set(id, owned.task);
+  } catch {}
+  if (!tasks.size) return "暂无备份任务";
+  return [...tasks.entries()]
+    .sort((a, b) => String(b[1].startedAt).localeCompare(String(a[1].startedAt)))
+    .slice(0, 20)
+    .map(([id, t]) => {
+      const progress =
+        t.totalMessages > 0
+          ? `${Math.round((t.processedMessages / t.totalMessages) * 100)}% (${t.processedMessages}/${t.totalMessages})`
+          : `${t.processedMessages}/?`;
+      return [
+        `${id}`,
+        `状态: ${t.status} · 进度: ${progress} · 失败: ${t.failedMessages} 条`,
+        `${t.sourceId} → ${t.targetId} · ${t.reverse ? "正序（旧→新）" : "倒序（新→旧）"}`,
+        `开始: ${t.startedAt}${t.completedAt ? ` · 完成: ${t.completedAt}` : ""}`,
+      ].join("\n");
+    })
+    .join("\n\n");
+}
+
+async function panelCreateRule(): Promise<void> {
+  const sourceInput = normalizePanelChatInput(panelPending.newSource);
+  const targetInput = normalizePanelChatInput(panelPending.newTarget);
+  if (!sourceInput || !targetInput) {
+    throw new Error("请先填写新增规则的源和目标，再打开创建开关");
+  }
+  const invalidTypes = panelPending.newTypes.filter((t) => !AVAILABLE_OPTIONS.has(t));
+  if (invalidTypes.length) {
+    throw new Error(`无效的消息类型: ${invalidTypes.join(" ")}（可选 text/photo/document/video/sticker/animation/voice/audio/all）`);
+  }
+  const client = await getGlobalClient();
+  let source: any;
+  let target: any;
+  try {
+    source = await resolveTarget(client, sourceInput, 0);
+  } catch {
+    throw new Error(`源对话无效: ${sourceInput}（请检查频道/群组 ID 或用户名）`);
+  }
+  try {
+    target = await resolveTarget(client, targetInput, 0);
+  } catch {
+    throw new Error(`目标对话无效: ${targetInput}（请检查频道/群组 ID 或用户名）`);
+  }
+  const sourceId = normalizeChatId(source);
+  const targetId = normalizeChatId(target);
+  const { isCircular, message } = await isCircularForward(sourceId, targetId);
+  if (isCircular) throw new Error(message);
+  const options = new Set<string>(panelPending.newTypes);
+  if (panelPending.newSilent) options.add("silent");
+  if (panelPending.newHandleEdited) options.add("handle_edited");
+  const topic = panelPending.newTopic.trim();
+  if (topic) {
+    if (!/^\d+$/.test(topic)) throw new Error("话题 ID 必须是数字");
+    options.add(`replyTo:${topic}`);
+  }
+  let sourceDisplay: string | undefined;
+  let targetDisplay: string | undefined;
+  if (useLowdb) {
+    try {
+      const [fs_, ft] = await Promise.all([formatEntity(source), formatEntity(target)]);
+      sourceDisplay = fs_.display;
+      targetDisplay = ft.display;
+    } catch {}
+  }
+  // 与命令 set 语义一致：同源已有规则直接覆盖，过滤词重置为空
+  const rule: ShiftRule = {
+    target_id: targetId,
+    options: Array.from(options),
+    target_type: source.className === "User" ? "user" : "chat",
+    paused: false,
+    created_at: new Date().toISOString(),
+    filters: [],
+  };
+  if (useLowdb) {
+    rule.source_display = sourceDisplay || htmlEscape(getDisplayName(source));
+    rule.target_display = targetDisplay || htmlEscape(getDisplayName(target));
+  }
+  if (!saveShiftRule(sourceId, rule)) throw new Error("保存转发规则失败");
+  panelPending.newSource = "";
+  panelPending.newTarget = "";
+  panelPending.newTopic = "";
+}
+
+async function panelImportRules(): Promise<void> {
+  const inputData = panelPending.importData.trim();
+  if (!inputData) throw new Error("请先在导入文本域粘贴 Base64 数据，再打开确认开关");
+  if (inputData.length > 1024 * 1024) throw new Error("导入数据过大（上限 1MB）");
+  let jsonData: string;
+  try {
+    jsonData = Buffer.from(inputData, "base64").toString("utf-8");
+    JSON.parse(jsonData);
+  } catch {
+    jsonData = inputData;
+  }
+  // 与命令 import 一致：覆盖模式，全部现有规则被导入数据替换
+  await importRules(jsonData, false);
+  panelPending.importData = "";
+}
+
+function panelCleanBrokenRules(): void {
+  if (!useLowdb || !lowdb) return;
+  const validRules: { [key: string]: ShiftRule } = {};
+  for (const [sourceId, rule] of Object.entries(lowdb.data.rules)) {
+    if (rule && typeof rule === "object" && (rule as any).target_id) {
+      validRules[sourceId] = rule as ShiftRule;
+    }
+  }
+  lowdb.data.rules = validRules;
+  void lowdb.write().catch(() => undefined);
+  ruleCache.clear();
+}
+
+async function panelStartBackup(): Promise<void> {
+  const sourceInput = normalizePanelChatInput(panelPending.backupSource);
+  const targetInput = normalizePanelChatInput(panelPending.backupTarget);
+  if (!sourceInput || !targetInput) {
+    throw new Error("请先填写备份的源和目标，再打开启动开关");
+  }
+  const client = await getGlobalClient();
+  let source: any;
+  let target: any;
+  try {
+    source = await resolveTarget(client, sourceInput, 0);
+    target = await resolveTarget(client, targetInput, 0);
+  } catch {
+    throw new Error("解析备份源/目标对话失败，请检查 ID 或用户名格式");
+  }
+  const taskId = await BackupManager.startBackup(
+    normalizeChatId(source),
+    normalizeChatId(target),
+    { batchSize: 50, delayMs: 500, reverse: panelPending.backupAsc }
+  );
+  panelPending.backupResumeId = taskId;
+}
+
+const shiftPanelAdapter: PanelSettingsAdapter = {
+  id: "shift",
+  title: "shift 转发规则",
+  description:
+    "智能转发：规则列表与暂停/恢复/删除、新增规则、过滤词与白名单正则、全局配置、统计与备份状态、导出/导入。所有修改热生效；新增/删除规则后重新打开本页刷新列表",
+  category: "插件配置",
+  icon: "🚀",
+  getSchema: async (): Promise<PanelSettingField[]> => {
+    await dbReady;
+    const rules = getAllShiftRules();
+    const fields: PanelSettingField[] = [
+      {
+        key: "rules_overview",
+        label: "转发规则列表",
+        type: "user-list",
+        userListReadonly: true,
+        userListCountUnit: "条",
+        description:
+          "源 → 目标、运行/暂停状态、选项、过滤词或白名单正则数。点刷新实时拉取；逐条管理用下方每条规则的开关与文本域",
+      },
+    ];
+    rules.forEach(({ sourceId, rule }, i) => {
+      const title = `规则 ${i + 1}：${ruleSourceLabel(sourceId, rule)} → ${ruleTargetLabel(rule)}`;
+      fields.push(
+        {
+          key: panelRuleKey(sourceId, "paused"),
+          label: `${title} · 暂停`,
+          type: "boolean",
+          description: `${ruleSummary(sourceId, rule)}。打开暂停、关闭恢复，与命令 pause/resume 一致`,
+        },
+        {
+          key: panelRuleKey(sourceId, "options"),
+          label: `${title} · 选项`,
+          type: "tag-list",
+          tagPlaceholder: "silent / handle_edited / photo…",
+          description:
+            "转发选项标签：silent 静音、handle_edited 监听编辑、消息类型 text/photo/document/video/sticker/animation/voice/audio/all（无类型标签 = 全部），replyTo:话题ID 指定话题",
+        },
+        {
+          key: panelRuleKey(sourceId, "filters"),
+          label: `${title} · 过滤词（黑名单）`,
+          type: "textarea",
+          description: "每行一个关键词，消息包含任一关键词不转发；白名单模式开启时不生效",
+        },
+        {
+          key: panelRuleKey(sourceId, "whitelist"),
+          label: `${title} · 白名单模式`,
+          type: "boolean",
+          description: "开启后仅转发匹配下方正则的消息，过滤词不生效",
+        },
+        {
+          key: panelRuleKey(sourceId, "patterns"),
+          label: `${title} · 白名单正则`,
+          type: "textarea",
+          collapseWhen: { key: panelRuleKey(sourceId, "whitelist"), equals: false },
+          description: "每行一个正则表达式（不区分大小写），任一匹配即转发；白名单开启且为空时全部不转发",
+        },
+        {
+          key: panelRuleKey(sourceId, "delete"),
+          label: `${title} · 删除此规则`,
+          type: "boolean",
+          description: "打开即删除该规则并自动复位，删除后重新打开本页刷新列表",
+        }
+      );
+    });
+    fields.push(
+      {
+        key: "new_source",
+        label: "新增规则 · 源",
+        type: "string",
+        placeholder: "@频道用户名 / -100… ID / t.me 链接",
+        description: "源对话，与命令 shift set 的源参数一致",
+      },
+      {
+        key: "new_target",
+        label: "新增规则 · 目标",
+        type: "string",
+        placeholder: "@群组用户名 / -100… ID / t.me 链接",
+        description: "目标对话；同源已有规则将被覆盖且过滤词清空（与命令 set 一致）",
+      },
+      { key: "new_silent", label: "新增规则 · 静音转发（silent）", type: "boolean" },
+      {
+        key: "new_handle_edited",
+        label: "新增规则 · 监听编辑（handle_edited）",
+        type: "boolean",
+      },
+      {
+        key: "new_types",
+        label: "新增规则 · 消息类型",
+        type: "tag-list",
+        tagPlaceholder: "text / photo / all…",
+        description:
+          "只转发这些类型：text/photo/document/video/sticker/animation/voice/audio/all；留空 = 全部类型",
+      },
+      {
+        key: "new_topic",
+        label: "新增规则 · 话题 ID（可选）",
+        type: "string",
+        placeholder: "留空 = 不指定话题",
+        description: "目标为论坛群组时转发到该话题，等同命令的目标|TopicID",
+      },
+      {
+        key: "new_create",
+        label: "新增规则 · 创建",
+        type: "boolean",
+        description: "填好源和目标后打开即创建并自动复位；创建后重新打开本页在列表中管理",
+      },
+      {
+        key: "cfg_auto_clean",
+        label: "全局 · 自动清理旧统计",
+        type: "boolean",
+        description: "开启后按保留天数自动删除过期的按日转发统计",
+      },
+      {
+        key: "cfg_retention_days",
+        label: "全局 · 统计保留天数",
+        type: "number",
+        min: 1,
+        max: 365,
+        default: 30,
+        collapseWhen: { key: "cfg_auto_clean", equals: false },
+        description: "1–365 天，超出自动收敛到边界",
+      },
+      {
+        key: "cfg_chain",
+        label: "全局 · 链式转发",
+        type: "boolean",
+        description: "开启后消息转发到目标后，若目标本身是另一条规则的源，继续向下转发（深度上限 5）",
+      },
+      {
+        key: "stats_overview",
+        label: "转发统计（只读展示）",
+        type: "textarea",
+        maxLength: 20000,
+        description: "各源总转发与最近 7 天明细；编辑不保存，重新打开本页刷新",
+      },
+      {
+        key: "backups_overview",
+        label: "备份任务状态（只读展示）",
+        type: "textarea",
+        maxLength: 20000,
+        description: "最近 20 个备份任务的状态/进度/失败数；编辑不保存，重新打开本页刷新",
+      },
+      {
+        key: "backup_source",
+        label: "备份 · 源",
+        type: "string",
+        placeholder: "@频道用户名 / -100… ID",
+        description: "历史消息备份的源对话，与命令 shift backup 一致",
+      },
+      {
+        key: "backup_target",
+        label: "备份 · 目标",
+        type: "string",
+        placeholder: "@群组用户名 / -100… ID",
+      },
+      {
+        key: "backup_asc",
+        label: "备份 · 正序（旧→新）",
+        type: "boolean",
+        description: "关闭为默认倒序（新→旧）；等同命令的 --asc",
+      },
+      {
+        key: "backup_start",
+        label: "备份 · 启动",
+        type: "boolean",
+        description: "打开即启动备份并自动复位，任务 ID 自动填入下方恢复框；同时只允许一个备份运行",
+      },
+      {
+        key: "backup_resume_id",
+        label: "备份 · 恢复任务 ID",
+        type: "string",
+        placeholder: "backup_…",
+      },
+      {
+        key: "backup_resume",
+        label: "备份 · 恢复中断任务",
+        type: "boolean",
+        description: "打开即恢复上方任务 ID 的中断备份并自动复位",
+      },
+      {
+        key: "export_data",
+        label: "导出规则（Base64）",
+        type: "textarea",
+        maxLength: 200000,
+        description: "当前全部规则的 Base64 导出，与命令 export 一致，复制保存；编辑不生效",
+      },
+      {
+        key: "import_data",
+        label: "导入规则（Base64）",
+        type: "textarea",
+        maxLength: 200000,
+        description: "粘贴 export 导出的 Base64（也兼容直接粘贴 JSON）；仅粘贴不执行，需再打开下方确认开关",
+      },
+      {
+        key: "import_confirm",
+        label: "导入 · 确认覆盖全部规则",
+        type: "boolean",
+        description:
+          "打开即执行导入并自动复位：覆盖模式，现有全部规则被导入数据替换（与命令 import 一致），不可撤销，请先复制上方导出备份",
+      },
+      {
+        key: "clean_broken",
+        label: "清理损坏规则",
+        type: "boolean",
+        description: "打开即清理无目标的损坏规则数据并自动复位，与命令 clean 一致",
+      },
+      {
+        key: "migrate_lowdb",
+        label: "迁移到 lowdb",
+        type: "boolean",
+        description: "仅 SQLite 旧库需要：打开即迁移并自动复位，与命令 migrate 一致；已是 lowdb 时报错提示",
+      }
+    );
+    return fields;
+  },
+  getValues: async (): Promise<Record<string, unknown>> => {
+    await dbReady;
+    const rules = getAllShiftRules();
+    const cfg = getShiftConfig();
+    const values: Record<string, unknown> = {
+      rules_overview: rules.map(({ sourceId, rule }) => ({
+        id: sourceId,
+        name: `${ruleSourceLabel(sourceId, rule)} → ${ruleTargetLabel(rule)}`,
+        result: ruleSummary(sourceId, rule),
+        time: rule.created_at,
+      })),
+      new_source: panelPending.newSource,
+      new_target: panelPending.newTarget,
+      new_silent: panelPending.newSilent,
+      new_handle_edited: panelPending.newHandleEdited,
+      new_types: panelPending.newTypes.join(" "),
+      new_topic: panelPending.newTopic,
+      new_create: false,
+      cfg_auto_clean: cfg.autoCleanOldStats,
+      cfg_retention_days: cfg.statsRetentionDays,
+      cfg_chain: cfg.enableChainForwarding,
+      stats_overview: buildStatsOverview(),
+      backups_overview: buildBackupsOverview(),
+      backup_source: panelPending.backupSource,
+      backup_target: panelPending.backupTarget,
+      backup_asc: panelPending.backupAsc,
+      backup_start: false,
+      backup_resume_id: panelPending.backupResumeId,
+      backup_resume: false,
+      export_data: Buffer.from(await exportRules(), "utf-8").toString("base64"),
+      import_data: panelPending.importData,
+      import_confirm: false,
+      clean_broken: false,
+      migrate_lowdb: false,
+    };
+    for (const { sourceId, rule } of rules) {
+      values[panelRuleKey(sourceId, "paused")] = !!rule.paused;
+      values[panelRuleKey(sourceId, "options")] = (rule.options || []).join(" ");
+      values[panelRuleKey(sourceId, "filters")] = (rule.filters || []).join("\n");
+      values[panelRuleKey(sourceId, "whitelist")] = !!rule.whitelistMode;
+      values[panelRuleKey(sourceId, "patterns")] = (rule.whitelistPatterns || []).join("\n");
+      values[panelRuleKey(sourceId, "delete")] = false;
+    }
+    return values;
+  },
+  setValues: async (patch: Record<string, unknown>): Promise<void> => {
+    await dbReady;
+    const triggers: string[] = [];
+    for (const [key, value] of Object.entries(patch)) {
+      // 只读展示字段：热保存回写直接忽略
+      if (
+        key === "rules_overview" ||
+        key === "stats_overview" ||
+        key === "backups_overview" ||
+        key === "export_data"
+      ) {
+        continue;
+      }
+      switch (key) {
+        case "new_source":
+          panelPending.newSource = String(value ?? "");
+          continue;
+        case "new_target":
+          panelPending.newTarget = String(value ?? "");
+          continue;
+        case "new_silent":
+          panelPending.newSilent = value === true;
+          continue;
+        case "new_handle_edited":
+          panelPending.newHandleEdited = value === true;
+          continue;
+        case "new_types":
+          panelPending.newTypes = splitPanelTags(value);
+          continue;
+        case "new_topic":
+          panelPending.newTopic = String(value ?? "");
+          continue;
+        case "import_data":
+          panelPending.importData = String(value ?? "");
+          continue;
+        case "backup_source":
+          panelPending.backupSource = String(value ?? "");
+          continue;
+        case "backup_target":
+          panelPending.backupTarget = String(value ?? "");
+          continue;
+        case "backup_asc":
+          panelPending.backupAsc = value === true;
+          continue;
+        case "backup_resume_id":
+          panelPending.backupResumeId = String(value ?? "");
+          continue;
+        case "cfg_auto_clean":
+          await saveShiftConfig({ autoCleanOldStats: value === true });
+          continue;
+        case "cfg_retention_days":
+          await saveShiftConfig({
+            statsRetentionDays: Math.min(365, Math.max(1, Number(value) || 30)),
+          });
+          continue;
+        case "cfg_chain":
+          await saveShiftConfig({ enableChainForwarding: value === true });
+          continue;
+        case "new_create":
+        case "import_confirm":
+        case "clean_broken":
+        case "migrate_lowdb":
+        case "backup_start":
+        case "backup_resume":
+          if (value === true) triggers.push(key);
+          continue;
+      }
+      const parsed = parsePanelRuleKey(key);
+      if (!parsed) continue;
+      const { sourceId, field } = parsed;
+      if (field === "delete") {
+        if (value === true) {
+          if (!deleteShiftRule(sourceId)) throw new Error(`删除规则失败: ${sourceId}`);
+        }
+        continue;
+      }
+      const entry = getAllShiftRules().find((r) => r.sourceId === sourceId);
+      if (!entry) throw new Error(`规则不存在（可能已被删除）: ${sourceId}，请重新打开本页刷新`);
+      const rule = entry.rule;
+      if (field === "paused") {
+        rule.paused = value === true;
+      } else if (field === "options") {
+        const options = [...new Set(splitPanelTags(value))];
+        const invalid = options.filter(
+          (o) => !AVAILABLE_OPTIONS.has(o) && !/^replyTo:\d+$/.test(o)
+        );
+        if (invalid.length) {
+          throw new Error(
+            `无效选项: ${invalid.join(" ")}（可选 silent/handle_edited/text/photo/document/video/sticker/animation/voice/audio/all/replyTo:话题ID）`
+          );
+        }
+        rule.options = options;
+      } else if (field === "filters") {
+        rule.filters = [...new Set(splitPanelLines(value))].slice(0, 200);
+      } else if (field === "whitelist" || field === "patterns") {
+        if (!useLowdb) {
+          throw new Error("白名单配置需要 lowdb，请先打开下方「迁移到 lowdb」");
+        }
+        if (field === "whitelist") {
+          rule.whitelistMode = value === true;
+          if (!rule.whitelistPatterns) rule.whitelistPatterns = [];
+        } else {
+          const patterns = [...new Set(splitPanelLines(value))].slice(0, 100);
+          for (const pattern of patterns) {
+            try {
+              new RegExp(pattern, "i");
+            } catch {
+              throw new Error(`无效的正则表达式: ${pattern}`);
+            }
+          }
+          rule.whitelistPatterns = patterns;
+        }
+      }
+      if (!saveShiftRule(sourceId, rule)) throw new Error(`保存规则失败: ${sourceId}`);
+    }
+    // 触发型动作最后执行，确保同批提交的输入项已落入待提交状态
+    for (const trigger of triggers) {
+      if (trigger === "new_create") await panelCreateRule();
+      else if (trigger === "import_confirm") await panelImportRules();
+      else if (trigger === "clean_broken") panelCleanBrokenRules();
+      else if (trigger === "migrate_lowdb") {
+        if (!(await migrateToLowdb())) throw new Error("迁移失败或无需迁移（已是 lowdb）");
+      } else if (trigger === "backup_start") await panelStartBackup();
+      else if (trigger === "backup_resume") {
+        const taskId = panelPending.backupResumeId.trim();
+        if (!taskId) throw new Error("请先填写要恢复的备份任务 ID");
+        if (!BackupManager.getBackupStatus(taskId)) {
+          throw new Error(`未找到备份任务: ${taskId}`);
+        }
+        await BackupManager.resumeBackup(taskId);
+      }
+    }
+  },
+};
+
 class ShiftPlugin extends Plugin {
   cleanup(): void {
     cleanupGroupBuffers();
@@ -2121,6 +2887,8 @@ class ShiftPlugin extends Plugin {
     | ((msg: Api.Message, options?: { isEdited?: boolean }) => Promise<void>)
     | undefined = shiftMessageListener;
 
+  panelAdapter: PanelSettingsAdapter = shiftPanelAdapter;
+
 }
 
 // Update stats function
@@ -2172,6 +2940,7 @@ function updateStats(
 
       saveStmt.run(statsKey, JSON.stringify(stats));
     }
+    pruneOldStats();
   } catch (error) {
     console.error(`[SHIFT] Error updating stats:`, error);
   }
@@ -2266,6 +3035,7 @@ async function shiftForwardMessage(
     );
 
     // Check for chained forwarding：目标对话中是新消息 ID，必须用转发返回的 ID
+    if (!getShiftConfig().enableChainForwarding) return;
     const nextRule = await getShiftRule(toChatId);
     const forwardedId = forwarded?.[0]?.id;
     if (nextRule && !nextRule.paused && nextRule.target_id && forwardedId) {
