@@ -24,3 +24,13 @@ APK 风格与面板一致（iOS 18），体积小、启动快、WebView 流畅�
 
 ## 版本格式
 文件名 Musegram-<Musegram版本>_<年月日时分>.apk，versionName 同步，versionCode 为分钟时间戳单调递增。
+
+## FFmpeg 与视频全屏
+- 全量 FFmpeg：dev.ffmpegkit-maintained:ffmpeg-kit-full-gpl:8.1.7（GPL-3.0），
+  build.sh pinned 下载 + sha256 校验，只打包 arm64-v8a .so，AAR 不入库；
+  APK 体积约 33KB → 约 17MB（17,892,913 字节，202612221725 构建）。
+- HTML5 video 全屏：WebChromeClient onShowCustomView/onHideCustomView，
+  横屏沉浸，返回键先退出全屏。
+- 原生全屏：JS 桥 MusegramNative.playVideo(url, title) → VideoActivity，
+  VideoView 带 Cookie 直连流式播放，失败自动 FFmpegKit 转码缓存 mp4
+  （libx264+aac，进度/取消，缓存 24h/500MB 自动清理）。

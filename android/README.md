@@ -33,3 +33,19 @@ ANDROID_SDK=/path/to/sdk bash build.sh
 
 签名默认用本地生成的 `debug.keystore`；正式分发请用自己的 keystore，
 通过 `KEYSTORE` / `KEYSTORE_PASS` 环境变量指定。
+
+## 视频播放与 FFmpeg
+
+- 面板内 HTML5 视频全屏按钮可用（横屏 + 沉浸式，返回键退出全屏）。
+- OpenList 视频预览在 App 内多一个「全屏播放」按钮：原生横屏沉浸播放，
+  先直连流式播放；MediaPlayer 不支持的格式（mkv/avi/hevc 等）自动用
+  FFmpeg 转码为缓存 mp4（libx264 + aac，带进度与取消）后播放，
+  转码缓存自动清理（24 小时 / 500MB 上限）。
+- FFmpeg 为全量版：`dev.ffmpegkit-maintained:ffmpeg-kit-full-gpl:8.1.7`
+  （原 com.arthenica ffmpeg-kit 已下架，此为维护 fork，API 不变），
+  含 x264/x265/libass 等全部外部库，许可 GPL-3.0（full-gpl 为 copyleft，
+  分发 APK 需遵守 GPL-3.0）。构建时按 pinned 版本 + sha256 从 Maven
+  Central 下载 AAR（不入库），只打包 arm64-v8a 的 .so；
+  运行时依赖 `com.arthenica:smart-exception-java/common:0.2.1` 同样 pinned 下载。
+- 体积：引入全量 FFmpeg 后 APK 从约 33KB 增至约 17MB
+  （arm64 .so 原始约 36MB，zip 压缩后计入 APK）。

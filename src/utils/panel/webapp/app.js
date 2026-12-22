@@ -2532,6 +2532,13 @@
           } },
         ];
         const kind = olKind(entry);
+        if (kind === "video" && window.MusegramNative && window.MusegramNative.playVideo) {
+          previewActions.splice(1, 0, { label: "全屏播放", primary: true, keepOpen: true, action: () => {
+            const v = $("#modal-body video");
+            if (v) v.pause();
+            window.MusegramNative.playVideo(url, entry.name);
+          } });
+        }
         const meta = fmtBytes(entry.size) + (entry.modified ? " · " + olFmtTime(entry.modified) : "");
         if (kind === "image") {
           modal(entry.name,
