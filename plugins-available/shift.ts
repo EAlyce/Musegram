@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import path from "path";
 import Database from "better-sqlite3";
@@ -52,7 +52,7 @@ async function formatEntity(
   if (entity?.title) displayParts.push(entity.title);
   if (entity?.firstName) displayParts.push(entity.firstName);
   if (entity?.lastName) displayParts.push(entity.lastName);
-  if (entity.username)
+  if (entity?.username)
     displayParts.push(
       mention ? `@${htmlEscape(entity.username)}` : `<code>@${htmlEscape(entity.username)}</code>`
     );
@@ -131,8 +131,8 @@ const dbPath = createDirectoryInAssets("shift");
 const sqlitePath = path.join(dbPath, "shift.db");
 const lowdbPath = path.join(dbPath, "shift_v2.json");
 
-// 检查是否已有 lowdb 或需要迁移
-if (fs.existsSync(lowdbPath)) {
+// 检查是否已有 lowdb 或需要迁移（lowdbStore 落盘为 .jsonl）
+if (fs.existsSync(lowdbPath) || fs.existsSync(lowdbPath.replace(/\.json$/, ".jsonl"))) {
   useLowdb = true;
 } else if (fs.existsSync(sqlitePath)) {
   // SQLite 存在，准备迁移
@@ -186,8 +186,10 @@ async function initDatabase() {
   }
 }
 
-// 自动初始化
-initDatabase().catch(console.error);
+// 自动初始化；命令/监听入口 await 此 Promise，避免低db 未就绪时规则读不到、保存失败
+const dbReady: Promise<void> = initDatabase().catch((error) => {
+  console.error("[SHIFT] 数据库初始化失败:", error);
+});
 
 // SQLite 到 lowdb 迁移功能
 async function migrateToLowdb(): Promise<boolean> {
@@ -283,6 +285,7 @@ const RULE_CACHE_TTL = 5 * 60 * 1000;
 
 // Get shift rule from database
 async function getShiftRule(sourceId: number): Promise<ShiftRule | null> {
+  await dbReady;
   const now = Date.now();
   const cached = ruleCache.get(sourceId);
 
@@ -497,7 +500,7 @@ function parseIndices(
     try {
       const idx = parseInt(i.trim()) - 1;
       if (idx >= 0 && idx < total) {
-        indices.push(idx);
+        if (!indices.includes(idx)) indices.push(idx);
       } else {
         invalid.push(i.trim());
       }
@@ -719,13 +722,8 @@ async function resolveTarget(
     return await client.getEntity(currentChatId);
   }
 
-  try {
-    const numericId = parseInt(targetInput);
-    if (!isNaN(numericId)) {
-      return await client.getEntity(numericId);
-    }
-  } catch (error) {
-    // Fall through to username
+  if (/^-?\d+$/.test(targetInput.trim())) {
+    return await client.getEntity(Number(targetInput.trim()));
   }
 
   return await client.getEntity(targetInput);
@@ -893,6 +891,11 @@ class BackupManager {
     };
 
     this.tasks.set(taskId, { task });
+    // 立即落盘，中断/重启后 status/resume 才能找到任务
+    if (useLowdb && lowdb) {
+      lowdb.data.backups[taskId] = { ...task };
+      await lowdb.write().catch(() => undefined);
+    }
 
     const execute = async (signal?: AbortSignal) => {
       try {
@@ -1147,7 +1150,10 @@ class BackupManager {
   }
 
   static getBackupStatus(taskId: string): BackupTask | null {
-    return this.tasks.get(taskId)?.task || null;
+    return (
+      this.tasks.get(taskId)?.task ||
+      (useLowdb && lowdb ? lowdb.data.backups[taskId] || null : null)
+    );
   }
 
   private static pruneTask(taskId: string): void {
@@ -1213,6 +1219,13 @@ async function importRules(jsonData: string, merge = false): Promise<void> {
     if (!/^-?\d+$/.test(k) || !v || typeof v !== "object" || typeof v.target_id !== "number") {
       throw new Error(`导入规则格式无效: ${k}`);
     }
+    // 补齐缺失字段，避免导入后 list/监听因 filters/options 缺失崩溃
+    v.options = Array.isArray(v.options) ? v.options.filter((o: any) => typeof o === "string") : [];
+    v.filters = Array.isArray(v.filters) ? v.filters.filter((f: any) => typeof f === "string") : [];
+    v.paused = v.paused === true;
+    v.target_type = typeof v.target_type === "string" ? v.target_type : "chat";
+    v.created_at = typeof v.created_at === "string" ? v.created_at : new Date().toISOString();
+    if (v.whitelistPatterns !== undefined && !Array.isArray(v.whitelistPatterns)) delete v.whitelistPatterns;
   }
   const newRules = parsed as { [key: string]: ShiftRule };
 
@@ -1225,16 +1238,16 @@ async function importRules(jsonData: string, merge = false): Promise<void> {
     await lowdb.write();
     ruleCache.clear();
   } else {
-    // SQLite 模式下逐条导入
+    // SQLite 模式下逐条导入；覆盖模式先清空全部现有规则
+    if (!merge) {
+      for (const { sourceId } of getAllShiftRules()) deleteShiftRule(sourceId);
+    }
     for (const [sourceId, rule] of Object.entries(
       newRules as { [key: string]: ShiftRule }
     )) {
-      if (!merge) {
-        // 如果不是合并模式，先删除现有规则
-        deleteShiftRule(Number(sourceId));
-      }
       saveShiftRule(Number(sourceId), rule);
     }
+    ruleCache.clear();
   }
 }
 // Message listener handler for the plugin system
@@ -1270,6 +1283,8 @@ class ShiftPlugin extends Plugin {
         });
         return;
       }
+
+      await dbReady;
 
       // 标准参数解析模式
       const lines = msg.message?.trim()?.split(/\r?\n/g) || [];
@@ -1348,6 +1363,7 @@ class ShiftPlugin extends Plugin {
             }
             lowdb.data.rules = validRules;
             await lowdb.write();
+            ruleCache.clear();
           }
 
           await msg.edit({
@@ -1411,10 +1427,16 @@ class ShiftPlugin extends Plugin {
           let targetInput: string;
           let options: Set<string>;
 
-          if (params.length === 1) {
+          if (
+            params.length === 1 ||
+            params.slice(1).every((opt) => AVAILABLE_OPTIONS.has(opt))
+          ) {
+            // shift set [目标] [选项...]：当前对话作为源
             sourceInput = "here";
             targetInput = params[0];
-            options = new Set();
+            options = new Set(
+              params.slice(1).filter((opt) => AVAILABLE_OPTIONS.has(opt))
+            );
           } else {
             sourceInput = params[0];
             targetInput = params[1];
@@ -1598,7 +1620,7 @@ class ShiftPlugin extends Plugin {
               if (rule.whitelistMode) {
                 output += `   ✅ 白名单: ${rule.whitelistPatterns?.length || 0} 个正则\n`;
               } else {
-                output += `   🛡️ 过滤: ${rule.filters.length} 个关键词\n`;
+                output += `   🛡️ 过滤: ${(rule.filters || []).length} 个关键词\n`;
               }
               output += "\n";
             } catch (error) {
@@ -1790,7 +1812,7 @@ class ShiftPlugin extends Plugin {
           let updatedCount = 0;
           for (const index of indices) {
             const { sourceId, rule } = allRules[index];
-            const filters = new Set(rule.filters);
+            const filters = new Set(rule.filters || []);
 
             if (action === "add") {
               keywords.forEach((keyword) => filters.add(keyword));
@@ -1806,7 +1828,7 @@ class ShiftPlugin extends Plugin {
               }
             } else if (action === "list") {
               const filterList =
-                rule.filters.length > 0 ? rule.filters : ["无过滤词"];
+                rule.filters && rule.filters.length > 0 ? rule.filters : ["无过滤词"];
               await msg.edit({
                 text: `规则 ${index + 1} 的过滤词：\n${filterList
                   .map((f) => `• ${htmlEscape(String(f))}`)
@@ -2233,7 +2255,7 @@ async function shiftForwardMessage(
 
   try {
     // 使用通用的安全转发函数
-    await safeForwardMessage(client, fromChatId, toChatId, messageId, {
+    const forwarded = await safeForwardMessage(client, fromChatId, toChatId, messageId, {
       maxRetries: 3,
       silent: options?.silent,
       replyTo: options?.replyTo,
@@ -2243,18 +2265,15 @@ async function shiftForwardMessage(
       `[SHIFT] 转发成功: ${fromChatId} -> ${toChatId}, msg=${messageId}, depth=${depth}`
     );
 
-    // Check for chained forwarding
+    // Check for chained forwarding：目标对话中是新消息 ID，必须用转发返回的 ID
     const nextRule = await getShiftRule(toChatId);
-    if (nextRule && !nextRule.paused && nextRule.target_id) {
-      // Wait for message to arrive
-      await abortableSleep(200, tryGetCurrentGenerationContext()?.signal);
-
-      // Recursive forwarding with depth tracking
+    const forwardedId = forwarded?.[0]?.id;
+    if (nextRule && !nextRule.paused && nextRule.target_id && forwardedId) {
       await shiftForwardMessage(
         client,
         toChatId,
         nextRule.target_id,
-        messageId,
+        Number(forwardedId),
         depth + 1,
         options
       );
@@ -2274,7 +2293,7 @@ async function handleIncomingMessage(
   isEdited?: boolean
 ): Promise<void> {
   try {
-    if (!message || !message.chat) {
+    if (!message) {
       return;
     }
 
@@ -2294,7 +2313,7 @@ async function handleIncomingMessage(
     }
 
     // Check content protection
-    if (message.chat.noforwards) {
+    if (message.chat?.noforwards) {
       console.log(
         `[SHIFT] 源聊天 ${
           rule.source_display || sourceId

@@ -672,9 +672,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/service.ts"
   },
   "shift": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "智能转发助手 - 自动转发消息到指定目标",
-    "sha256": "fd70662503f077f5cee38ba70469a35091397cffb1ddd797f88b837703a7059a",
+    "sha256": "da2ffd175711dd4143ae29c4c276660b80c48aad5b56de0a3191481711119135",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/shift.ts"
   },
