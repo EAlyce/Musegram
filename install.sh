@@ -177,11 +177,11 @@ if ! command -v pnpm >/dev/null 2>&1; then
   fi
 fi
 echo "==> pnpm $(pnpm -v)"
-echo "==> pnpm install"
+echo "==> pnpm install --prod (runtime dependencies only)"
 if [ -f pnpm-lock.yaml ]; then
-  pnpm install --frozen-lockfile
+  pnpm install --prod --frozen-lockfile
 else
-  pnpm install
+  pnpm install --prod
 fi
 
 # --- session import (optional) ---

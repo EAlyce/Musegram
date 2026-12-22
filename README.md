@@ -62,7 +62,7 @@ GitHub Releases 拉取可选版本列表并标注最新版，回车装最新版�
 
 不带参数时脚本交互提示选择版本、输入 session 文件路径，直接回车跳过
 则生成配置模板手动填写。脚本流程：检查并安装 Node.js 24 与 pnpm（经 corepack，
-pnpm 版本锁定 11.8.0）→ 克隆本仓库 → `pnpm install` → 创建运行目录
+pnpm 版本锁定 11.8.0）→ 克隆本仓库 → `pnpm install --prod`（仅运行时依赖）→ 创建运行目录
 → 生成 `config.json` 模板（api_id / api_hash 由用户自行填写）→ 可选
 启用掉线看门狗。脚本结尾以红字列明需要用户手动完成的事项。脚本不含
 任何个人密钥。
@@ -73,18 +73,21 @@ pnpm 版本锁定 11.8.0）→ 克隆本仓库 → `pnpm install` → 创建运�
 git clone https://github.com/EAlyce/Musegram.git
 cd Musegram
 corepack enable pnpm
-pnpm install --frozen-lockfile
+pnpm install --prod --frozen-lockfile
 cp .env-sample .env
 # 新建 config.json，填入从 https://my.telegram.org 获取的 api_id / api_hash
 pnpm start
 ```
 
 首次运行按提示登录 Telegram。依赖统一以 pnpm 管理，不使用 npm。
+运行时安装使用 `--prod`，不装 `devDependencies`（`@types/*`、
+`typescript`，仅类型检查与开发需要）；开发时执行不带 `--prod` 的
+`pnpm install` 即可补齐。
 
 ## 技术栈
 
 - **运行时**：Node.js 24.x（engines 锁定 `24.x`）
-- **语言**：TypeScript（CommonJS，esbuild-register / tsx 直接运行）
+- **语言**：TypeScript（CommonJS，经仓库内 `scripts/esbuild-register.cjs` 直接运行）
 - **包管理器**：pnpm 11.8.0
 - **Telegram 协议**：musegram-proto（自有 MTProto 协议层，包名
   `teleproto`，以 GitHub Release tarball 锁定版本）

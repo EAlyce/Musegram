@@ -61,7 +61,14 @@ export function pnpm_install_project_dependencies() {
   console.log("Installing project dependencies...");
   try {
     const frozen = fs.existsSync(path.join(process.cwd(), "pnpm-lock.yaml"));
-    runPnpm(frozen ? ["install", "--frozen-lockfile"] : ["install"]);
+    // Runtime install only: devDependencies (@types/*, typescript) are
+    // not needed to run Musegram. Dynamic plugin deps go through
+    // pnpm_install() above (pnpm add, saved to dependencies by default).
+    runPnpm(
+      frozen
+        ? ["install", "--prod", "--frozen-lockfile"]
+        : ["install", "--prod"],
+    );
     console.log("Project dependencies installed successfully.");
   } catch (error: any) {
     const stderr = error?.stderr?.toString?.() || error?.message || String(error);

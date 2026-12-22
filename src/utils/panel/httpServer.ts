@@ -8,6 +8,7 @@ import http from "http";
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import zlib from "zlib";
 import { URL } from "url";
 import { logger } from "@utils/logger";
 import { readDisplayVersion } from "@utils/musegramInfoHelper";
@@ -906,9 +907,73 @@ function safeJoin(base: string, rel: string): string | null {
   return target;
 }
 
+const GZIP_EXTS = new Set([".html", ".js", ".css"]);
+const gzipCache = new Map<
+  string,
+  { mtimeMs: number; size: number; buf: Buffer }
+>();
+
+function acceptsGzip(req?: http.IncomingMessage): boolean {
+  const header = req?.headers["accept-encoding"];
+  if (!header) return false;
+  for (const part of header.split(",")) {
+    const [token, ...params] = part.trim().split(";");
+    if (token.trim().toLowerCase() !== "gzip") continue;
+    const q = params
+      .map((x) => x.trim())
+      .find((x) => x.toLowerCase().startsWith("q="));
+    return !q || Number(q.slice(2)) > 0;
+  }
+  return false;
+}
+
+function sendStaticFile(
+  res: http.ServerResponse,
+  req: http.IncomingMessage | undefined,
+  filePath: string,
+  ext: string,
+): void {
+  const stat = fs.statSync(filePath);
+  const type = MIME[ext] || "application/octet-stream";
+  const cacheControl = ext === ".html" ? "no-store" : "no-cache";
+  const headers: Record<string, string> = {
+    "Content-Type": type,
+    "Cache-Control": cacheControl,
+  };
+  if (!GZIP_EXTS.has(ext)) {
+    const buf = fs.readFileSync(filePath);
+    res.writeHead(200, { ...headers, "Content-Length": String(buf.length) });
+    res.end(buf);
+    return;
+  }
+  headers.Vary = "Accept-Encoding";
+  if (!acceptsGzip(req) || stat.size <= 1024) {
+    const buf = fs.readFileSync(filePath);
+    res.writeHead(200, { ...headers, "Content-Length": String(buf.length) });
+    res.end(buf);
+    return;
+  }
+  let cached = gzipCache.get(filePath);
+  if (!cached || cached.mtimeMs !== stat.mtimeMs || cached.size !== stat.size) {
+    cached = {
+      mtimeMs: stat.mtimeMs,
+      size: stat.size,
+      buf: zlib.gzipSync(fs.readFileSync(filePath)),
+    };
+    gzipCache.set(filePath, cached);
+  }
+  res.writeHead(200, {
+    ...headers,
+    "Content-Encoding": "gzip",
+    "Content-Length": String(cached.buf.length),
+  });
+  res.end(cached.buf);
+}
+
 function serveStatic(
   res: http.ServerResponse,
   reqPath: string,
+  req?: http.IncomingMessage,
 ): void {
   let rel = reqPath === "/" ? "/index.html" : reqPath;
   // logo convenience
@@ -940,20 +1005,14 @@ function serveStatic(
     // SPA fallback
     const index = path.join(WEBAPP_DIR, "index.html");
     if (fs.existsSync(index)) {
-      sendText(res, 200, fs.readFileSync(index, "utf-8"), MIME[".html"]);
+      sendStaticFile(res, req, index, ".html");
       return;
     }
     sendText(res, 404, "Not Found");
     return;
   }
   const ext = path.extname(filePath).toLowerCase();
-  const type = MIME[ext] || "application/octet-stream";
-  const buf = fs.readFileSync(filePath);
-  res.writeHead(200, {
-    "Content-Type": type,
-    "Cache-Control": ext === ".html" ? "no-store" : "no-cache",
-  });
-  res.end(buf);
+  sendStaticFile(res, req, filePath, ext);
 }
 
 async function handleTpmUpdateStream(
@@ -1066,7 +1125,7 @@ async function handler(
       return;
     }
 
-    serveStatic(res, url.pathname);
+    serveStatic(res, url.pathname, req);
   } catch (e: unknown) {
     logger.error("[panel-http] handler error", e);
     try {

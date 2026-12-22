@@ -427,7 +427,7 @@ function ensurePnpmInstall(repo: string, label: string): void {
   const frozen = fs.existsSync(path.join(repo, "pnpm-lock.yaml"));
   const install = spawnSync(
     cmd,
-    [...prefix, "install", ...(frozen ? ["--frozen-lockfile"] : [])],
+    [...prefix, "install", "--prod", ...(frozen ? ["--frozen-lockfile"] : [])],
     {
       cwd: repo,
       stdio: "inherit",
