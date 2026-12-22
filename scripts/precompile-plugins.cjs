@@ -31,7 +31,7 @@ function stripHelpers(code) {
   if (!code.startsWith('var __')) return code;
   // helpers 块以第一个非 __ 的 var 结束（xxx_exports）；压缩后全在一行，
   // 旧的按行正则会误切，故按 exports 标记定位。
-  const m = /(?:^|;)var [A-Za-z_$][\w$]*_exports=/.exec(code);
+  const m = /(?:^|;)var [A-Za-z_$][\w$]*_exports\s*=/.exec(code);
   if (m) return code.slice(m.index + (code[m.index] === ';' ? 1 : 0));
   const match = code.match(/^var [^_]/m);
   return match ? code.slice(match.index) : code;
@@ -46,7 +46,7 @@ function precompileFile(tsPath, relPath) {
     target: target,
     format: 'cjs',
     sourcemap: false,
-    minifyWhitespace: true,
+    minifyWhitespace: false,
     minifySyntax: true,
     sourcefile: tsPath,
   });
@@ -86,7 +86,7 @@ function main() {
     path.join(CACHE_DIR, 'cjs-helpers.js'));
   // 缓存格式版本：转译选项变更时全量重编，避免旧缓存长期命中
   const stamp = path.join(CACHE_DIR, ".version");
-  const CACHE_VERSION = "3-minify-strip";
+  const CACHE_VERSION = "4-syntax-only";
   let forceAll = true;
   try { forceAll = fs.readFileSync(stamp, "utf8") !== CACHE_VERSION; } catch {}
   let compiled = 0, skipped = 0, failed = 0;
