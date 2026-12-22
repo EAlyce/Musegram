@@ -693,3 +693,33 @@ span.ol-crumb{cursor:default}
 .ol-preview-pdf{border-radius:18px}
 .ol-preview-text{border-radius:16px;padding:14px}
 .ol-preview-audio{margin:6px 0 2px}
+
+/* ===== Button loading + typography polish (supersedes sizes above) =====
+   Loading labels never wrap vertically: buttons are nowrap with ellipsis,
+   icon-only buttons show a centred spinner with the label hidden, and
+   button type is one step smaller for a calmer, denser panel.
+   Text inputs stay 16px so iOS does not zoom on focus. */
+.btn{font-size:14.5px;padding:9px 18px;white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis;max-width:100%}
+.btn.sm{font-size:13px;padding:7px 14px}
+.chip{font-size:13.5px;padding:7px 14px;white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis;max-width:100%}
+.segment{font-size:13.5px;padding:6px 15px}
+.sheet-row{font-size:15px}
+.title,.plugin-name{font-size:15px}
+.desc,.plugin-desc{font-size:13px}
+.ol-entry-name{font-size:14.5px}
+.ol-tool-btn{font-size:13px;padding:7px 12px}
+.modal-actions .btn{overflow:hidden;text-overflow:ellipsis}
+.ol-entry-menu,.icon-btn{white-space:nowrap;overflow:hidden;flex:none}
+.ol-entry-menu.loading,.icon-btn.loading{position:relative;color:transparent!important;
+  pointer-events:none}
+.ol-entry-menu.loading .material-icons-round,
+.icon-btn.loading .material-icons-round{opacity:0}
+.ol-entry-menu.loading::after,.icon-btn.loading::after{content:"";position:absolute;
+  inset:0;margin:auto;width:16px;height:16px;border-radius:50%;
+  border:2.2px solid rgba(127,127,127,.35);border-top-color:var(--ios-blue);
+  animation:spin .7s linear infinite}
+@media (prefers-reduced-motion:reduce){
+  .ol-entry-menu.loading::after,.icon-btn.loading::after{animation:none}
+}

@@ -126,14 +126,23 @@
   function setBtnLoading(btn, label) {
     if (!btn) return () => {};
     const old = btn.innerHTML;
+    const oldMinWidth = btn.style.minWidth;
+    // Narrow / icon-only buttons (e.g. the 38px file-row menu) must never
+    // receive a text label: it wraps vertically and overflows the circle.
+    // They show the spinner only; the label goes to aria-label instead.
+    const narrow = btn.offsetWidth > 0 && btn.offsetWidth < 76;
+    if (btn.offsetWidth > 0) btn.style.minWidth = btn.offsetWidth + "px";
     btn.disabled = true; btn.classList.add("loading");
-    if (label) btn.textContent = label;
+    if (label && !narrow) btn.textContent = label;
+    if (label) btn.setAttribute("aria-label", label);
     let restored = false;
     return () => {
       if (restored) return;
       restored = true;
       btn.disabled = false;
       btn.classList.remove("loading");
+      btn.removeAttribute("aria-label");
+      btn.style.minWidth = oldMinWidth;
       btn.innerHTML = old;
     };
   }
