@@ -1115,7 +1115,7 @@ function serveAppManifest(
   }
   const data = JSON.stringify({ version, files });
   res.writeHead(200, { ...headers, "Content-Length": String(Buffer.byteLength(data)) });
-  res.end(data);
+  res.end(req?.method === "HEAD" ? undefined : data);
 }
 
 function serveStatic(
@@ -1273,7 +1273,7 @@ async function handler(
       return;
     }
 
-    if (method === "GET" && url.pathname === "/app-manifest.json") {
+    if ((method === "GET" || method === "HEAD") && url.pathname === "/app-manifest.json") {
       serveAppManifest(res, req);
       return;
     }
