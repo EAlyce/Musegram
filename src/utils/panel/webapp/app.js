@@ -40,8 +40,7 @@
       el.classList.remove("hidden");
       if (prev !== el) {
         el.classList.remove("page-enter");
-        void el.offsetWidth;
-        el.classList.add("page-enter");
+        requestAnimationFrame(() => el.classList.add("page-enter"));
       }
     }
     const content = $("#content");
@@ -72,8 +71,46 @@
   function animateListIn(list, dir) {
     if (!list) return;
     list.classList.remove("list-enter-left", "list-enter-right", "list-enter-fade");
-    void list.offsetWidth;
-    list.classList.add(dir > 0 ? "list-enter-left" : dir < 0 ? "list-enter-right" : "list-enter-fade");
+    const cls = dir > 0 ? "list-enter-left" : dir < 0 ? "list-enter-right" : "list-enter-fade";
+    requestAnimationFrame(() => list.classList.add(cls));
+  }
+
+  /* Chunked list rendering: first screenful synchronously, the rest
+     appended in per-frame time slices (<=8ms of string building per
+     frame) so a 123-plugin shop / 300-line log / 200-file directory
+     never becomes one long task that drops scroll/tap frames.
+     A per-container token cancels stale chunks when a newer render
+     (search, tab switch, navigation) supersedes this one. Rows are
+     variable-height with live buttons, so true windowing would break
+     scroll position and action state; chunking + content-visibility
+     gets the same frame budget without that risk. */
+  const chunkTokens = new WeakMap();
+  function renderChunked(container, items, mapFn, opts) {
+    const o = opts || {};
+    const first = o.first || 20;
+    const token = (chunkTokens.get(container) || 0) + 1;
+    chunkTokens.set(container, token);
+    let i = Math.min(first, items.length);
+    container.innerHTML = items.slice(0, i).map(mapFn).join("");
+    if (o.onChunk) o.onChunk();
+    if (i >= items.length) { if (o.onDone) o.onDone(); return; }
+    const step = () => {
+      if (chunkTokens.get(container) !== token || !container.isConnected) return;
+      const deadline = performance.now() + 8;
+      let html = "";
+      while (i < items.length && performance.now() < deadline) {
+        const end = Math.min(i + 10, items.length);
+        for (; i < end; i++) html += mapFn(items[i], i);
+      }
+      container.insertAdjacentHTML("beforeend", html);
+      if (o.onChunk) o.onChunk();
+      if (i < items.length) requestAnimationFrame(step);
+      else if (o.onDone) o.onDone();
+    };
+    requestAnimationFrame(step);
+  }
+  function cancelChunked(container) {
+    if (container) chunkTokens.set(container, (chunkTokens.get(container) || 0) + 1);
   }
 
   /* ===== HTTP ===== */
@@ -182,6 +219,7 @@
     };
     // 用户上滑查阅时暂停自动滚底，回到底部附近恢复跟随
     let stickBottom = true;
+    let scrollQueued = false;
     linesEl.addEventListener("scroll", () => {
       stickBottom = linesEl.scrollHeight - linesEl.scrollTop - linesEl.clientHeight < 24;
     }, { passive: true });
@@ -192,7 +230,10 @@
         div.className = "stream-line";
         div.textContent = line;
         linesEl.appendChild(div);
-        if (stickBottom) linesEl.scrollTop = linesEl.scrollHeight;
+        if (stickBottom && !scrollQueued) {
+          scrollQueued = true;
+          requestAnimationFrame(() => { scrollQueued = false; linesEl.scrollTop = linesEl.scrollHeight; });
+        }
       },
       updateLast(line) {
         if (closed) return;
@@ -203,7 +244,7 @@
       setProgress(done, total) {
         if (closed || !total) return;
         fillEl.classList.remove("indeterminate");
-        fillEl.style.width = Math.min(100, Math.round((done / total) * 100)) + "%";
+        fillEl.style.transform = "scaleX(" + Math.min(1, done / total) + ")";
         countEl.textContent = done + "/" + total;
       },
       finish(summary) {
@@ -211,7 +252,7 @@
         if (closed) { toast(summary, 4500); return; }
         this.push(summary);
         fillEl.classList.remove("indeterminate");
-        fillEl.style.width = "100%";
+        fillEl.style.transform = "scaleX(1)";
         box.classList.add("stream-done");
         setTimeout(close, 3500);
       },
@@ -422,10 +463,14 @@
       $("#logs-stats").textContent =
         `${data.file || "musegram.log"} · INFO ${c.INFO || 0} · WARN ${c.WARN || 0} · ERROR ${c.ERROR || 0} · DEBUG ${c.DEBUG || 0}`;
       const view = $("#logs-view");
-      view.innerHTML = (data.lines || []).length
-        ? data.lines.map((l) => `<div class="log-line log-${l.level}">${escape(l.text)}</div>`).join("")
-        : '<div class="muted">暂无匹配日志</div>';
-      view.scrollTop = view.scrollHeight;
+      if ((data.lines || []).length) {
+        renderChunked(view, data.lines,
+          (l) => `<div class="log-line log-${l.level}">${escape(l.text)}</div>`,
+          { first: 80, onDone: () => { view.scrollTop = view.scrollHeight; } });
+      } else {
+        cancelChunked(view);
+        view.innerHTML = '<div class="muted">暂无匹配日志</div>';
+      }
     } catch (e) {
       if (opts?.rethrow) throw e;
       toast("❌ " + e.message);
@@ -478,7 +523,7 @@
     return `
       <div class="res-row">
         <div class="res-head"><span class="res-label">${label}</span><span class="res-value" id="dyn-${id}">-</span></div>
-        <div class="res-bar"><div class="res-fill" id="dyn-${id}-bar" style="width:0%"></div></div>
+        <div class="res-bar"><div class="res-fill" id="dyn-${id}-bar"></div></div>
         <div class="res-detail" id="dyn-${id}-detail"></div>
       </div>`;
   }
@@ -489,7 +534,7 @@
     if (v) v.textContent = valueText;
     if (bar) {
       const p = Math.min(100, Math.max(0, percent || 0));
-      bar.style.width = p + "%";
+      bar.style.transform = "scaleX(" + (p / 100) + ")";
       bar.classList.toggle("hot", p >= 85);
       bar.classList.toggle("warm", p >= 65 && p < 85);
     }
@@ -561,7 +606,7 @@
       card.innerHTML = `
         <div class="hero-card">
           <div class="hero-row">
-            <img src="/logo-circle.png" alt="" class="hero-logo" width="56" height="56" />
+            <img src="/logo-circle.png" alt="" class="hero-logo" width="56" height="56" decoding="async" />
             <div class="hero-info">
               <div class="hero-title">${escape(status.displayName || "Musegram Panel")}</div>
               <div class="hero-sub">@${escape(me.username || "-")} · ${me.isOwner ? "Owner" : "Admin"}</div>
@@ -745,7 +790,7 @@
       list.innerHTML = `<div class="empty">${src && src.error ? "❌ 该源拉取失败" : "无结果"}</div>`;
       return;
     }
-    list.innerHTML = items.map((p) => `<div class="list-item plugin-item">
+    renderChunked(list, items, (p) => `<div class="list-item plugin-item">
         <div class="leading">🔌</div>
         <div class="body">
           <div class="title">${escape(p.name)} ${pluginBadges(p)}</div>
@@ -756,8 +801,7 @@
         <div class="trailing">
           ${pluginActionButtons(p)}
         </div>
-      </div>`).join("");
-    wireTpmButtons("remote");
+      </div>`, { first: 20, onChunk: () => wireTpmButtons("remote") });
     animateListIn(list, 0);
   }
   let currentSettingsId = "";
@@ -834,6 +878,8 @@
 
   function wireTpmButtons(tab) {
     $$("[data-tpm-install]").forEach((btn) => {
+      if (btn.dataset.wiredFor === "install") return;
+      btn.dataset.wiredFor = "install";
       btn.onclick = async () => {
         const name = btn.dataset.tpmInstall;
         const item = tpmItems.find(
@@ -882,6 +928,8 @@
       };
     });
     $$("[data-tpm-update]").forEach((btn) => {
+      if (btn.dataset.wiredFor === "update") return;
+      btn.dataset.wiredFor = "update";
       btn.onclick = async () => {
         const name = btn.dataset.tpmUpdate;
         const done = setBtnLoading(btn, "更新中…");
@@ -896,6 +944,8 @@
       };
     });
     $$("[data-tpm-enable]").forEach((btn) => {
+      if (btn.dataset.wiredFor === "enable") return;
+      btn.dataset.wiredFor = "enable";
       btn.onclick = async () => {
         const name = btn.dataset.tpmEnable;
         const done = setBtnLoading(btn, "启用中…");
@@ -907,6 +957,8 @@
       };
     });
     $$("[data-tpm-disable]").forEach((btn) => {
+      if (btn.dataset.wiredFor === "disable") return;
+      btn.dataset.wiredFor = "disable";
       btn.onclick = async () => {
         const name = btn.dataset.tpmDisable;
         const done = setBtnLoading(btn, "停用中…");
@@ -918,6 +970,8 @@
       };
     });
     $$("[data-tpm-uninstall]").forEach((btn) => {
+      if (btn.dataset.wiredFor === "uninstall") return;
+      btn.dataset.wiredFor = "uninstall";
       btn.onclick = () => {
         const name = btn.dataset.tpmUninstall;
         modal("卸载插件", `确定卸载 <b>${escape(name)}</b>？官方插件移回 plugins-available，第三方插件移入 backups 备份，不直接删除。`, [
@@ -988,7 +1042,7 @@
           list.innerHTML = '<div class="empty">无结果</div>';
           return;
         }
-        list.innerHTML = items.map((p) => `<div class="list-item plugin-item">
+        renderChunked(list, items, (p) => `<div class="list-item plugin-item">
             <div class="leading">⚙️</div>
             <div class="body">
               <div class="title">${escape(p.label)} · ${escape(p.name)}
@@ -997,7 +1051,7 @@
               <div class="desc">${escape(cleanDesc(p.desc))}</div>
               ${p.commands && p.commands.length ? `<div class="plugin-meta">${p.commands.map((c) => "." + escape(c)).join("  ")}</div>` : ""}
             </div>
-          </div>`).join("");
+          </div>`, { first: 20 });
       } else {
         renderSourceTabs();
         renderSourceInfo();
@@ -1007,7 +1061,7 @@
           list.innerHTML = '<div class="empty">暂无已安装插件</div>';
           return;
         }
-        list.innerHTML = data.items.map((p) => {
+        renderChunked(list, data.items, (p) => {
           const size = p.fileSize ? ` ${(p.fileSize / 1024).toFixed(1)}KB` : "";
           const installedAt = p.updatedAt ? new Date(p.updatedAt).toLocaleString("zh-CN") : "";
           const view = { ...p, status: p.enabled === false ? "disabled" : p.thirdParty ? "local" : "installed" };
@@ -1024,8 +1078,7 @@
               ${pluginActionButtons(view)}
             </div>
           </div>`;
-        }).join("");
-        wireTpmButtons("installed");
+        }, { first: 20, onChunk: () => wireTpmButtons("installed") });
       }
     } catch (e) {
       if (opts?.rethrow) throw e;
@@ -1040,8 +1093,7 @@
       list.removeAttribute("aria-busy");
       animateListIn(list, dir);
       stats.classList.remove("stats-enter");
-      void stats.offsetWidth;
-      stats.classList.add("stats-enter");
+      requestAnimationFrame(() => stats.classList.add("stats-enter"));
     }
   }
 
@@ -1472,7 +1524,7 @@
       list.innerHTML = '<div class="empty">无匹配插件</div>';
       return;
     }
-    list.innerHTML = items.map((g) => {
+    renderChunked(list, items, (g) => {
       const badges = [];
       badges.push(g.isBuiltin
         ? '<span class="badge ok">内置</span>'
@@ -1516,8 +1568,12 @@
           <div class="help-cmd-list">${cmdRows || '<div class="empty">无可运行指令</div>'}</div>
         </div>
       </div>`;
-    }).join("");
-    $$("[data-toggle-plugin]").forEach((header) => {
+    }, { first: 10, onChunk: wirePluginsList });
+    animateListIn(list, 0);
+  }
+  function wirePluginsList() {
+    $$("[data-toggle-plugin]:not([data-wired])").forEach((header) => {
+      header.dataset.wired = "1";
       header.onclick = () => {
         const card = header.closest(".plugin-card");
         const body = card.querySelector(".plugin-body");
@@ -1526,10 +1582,12 @@
         arrow.textContent = body.classList.contains("hidden") ? "expand_more" : "expand_less";
       };
     });
-    $$("[data-run-cmd]").forEach((btn) => {
+    $$("[data-run-cmd]:not([data-wired])").forEach((btn) => {
+      btn.dataset.wired = "1";
       btn.onclick = () => runHelpCommandUi(btn);
     });
-    $$("[data-go-settings]").forEach((btn) => {
+    $$("[data-go-settings]:not([data-wired])").forEach((btn) => {
+      btn.dataset.wired = "1";
       btn.onclick = (e) => {
         e.stopPropagation();
         haptic();
@@ -1538,7 +1596,6 @@
         loadSettingsDetail(btn.dataset.goSettings);
       };
     });
-    animateListIn(list, 0);
   }
 
   async function runHelpCommandUi(btn) {
@@ -2207,18 +2264,29 @@
     }
     function toggleSelected(entry) {
       if (!selectable(entry)) { toast("回收站目录不能选择"); return; }
-      if (selected.has(entry.path)) selected.delete(entry.path);
-      else selected.set(entry.path, entry);
-      renderList();
+      const on = !selected.has(entry.path);
+      if (on) selected.set(entry.path, entry);
+      else selected.delete(entry.path);
+      // Update the one row in place: re-rendering up to 200 rows per
+      // tap was the select-mode jank.
+      const btn = listEl.querySelector(`.ol-entry[data-ol-path="${CSS.escape(entry.path)}"]`);
+      const row = btn && btn.closest(".ol-entry-row");
+      if (row) {
+        row.classList.toggle("ol-entry-selected", on);
+        const check = row.querySelector(".ol-check");
+        if (check) { check.classList.toggle("ol-check-on", on); check.textContent = on ? "✓" : ""; }
+        renderSelectBar();
+      } else renderList();
     }
 
     function renderList() {
       renderCrumbs();
       upBtn.disabled = loading || (!searching && !parentPath);
       if (!entries.length) {
+        cancelChunked(listEl);
         listEl.innerHTML = `<div class="ol-empty"><span class="material-icons-round">${searching ? "search_off" : "folder_open"}</span>${searching ? "没有搜到匹配的文件" : "此目录为空"}</div>`;
       } else {
-        listEl.innerHTML = sortedEntries().map((e) => {
+        renderChunked(listEl, sortedEntries(), (e) => {
           const meta = e.isDir
             ? olFmtTime(e.modified)
             : fmtBytes(e.size) + (e.modified ? " · " + olFmtTime(e.modified) : "");
@@ -2236,8 +2304,17 @@
             </button>
             ${selecting ? "" : `<button type="button" class="ol-entry-menu" data-ol-menu="${escape(e.path)}" aria-label="操作 ${escape(e.name)}"><span class="material-icons-round">more_horiz</span></button>`}
           </div>`;
-        }).join("");
-        listEl.querySelectorAll(".ol-entry").forEach((btn) => {
+        }, { first: 40, onChunk: wireOlEntries });
+      }
+      moreBtn.classList.toggle("hidden", entries.length >= total);
+      statusEl.textContent = searching
+        ? `搜索「${keyword}」：已显示 ${entries.length} / 共 ${total} 项`
+        : `${currentPath}：已显示 ${entries.length} / 共 ${total} 项`;
+      renderSelectBar();
+    }
+    function wireOlEntries() {
+        listEl.querySelectorAll(".ol-entry:not([data-wired])").forEach((btn) => {
+          btn.dataset.wired = "1";
           let pressTimer = null;
           let longPressed = false;
           btn.addEventListener("pointerdown", () => {
@@ -2264,18 +2341,13 @@
             else previewEntry(entry, btn);
           };
         });
-        listEl.querySelectorAll("[data-ol-menu]").forEach((btn) => {
+        listEl.querySelectorAll("[data-ol-menu]:not([data-wired])").forEach((btn) => {
+          btn.dataset.wired = "1";
           btn.onclick = () => {
             const entry = entries.find((x) => x.path === btn.dataset.olMenu);
             if (entry) openEntryMenu(entry, btn);
           };
         });
-      }
-      moreBtn.classList.toggle("hidden", entries.length >= total);
-      statusEl.textContent = searching
-        ? `搜索「${keyword}」：已显示 ${entries.length} / 共 ${total} 项`
-        : `${currentPath}：已显示 ${entries.length} / 共 ${total} 项`;
-      renderSelectBar();
     }
 
     async function loadDir(path, opts) {
@@ -2298,7 +2370,6 @@
         page = data.page;
         total = data.total;
         entries = append ? entries.concat(data.entries || []) : (data.entries || []);
-        renderList();
         if (opts && opts.refresh && !opts.silent) toast("✅ 已刷新 " + currentPath, 1800);
       } catch (e) {
         statusEl.textContent = "❌ " + e.message;
@@ -2329,7 +2400,6 @@
         page = data.page;
         total = data.total;
         entries = append ? entries.concat(data.entries || []) : (data.entries || []);
-        renderList();
       } catch (e) {
         statusEl.textContent = "❌ " + e.message;
         toast("❌ 搜索失败：" + e.message, 4500);
@@ -2409,7 +2479,7 @@
         const meta = fmtBytes(entry.size) + (entry.modified ? " · " + olFmtTime(entry.modified) : "");
         if (kind === "image") {
           modal(entry.name,
-            `<div class="ol-preview-meta">${escape(meta)}</div><img class="ol-preview-media" src="${escape(url)}" alt="${escape(entry.name)}" />`,
+            `<div class="ol-preview-meta">${escape(meta)}</div><img class="ol-preview-media" decoding="async" src="${escape(url)}" alt="${escape(entry.name)}" />`,
             previewActions);
         } else if (kind === "video") {
           modal(entry.name,
@@ -3332,7 +3402,7 @@
       const sub = [u.username ? "@" + u.username : "", "ID " + u.id, userListTime(u.time), u.result || ""].filter(Boolean).join(" · ");
       const avatar = typeof u.avatar === "string" && u.avatar.startsWith("data:image/") ? u.avatar : "/logo-circle.png";
       return `<div class="user-list-row" data-user-id="${escape(String(u.id))}">
-        <img class="user-list-avatar" src="${escape(avatar)}" alt="" loading="lazy" onerror="this.onerror=null;this.src='/logo-circle.png'" />
+        <img class="user-list-avatar" src="${escape(avatar)}" alt="" width="40" height="40" loading="lazy" decoding="async" onerror="this.onerror=null;this.src='/logo-circle.png'" />
         <div class="user-list-main"><div class="user-list-name">${escape(name)}</div><div class="user-list-sub">${escape(sub)}</div></div>
         ${readonly ? "" : `<button type="button" class="btn sm text remove-user" title="移除"><span class="material-icons-round">close</span></button>`}
       </div>`;

@@ -774,3 +774,40 @@ input[type=checkbox]:checked::after{left:2px;transform:translateX(20px)}
 /* Home wrapper is a container, not a card: transparent so inner
    solid cards keep their separation without a nested white slab. */
 #home-status{background:transparent;box-shadow:none}
+
+/* ===== Extreme frame-rate pass (on top of e00d7c9) =====
+   Remaining fixed bars were the last backdrop-blur surfaces: they
+   re-blur the list scrolling under them every frame. Solid bars read
+   the same on a flat background. Shadows on scrolling cards force
+   repaint of the blurred shadow region; a hairline border separates
+   cards at a fraction of the paint cost. */
+.app-bar,.nav-bar,.ol-select-bar,.boot-card{
+  backdrop-filter:none;-webkit-backdrop-filter:none;background:var(--card-solid)}
+.card,.list-item,.plugin-card,.hero-card,.empty,.source-info,.modal-card,.toast,.stream-box{
+  box-shadow:none}
+.card,.list-item,.plugin-card{border:.5px solid var(--sep)}
+#home-status{border:0}
+/* Containment: row layout/paint cannot invalidate siblings. */
+.list-item,.plugin-card,.ol-entry-row,.user-list-row,.help-cmd-row{
+  contain:layout style paint}
+.content,.log-view,.stream-lines,.user-list-rows,.modal-card{
+  overscroll-behavior:contain;scroll-behavior:auto}
+/* Animations: compositor-only properties, will-change only while
+   the animation class is present (never permanently on rows). */
+.page-enter,.list-enter-left,.list-enter-right,.list-enter-fade{
+  will-change:transform,opacity}
+.modal-enter .modal-card,.modal-sheet.modal-enter .modal-card{
+  will-change:transform,opacity}
+.segmented-thumb{transition:transform .28s cubic-bezier(.32,.72,.24,1);box-shadow:none}
+/* Progress fills: scaleX on the compositor instead of width layout.
+   Indeterminate stream bar keeps its slide via a narrower track. */
+.res-fill{width:100%;transform:scaleX(0);transform-origin:left center;
+  transition:transform .45s ease}
+.stream-fill{width:100%;transform:scaleX(0);transform-origin:left center;
+  transition:transform .35s cubic-bezier(.32,.72,.24,1)}
+.stream-fill.indeterminate{width:38%;transform:none}
+/* Tap responsiveness + no double-tap zoom delay on controls. */
+button,.chip,.segment,.nav-item,.list-item,.ol-entry{touch-action:manipulation}
+@media (prefers-reduced-motion:reduce){
+  .res-fill,.stream-fill,.segmented-thumb{transition:none!important}
+}

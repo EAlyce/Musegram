@@ -38,10 +38,10 @@
     }
   </style>
   <title>Musegram Panel</title>
-  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/icon?family=Material+Icons+Round" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/icon?family=Material+Icons+Round&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -50,7 +50,7 @@
     <section id="view-boot" class="view active">
       <div class="boot-card elevation-2">
         <div class="logo-wrap">
-          <img src="/logo-circle.png" alt="Musegram" class="logo-circle" width="96" height="96" />
+          <img src="/logo-circle.png" alt="Musegram" class="logo-circle" width="96" height="96" decoding="async" fetchpriority="high" />
         </div>
         <h1 class="brand">Musegram Panel</h1>
         <p class="muted" id="boot-msg">正在验证身份…</p>
@@ -63,7 +63,7 @@
     <section id="view-main" class="view">
       <header class="app-bar elevation-2">
         <div class="app-bar-left">
-          <img src="/logo-circle.png" alt="" class="logo-mini" width="36" height="36" />
+          <img src="/logo-circle.png" alt="" class="logo-mini" width="36" height="36" decoding="async" />
           <div>
             <div class="app-title" id="app-title">Musegram Panel</div>
             <div class="app-sub" id="app-sub">—</div>
@@ -209,6 +209,6 @@
       </div>
     </div>
   </div>
-  <script src="./app.js"></script>
+  <script defer src="./app.js"></script>
 </body>
 </html>
