@@ -17,7 +17,9 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.Window;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
 import android.webkit.ValueCallback;
@@ -101,6 +103,28 @@ public class MainActivity extends Activity {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
+    private void syncSystemBars(boolean dark, int bg) {
+        Window w = getWindow();
+        w.setStatusBarColor(bg);
+        w.setNavigationBarColor(bg);
+        int flags = w.getDecorView().getSystemUiVisibility();
+        if (dark) flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        else flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        w.getDecorView().setSystemUiVisibility(flags);
+    }
+
+    private void pressFeedback(View v) {
+        v.setOnTouchListener((view, e) -> {
+            if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                view.animate().scaleX(0.97f).scaleY(0.97f).alpha(0.75f).setDuration(90).start();
+            } else if (e.getAction() == MotionEvent.ACTION_UP
+                    || e.getAction() == MotionEvent.ACTION_CANCEL) {
+                view.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(140).start();
+            }
+            return false;
+        });
+    }
+
     private void showLogin(String prefill) {
         root.removeAllViews();
         web = null;
@@ -111,6 +135,7 @@ public class MainActivity extends Activity {
         int sub = dark ? Color.parseColor("#98989F") : Color.parseColor("#6C6C70");
         int field = dark ? Color.parseColor("#2C2C2E") : Color.parseColor("#F2F2F7");
 
+        syncSystemBars(dark, bg);
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(bg);
         LinearLayout col = new LinearLayout(this);
@@ -124,7 +149,7 @@ public class MainActivity extends Activity {
         logo.setTypeface(Typeface.DEFAULT_BOLD);
         logo.setTextColor(Color.WHITE);
         logo.setGravity(Gravity.CENTER);
-        logo.setBackground(round(Color.parseColor("#0EA5E9"), 24));
+        logo.setBackground(round(Color.parseColor("#007AFF"), 24));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(84), dp(84));
         lp.gravity = Gravity.CENTER_HORIZONTAL;
         col.addView(logo, lp);
@@ -148,7 +173,8 @@ public class MainActivity extends Activity {
 
         LinearLayout cardBox = new LinearLayout(this);
         cardBox.setOrientation(LinearLayout.VERTICAL);
-        cardBox.setBackground(round(card, 20));
+        cardBox.setBackground(round(card, 24));
+        cardBox.setElevation(dp(2));
         cardBox.setPadding(dp(16), dp(16), dp(16), dp(16));
         col.addView(cardBox);
 
@@ -167,8 +193,8 @@ public class MainActivity extends Activity {
         Button paste = new Button(this);
         paste.setText("从剪贴板粘贴");
         paste.setAllCaps(false);
-        paste.setTextColor(Color.parseColor("#0EA5E9"));
-        paste.setBackground(round(field, 14));
+        paste.setTextColor(Color.parseColor("#007AFF"));
+        paste.setBackground(round(dark ? Color.parseColor("#14304D") : Color.parseColor("#E5F1FF"), 999));
         LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
         pp.topMargin = dp(10);
@@ -182,6 +208,7 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "剪贴板为空", Toast.LENGTH_SHORT).show();
             }
         });
+        pressFeedback(paste);
         cardBox.addView(paste, pp);
 
         connectBtn = new Button(this);
@@ -190,11 +217,12 @@ public class MainActivity extends Activity {
         connectBtn.setTextSize(16);
         connectBtn.setTypeface(Typeface.DEFAULT_BOLD);
         connectBtn.setTextColor(Color.WHITE);
-        connectBtn.setBackground(round(Color.parseColor("#0EA5E9"), 14));
+        connectBtn.setBackground(round(Color.parseColor("#007AFF"), 999));
         LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
         cp.topMargin = dp(10);
         connectBtn.setOnClickListener(v -> connect(tokenInput.getText().toString().trim()));
+        pressFeedback(connectBtn);
         cardBox.addView(connectBtn, cp);
 
         status = new TextView(this);
@@ -210,7 +238,7 @@ public class MainActivity extends Activity {
     private void setStatus(String s) {
         runOnUiThread(() -> {
             if (status != null) status.setText(s);
-            if (connectBtn != null) connectBtn.setEnabled(true);
+            if (connectBtn != null) { connectBtn.setEnabled(true); connectBtn.setText("连接"); connectBtn.setAlpha(1f); }
         });
     }
 
@@ -234,9 +262,8 @@ public class MainActivity extends Activity {
             setStatus("请先粘贴 Token");
             return;
         }
-        if (connectBtn != null) connectBtn.setEnabled(false);
-        setStatus("正在连接…");
-        if (connectBtn != null) connectBtn.setEnabled(false);
+        if (connectBtn != null) { connectBtn.setEnabled(false); connectBtn.setText("连接中…"); connectBtn.setAlpha(0.6f); }
+        if (status != null) status.setText("正在连接…");
         exec.execute(() -> {
             try {
                 JSONObject obj = decryptPairing(pairingToken);
@@ -300,6 +327,17 @@ public class MainActivity extends Activity {
         ws.setAllowFileAccess(false);
         ws.setMediaPlaybackRequiresUserGesture(false);
         ws.setSupportMultipleWindows(false);
+        ws.setAllowContentAccess(false);
+        ws.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        ws.setGeolocationEnabled(false);
+        ws.setSavePassword(false);
+        ws.setSaveFormData(false);
+        ws.setSafeBrowsingEnabled(true);
+        ws.setCacheMode(WebSettings.LOAD_DEFAULT);
+        ws.setLoadsImagesAutomatically(true);
+        ws.setTextZoom(100);
+        web.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         web.setWebViewClient(new WebViewClient() {
@@ -343,6 +381,18 @@ public class MainActivity extends Activity {
         root.addView(web, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         web.loadUrl(base + "/#panel_token=" + Uri.encode(session));
+    }
+
+    @Override protected void onPause() { if (web != null) web.onPause(); super.onPause(); }
+    @Override protected void onResume() { super.onResume(); if (web != null) web.onResume(); }
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (web != null && level >= TRIM_MEMORY_MODERATE) web.clearCache(false);
+    }
+    @Override protected void onDestroy() {
+        if (web != null) { web.stopLoading(); web.destroy(); web = null; }
+        exec.shutdownNow();
+        super.onDestroy();
     }
 
     @Override

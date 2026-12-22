@@ -22,20 +22,20 @@ sed -e "s/android:versionCode=\"[^\"]*\"/android:versionCode=\"$VERSION_CODE\"/"
     AndroidManifest.xml > build/AndroidManifest.xml
 "$BT/aapt2" compile --dir res -o build/res.zip
 "$BT/aapt2" link -o build/unsigned.apk -I "$ANDROID_JAR" \
-  --manifest build/AndroidManifest.xml --java build/gen build/res.zip
+  --no-version-vectors --no-version-transitions --manifest build/AndroidManifest.xml --java build/gen build/res.zip
 find src -name '*.java' > build/sources.txt
-javac -encoding UTF-8 -source 17 -target 17 -cp "$ANDROID_JAR" \
+javac -g:none -encoding UTF-8 -source 17 -target 17 -cp "$ANDROID_JAR" \
   -d build/classes @build/sources.txt
-"$BT/d8" --lib "$ANDROID_JAR" --output build/dex build/classes/com/ar/musegram/*.class
+"$BT/d8" --release --lib "$ANDROID_JAR" --output build/dex build/classes/com/ar/musegram/*.class
 
 # arm64-v8a only marker lib: restricts install to arm64 devices
 echo 'int musegram_abi_marker(void){return 64;}' > build/marker.c
-clang --target=aarch64-linux-android26 -shared -nostdlib -s \
+clang -Os -ffunction-sections -fdata-sections --target=aarch64-linux-android26 -shared -nostdlib -Wl,--gc-sections -s \
   -o build/lib/arm64-v8a/libmusegram.so build/marker.c
 
 cp build/dex/classes.dex build/classes.dex
-(cd build && zip -q unsigned.apk classes.dex lib/arm64-v8a/libmusegram.so)
-"$BT/zipalign" -f 4 build/unsigned.apk build/aligned.apk
+(cd build && zip -q -9 unsigned.apk classes.dex lib/arm64-v8a/libmusegram.so)
+"$BT/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk
 
 if [ ! -f "$KEYSTORE" ]; then
   keytool -genkeypair -keystore "$KEYSTORE" -storepass "$KEYSTORE_PASS" \
