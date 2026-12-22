@@ -336,7 +336,13 @@ public class MainActivity extends Activity {
         ws.setCacheMode(WebSettings.LOAD_DEFAULT);
         ws.setLoadsImagesAutomatically(true);
         ws.setTextZoom(100);
-        web.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        // Chromium already hardware-accelerates WebView content; forcing
+        // LAYER_TYPE_HARDWARE adds a full-screen offscreen texture that is
+        // repainted on every scroll/animation frame (visible jank).
+        web.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        web.setVerticalScrollBarEnabled(false);
+        web.setHorizontalScrollBarEnabled(false);
+        ws.setOffscreenPreRaster(true);
         web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);

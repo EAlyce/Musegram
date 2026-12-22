@@ -861,3 +861,18 @@ button,.chip,.segment,.nav-item,.list-item,.ol-entry{touch-action:manipulation}
 .shift-entity-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
 .shift-entity-name{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .shift-entity-sub{font-size:12px;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* ===== APK WebView jank pass =====
+   Page/list entrance used transform on containers holding 100+ rows
+   plus per-row stagger, all while chunked rendering appended rows:
+   three animations + layout in the same frames. Entrance is now a
+   short opacity fade on the container only; rows appear instantly. */
+@keyframes pageIn{from{opacity:0}to{opacity:1}}
+.page-enter{animation:pageIn .16s ease-out}
+.list-enter-left,.list-enter-right,.list-enter-fade{animation:listInFade .16s ease-out}
+@keyframes listInFade{from{opacity:.4}to{opacity:1}}
+.list-enter-left>.list-item,.list-enter-right>.list-item,
+.list-enter-fade>.list-item,.list-enter-fade>.plugin-card{animation:none}
+.page-enter,.list-enter-left,.list-enter-right,.list-enter-fade{will-change:opacity}
+.nav-item .material-icons-round{transition:transform .16s ease-out}
+.content{-webkit-overflow-scrolling:touch;overscroll-behavior:contain}

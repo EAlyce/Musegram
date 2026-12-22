@@ -40,7 +40,13 @@
       el.classList.remove("hidden");
       if (prev !== el) {
         el.classList.remove("page-enter");
-        requestAnimationFrame(() => el.classList.add("page-enter"));
+        requestAnimationFrame(() => {
+          el.classList.add("page-enter");
+          // Release the will-change compositor layer when done; a
+          // permanent layer over a 123-row page repaints on scroll.
+          el.addEventListener("animationend",
+            () => el.classList.remove("page-enter"), { once: true });
+        });
       }
     }
     const content = $("#content");
@@ -72,7 +78,11 @@
     if (!list) return;
     list.classList.remove("list-enter-left", "list-enter-right", "list-enter-fade");
     const cls = dir > 0 ? "list-enter-left" : dir < 0 ? "list-enter-right" : "list-enter-fade";
-    requestAnimationFrame(() => list.classList.add(cls));
+    requestAnimationFrame(() => {
+      list.classList.add(cls);
+      list.addEventListener("animationend",
+        () => list.classList.remove(cls), { once: true });
+    });
   }
 
   /* Chunked list rendering: first screenful synchronously, the rest
@@ -87,7 +97,7 @@
   const chunkTokens = new WeakMap();
   function renderChunked(container, items, mapFn, opts) {
     const o = opts || {};
-    const first = o.first || 20;
+    const first = o.first || 14;
     const token = (chunkTokens.get(container) || 0) + 1;
     chunkTokens.set(container, token);
     let i = Math.min(first, items.length);
@@ -99,7 +109,7 @@
       const deadline = performance.now() + 8;
       let html = "";
       while (i < items.length && performance.now() < deadline) {
-        const end = Math.min(i + 10, items.length);
+        const end = Math.min(i + 32, items.length);
         for (; i < end; i++) html += mapFn(items[i], i);
       }
       container.insertAdjacentHTML("beforeend", html);
@@ -444,13 +454,17 @@
     if (pageName !== "home") stopHomeAutoRefresh();
     page(pageName);
     $$(".nav-item").forEach((n) => n.classList.toggle("active", n.dataset.go === pageName));
-    switch (pageName) {
-      case "home": loadHome(); startHomeAutoRefresh(); break;
-      case "tpm": loadTpm("remote"); break;
-      case "plugins": loadPlugins(); break;
-      case "logs": loadLogs(); break;
-      case "settings": loadSettings(); break;
-    }
+    // Let the tap feedback + page switch paint before fetch/render work
+    // competes for the main thread (plugin tab was the worst offender).
+    requestAnimationFrame(() => setTimeout(() => {
+      switch (pageName) {
+        case "home": loadHome(); startHomeAutoRefresh(); break;
+        case "tpm": loadTpm("remote"); break;
+        case "plugins": loadPlugins(); break;
+        case "logs": loadLogs(); break;
+        case "settings": loadSettings(); break;
+      }
+    }, 0));
   }
 
   /* ===== Logs: one merged page, level filter + search ===== */
