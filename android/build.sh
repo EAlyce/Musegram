@@ -9,12 +9,20 @@ BT="$SDK/build-tools/34.0.0"
 ANDROID_JAR="$SDK/platforms/android-34/android.jar"
 KEYSTORE="${KEYSTORE:-debug.keystore}"
 KEYSTORE_PASS="${KEYSTORE_PASS:-android}"
-VERSION="$(grep -o 'android:versionName="[^"]*"' AndroidManifest.xml | cut -d'"' -f2)"
+# APK version format: Musegram-<musegram-version>_<YYYYMMDDHHmm>.apk (Asia/Shanghai)
+VERSION="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' ../package.json | head -1)"
+[ -n "$VERSION" ] || VERSION="$(grep -o 'android:versionName="[^"]*"' AndroidManifest.xml | cut -d'"' -f2)"
+BUILD_TS="${BUILD_TS:-$(TZ=Asia/Shanghai date +%Y%m%d%H%M)}"
+VERSION_NAME="${VERSION}_${BUILD_TS}"
+VERSION_CODE="$(( $(date +%s) / 60 ))"
 
 rm -rf build && mkdir -p build/gen build/classes build/dex build/lib/arm64-v8a
+sed -e "s/android:versionCode=\"[^\"]*\"/android:versionCode=\"$VERSION_CODE\"/" \
+    -e "s/android:versionName=\"[^\"]*\"/android:versionName=\"$VERSION_NAME\"/" \
+    AndroidManifest.xml > build/AndroidManifest.xml
 "$BT/aapt2" compile --dir res -o build/res.zip
 "$BT/aapt2" link -o build/unsigned.apk -I "$ANDROID_JAR" \
-  --manifest AndroidManifest.xml --java build/gen build/res.zip
+  --manifest build/AndroidManifest.xml --java build/gen build/res.zip
 find src -name '*.java' > build/sources.txt
 javac -encoding UTF-8 -source 17 -target 17 -cp "$ANDROID_JAR" \
   -d build/classes @build/sources.txt
@@ -34,7 +42,7 @@ if [ ! -f "$KEYSTORE" ]; then
     -keypass "$KEYSTORE_PASS" -alias musegram -keyalg RSA -keysize 2048 \
     -validity 10000 -dname "CN=Musegram" >/dev/null 2>&1
 fi
-OUT="Musegram-${VERSION}-arm64-v8a.apk"
+OUT="Musegram-${VERSION_NAME}.apk"
 "$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass "pass:$KEYSTORE_PASS" \
   --key-pass "pass:$KEYSTORE_PASS" --out "$OUT" build/aligned.apk
 "$BT/apksigner" verify "$OUT"

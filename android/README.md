@@ -28,7 +28,7 @@
 ```bash
 cd android
 ANDROID_SDK=/path/to/sdk bash build.sh
-# 产物：Musegram-<version>-arm64-v8a.apk
+# 产物：Musegram-<Musegram版本>_<年月日时分>.apk，如 Musegram-0.5.0_202612221711.apk
 ```
 
 签名默认用本地生成的 `debug.keystore`；正式分发请用自己的 keystore，
