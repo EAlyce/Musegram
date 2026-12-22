@@ -60,11 +60,12 @@ Bot 私聊按钮面板，自动向 @BotFather 申请专属机器人，只认主�
 • <code>${mainPrefix}panel tunnel auto|cloudflare|manual|off</code>（默认 auto：无自有域名时自动隧道生成小程序地址）
 • <code>${mainPrefix}panel port 8787</code> / <code>bind 0.0.0.0</code> / <code>name 显示名</code>
 • <code>${mainPrefix}panel admin add|del|list [userid]</code> 小程序额外管理员
-• <code>${mainPrefix}panel open</code> 小程序入口说明</blockquote>
+• <code>${mainPrefix}panel open</code> 小程序入口说明
+• <code>${mainPrefix}panel restart</code> 重启面板服务（HTTP/Bot，非插件重载、非进程重启）</blockquote>
 
 <b>用法</b>
 1. 发 <code>${mainPrefix}panel</code>，Musegram 自动申请 bot 并回复链接
-2. 点开 bot 发 /start，用按钮看状态/插件/重启/日志；小程序入口自动生成（隧道 https 地址），点菜单按钮打开，无需域名配置
+2. 点开 bot 发 /start，用按钮看状态/插件/重载插件/日志；小程序入口自动生成（隧道 https 地址），点菜单按钮打开，无需域名配置
 3. 不用了发 <code>${mainPrefix}panel off</code> 停用，或 <code>${mainPrefix}panel del</code> 注销 bot`;
 
 async function statusText(): Promise<string> {
@@ -498,7 +499,7 @@ class PanelPlugin extends Plugin {
           const result = await applyPanelRuntimeFromConfig();
           await msg.edit({
             text:
-              `✅ 已重载\n• HTTP: ${result.http ? "✅" : "❌"} ${result.bind || ""}\n• Bot: ${result.bot ? "✅" : "❌"}`,
+              `✅ 面板服务已重启（HTTP/Bot）\n• HTTP: ${result.http ? "✅" : "❌"} ${result.bind || ""}\n• Bot: ${result.bot ? "✅" : "❌"}`,
             parseMode: "html",
           });
           return;

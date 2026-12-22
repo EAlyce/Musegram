@@ -65,7 +65,7 @@ const fn = async (msg: Api.Message) => {
   console.log("SendLog plugin triggered");
 
   const parts = msg.message.trim().split(/\s+/);
-  if (parts.length >= 2 && parts[0].startsWith(".") && parts[1] === "set") {
+  if (parts.length >= 2 && parts[1] === "set") {
     const target = parts[2];
     if (!target) {
       await msg.edit({ text: `用法: ${mainPrefix}sendlog set &lt;chatId|me&gt;` });
@@ -79,7 +79,7 @@ const fn = async (msg: Api.Message) => {
     return;
   }
 
-  if (parts.length >= 2 && parts[0].startsWith(".") && parts[1] === "clean") {
+  if (parts.length >= 2 && parts[1] === "clean") {
     await msg.edit({ text: `🔍 正在搜索日志文件...` });
 
     const { outLog, errLog } = await findLogFiles();
@@ -232,7 +232,8 @@ const fn = async (msg: Api.Message) => {
 
 class SendLogPlugin extends Plugin {
 
-  description: string = `发送日志文件到收藏夹或自定义目标\n${mainPrefix}sendlog set &lt;对话 ID|@用户名|me&gt; 设置发送目标 (默认 me)\n${mainPrefix}sendlog clean 清理日志文件`;
+  description: string = `发送日志文件到收藏夹或自定义目标\n<code>${mainPrefix}sendlog</code> 发送日志文件\n<code>${mainPrefix}sendlog set &lt;对话 ID|@用户名|me&gt;</code> 设置发送目标 (默认 me)\n<code>${mainPrefix}sendlog clean</code> 清理日志文件\n日志等级用 <code>${mainPrefix}loglevel</code>`;
+  hiddenCommands = ["logs", "log"];
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     sendlog: fn,
     logs: fn,

@@ -149,6 +149,12 @@ abstract class Plugin {
     string,
     (msg: Api.Message, trigger?: Api.Message) => Promise<void>
   >;
+  /**
+   * Alias command keys that stay dispatchable but are not listed in
+   * help / panel command lists (only the main name is shown).
+   * e.g. help plugin hides "h", sendLog hides "logs"/"log".
+   */
+  hiddenCommands?: string[];
   listenMessageHandlerIgnoreEdited?: boolean = true;
   listenMessageHandler?: (
     msg: Api.Message,

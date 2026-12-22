@@ -166,7 +166,7 @@ const editExitMsg = async () => {
   }
 
   const elapsedMs = Date.now() - (Number(payload.time) || Date.now());
-  const tmpl: string = payload.successText || "✅ 重启完成，耗时 {elapsedMs}ms";
+  const tmpl: string = payload.successText || "✅ 进程重启完成，耗时 {elapsedMs}ms";
   const text = tmpl.replace(/\{elapsedMs\}/g, String(elapsedMs));
   const parseMode = payload.parseMode;
 
@@ -246,7 +246,7 @@ export async function executeExit(
     parseMode?: "html" | "markdown";
   }
 ) {
-  const pendingText = options?.pendingText ?? "🔄 正在结束进程...";
+  const pendingText = options?.pendingText ?? "🔄 正在重启进程（PM2 自动拉起，约几秒，期间短暂离线）...";
   // Reuse the run's status message when provided (update flow keeps ONE
   // message for the whole cycle); otherwise edit the command message itself.
   const target = options?.statusMessage ?? msg;
@@ -306,14 +306,13 @@ export async function executeExit(
   process.exit(0);
 }
 
-const HELP_TEXT = `🔄 Reload · 重载与重启
+const HELP_TEXT = `🔄 重载与重启（两回事，别混）
 
-• <code>${mainPrefix}reload</code> — 重新加载插件（一般不重启整个程序）
-• <code>${mainPrefix}exit</code> / <code>${mainPrefix}restart</code> — 退出进程，PM2 会自动再启动
-• <code>${mainPrefix}pmr</code> — 让 PM2 直接重启本进程
+• <code>${mainPrefix}reload</code> — 重载插件：只重新加载插件代码，不重启进程、不掉登录，毫秒到秒级。改完插件/开关插件用这个。
+• <code>${mainPrefix}restart</code> — 重启进程：整个程序退出后由 PM2 拉起，秒级，期间短暂离线。改了框架/依赖、或重载解决不了时用这个。
 
 🩺 想管内存 / 自动保护？用：
-• <code>${mainPrefix}health</code> — 看内存
+• <code>${mainPrefix}memory health</code> — 看内存
 • <code>${mainPrefix}memory on</code> — 打开自动保护
 • <code>${mainPrefix}memory</code> — 完整说明（小白友好）
 `;
@@ -327,11 +326,14 @@ class ReloadPlugin extends Plugin {
   }
 
   description = HELP_TEXT;
+  // exit/pmr are legacy aliases of restart (same process-restart meaning);
+  // kept dispatchable, hidden from help so only reload/restart are listed.
+  hiddenCommands = ["exit", "pmr"];
 
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     reload: async (msg) => {
       const client = await getGlobalClient();
-      const statusMessage = await ensureStatusMessage(client, msg, "🔄 正在重新加载插件...");
+      const statusMessage = await ensureStatusMessage(client, msg, "🔄 正在重载插件（不重启进程、不掉登录）...");
       const targetChat =
         resolvePersistableChatId(msg, statusMessage as Api.Message | undefined) ||
         statusMessage?.chatId ||
@@ -352,7 +354,7 @@ class ReloadPlugin extends Plugin {
           client: runtime.client,
           targetChat,
           targetMessageId,
-          text: `✅ 重载完成，耗时 ${loadTime}ms`,
+          text: `✅ 插件重载完成（未重启进程），耗时 ${loadTime}ms`,
           parseMode: "html",
         });
       } catch (error) {

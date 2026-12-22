@@ -197,8 +197,24 @@ class ExecPlugin extends Plugin {
   description: string = `运行 shell 命令\n<code>${mainPrefix}exec <命令></code> - 在服务器上执行 shell 命令并返回输出`;
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     exec: async (msg) => {
+      // Strip the matched prefix (any length), then the command token.
+      // Old parse `slice(1).replace(/^\S+\s+/, "")` left a bare ".exec"
+      // as command="exec" and spawned it (ENOENT); a multi-char prefix
+      // also corrupted the first token.
+      const text = (msg.message || "").trim();
+      const prefix = [...getPrefixes()]
+        .sort((a, b) => b.length - a.length)
+        .find((p) => text.startsWith(p));
+      const rest = prefix ? text.slice(prefix.length) : text;
+      const command = rest.replace(/^\S+/, "").trim();
+      if (!command) {
+        await msg.edit({
+          text: `用法：<code>${mainPrefix}exec &lt;命令&gt;</code>\n例：<code>${mainPrefix}exec ls -la</code>`,
+          parseMode: "html",
+        });
+        return;
+      }
       const lifecycle = this.resolveLifecycle();
-      const command = msg.message.slice(1).replace(/^\S+\s+/, "");
       await handleExec({ msg, command, lifecycle });
     },
   };

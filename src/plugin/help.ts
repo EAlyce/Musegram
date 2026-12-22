@@ -73,7 +73,7 @@ function formatBasicCommands(
   for (const cmd of commands.sort()) {
     const entry = getPluginEntry(cmd);
     if (!entry?.plugin?.cmdHandlers) continue;
-    const keys = Object.keys(entry.plugin.cmdHandlers);
+    const keys = visibleKeys(entry.plugin);
     if (keys.length === 1 && keys[0] === cmd) {
       singles.push(cmd);
     }
@@ -113,7 +113,7 @@ function formatModuleCommands(
   for (const cmd of commands.sort()) {
     const entry = getPluginEntry(cmd);
     if (!entry?.plugin?.cmdHandlers) continue;
-    const keys = Object.keys(entry.plugin.cmdHandlers).sort();
+    const keys = visibleKeys(entry.plugin).sort();
     if (keys.length > 1) {
       groups.set(keys[0], keys);
     }
@@ -145,10 +145,22 @@ function formatModuleCommands(
 const prefixes = getPrefixes();
 const mainPrefix = prefixes[0];
 
+/** Command keys shown in help: alias keys in hiddenCommands stay
+ *  dispatchable but only the main name is listed. */
+function visibleKeys(plugin: { cmdHandlers: Record<string, unknown>; hiddenCommands?: string[] }): string[] {
+  const hidden = new Set(plugin.hiddenCommands || []);
+  return Object.keys(plugin.cmdHandlers).filter((k) => !hidden.has(k));
+}
+function isHiddenCommand(cmd: string): boolean {
+  const entry = getPluginEntry(cmd);
+  return !!entry?.plugin?.hiddenCommands?.includes(cmd);
+}
+
 class HelpPlugin extends Plugin {
 
   description = "查看帮助信息和可用命令列表";
 
+  hiddenCommands = ["h"];
   cmdHandlers = {
     help: this.handleHelp,
     h: this.handleHelp,
@@ -165,7 +177,8 @@ class HelpPlugin extends Plugin {
         // 预扣：header bold(1) + 前缀数量 + prefixLine bold(1) + helpTip codes(2) + links(5)
         mainPlanner.consume(1 + prefixes.length + 1 + 2 + 5);
 
-        const header = `🚀 <b>Musegram v${htmlEscape(readDisplayVersion())}</b> | ${commands.length} 个命令`;
+        const visibleCount = commands.filter((c) => !isHiddenCommand(c)).length;
+        const header = `🚀 <b>Musegram v${htmlEscape(readDisplayVersion())}</b> | ${visibleCount} 个命令`;
         const basic = formatBasicCommands(commands, mainPlanner);
         const prefixLine = `❕ <b>指令前缀：</b> ${prefixes.map(p => `<code>${htmlEscape(p)}</code>`).join(" • ")}`;
         const helpTip = `💡 <code>${mainPrefix}help [命令]</code> 查看详情 | <code>${mainPrefix}tpm search</code> 显示远程插件列表`;
@@ -209,7 +222,7 @@ class HelpPlugin extends Plugin {
       planner.consume(6);
 
       const { text: cmdText } = formatCommandsSafely(
-        Object.keys(plugin.cmdHandlers).sort(),
+        visibleKeys(plugin).sort(),
         aliasDB,
         mainPrefix,
         planner

@@ -17,6 +17,12 @@ import type { HelpCommandInfo, LoadedPluginInfo } from "./types";
 import { builtinPluginInfo, isBuiltinPlugin } from "@utils/builtinPlugins";
 
 const SYSTEM_PLUGIN_DIR = path.join(process.cwd(), "src", "plugin");
+
+/** Alias keys hidden from listings (still dispatchable); main name only. */
+function visibleKeys(plugin: { cmdHandlers?: Record<string, unknown>; hiddenCommands?: string[] }): string[] {
+  const hidden = new Set(plugin.hiddenCommands || []);
+  return Object.keys(plugin.cmdHandlers || {}).filter((k) => !hidden.has(k));
+}
 const USER_PLUGIN_DIR = path.join(process.cwd(), "plugins");
 
 function listSystemPluginNames(): Set<string> {
@@ -86,7 +92,7 @@ export async function helpOverview(): Promise<{
       if (!entry?.plugin?.cmdHandlers) continue;
       if ((entry as { original?: string }).original) continue;
       if (cmd.includes(" ")) continue;
-      const keys = Object.keys(entry.plugin.cmdHandlers).sort();
+      const keys = visibleKeys(entry.plugin).sort();
       const pname = entry.plugin.name || keys[0] || cmd;
       if (!seenPlugins.has(pname)) {
         seenPlugins.set(pname, new Set(keys));
@@ -114,7 +120,10 @@ export async function helpOverview(): Promise<{
     return {
       version: readDisplayVersion(),
       prefixes: getPrefixes(),
-      commandCount: commands.length,
+      commandCount: commands.filter((c) => {
+        const e = getPluginEntry(c);
+        return !e?.plugin?.hiddenCommands?.includes(c);
+      }).length,
       pluginCount: seenPlugins.size,
       systemPluginCount: systemNames.size,
       userPluginCount,
@@ -136,7 +145,7 @@ export async function helpCommandDetail(
 
   const aliasDB = new AliasDB();
   try {
-    const handlers = Object.keys(entry.plugin.cmdHandlers || {}).sort();
+    const handlers = visibleKeys(entry.plugin).sort();
     const aliases = aliasDB.getOriginal(cmd) || [];
     const description = await resolveDescription(entry.plugin);
     const systemNames = listSystemPluginNames();
@@ -167,6 +176,7 @@ export async function listLoadedPlugins(): Promise<LoadedPluginInfo[]> {
         name?: string;
         description?: unknown;
         cmdHandlers: Record<string, unknown>;
+        hiddenCommands?: string[];
         cronTasks?: Record<string, unknown>;
       };
       commands: Set<string>;
@@ -186,7 +196,7 @@ export async function listLoadedPlugins(): Promise<LoadedPluginInfo[]> {
       bucket = { plugin: entry.plugin, commands: new Set() };
       byPlugin.set(pname, bucket);
     }
-    for (const h of Object.keys(entry.plugin.cmdHandlers || {})) {
+    for (const h of visibleKeys(entry.plugin)) {
       bucket.commands.add(h);
     }
   }

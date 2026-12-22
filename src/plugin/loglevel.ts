@@ -22,7 +22,9 @@ class LogLevelPlugin extends Plugin {
 • <code>info</code> - 普通信息 (默认)
 • <code>warning</code> - 警告及错误
 • <code>error</code> - 仅错误
-• <code>silent</code> - 静默模式`;
+• <code>silent</code> - 静默模式
+
+发送/清理日志文件用 <code>${mainPrefix}sendlog</code>`;
 
   cmdHandlers = {
     loglevel: this.handleLogLevel.bind(this)
