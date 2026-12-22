@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.2.0
+// @musegram-plugin-version: 1.3.0
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import path from "path";
 import Database from "better-sqlite3";
@@ -333,7 +333,22 @@ async function getShiftRule(sourceId: number): Promise<ShiftRule | null> {
 }
 
 // Save shift rule
-function saveShiftRule(sourceId: number, rule: ShiftRule): boolean {
+// 防死循环兜底：所有写入路径（面板新增/改目标、命令 set、暂停/过滤等）
+// 都经这里落盘。目标发生变化时校验新边是否成环，成环直接抛错拒绝保存；
+// 目标未变（暂停/恢复/改过滤词）不校验，存量环也能靠暂停先止血。
+// import 已对导入后的完整图做过校验，逐条落盘时跳过（中间状态可能暂时成环）。
+function saveShiftRule(
+  sourceId: number,
+  rule: ShiftRule,
+  opts?: { skipCycleCheck?: boolean }
+): boolean {
+  if (!opts?.skipCycleCheck) {
+    const existing = getAllShiftRules().find((r) => r.sourceId === sourceId);
+    if (!existing || existing.rule.target_id !== rule.target_id) {
+      const cycleError = checkNewEdgeCycle(sourceId, rule.target_id);
+      if (cycleError) throw new Error(cycleError);
+    }
+  }
   try {
     if (useLowdb && lowdb) {
       // 保存到 lowdb
@@ -741,33 +756,102 @@ async function resolveTarget(
   return await client.getEntity(targetInput);
 }
 
+// ==================== 防死循环（图环检测） ====================
+// 所有方案构成有向图（源 -> 目标，每源一条边）。新增/修改一条边时，
+// 从目标沿现有边走：走回源即成环（a->a、a->b->a、a->b->c->a 都拒）；
+// 走进存量环（与新边无关的旧环）同样拒绝，避免链式转发钻进死循环。
+// 链式转发 a->b->c 本身不受影响，只禁环。暂停中的方案也算边：
+// 恢复后立刻成环的组合不允许先存下来。
+function ruleLabelMap(
+  extra?: Map<number, string>
+): Map<number, string> {
+  const labels = new Map<number, string>();
+  for (const { sourceId, rule } of getAllShiftRules()) {
+    const sl = stripHtmlText(rule.source_display || "");
+    const tl = stripHtmlText(rule.target_display || "");
+    if (sl && !labels.has(sourceId)) labels.set(sourceId, sl);
+    if (tl && !labels.has(rule.target_id)) labels.set(rule.target_id, tl);
+  }
+  if (extra) for (const [id, label] of extra) if (label) labels.set(id, label);
+  return labels;
+}
+
+function formatCyclePath(
+  path: number[],
+  labels: Map<number, string>
+): string {
+  return path
+    .map((id) => {
+      const label = labels.get(id);
+      return label ? `${label}（${id}）` : String(id);
+    })
+    .join(" → ");
+}
+
+/** 校验新增/修改边 sourceId->targetId 是否成环；成环返回报错文案，否则 null。 */
+function checkNewEdgeCycle(
+  sourceId: number,
+  targetId: number,
+  extraLabels?: Map<number, string>
+): string | null {
+  const labels = ruleLabelMap(extraLabels);
+  if (sourceId === targetId) {
+    const label = labels.get(sourceId);
+    return `不能保存：源和目标是同一个对话${label ? `「${label}」` : ""}（${sourceId}），方案不能自己转自己`;
+  }
+  // 现有边（同源旧边将被新边覆盖，不计入）
+  const edges = new Map<number, number>();
+  for (const { sourceId: sid, rule } of getAllShiftRules()) {
+    if (sid !== sourceId && typeof rule.target_id === "number") {
+      edges.set(sid, rule.target_id);
+    }
+  }
+  const path = [sourceId, targetId];
+  const seen = new Set<number>([sourceId]);
+  let current = targetId;
+  for (;;) {
+    if (current === sourceId) {
+      return `不能保存：会形成循环转发 ${formatCyclePath(path, labels)}。所有方案不能死循环，请换一个目标，或先删除形成环的方案`;
+    }
+    if (seen.has(current)) {
+      const cycle = path.slice(path.indexOf(current));
+      return `不能保存：目标的转发链已存在循环 ${formatCyclePath(cycle, labels)}，请先删除形成环的方案再添加`;
+    }
+    seen.add(current);
+    const next = edges.get(current);
+    if (next === undefined) return null;
+    path.push(next);
+    current = next;
+  }
+}
+
+/** 整图环检测（导入校验用）：返回环路径（含首尾重复节点），无环返回 null。 */
+function findGraphCycle(edges: Map<number, number>): number[] | null {
+  const state = new Map<number, 1 | 2>(); // 1=访问中 2=完成
+  for (const start of edges.keys()) {
+    if (state.has(start)) continue;
+    const stack: number[] = [];
+    let current: number | undefined = start;
+    while (current !== undefined && !state.has(current)) {
+      state.set(current, 1);
+      stack.push(current);
+      current = edges.get(current);
+    }
+    if (current !== undefined && state.get(current) === 1 && stack.includes(current)) {
+      return [...stack.slice(stack.indexOf(current)), current];
+    }
+    for (const id of stack) state.set(id, 2);
+  }
+  return null;
+}
+
 async function isCircularForward(
   sourceId: number,
-  targetId: number
+  targetId: number,
+  extraLabels?: Map<number, string>
 ): Promise<{ isCircular: boolean; message: string }> {
-  if (sourceId === targetId) {
-    return { isCircular: true, message: "不能设置自己到自己的转发规则" };
-  }
-
-  const visited = new Set([sourceId]);
-  let currentId = targetId;
-
-  for (let i = 0; i < 20; i++) {
-    if (visited.has(currentId)) {
-      return { isCircular: true, message: `检测到间接循环：${currentId}` };
-    }
-
-    const rule = await getShiftRule(currentId);
-    if (!rule) break;
-
-    const nextId = rule.target_id;
-    if (nextId === -1) break;
-
-    visited.add(currentId);
-    currentId = nextId;
-  }
-
-  return { isCircular: false, message: "" };
+  const message = checkNewEdgeCycle(sourceId, targetId, extraLabels);
+  return { isCircular: message !== null, message: message || "" };
 }
 
 // Help text
@@ -882,6 +966,9 @@ class BackupManager {
     targetId: number,
     options: BackupCallbacks = {}
   ): Promise<string> {
+    if (sourceId === targetId) {
+      throw new Error("备份源和目标不能是同一个对话");
+    }
     for (const owned of this.tasks.values()) {
       if (owned.task.status === "running" || owned.task.status === "pending") {
         throw new Error("已有备份任务正在运行，请等它完成后再启动新备份");
@@ -1228,7 +1315,7 @@ async function importRules(jsonData: string, merge = false): Promise<void> {
   const entries = Object.entries(parsed as Record<string, any>);
   if (entries.length > 500) throw new Error("导入规则超过 500 条上限");
   for (const [k, v] of entries) {
-    if (!/^-?\d+$/.test(k) || !v || typeof v !== "object" || typeof v.target_id !== "number") {
+    if (!/^-?\d+$/.test(k) || !v || typeof v !== "object" || !Number.isInteger(v.target_id)) {
       throw new Error(`导入规则格式无效: ${k}`);
     }
     // 补齐缺失字段，避免导入后 list/监听因 filters/options 缺失崩溃
@@ -1240,6 +1327,31 @@ async function importRules(jsonData: string, merge = false): Promise<void> {
     if (v.whitelistPatterns !== undefined && !Array.isArray(v.whitelistPatterns)) delete v.whitelistPatterns;
   }
   const newRules = parsed as { [key: string]: ShiftRule };
+
+  // 防死循环：导入后的完整方案图（合并=现有+导入，覆盖=仅导入）必须无环，
+  // 校验在任何写入之前，成环整批拒绝、现有方案原样不动。
+  {
+    const resultEdges = new Map<number, number>();
+    const labels = ruleLabelMap();
+    if (merge) {
+      for (const { sourceId, rule } of getAllShiftRules()) {
+        if (typeof rule.target_id === "number") resultEdges.set(sourceId, rule.target_id);
+      }
+    }
+    for (const [k, v] of Object.entries(newRules)) {
+      resultEdges.set(Number(k), v.target_id);
+      const sl = stripHtmlText((v as ShiftRule).source_display || "");
+      const tl = stripHtmlText((v as ShiftRule).target_display || "");
+      if (sl) labels.set(Number(k), sl);
+      if (tl) labels.set(v.target_id, tl);
+    }
+    const cycle = findGraphCycle(resultEdges);
+    if (cycle) {
+      throw new Error(
+        `导入被拒绝：导入后的方案会形成循环转发 ${formatCyclePath(cycle, labels)}。所有方案不能死循环，现有方案未做任何修改`
+      );
+    }
+  }
 
   if (useLowdb && lowdb) {
     if (merge) {
@@ -1257,7 +1369,7 @@ async function importRules(jsonData: string, merge = false): Promise<void> {
     for (const [sourceId, rule] of Object.entries(
       newRules as { [key: string]: ShiftRule }
     )) {
-      saveShiftRule(Number(sourceId), rule);
+      saveShiftRule(Number(sourceId), rule, { skipCycleCheck: true });
     }
     ruleCache.clear();
   }
@@ -1552,7 +1664,14 @@ async function panelCreateRule(): Promise<void> {
   }
   const sourceId = normalizeChatId(source);
   const targetId = normalizeChatId(target);
-  const { isCircular, message } = await isCircularForward(sourceId, targetId);
+  const { isCircular, message } = await isCircularForward(
+    sourceId,
+    targetId,
+    new Map([
+      [sourceId, stripHtmlText(getDisplayName(source))],
+      [targetId, stripHtmlText(getDisplayName(target))],
+    ])
+  );
   if (isCircular) throw new Error(message);
   const options = new Set<string>(panelPending.newTypes);
   if (panelPending.newSilent) options.add("silent");
@@ -1658,11 +1777,185 @@ async function panelStartBackup(): Promise<void> {
   panelPending.backupResumeId = taskId;
 }
 
+
+// ==================== 面板可选实体（对话列表 + 发送权限检测） ====================
+// 「选择」按钮的数据源：自动检测对话列表（主列表 + 归档）中的实体，
+// 按 MTProto 实体字段判断能否读（作源）/ 能否发（作目标）：
+// - 广播频道：创建者或管理员 postMessages 权限才能发，普通订阅者不能
+// - 超级群：创建者/管理员可发；普通成员看个人 bannedRights 与群
+//   defaultBannedRights 的 sendMessages（过期限制视为已解除）
+// - 基础群：创建者/管理员可发；普通成员看 defaultBannedRights
+// - 私聊/机器人/收藏夹：有对话即可发（已删除账号除外）
+// 结果缓存 10 分钟，面板刷新按钮强制重检；单次上限 1000 条防 FLOOD_WAIT。
+interface PanelDialogEntity {
+  id: number;
+  name: string;
+  username?: string;
+  type: "self" | "user" | "bot" | "group" | "supergroup" | "channel";
+  typeLabel: string;
+  canRead: boolean;
+  canSend: boolean;
+  archived?: boolean;
+}
+
+const DIALOG_ENTITIES_TTL_MS = 10 * 60 * 1000;
+const DIALOG_ENTITIES_LIMIT = 1000;
+let dialogEntitiesCache: {
+  at: number;
+  items: PanelDialogEntity[];
+  truncated: boolean;
+} | null = null;
+let dialogEntitiesInflight: Promise<{
+  at: number;
+  items: PanelDialogEntity[];
+  truncated: boolean;
+}> | null = null;
+
+function bannedSendActive(rights: any): boolean {
+  if (!rights?.sendMessages) return false;
+  const until = Number(rights.untilDate) || 0;
+  // untilDate=0 表示永久；已过期的限制视为解除
+  return until === 0 || until > Math.floor(Date.now() / 1000);
+}
+
+function dialogEntityInfo(entity: any, archived: boolean): PanelDialogEntity | null {
+  if (!entity || entity.className === "UserEmpty" || entity.className === "ChatEmpty") return null;
+  if (entity.className === "ChannelForbidden" || entity.className === "ChatForbidden") return null;
+  if (entity.left || entity.deactivated || entity.migratedTo) return null;
+  const id = normalizeChatId(entity);
+  if (!Number.isFinite(id) || id === 0) return null;
+  const username =
+    entity.username ||
+    (Array.isArray(entity.usernames) ? entity.usernames.find((u: any) => u?.active)?.username || entity.usernames[0]?.username : undefined);
+  const base = { id, username: username || undefined, archived: archived || undefined };
+
+  if (entity.className === "User") {
+    if (entity.deleted) return null;
+    const name = entity.self
+      ? "收藏夹（自己）"
+      : [entity.firstName, entity.lastName].filter(Boolean).join(" ") ||
+        (username ? `@${username}` : `ID ${id}`);
+    return {
+      ...base,
+      name,
+      type: entity.self ? "self" : entity.bot ? "bot" : "user",
+      typeLabel: entity.self ? "收藏夹" : entity.bot ? "机器人" : "私聊",
+      canRead: true,
+      canSend: true,
+    };
+  }
+  if (entity.className === "Chat") {
+    const canSend =
+      !!entity.creator ||
+      !!entity.adminRights ||
+      !bannedSendActive(entity.defaultBannedRights);
+    return {
+      ...base,
+      name: entity.title || `ID ${id}`,
+      type: "group",
+      typeLabel: "群组",
+      canRead: true,
+      canSend,
+    };
+  }
+  if (entity.className === "Channel") {
+    if (entity.broadcast) {
+      const canSend = !!entity.creator || !!entity.adminRights?.postMessages;
+      return {
+        ...base,
+        name: entity.title || `ID ${id}`,
+        type: "channel",
+        typeLabel: "频道",
+        canRead: true,
+        canSend,
+      };
+    }
+    const canSend =
+      !!entity.creator ||
+      !!entity.adminRights ||
+      (!bannedSendActive(entity.bannedRights) &&
+        !bannedSendActive(entity.defaultBannedRights));
+    return {
+      ...base,
+      name: entity.title || `ID ${id}`,
+      type: "supergroup",
+      typeLabel: entity.forum ? "论坛群" : "超级群",
+      canRead: true,
+      canSend,
+    };
+  }
+  return null;
+}
+
+async function fetchDialogEntities(): Promise<{
+  at: number;
+  items: PanelDialogEntity[];
+  truncated: boolean;
+}> {
+  const client = await getGlobalClient();
+  if (!client) throw new Error("Telegram 客户端未初始化");
+  const items: PanelDialogEntity[] = [];
+  const seen = new Set<number>();
+  let truncated = false;
+  // 主列表与归档分开拉（归档在 folder 1），顺序执行避免并发触发限流；
+  // getDialogs 内部按 100 条/页分页，这里只给总上限。
+  for (const folder of [undefined, 1] as Array<number | undefined>) {
+    if (items.length >= DIALOG_ENTITIES_LIMIT) {
+      truncated = true;
+      break;
+    }
+    let dialogs: any[];
+    try {
+      dialogs = (await client.getDialogs({
+        limit: DIALOG_ENTITIES_LIMIT - items.length,
+        ...(folder !== undefined ? { folder } : {}),
+      } as any)) as any[];
+    } catch (e: any) {
+      const flood = String(e?.message || "").match(/FLOOD_WAIT_(\d+)/i);
+      const seconds = Number(e?.seconds) || (flood ? Number(flood[1]) : 0);
+      if (seconds > 0) {
+        throw new Error(`Telegram 限流，请 ${seconds} 秒后再点刷新检测`);
+      }
+      throw new Error(`检测对话列表失败: ${e?.message || "未知错误"}`);
+    }
+    if (dialogs.length >= DIALOG_ENTITIES_LIMIT - items.length) truncated = true;
+    for (const dialog of dialogs) {
+      const info = dialogEntityInfo(dialog?.entity, folder === 1);
+      if (!info || seen.has(info.id)) continue;
+      seen.add(info.id);
+      items.push(info);
+    }
+  }
+  return { at: Date.now(), items, truncated };
+}
+
+/** 刷新可选实体列表；force=false 时 10 分钟内直接用缓存。并发刷新合并为一次。 */
+async function refreshDialogEntities(force: boolean) {
+  if (
+    !force &&
+    dialogEntitiesCache &&
+    Date.now() - dialogEntitiesCache.at < DIALOG_ENTITIES_TTL_MS
+  ) {
+    return dialogEntitiesCache;
+  }
+  if (!dialogEntitiesInflight) {
+    dialogEntitiesInflight = fetchDialogEntities()
+      .then((result) => {
+        dialogEntitiesCache = result;
+        return result;
+      })
+      .finally(() => {
+        dialogEntitiesInflight = null;
+      });
+  }
+  return dialogEntitiesInflight;
+}
+
 const shiftPanelAdapter: PanelSettingsAdapter = {
   id: "shift",
   title: "shift 转发规则",
   description:
-    "智能转发方案：填写源和目标、选择转发类型与处理方案后点「添加方案」保存；方案列表点开可查看详情并修改设置。所有修改热生效",
+    "智能转发方案：源和目标可点「选择」从对话列表挑（目标只列有发送权限的），选转发类型与处理方案后点「添加方案」保存；方案列表点开可查看详情并修改设置。所有方案禁止循环转发，修改热生效",
   category: "插件配置",
   icon: "🚀",
   getSchema: async (): Promise<PanelSettingField[]> => {
@@ -1790,6 +2083,13 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
         label: "新增规则 · 创建",
         type: "boolean",
         description: "填好源和目标后打开即创建并自动复位；创建后重新打开本页在列表中管理",
+      },
+      {
+        key: "entities_refresh",
+        label: "可选实体 · 刷新检测",
+        type: "boolean",
+        description:
+          "打开即重新检测对话列表中有发送权限的实体并自动复位；源/目标旁的「选择」按钮使用该列表",
       },
       {
         key: "cfg_auto_clean",
@@ -1934,6 +2234,10 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
         summary: ruleSummary(sourceId, rule),
       })),
       new_create: false,
+      dialog_entities: dialogEntitiesCache?.items ?? null,
+      dialog_entities_at: dialogEntitiesCache?.at ?? 0,
+      dialog_entities_truncated: dialogEntitiesCache?.truncated ?? false,
+      entities_refresh: false,
       cfg_auto_clean: cfg.autoCleanOldStats,
       cfg_retention_days: cfg.statsRetentionDays,
       cfg_chain: cfg.enableChainForwarding,
@@ -1972,7 +2276,10 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
         key === "stats_overview" ||
         key === "backups_overview" ||
         key === "export_data" ||
-        key === "rules_detail"
+        key === "rules_detail" ||
+        key === "dialog_entities" ||
+        key === "dialog_entities_at" ||
+        key === "dialog_entities_truncated"
       ) {
         continue;
       }
@@ -2030,6 +2337,7 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
         case "cfg_chain":
           await saveShiftConfig({ enableChainForwarding: value === true });
           continue;
+        case "entities_refresh":
         case "new_create":
         case "import_confirm":
         case "clean_broken":
@@ -2064,7 +2372,11 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
         }
         const targetId = normalizeChatId(target);
         if (targetId === rule.target_id) continue;
-        const { isCircular, message } = await isCircularForward(sourceId, targetId);
+        const { isCircular, message } = await isCircularForward(
+          sourceId,
+          targetId,
+          new Map([[targetId, stripHtmlText(getDisplayName(target))]])
+        );
         if (isCircular) throw new Error(message);
         rule.target_id = targetId;
         if (useLowdb) {
@@ -2112,7 +2424,8 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
     }
     // 触发型动作最后执行，确保同批提交的输入项已落入待提交状态
     for (const trigger of triggers) {
-      if (trigger === "new_create") await panelCreateRule();
+      if (trigger === "entities_refresh") await refreshDialogEntities(true);
+      else if (trigger === "new_create") await panelCreateRule();
       else if (trigger === "import_confirm") await panelImportRules();
       else if (trigger === "clean_broken") panelCleanBrokenRules();
       else if (trigger === "migrate_lowdb") {
@@ -2278,7 +2591,7 @@ class ShiftPlugin extends Plugin {
             });
           } catch (error: any) {
             await msg.edit({
-              text: `❌ <b>导入失败</b>\n\n请检查配置数据格式是否正确`,
+              text: `❌ <b>导入失败</b>\n\n${htmlEscape(error?.message || "请检查配置数据格式是否正确")}`,
               parseMode: "html",
             });
           }
@@ -2368,7 +2681,11 @@ class ShiftPlugin extends Plugin {
           // Check for circular forwarding
           const { isCircular, message: circularMsg } = await isCircularForward(
             sourceId,
-            targetId
+            targetId,
+            new Map([
+              [sourceId, stripHtmlText(getDisplayName(source))],
+              [targetId, stripHtmlText(getDisplayName(target))],
+            ])
           );
           if (isCircular) {
             await msg.edit({

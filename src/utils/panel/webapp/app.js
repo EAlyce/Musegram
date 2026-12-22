@@ -2997,11 +2997,11 @@
     return `
       ${prefix === "new" ? `
       <div class="field-group"><label>源</label>
-        <input type="text" data-shift-field="source" maxlength="500" placeholder="@频道用户名 / -100… ID / t.me 链接（含邀请链接）" /></div>
+        <div class="shift-pick-row"><input type="text" data-shift-field="source" maxlength="500" placeholder="@频道用户名 / -100… ID / t.me 链接（含邀请链接）" /><button type="button" class="btn tonal sm shift-pick-btn" data-shift-pick="source">选择</button></div></div>
       <div class="field-group"><label>目标</label>
-        <input type="text" data-shift-field="target" maxlength="500" placeholder="@群组用户名 / -100… ID / t.me 链接" /></div>` : `
+        <div class="shift-pick-row"><input type="text" data-shift-field="target" maxlength="500" placeholder="@群组用户名 / -100… ID / t.me 链接" /><button type="button" class="btn tonal sm shift-pick-btn" data-shift-pick="target">选择</button></div></div>` : `
       <div class="field-group"><label>目标</label>
-        <input type="text" data-shift-field="target" maxlength="500" value="${escape(String(p.targetId ?? ""))}" placeholder="@群组用户名 / -100… ID / t.me 链接" />
+        <div class="shift-pick-row"><input type="text" data-shift-field="target" maxlength="500" value="${escape(String(p.targetId ?? ""))}" placeholder="@群组用户名 / -100… ID / t.me 链接" /><button type="button" class="btn tonal sm shift-pick-btn" data-shift-pick="target">选择</button></div>
         <div class="hint">当前目标：${escape(p.targetLabel || "")}（ID ${escape(String(p.targetId ?? ""))}），改成新目标后点保存修改</div></div>
       ${shiftSwitch("paused", "暂停此方案", p.paused)}`}
       <div class="field-group"><label>转发类型</label>${shiftTypeChips(types)}
@@ -3034,7 +3034,107 @@
       types,
     };
   }
+  /* 可选实体列表：后端检测对话列表 + 发送权限，缓存 10 分钟；
+     选择弹窗内刷新按钮强制重检。源列可读对话，目标只列有发送权限的。 */
+  const shiftEntityState = { items: null, at: 0, truncated: false, loading: false };
+  function shiftSeedEntities(values) {
+    if (Array.isArray(values.dialog_entities)) {
+      shiftEntityState.items = values.dialog_entities;
+      shiftEntityState.at = Number(values.dialog_entities_at) || 0;
+      shiftEntityState.truncated = !!values.dialog_entities_truncated;
+    }
+  }
+  function openShiftPicker(id, mode, input) {
+    const isTarget = mode === "target";
+    modal(isTarget ? "选择目标" : "选择源", `
+      <div class="shift-entity-tools">
+        <input type="search" class="shift-entity-search" placeholder="搜索名称 / @用户名 / ID" />
+        <button type="button" class="btn tonal shift-entity-refresh" aria-label="刷新检测"><span class="material-icons-round">refresh</span></button>
+      </div>
+      <div class="hint shift-entity-hint"></div>
+      <div class="shift-entity-list"></div>`,
+      [{ label: "关闭", primary: false }]);
+    const body = $("#modal-body");
+    const searchEl = body.querySelector(".shift-entity-search");
+    const refreshBtn = body.querySelector(".shift-entity-refresh");
+    const hintEl = body.querySelector(".shift-entity-hint");
+    const listEl = body.querySelector(".shift-entity-list");
+    const renderList = () => {
+      const items = shiftEntityState.items || [];
+      const q = searchEl.value.trim().toLowerCase();
+      const filtered = items.filter((it) => {
+        if (isTarget ? !it.canSend : !it.canRead) return false;
+        if (!q) return true;
+        return String(it.name || "").toLowerCase().includes(q) ||
+          String(it.username || "").toLowerCase().includes(q.replace(/^@/, "")) ||
+          String(it.id).includes(q);
+      });
+      const atText = shiftEntityState.at
+        ? " · 检测于 " + new Date(shiftEntityState.at).toLocaleTimeString()
+        : "";
+      hintEl.textContent =
+        (isTarget ? "只列有发送权限的对话" : "列出可读的对话") +
+        ` · 共 ${filtered.length} 个` +
+        (shiftEntityState.truncated ? "（对话过多，已达上限未全部列出）" : "") + atText;
+      if (!filtered.length) {
+        listEl.innerHTML = `<div class="empty">没有符合条件的对话，点右上刷新重新检测</div>`;
+        return;
+      }
+      renderChunked(listEl, filtered, (it) => `
+        <button type="button" class="shift-entity-row" data-shift-entity-id="${escape(String(it.id))}">
+          <span class="shift-entity-main">
+            <span class="shift-entity-name">${escape(it.name || String(it.id))}</span>
+            <span class="shift-entity-sub">${escape(it.typeLabel || "")}${it.username ? " · @" + escape(it.username) : ""} · ${escape(String(it.id))}${it.archived ? " · 归档" : ""}${!isTarget && it.canSend ? " · 可发送" : ""}</span>
+          </span>
+        </button>`, { first: 30 });
+    };
+    const refreshEntities = async (manual) => {
+      if (shiftEntityState.loading) return;
+      shiftEntityState.loading = true;
+      const done = setBtnLoading(refreshBtn, "检测中…");
+      hintEl.textContent = "正在检测对话列表与发送权限…";
+      if (!shiftEntityState.items) listEl.innerHTML = `<div class="empty">检测中…</div>`;
+      try {
+        const resp = await put("/settings/" + encodeURIComponent(id), { entities_refresh: true });
+        shiftSeedEntities(resp.values || {});
+        renderList();
+        if (manual) toast(`检测完成：${(shiftEntityState.items || []).length} 个对话`, 1800);
+      } catch (e) {
+        toast("❌ " + e.message, 4000);
+        if (shiftEntityState.items) renderList();
+        else {
+          hintEl.textContent = "检测失败，点右上刷新重试";
+          listEl.innerHTML = `<div class="empty">暂无可选列表</div>`;
+        }
+      } finally {
+        shiftEntityState.loading = false;
+        done();
+      }
+    };
+    let searchTimer;
+    searchEl.addEventListener("input", () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(renderList, 120);
+    });
+    refreshBtn.addEventListener("click", () => refreshEntities(true));
+    listEl.addEventListener("click", (e) => {
+      const row = e.target.closest("[data-shift-entity-id]");
+      if (!row) return;
+      const picked = (shiftEntityState.items || []).find(
+        (it) => String(it.id) === row.dataset.shiftEntityId
+      );
+      input.value = row.dataset.shiftEntityId;
+      closeModal();
+      toast("已选择 " + (picked?.name || row.dataset.shiftEntityId), 1600);
+    });
+    if (!shiftEntityState.items || Date.now() - shiftEntityState.at > 10 * 60 * 1000) {
+      refreshEntities(false);
+    } else {
+      renderList();
+    }
+  }
   function renderShiftEditor(values) {
+    shiftSeedEntities(values);
     const plans = Array.isArray(values.rules_detail) ? values.rules_detail : [];
     const planCards = plans.length ? plans.map((p, i) => `
       <div class="shift-plan" data-shift-plan="${escape(String(p.sourceId))}">
@@ -3065,7 +3165,7 @@
         <div class="card-title">添加方案</div>
         <div data-shift-new-form>${shiftPlanForm("new", null)}</div>
         <button type="button" class="btn filled shift-wide" id="shift-add">添加方案</button>
-        <div class="hint">同源已有方案时将覆盖为新方案；保存后出现在下方方案列表</div>
+        <div class="hint">源/目标可点「选择」从对话列表挑（目标只列有发送权限的）；同源已有方案时将覆盖为新方案；所有方案禁止循环转发</div>
       </div>
       <div class="info-section-title">方案列表（共 ${plans.length} 个，点开查看与修改）</div>
       <div class="shift-plans">${planCards}</div>
@@ -3083,9 +3183,9 @@
       <details class="card shift-card">
         <summary class="card-title">历史备份</summary>
         <div class="field-group"><label>备份源</label>
-          <input type="text" data-shift-field="backup_source" maxlength="500" placeholder="@频道用户名 / -100… ID / t.me 链接" /></div>
+          <div class="shift-pick-row"><input type="text" data-shift-field="backup_source" maxlength="500" placeholder="@频道用户名 / -100… ID / t.me 链接" /><button type="button" class="btn tonal sm shift-pick-btn" data-shift-pick="source">选择</button></div></div>
         <div class="field-group"><label>备份目标</label>
-          <input type="text" data-shift-field="backup_target" maxlength="500" placeholder="@群组用户名 / -100… ID / t.me 链接" /></div>
+          <div class="shift-pick-row"><input type="text" data-shift-field="backup_target" maxlength="500" placeholder="@群组用户名 / -100… ID / t.me 链接" /><button type="button" class="btn tonal sm shift-pick-btn" data-shift-pick="target">选择</button></div></div>
         ${shiftSwitch("backup_asc", "正序（旧→新）", values.backup_asc)}
         <button type="button" class="btn filled shift-wide" id="shift-backup-start">启动备份</button>
         <div class="field-group"><label>恢复任务 ID</label>
@@ -3118,6 +3218,12 @@
       } finally { done(); }
     };
     root.addEventListener("click", async (e) => {
+      const pickBtn = e.target.closest("[data-shift-pick]");
+      if (pickBtn) {
+        const input = pickBtn.closest(".field-group")?.querySelector("input[data-shift-field]");
+        if (input) openShiftPicker(id, pickBtn.dataset.shiftPick, input);
+        return;
+      }
       const chip = e.target.closest("[data-shift-type]");
       if (chip) {
         const box = chip.closest("[data-shift-types]");
@@ -3144,6 +3250,7 @@
         const btn = e.target.closest("#shift-add");
         const v = shiftCollectForm(root.querySelector("[data-shift-new-form]"));
         if (!v.source || !v.target) { toast("请先填写源和目标"); return; }
+        if (v.source === v.target) { toast("源和目标不能是同一个对话"); return; }
         if (v.topic && !/^\d+$/.test(v.topic)) { toast("话题 ID 必须是数字"); return; }
         await busy(btn, "保存中…", {
           new_source: v.source, new_target: v.target,
@@ -3160,6 +3267,7 @@
         const sourceId = plan.dataset.shiftPlan;
         const v = shiftCollectForm(plan.querySelector("[data-shift-edit-form]"));
         if (!v.target) { toast("目标不能为空"); return; }
+        if (v.target === String(sourceId)) { toast("目标不能是源自己（不能自己转自己）"); return; }
         if (v.topic && !/^\d+$/.test(v.topic)) { toast("话题 ID 必须是数字"); return; }
         const options = [...v.types];
         if (v.silent) options.push("silent");

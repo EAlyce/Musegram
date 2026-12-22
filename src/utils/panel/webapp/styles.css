@@ -840,3 +840,24 @@ button,.chip,.segment,.nav-item,.list-item,.ol-entry{touch-action:manipulation}
 .shift-detail b{font-weight:600;word-break:break-all}
 .shift-edit-title{font-size:15px;font-weight:600;margin-top:2px}
 [data-shift-new-form],[data-shift-edit-form]{display:flex;flex-direction:column;gap:12px}
+
+/* shift 实体选择 */
+.shift-pick-row{display:flex;gap:8px;align-items:center}
+.shift-pick-row input{flex:1;min-width:0}
+.shift-pick-btn{flex:none}
+.shift-entity-tools{display:flex;gap:8px;align-items:center;margin-bottom:8px}
+.shift-entity-search{flex:1;min-width:0;border:0;outline:0;background:var(--fill);
+  border-radius:12px;padding:10px 14px;font:inherit;font-size:16px;color:var(--text)}
+.shift-entity-search:focus{box-shadow:0 0 0 2px rgba(0,122,255,.45)}
+.shift-entity-refresh{flex:none;width:42px;height:42px;padding:0;display:flex;
+  align-items:center;justify-content:center;border-radius:12px}
+.shift-entity-hint{text-align:left;margin-bottom:6px}
+.shift-entity-list{display:flex;flex-direction:column;max-height:52dvh;overflow-y:auto;text-align:left}
+.shift-entity-row{display:flex;align-items:center;gap:10px;width:100%;border:0;
+  background:transparent;color:var(--text);font:inherit;text-align:left;cursor:pointer;
+  padding:9px 6px;border-bottom:.5px solid var(--sep);
+  content-visibility:auto;contain-intrinsic-size:auto 52px}
+.shift-entity-row:last-child{border-bottom:0}
+.shift-entity-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.shift-entity-name{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.shift-entity-sub{font-size:12px;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
