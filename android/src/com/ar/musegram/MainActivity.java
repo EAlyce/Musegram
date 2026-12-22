@@ -74,6 +74,9 @@ public class MainActivity extends Activity {
     private Button connectBtn;
     private ValueCallback<Uri[]> fileCallback;
     private String panelHost = "";
+    private PanelCache panelCache;
+    private boolean cacheRevalidated = false;
+    private boolean reloadedForUpdate = false;
     private View customView;
     private WebChromeClient.CustomViewCallback customViewCallback;
 
@@ -83,6 +86,11 @@ public class MainActivity extends Activity {
         root = new FrameLayout(this);
         setContentView(root);
         String stored = loadStoredToken();
+        if (stored != null && !stored.isEmpty() && tryOptimisticOpen(stored)) {
+            // Cached session + cached shell: panel opens instantly,
+            // cache/session refresh happens in the background.
+            return;
+        }
         if (stored != null && !stored.isEmpty()) {
             showLogin(stored);
             connect(stored);
@@ -261,6 +269,85 @@ public class MainActivity extends Activity {
         return new JSONObject(new String(plain, StandardCharsets.UTF_8));
     }
 
+    /** Session token payload carries exp (ms); 0 when unparseable. */
+    private static long sessionExp(String session) {
+        try {
+            String payload = session.split("\\.")[0];
+            byte[] raw = Base64.decode(payload,
+                    Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+            return new JSONObject(new String(raw, StandardCharsets.UTF_8))
+                    .optLong("exp", 0);
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /**
+     * Optimistic open: with a stored pairing token and a still-valid
+     * cached session, open the panel immediately (shell served from
+     * local cache) instead of waiting for the exchange round-trip.
+     * Background work refreshes the shell cache and, when the session
+     * is within 7 days of expiry, silently exchanges a fresh one.
+     */
+    private boolean tryOptimisticOpen(String pairingToken) {
+        try {
+            JSONObject obj = decryptPairing(pairingToken);
+            if (obj == null) return false;
+            String base = obj.optString("u", "").replaceAll("/+$", "");
+            String secret = obj.optString("s", "");
+            if (!base.startsWith("https://") || secret.isEmpty()) return false;
+            String session = loadSecret("session");
+            long exp = session != null ? sessionExp(session) : 0;
+            if (session == null || exp < System.currentTimeMillis() + 3600_000L) {
+                return false;
+            }
+            openPanel(base, session);
+            if (exp < System.currentTimeMillis() + 7L * 24 * 3600_000L) {
+                exec.execute(() -> {
+                    try {
+                        String fresh = exchange(base, secret);
+                        storeSecret("session", fresh);
+                        runOnUiThread(() -> {
+                            if (web != null) {
+                                web.evaluateJavascript(
+                                        "try{localStorage.setItem('panel_token',"
+                                                + JSONObject.quote(fresh) + ")}catch(e){}",
+                                        null);
+                            }
+                        });
+                    } catch (Exception ignored) {
+                        // Current session still valid; retry next launch.
+                    }
+                });
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Background shell revalidation: download only changed files. */
+    private void revalidateCacheInBackground() {
+        if (panelCache == null || cacheRevalidated) return;
+        cacheRevalidated = true;
+        final PanelCache cache = panelCache;
+        exec.execute(() -> {
+            java.util.List<String> changed = cache.revalidate();
+            if (changed.isEmpty() || !cache.servedFromCache || reloadedForUpdate) {
+                return;
+            }
+            // Page on screen came from the old cache and files changed:
+            // reload once so the update applies now, not next launch.
+            reloadedForUpdate = true;
+            runOnUiThread(() -> {
+                if (web != null) {
+                    Toast.makeText(this, "面板已更新", Toast.LENGTH_SHORT).show();
+                    web.reload();
+                }
+            });
+        });
+    }
+
     private void connect(String pairingToken) {
         if (pairingToken == null || pairingToken.isEmpty()) {
             setStatus("请先粘贴 Token");
@@ -283,6 +370,7 @@ public class MainActivity extends Activity {
                 }
                 String session = exchange(base, secret);
                 storeToken(pairingToken);
+                storeSecret("session", session);
                 runOnUiThread(() -> openPanel(base, session));
             } catch (Exception e) {
                 setStatus("连接失败：" + e.getMessage());
@@ -322,6 +410,7 @@ public class MainActivity extends Activity {
 
     private void openPanel(String base, String session) {
         panelHost = Uri.parse(base).getHost();
+        panelCache = new PanelCache(this, base);
         root.removeAllViews();
         web = new WebView(this);
         WebSettings ws = web.getSettings();
@@ -351,6 +440,28 @@ public class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         web.setWebViewClient(new WebViewClient() {
+            @Override
+            public android.webkit.WebResourceResponse shouldInterceptRequest(
+                    WebView view, WebResourceRequest req) {
+                Uri u = req.getUrl();
+                // Panel JS guards window.Telegram?.WebApp; in the app the
+                // Telegram script is dead weight on the critical path.
+                if ("telegram.org".equals(u.getHost())
+                        && u.getPath() != null
+                        && u.getPath().endsWith("telegram-web-app.js")) {
+                    return new android.webkit.WebResourceResponse(
+                            "application/javascript", "utf-8",
+                            new java.io.ByteArrayInputStream(new byte[0]));
+                }
+                if ("GET".equals(req.getMethod()) && panelCache != null
+                        && panelHost != null && panelHost.equals(u.getHost())) {
+                    // Optimistic cache: shell files from disk instantly;
+                    // background revalidation updates changed files only.
+                    return panelCache.intercept(u.getPath());
+                }
+                return null;
+            }
+
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 Uri u = req.getUrl();
@@ -414,6 +525,7 @@ public class MainActivity extends Activity {
         root.addView(web, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         web.loadUrl(base + "/#panel_token=" + Uri.encode(session));
+        revalidateCacheInBackground();
     }
 
     /** Native bridge exposed to the panel page as window.MusegramNative. */
@@ -471,7 +583,8 @@ public class MainActivity extends Activity {
     @Override protected void onResume() { super.onResume(); if (web != null) web.onResume(); }
     @Override public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        if (web != null && level >= TRIM_MEMORY_MODERATE) web.clearCache(false);
+        // Keep HTTP cache (fonts) and the optimistic shell cache intact;
+        // both are what make the next launch instant.
     }
     @Override protected void onDestroy() {
         if (web != null) { web.stopLoading(); web.destroy(); web = null; }
@@ -514,6 +627,7 @@ public class MainActivity extends Activity {
                     .setMessage("断开连接并清除本机保存的 Token？")
                     .setPositiveButton("断开", (d, w) -> {
                         clearStoredToken();
+                        if (panelCache != null) panelCache.clear();
                         if (web != null) {
                             web.clearCache(true);
                             web.destroy();
@@ -545,24 +659,34 @@ public class MainActivity extends Activity {
     }
 
     private void storeToken(String token) {
+        storeSecret("token", token);
+    }
+
+    private String loadStoredToken() {
+        return loadSecret("token");
+    }
+
+    /** Keystore-encrypted secret; "token" keeps its legacy pref keys. */
+    private void storeSecret(String name, String value) {
         try {
             Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
             c.init(Cipher.ENCRYPT_MODE, keystoreKey());
-            byte[] enc = c.doFinal(token.getBytes(StandardCharsets.UTF_8));
-            SharedPreferences sp = getSharedPreferences("musegram", MODE_PRIVATE);
-            sp.edit()
-                    .putString("iv", Base64.encodeToString(c.getIV(), Base64.NO_WRAP))
-                    .putString("token", Base64.encodeToString(enc, Base64.NO_WRAP))
+            byte[] enc = c.doFinal(value.getBytes(StandardCharsets.UTF_8));
+            String ivKey = "token".equals(name) ? "iv" : name + "_iv";
+            getSharedPreferences("musegram", MODE_PRIVATE).edit()
+                    .putString(ivKey, Base64.encodeToString(c.getIV(), Base64.NO_WRAP))
+                    .putString(name, Base64.encodeToString(enc, Base64.NO_WRAP))
                     .apply();
         } catch (Exception ignored) {
         }
     }
 
-    private String loadStoredToken() {
+    private String loadSecret(String name) {
         try {
             SharedPreferences sp = getSharedPreferences("musegram", MODE_PRIVATE);
-            String iv = sp.getString("iv", null);
-            String enc = sp.getString("token", null);
+            String ivKey = "token".equals(name) ? "iv" : name + "_iv";
+            String iv = sp.getString(ivKey, null);
+            String enc = sp.getString(name, null);
             if (iv == null || enc == null) return null;
             Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
             c.init(Cipher.DECRYPT_MODE, keystoreKey(),

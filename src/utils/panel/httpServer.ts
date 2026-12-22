@@ -1007,23 +1007,22 @@ function sendStaticFile(
 ): void {
   const stat = fs.statSync(filePath);
   const type = MIME[ext] || "application/octet-stream";
-  const cacheControl = ext === ".html" ? "no-store" : "no-cache";
   const headers: Record<string, string> = {
     "Content-Type": type,
-    "Cache-Control": cacheControl,
+    "Cache-Control": "no-cache",
   };
-  // ETag revalidation: js/css stay no-cache (updates apply on next
-  // open) but unchanged files answer 304 with no body instead of
-  // re-sending ~50KB gzip on every panel open.
-  if (ext !== ".html") {
-    const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
-    headers.ETag = etag;
-    const inm = req?.headers["if-none-match"];
-    if (inm && inm.split(",").some((t) => t.trim() === etag || t.trim() === "*")) {
-      res.writeHead(304, headers);
-      res.end();
-      return;
-    }
+  // ETag revalidation for every static file (index.html included):
+  // clients may cache, but must revalidate; unchanged files answer
+  // 304 with no body instead of re-sending the payload every open.
+  // The Android app additionally serves these from its local
+  // optimistic cache and revalidates via /app-manifest.json.
+  const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
+  headers.ETag = etag;
+  const inm = req?.headers["if-none-match"];
+  if (inm && inm.split(",").some((t) => t.trim() === etag || t.trim() === "*")) {
+    res.writeHead(304, headers);
+    res.end();
+    return;
   }
   if (!GZIP_EXTS.has(ext)) {
     const buf = fs.readFileSync(filePath);
@@ -1053,6 +1052,70 @@ function sendStaticFile(
     "Content-Length": String(cached.buf.length),
   });
   res.end(cached.buf);
+}
+
+/* ===== App optimistic-cache manifest =====
+ * The Android app caches the panel shell (index/app.js/styles/logo)
+ * locally and opens from cache instantly. On each launch it fetches
+ * this manifest in the background (If-None-Match -> 304 when nothing
+ * changed) and downloads only files whose sha256 differs. Public like
+ * the static files themselves; contains no secrets. */
+const APP_MANIFEST_FILES = ["index.html", "app.js", "styles.css"];
+const shaCache = new Map<string, { mtimeMs: number; size: number; sha: string }>();
+
+function fileSha256(filePath: string): { size: number; sha: string } {
+  const stat = fs.statSync(filePath);
+  const hit = shaCache.get(filePath);
+  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
+    return { size: stat.size, sha: hit.sha };
+  }
+  const sha = crypto
+    .createHash("sha256")
+    .update(fs.readFileSync(filePath))
+    .digest("hex");
+  shaCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, sha });
+  return { size: stat.size, sha };
+}
+
+function serveAppManifest(
+  res: http.ServerResponse,
+  req?: http.IncomingMessage,
+): void {
+  const files: { path: string; size: number; sha256: string }[] = [];
+  for (const name of APP_MANIFEST_FILES) {
+    const fp = path.join(WEBAPP_DIR, name);
+    if (!fs.existsSync(fp)) continue;
+    const { size, sha } = fileSha256(fp);
+    files.push({ path: `/${name}`, size, sha256: sha });
+  }
+  for (const cand of ["logo-circle.png", "musegram.png"]) {
+    const fp = path.join(process.cwd(), cand);
+    if (fs.existsSync(fp)) {
+      const { size, sha } = fileSha256(fp);
+      files.push({ path: "/logo-circle.png", size, sha256: sha });
+      break;
+    }
+  }
+  const version = readDisplayVersion();
+  const etag = `"${crypto
+    .createHash("sha256")
+    .update(version + files.map((f) => f.path + f.sha256).join(""))
+    .digest("hex")
+    .slice(0, 32)}"`;
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-cache",
+    ETag: etag,
+  };
+  const inm = req?.headers["if-none-match"];
+  if (inm && inm.split(",").some((t) => t.trim() === etag || t.trim() === "*")) {
+    res.writeHead(304, headers);
+    res.end();
+    return;
+  }
+  const data = JSON.stringify({ version, files });
+  res.writeHead(200, { ...headers, "Content-Length": String(Buffer.byteLength(data)) });
+  res.end(data);
 }
 
 function serveStatic(
@@ -1207,6 +1270,11 @@ async function handler(
           error: err.message || "internal error",
         });
       }
+      return;
+    }
+
+    if (method === "GET" && url.pathname === "/app-manifest.json") {
+      serveAppManifest(res, req);
       return;
     }
 

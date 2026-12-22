@@ -149,6 +149,56 @@
   const put = (p, b) => api("PUT", p, b);
   const del = (p) => api("DELETE", p);
 
+
+  /* ===== Optimistic cache (shell via Service Worker, home data here) =====
+   * Telegram mini-app and browser open from cache instantly; fresh
+   * data replaces it in the background. The Android app uses its
+   * native PanelCache instead, so SW registration is skipped there. */
+  const HOME_CACHE_KEY = "panel_cache_home_v1";
+  function readHomeCache() {
+    try {
+      const raw = localStorage.getItem(HOME_CACHE_KEY);
+      if (!raw) return null;
+      const d = JSON.parse(raw);
+      if (!d || !d.status || !d.me || !d.config) return null;
+      if (Date.now() - (d.at || 0) > 7 * 24 * 3600_000) return null;
+      return d;
+    } catch { return null; }
+  }
+  function saveHomeCache(status, me, config) {
+    try {
+      const pick = (o, keys) => Object.fromEntries(
+        keys.filter((k) => o && o[k] !== undefined).map((k) => [k, o[k]]));
+      localStorage.setItem(HOME_CACHE_KEY, JSON.stringify({
+        at: Date.now(),
+        status: pick(status, ["enabled", "botRunning", "httpRunning", "version",
+          "pluginCount", "commandCount", "builtinCount", "prefixes", "adminCount",
+          "displayName", "bind", "publicBaseUrl", "botConfigured", "ownerId",
+          "uptimeSec", "mtproto", "resources"]),
+        me: pick(me, ["id", "username", "isOwner"]),
+        config: pick(config, ["tunnelRunning", "tunnelCurrentUrl", "tunnelUrl", "tunnelMode"]),
+      }));
+    } catch { /* storage full/unavailable: cache is best-effort */ }
+  }
+  function registerServiceWorker() {
+    try {
+      if (window.MusegramNative) return; // APK: native optimistic cache
+      if (!("serviceWorker" in navigator)) return;
+      if (location.protocol !== "https:" && location.hostname !== "localhost") return;
+      navigator.serviceWorker.addEventListener("message", (e) => {
+        if (!e.data || e.data.type !== "shell-updated") return;
+        const last = Number(sessionStorage.getItem("sw_reloaded_at") || 0);
+        if (Date.now() - last < 60_000) return;
+        sessionStorage.setItem("sw_reloaded_at", String(Date.now()));
+        toast("面板已更新，正在刷新…");
+        setTimeout(() => location.reload(), 600);
+      });
+      navigator.serviceWorker.register("/sw.js")
+        .then((reg) => reg.update().catch(() => {}))
+        .catch(() => {});
+    } catch { /* SW unsupported (some mini-app webviews): HTTP ETag still applies */ }
+  }
+
   /* ===== Toast ===== */
   let toastTimer;
 
@@ -432,10 +482,23 @@
   }
 
   async function tryStoredToken() {
+    let stored = null;
+    try { stored = localStorage.getItem("panel_token"); } catch {}
+    if (!stored) return false;
+    TOKEN = stored;
+    if (readHomeCache()) {
+      // Optimistic: open now (home renders from cache), validate behind.
+      initApp();
+      get("/me").catch((e) => {
+        if (/未授权|401|登录|token/i.test(e.message || "")) {
+          try { localStorage.removeItem("panel_token"); } catch {}
+          TOKEN = "";
+          location.reload();
+        }
+      });
+      return true;
+    }
     try {
-      const stored = localStorage.getItem("panel_token");
-      if (!stored) return false;
-      TOKEN = stored;
       const me = await get("/me");
       if (me.id) {
         await initApp();
@@ -443,7 +506,7 @@
       }
       return false;
     } catch {
-      localStorage.removeItem("panel_token");
+      try { localStorage.removeItem("panel_token"); } catch {}
       TOKEN = "";
       return false;
     }
@@ -609,6 +672,150 @@
     };
   }
 
+  function renderHome(status, me, config) {
+    const card = $("#home-status");
+
+    let statusClass = "err", statusText = "关闭";
+    if (status.enabled) {
+      if (status.botRunning && status.httpRunning) { statusClass = "ok"; statusText = "全部运行中"; }
+      else if (status.botRunning) { statusClass = "warn"; statusText = "Bot运行 / HTTP停止"; }
+      else if (status.httpRunning) { statusClass = "warn"; statusText = "HTTP运行 / Bot停止"; }
+      else { statusClass = "err"; statusText = "已启用但服务未运行"; }
+    }
+
+    let tunnelText = "关闭";
+    if (config.tunnelRunning && (config.tunnelCurrentUrl || config.tunnelUrl)) {
+      tunnelText = config.tunnelCurrentUrl || config.tunnelUrl;
+    } else if (config.tunnelMode === "cloudflare") {
+      tunnelText = "启动中…";
+    } else if (config.tunnelMode === "manual") {
+      tunnelText = "手动模式";
+    }
+
+    const stats = [
+      { label: "面板版本", value: escape(status.version || "-") },
+      { label: "插件数", value: status.pluginCount ?? "-" },
+      { label: "命令数", value: status.commandCount ?? "-" },
+      { label: "内置", value: status.builtinCount ?? "-" },
+      { label: "前缀", value: escape((status.prefixes || ["."]).join(" ")) },
+      { label: "管理员", value: status.adminCount ?? "-" },
+    ].map(s => `<div class="stat"><div class="label">${s.label}</div><div class="value">${s.value}</div></div>`).join("");
+
+    card.innerHTML = `
+      <div class="hero-card">
+        <div class="hero-row">
+          <img src="/logo-circle.png" alt="" class="hero-logo" width="56" height="56" decoding="async" />
+          <div class="hero-info">
+            <div class="hero-title">${escape(status.displayName || "Musegram Panel")}</div>
+            <div class="hero-sub">@${escape(me.username || "-")} · ${me.isOwner ? "Owner" : "Admin"}</div>
+          </div>
+        </div>
+        <div class="hero-status">
+          <span class="status-dot ${statusClass}"></span>
+          ${escape(statusText)}
+        </div>
+      </div>
+
+      <div class="card info-card elevation-1" id="app-token-card">
+        <div class="info-section-title">App 登录 Token</div>
+        <div class="muted" style="font-size:13px;margin-bottom:8px">复制到 Musegram App 输入即可连接。持有 Token 等于 Owner 登录，勿外泄；轮换后旧 Token 立即失效。</div>
+        <div class="mono" id="app-token-value" style="word-break:break-all;font-size:12px;background:var(--surface-2,rgba(127,127,127,.12));border-radius:12px;padding:10px;min-height:38px">加载中…</div>
+        <div style="display:flex;gap:8px;margin-top:10px">
+          <button class="btn filled" id="app-token-copy" style="flex:1">复制 Token</button>
+          <button class="btn" id="app-token-rotate">重新生成</button>
+          <button class="btn" id="app-token-revoke" style="color:#e5484d">撤销</button>
+        </div>
+      </div>
+
+      <div class="card info-card elevation-1">
+        <div class="info-section-title">概览</div>
+        <div class="stats">${stats}</div>
+        <div class="info-rows">
+          <div class="info-row">
+            <div class="info-icon"><span class="material-icons-round">schedule</span></div>
+            <div class="info-label">运行时长</div>
+            <div class="info-value" id="dyn-uptime">-</div>
+          </div>
+          <div class="info-row">
+            <div class="info-icon"><span class="material-icons-round">hub</span></div>
+            <div class="info-label">MTProto</div>
+            <div class="info-value" id="dyn-mtproto">-</div>
+          </div>
+          ${(window.MusegramNative && window.MusegramNative.getVersion) ? `
+          <div class="info-row">
+            <div class="info-icon"><span class="material-icons-round">phone_android</span></div>
+            <div class="info-label">客户端版本</div>
+            <div class="info-value">${escape(window.MusegramNative.getVersion() || "-")}</div>
+          </div>` : ""}
+        </div>
+      </div>
+
+      <div class="card info-card elevation-1">
+        <div class="info-section-title">资源占用</div>
+        ${resRow("cpu", "CPU")}
+        ${resRow("mem", "内存")}
+        ${resRow("disk", "硬盘")}
+      </div>
+
+      <div class="card info-card elevation-1">
+        <div class="info-section-title">Musegram 占用</div>
+        ${resRow("proc-cpu", "进程 CPU")}
+        ${resRow("proc-mem", "进程内存")}
+        <div class="res-sampled" id="dyn-sampled"></div>
+      </div>
+
+      <div class="card info-card elevation-1">
+        <div class="info-section-title">服务状态</div>
+        <div class="info-rows">
+          <div class="info-row">
+            <div class="info-icon"><span class="material-icons-round">lan</span></div>
+            <div class="info-label">HTTP</div>
+            <div class="info-value mono">${escape(status.bind || "-")}</div>
+          </div>
+          <div class="info-row">
+            <div class="info-icon"><span class="material-icons-round">public</span></div>
+            <div class="info-label">公网</div>
+            <div class="info-value mono">${escape(status.publicBaseUrl || "-")}</div>
+          </div>
+          <div class="info-row">
+            <div class="info-icon"><span class="material-icons-round">smart_toy</span></div>
+            <div class="info-label">Bot</div>
+            <div class="info-value">${status.botConfigured ? "已配置" : "未配置"} · ${status.botRunning ? '<span class="badge ok">运行中</span>' : '<span class="badge err">停止</span>'}</div>
+          </div>
+          <div class="info-row">
+            <div class="info-icon"><span class="material-icons-round">vpn_lock</span></div>
+            <div class="info-label">Tunnel</div>
+            <div class="info-value mono">${escape(config.tunnelMode || "-")} · ${escape(tunnelText)}</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card info-card elevation-1">
+        <div class="info-section-title">用户信息</div>
+        <div class="info-rows">
+          <div class="info-row">
+            <div class="info-icon"><span class="material-icons-round">person</span></div>
+            <div class="info-label">用户</div>
+            <div class="info-value">@${escape(me.username || "-")} <span class="muted">(${escape(String(me.id))})</span></div>
+          </div>
+          <div class="info-row">
+            <div class="info-icon"><span class="material-icons-round">verified_user</span></div>
+            <div class="info-label">角色</div>
+            <div class="info-value">${me.isOwner ? '<span class="badge ok">Owner</span>' : '<span class="badge">Admin</span>'}</div>
+          </div>
+          <div class="info-row">
+            <div class="info-icon"><span class="material-icons-round">key</span></div>
+            <div class="info-label">Owner</div>
+            <div class="info-value mono">${status.ownerId ? escape(String(status.ownerId)) : "未知"}</div>
+          </div>
+        </div>
+      </div>
+    `;
+    homeRendered = true;
+    updateHomeDynamic(status);
+    wireAppTokenCard();
+  }
+
   async function loadHome(opts) {
     if (homeLoading && opts?.silent) return;
     homeLoading = true;
@@ -618,151 +825,15 @@
         updateHomeDynamic(await get(statusPath));
         return;
       }
+      const cached = (!opts?.manual && !homeRendered) ? readHomeCache() : null;
+      if (cached) renderHome(cached.status, cached.me, cached.config);
       const [status, me, config] = await Promise.all([get(statusPath), get("/me"), get("/config")]);
-      const card = $("#home-status");
-
-      let statusClass = "err", statusText = "关闭";
-      if (status.enabled) {
-        if (status.botRunning && status.httpRunning) { statusClass = "ok"; statusText = "全部运行中"; }
-        else if (status.botRunning) { statusClass = "warn"; statusText = "Bot运行 / HTTP停止"; }
-        else if (status.httpRunning) { statusClass = "warn"; statusText = "HTTP运行 / Bot停止"; }
-        else { statusClass = "err"; statusText = "已启用但服务未运行"; }
-      }
-
-      let tunnelText = "关闭";
-      if (config.tunnelRunning && (config.tunnelCurrentUrl || config.tunnelUrl)) {
-        tunnelText = config.tunnelCurrentUrl || config.tunnelUrl;
-      } else if (config.tunnelMode === "cloudflare") {
-        tunnelText = "启动中…";
-      } else if (config.tunnelMode === "manual") {
-        tunnelText = "手动模式";
-      }
-
-      const stats = [
-        { label: "面板版本", value: escape(status.version || "-") },
-        { label: "插件数", value: status.pluginCount ?? "-" },
-        { label: "命令数", value: status.commandCount ?? "-" },
-        { label: "内置", value: status.builtinCount ?? "-" },
-        { label: "前缀", value: escape((status.prefixes || ["."]).join(" ")) },
-        { label: "管理员", value: status.adminCount ?? "-" },
-      ].map(s => `<div class="stat"><div class="label">${s.label}</div><div class="value">${s.value}</div></div>`).join("");
-
-      card.innerHTML = `
-        <div class="hero-card">
-          <div class="hero-row">
-            <img src="/logo-circle.png" alt="" class="hero-logo" width="56" height="56" decoding="async" />
-            <div class="hero-info">
-              <div class="hero-title">${escape(status.displayName || "Musegram Panel")}</div>
-              <div class="hero-sub">@${escape(me.username || "-")} · ${me.isOwner ? "Owner" : "Admin"}</div>
-            </div>
-          </div>
-          <div class="hero-status">
-            <span class="status-dot ${statusClass}"></span>
-            ${escape(statusText)}
-          </div>
-        </div>
-
-        <div class="card info-card elevation-1" id="app-token-card">
-          <div class="info-section-title">App 登录 Token</div>
-          <div class="muted" style="font-size:13px;margin-bottom:8px">复制到 Musegram App 输入即可连接。持有 Token 等于 Owner 登录，勿外泄；轮换后旧 Token 立即失效。</div>
-          <div class="mono" id="app-token-value" style="word-break:break-all;font-size:12px;background:var(--surface-2,rgba(127,127,127,.12));border-radius:12px;padding:10px;min-height:38px">加载中…</div>
-          <div style="display:flex;gap:8px;margin-top:10px">
-            <button class="btn filled" id="app-token-copy" style="flex:1">复制 Token</button>
-            <button class="btn" id="app-token-rotate">重新生成</button>
-            <button class="btn" id="app-token-revoke" style="color:#e5484d">撤销</button>
-          </div>
-        </div>
-
-        <div class="card info-card elevation-1">
-          <div class="info-section-title">概览</div>
-          <div class="stats">${stats}</div>
-          <div class="info-rows">
-            <div class="info-row">
-              <div class="info-icon"><span class="material-icons-round">schedule</span></div>
-              <div class="info-label">运行时长</div>
-              <div class="info-value" id="dyn-uptime">-</div>
-            </div>
-            <div class="info-row">
-              <div class="info-icon"><span class="material-icons-round">hub</span></div>
-              <div class="info-label">MTProto</div>
-              <div class="info-value" id="dyn-mtproto">-</div>
-            </div>
-            ${(window.MusegramNative && window.MusegramNative.getVersion) ? `
-            <div class="info-row">
-              <div class="info-icon"><span class="material-icons-round">phone_android</span></div>
-              <div class="info-label">客户端版本</div>
-              <div class="info-value">${escape(window.MusegramNative.getVersion() || "-")}</div>
-            </div>` : ""}
-          </div>
-        </div>
-
-        <div class="card info-card elevation-1">
-          <div class="info-section-title">资源占用</div>
-          ${resRow("cpu", "CPU")}
-          ${resRow("mem", "内存")}
-          ${resRow("disk", "硬盘")}
-        </div>
-
-        <div class="card info-card elevation-1">
-          <div class="info-section-title">Musegram 占用</div>
-          ${resRow("proc-cpu", "进程 CPU")}
-          ${resRow("proc-mem", "进程内存")}
-          <div class="res-sampled" id="dyn-sampled"></div>
-        </div>
-
-        <div class="card info-card elevation-1">
-          <div class="info-section-title">服务状态</div>
-          <div class="info-rows">
-            <div class="info-row">
-              <div class="info-icon"><span class="material-icons-round">lan</span></div>
-              <div class="info-label">HTTP</div>
-              <div class="info-value mono">${escape(status.bind || "-")}</div>
-            </div>
-            <div class="info-row">
-              <div class="info-icon"><span class="material-icons-round">public</span></div>
-              <div class="info-label">公网</div>
-              <div class="info-value mono">${escape(status.publicBaseUrl || "-")}</div>
-            </div>
-            <div class="info-row">
-              <div class="info-icon"><span class="material-icons-round">smart_toy</span></div>
-              <div class="info-label">Bot</div>
-              <div class="info-value">${status.botConfigured ? "已配置" : "未配置"} · ${status.botRunning ? '<span class="badge ok">运行中</span>' : '<span class="badge err">停止</span>'}</div>
-            </div>
-            <div class="info-row">
-              <div class="info-icon"><span class="material-icons-round">vpn_lock</span></div>
-              <div class="info-label">Tunnel</div>
-              <div class="info-value mono">${escape(config.tunnelMode || "-")} · ${escape(tunnelText)}</div>
-            </div>
-          </div>
-        </div>
-
-        <div class="card info-card elevation-1">
-          <div class="info-section-title">用户信息</div>
-          <div class="info-rows">
-            <div class="info-row">
-              <div class="info-icon"><span class="material-icons-round">person</span></div>
-              <div class="info-label">用户</div>
-              <div class="info-value">@${escape(me.username || "-")} <span class="muted">(${escape(String(me.id))})</span></div>
-            </div>
-            <div class="info-row">
-              <div class="info-icon"><span class="material-icons-round">verified_user</span></div>
-              <div class="info-label">角色</div>
-              <div class="info-value">${me.isOwner ? '<span class="badge ok">Owner</span>' : '<span class="badge">Admin</span>'}</div>
-            </div>
-            <div class="info-row">
-              <div class="info-icon"><span class="material-icons-round">key</span></div>
-              <div class="info-label">Owner</div>
-              <div class="info-value mono">${status.ownerId ? escape(String(status.ownerId)) : "未知"}</div>
-            </div>
-          </div>
-        </div>
-      `;
-      homeRendered = true;
-      updateHomeDynamic(status);
-      wireAppTokenCard();
+      saveHomeCache(status, me, config);
+      renderHome(status, me, config);
     } catch (e) {
       if (opts?.rethrow) throw e;
-      if (!opts?.silent) toast("加载首页失败: " + e.message);
+      if (!opts?.silent && !homeRendered) toast("加载首页失败: " + e.message);
+      else if (!opts?.silent && homeRendered) toast("网络异常，显示缓存数据");
     } finally {
       homeLoading = false;
     }
@@ -4230,6 +4301,7 @@
 
   /* ===== Boot ===== */
   async function boot() {
+    registerServiceWorker();
     view("view-boot");
     // APK hands the session token over via URL fragment (never sent to server).
     try {

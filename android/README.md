@@ -58,3 +58,15 @@ ANDROID_SDK=/path/to/sdk bash build.sh
   运行时依赖 `com.arthenica:smart-exception-java/common:0.2.1` 同样 pinned 下载。
 - 体积：引入全量 FFmpeg 后 APK 从约 33KB 增至约 17MB
   （arm64 .so 原始约 36MB，zip 压缩后计入 APK）。
+
+## 本地乐观缓存
+
+- 面板壳文件（index.html / app.js / styles.css / logo）缓存在
+  App 私有目录，启动时由 WebView 拦截直接从本地磁盘秒开，
+  会话 Token 同样本地加密缓存且未过期时跳过连接往返。
+- 后台请求服务端 `/app-manifest.json` 对比：带 `If-None-Match`，
+  无改动返回 304、零下载继续用缓存；有改动只下载 sha256
+  不同的文件，校验后原子替换，页面随后自动刷新一次应用更新。
+- 首次启动无缓存时走网络加载并在后台填充缓存；断开连接会
+  清除本机 Token、会话与壳缓存。离线时缓存壳仍可打开，
+  数据接口恢复网络后自动可用。

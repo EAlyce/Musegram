@@ -34,3 +34,11 @@ APK 风格与面板一致（iOS 18），体积小、启动快、WebView 流畅�
 - 原生全屏：JS 桥 MusegramNative.playVideo(url, title) → VideoActivity，
   VideoView 带 Cookie 直连流式播放，失败自动 FFmpegKit 转码缓存 mp4
   （libx264+aac，进度/取消，缓存 24h/500MB 自动清理）。
+
+## 本地乐观缓存
+- PanelCache：壳文件本地拦截秒开 + /app-manifest.json 后台
+  ETag 对比（304 零下载）+ 仅下载 sha256 变更文件、校验原子替换、
+  变更后自动刷新一次；会话本地加密缓存未过期跳过 exchange 往返，
+  临近过期后台静默续期注入 localStorage。
+- telegram-web-app.js 在 App 内本地空桩（面板 JS 有可选链守卫），
+  不占关键路径。
