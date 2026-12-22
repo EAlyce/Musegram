@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.6
+// @musegram-plugin-version: 1.1.7
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -156,6 +156,7 @@ const D = {
   WL_ADDED: "whitelist_added",        // 白名单加白时间记录 [{id,time}]（面板列表显示最早私聊/加白时间）
   PM_LOG: "pm_log",                   // 最近私聊日志 [{id,name,username,time,result}]（面板可视化，上限 200 条）
   USER_CACHE: "user_info_cache",      // 用户昵称/用户名/头像有无持久缓存 [{id,name,username,hasPhoto,ts}]，面板列表批量解析后落盘，重启不重查
+  INITIATED_BOTS: "initiated_bot_ids", // 我方主动启动/对话过的 bot ID（持久化）：不拦截、不进白名单/已验证。不能只靠最近 50 条历史判断——bot 消息刷屏后我方消息会被挤出窗口，误杀已启动的 bot
 } as const;
 
 interface VerifiedRecord { id: number; name: string; username?: string; time: string }
@@ -229,6 +230,7 @@ const DEFAULT_DATA = {
   [D.WL_ADDED]: [] as WlAddedRecord[],
   [D.PM_LOG]: [] as PmLogRecord[],
   [D.USER_CACHE]: [] as UserInfoCacheRecord[],
+  [D.INITIATED_BOTS]: [] as number[],
 };
 
 // ─── 数据库 ───────────────────────────────────────────────────────────────────
@@ -405,6 +407,7 @@ const cfg = {
   wlAdded:         () => get<WlAddedRecord[]>(D.WL_ADDED, []),
   pmLog:           () => get<PmLogRecord[]>(D.PM_LOG, []),
   userCache:       () => get<UserInfoCacheRecord[]>(D.USER_CACHE, []),
+  initiatedBots:   () => get<number[]>(D.INITIATED_BOTS, []),
   premium:         (): PremiumStrategy => {
     const v = get<string>(K.PREMIUM, "none");
     return PREMIUM_STRATEGIES.includes(v as PremiumStrategy) ? v as PremiumStrategy : "none";
@@ -604,6 +607,55 @@ function purgeBotRecords(): number {
   if (vAfter.length !== vBefore.length) set(D.VERIFIED, vAfter);
   if (removed) log(LogLevel.INFO, `Purged ${removed} bot record(s) from whitelist/verified (human-only)`);
   return removed;
+}
+
+// ─── 我方主动启动的 bot：不拦截 ───────────────────────────────────────────────
+// Ar 主动点击启动/发消息的 bot 不应被「不接受 bot 私聊」误杀。旧判定只看
+// 最近 50 条历史里有没有我方消息：bot 回复刷屏、验证流程多条消息后，我方
+// /start 会被挤出窗口，历史检查返回 false，随即回复拒绝+举报+拉黑。
+// 现改为持久名单：出站消息同步登记（不等任何 await，抢在 bot 回复入站前），
+// 确认对方是 bot 后落盘；入站 bot 先查名单再查历史，历史命中也补登名单。
+// 名单独立于白名单/已验证（验证只针对人类账号），仅表示「我主动找过它」。
+const initiatedPeers = new Map<number, number>(); // 本进程内我方主动发过私聊的对象（含未确认 bot 者）
+
+function markInitiatedBot(id: number): void {
+  if (!(id > 0)) return;
+  const list = cfg.initiatedBots().map(Number).filter(x => x > 0);
+  if (list.includes(id)) return;
+  list.push(id);
+  set(D.INITIATED_BOTS, list.slice(-5000));
+  log(LogLevel.INFO, `Marked initiated bot ${id} (we started the chat, never reject)`);
+}
+
+function isInitiatedBot(id: number): boolean {
+  return initiatedPeers.has(id) || cfg.initiatedBots().map(Number).includes(id);
+}
+
+/** 主动启动的 bot 若曾被误杀进黑名单：解除拉黑并清失败/已举报记录 */
+async function healInitiatedBot(client: TelegramClient, id: number): Promise<void> {
+  if (!cfg.failed().some(r => Number(r.id) === id)) return;
+  rec.delFailed(id);
+  set(D.REPORTED, cfg.reported().filter(x => Number(x) !== id));
+  const ok = await unblockUser(client, id);
+  addPmLog(id, ok ? "bot 误杀自愈：解除拉黑" : "bot 误杀自愈：记录已清，解除拉黑失败");
+  log(LogLevel.INFO, `Healed initiated bot ${id}: blacklist record removed, unblock ${ok ? "ok" : "failed"}`);
+}
+
+/**
+ * 启动种子：从最近私聊日志里「bot 放行（有我方历史消息）」的记录补登名单，
+ * 并自愈其中已被误杀进黑名单者（旧判定窗口失效造成的存量误杀）。
+ */
+async function seedAndHealInitiatedBots(client: TelegramClient): Promise<void> {
+  const seeded = new Set<number>();
+  for (const r of cfg.pmLog()) {
+    const id = Number(r?.id);
+    if (id > 0 && typeof r?.result === "string" && r.result.startsWith("bot 放行")) seeded.add(id);
+  }
+  for (const id of seeded) markInitiatedBot(id);
+  for (const id of cfg.initiatedBots().map(Number).filter(x => x > 0)) {
+    await healInitiatedBot(client, id);
+  }
+  if (seeded.size) log(LogLevel.INFO, `Seeded ${seeded.size} initiated bot(s) from pm log`);
 }
 
 /**
@@ -2588,6 +2640,17 @@ async function wlAvatarDataUrl(
 // ─── 消息监听 ─────────────────────────────────────────────────────────────────
 
 async function messageListener(message: Api.Message) {
+  // 出站私聊同步登记「我主动找过对方」，不等 db/资料查询：bot 回复可能
+  // 紧随其后入站，登记必须抢在入站判定前，否则主动启动的 bot 会被误杀。
+  // 本插件自己发的拒绝/验证消息不算主动启动（同会话消息通常不回推，
+  // 这里再按文案兜底排除）。
+  if (message.out && message.isPrivate) {
+    const peerUserId = Number((message.peerId as any)?.userId ?? 0);
+    const outText = (message.text || "").trim();
+    if (peerUserId > 0 && outText !== "该用户不接受机器人私聊。") {
+      boundedSet(initiatedPeers, peerUserId, Date.now(), 5000);
+    }
+  }
   if (!getActiveLifecycle()) return;
   if (!(await waitDb())) return;
   try {
@@ -2605,6 +2668,15 @@ async function messageListener(message: Api.Message) {
     // ─────────────────────────────────────────────────
 
     if (message.out) {
+      // 主动启动的 bot 登记与误杀自愈不依附禅模式/主动过白开关
+      {
+        const peerUserId = Number((message.peerId as any)?.userId ?? 0);
+        if (peerUserId > 0 && knownBot(peerUserId)) {
+          markInitiatedBot(peerUserId);
+          await healInitiatedBot(client, peerUserId);
+          return;
+        }
+      }
       if (cfg.zen()) return; // 禅模式覆盖主动对话过白
       if (!cfg.initiative()) return;
       const selfId   = await getSelfId(client);
@@ -2621,8 +2693,10 @@ async function messageListener(message: Api.Message) {
           return;
         }
         if (knownBot(targetId)) {
-          // 验证只针对人类账号：主动聊过的 bot 不加白，顺带清历史记录
+          // 验证只针对人类账号：主动聊过的 bot 不加白，登记主动名单防误杀
           purgeBotRecords();
+          markInitiatedBot(targetId);
+          await healInitiatedBot(client, targetId);
           log(LogLevel.INFO, `Skip auto-whitelist bot ${targetId} (we initiated chat)`);
           return;
         }
@@ -2632,6 +2706,8 @@ async function messageListener(message: Api.Message) {
           const peer = await fetchUserInfo(client, targetId);
           if (peer?.bot) {
             purgeBotRecords();
+            markInitiatedBot(targetId);
+            await healInitiatedBot(client, targetId);
             log(LogLevel.INFO, `Skip auto-whitelist bot ${targetId} (we initiated chat)`);
           } else if (peer) {
             wl.add(targetId);
@@ -2667,7 +2743,17 @@ async function messageListener(message: Api.Message) {
       // 有我方历史消息的常用 bot 仅放行不加白，其余回复拒绝后举报拉黑。
       purgeBotRecords();
       if (cfg.zen() || !cfg.rejectBot()) { addPmLog(userId, "bot 私聊（未拦截）"); return; }
+      // 我方主动点击启动/发过消息的 bot 一律不拦截（持久名单优先于历史窗口）
+      if (isInitiatedBot(userId)) {
+        markInitiatedBot(userId);
+        await healInitiatedBot(client, userId);
+        log(LogLevel.INFO, `Bot pass by user-initiated chat (not whitelisted) ${userId}`);
+        addPmLog(userId, "bot 放行（我方主动启动，未加白）");
+        return;
+      }
       if (cfg.historyWhitelist() && await hasOutgoingHistory(client, userId, message.id)) {
+        markInitiatedBot(userId); // 历史命中补登名单，之后不再依赖 50 条窗口
+        await healInitiatedBot(client, userId);
         log(LogLevel.INFO, `Bot pass by outgoing history (not whitelisted) ${userId}`);
         addPmLog(userId, "bot 放行（有我方历史消息，未加白）");
         return;
@@ -3884,6 +3970,7 @@ class PMCaptchaPlugin extends Plugin {
         try {
           const client = await getGlobalClient();
           await resolveAndPurgeBotRecords(client);
+          await seedAndHealInitiatedBots(client);
         } catch (e) { log(LogLevel.WARN, "bot record purge on setup failed", e); }
       });
     }, 3000, { label: "pmcaptcha-bot-purge" });

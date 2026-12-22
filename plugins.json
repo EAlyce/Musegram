@@ -581,9 +581,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/pic_to_sticker.ts"
   },
   "pmcaptcha": {
-    "version": "1.1.6",
+    "version": "1.1.7",
     "desc": "",
-    "sha256": "75049bbe01422b9a964339943edb281f3ffc0ccb8e94977fb7b5f09358c4281b",
+    "sha256": "33f9e861fa00110769fadbe1855f983bb9cdcbccea717eb7d3758a5a3189b220",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/pmcaptcha.ts"
   },
