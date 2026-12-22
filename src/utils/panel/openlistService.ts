@@ -942,27 +942,32 @@ export function previewMimeFor(filePath: string): string {
   return PREVIEW_MIME[path.extname(filePath).toLowerCase()] || "application/octet-stream";
 }
 
-/**
- * Open a preview stream for one file: resolve raw_url via /api/fs/get,
- * then stream it through the panel so the OpenList token and any signed
- * URL never reach the browser. Range is forwarded for media seeking.
- */
-export async function openOpenListPreview(opts: {
-  path?: unknown;
-  range?: string;
-}): Promise<{
+export interface OpenListFileStream {
   status: number;
   headers: Record<string, string>;
   stream: Readable;
   name: string;
   size: number;
-}> {
-  const cfg = await resolveOpenListConfig();
+}
+
+/** RFC 5987 disposition with a UTF-8 filename (Chinese names survive). */
+function contentDisposition(kind: "inline" | "attachment", name: string): string {
+  return `${kind}; filename*=UTF-8''${encodeURIComponent(name)}`;
+}
+
+/**
+ * Stream one file through the panel: resolve raw_url via /api/fs/get,
+ * then forward it so the OpenList token and any signed URL never reach
+ * the browser. Range is forwarded (media seeking / resumable download);
+ * the body is never buffered whole in memory.
+ */
+async function openFileStream(
+  cfg: OpenListConfig,
+  filePath: string,
+  data: RawOpenListObj,
+  opts: { range?: string; disposition: "inline" | "attachment"; verb: string },
+): Promise<OpenListFileStream> {
   const base = requireBaseUrl(cfg);
-  const filePath = normalizeOpenListPath(opts.path);
-  if (filePath === "/") throw new Error("根目录不能预览");
-  const data = await fsGet(cfg, filePath);
-  if (data?.is_dir) throw new Error(`${filePath} 是目录，不能预览`);
   const name = data?.name || filePath.split("/").pop() || "file";
   const size = Number.isFinite(data?.size) ? Number(data?.size) : 0;
   const rawUrl =
@@ -980,13 +985,16 @@ export async function openOpenListPreview(opts: {
       validateStatus: () => true,
     });
   } catch (e) {
-    throw describeError(e, cfg, `预览 ${name}`);
+    throw describeError(e, cfg, `${opts.verb} ${name}`);
   }
   const headers: Record<string, string> = {
-    "Content-Type": previewMimeFor(filePath),
+    "Content-Type":
+      opts.disposition === "attachment"
+        ? "application/octet-stream"
+        : previewMimeFor(filePath),
     "Accept-Ranges": "bytes",
     "Cache-Control": "private, no-store",
-    "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(name)}`,
+    "Content-Disposition": contentDisposition(opts.disposition, name),
   };
   for (const key of ["content-length", "content-range"]) {
     const v = res.headers?.[key];
@@ -995,6 +1003,271 @@ export async function openOpenListPreview(opts: {
     }
   }
   return { status: res.status, headers, stream: res.data as Readable, name, size };
+}
+
+export async function openOpenListPreview(opts: {
+  path?: unknown;
+  range?: string;
+}): Promise<OpenListFileStream> {
+  const cfg = await resolveOpenListConfig();
+  requireBaseUrl(cfg);
+  const filePath = normalizeOpenListPath(opts.path);
+  if (filePath === "/") throw new Error("根目录不能预览");
+  const data = await fsGet(cfg, filePath);
+  if (data?.is_dir) throw new Error(`${filePath} 是目录，不能预览`);
+  return openFileStream(cfg, filePath, data, {
+    range: opts.range,
+    disposition: "inline",
+    verb: "预览",
+  });
+}
+
+/* ===== Download: single file direct, folder / multi-select as zip ===== */
+
+export const OPENLIST_DOWNLOAD_MAX_PATHS = 200;
+const ARCHIVE_MAX_FILES = 5000;
+const ARCHIVE_MAX_DEPTH = 32;
+
+/** Validate + normalize a download path list (shared by link issuing). */
+export function normalizeDownloadPaths(raw: unknown): string[] {
+  const list = Array.isArray(raw) ? raw : raw == null ? [] : [raw];
+  const paths: string[] = [];
+  for (const item of list) {
+    const p = normalizeOpenListPath(item);
+    if (p === "/") throw new Error("根目录不能整体下载，请进入目录后选择文件或文件夹");
+    if (p.split("/").includes(".musegram-trash")) {
+      throw new Error("回收站内的文件不能下载，请先恢复");
+    }
+    if (!paths.includes(p)) paths.push(p);
+  }
+  if (!paths.length) throw new Error("请选择要下载的文件");
+  if (paths.length > OPENLIST_DOWNLOAD_MAX_PATHS) {
+    throw new Error(`一次最多下载 ${OPENLIST_DOWNLOAD_MAX_PATHS} 项，请分批选择`);
+  }
+  return paths;
+}
+
+/**
+ * Suggested download filename, deterministic from the path list so the
+ * name shown when the link is issued matches the streamed response.
+ * A single file keeps its name; anything packed becomes a .zip.
+ * `singleIsDir` only matters for a one-path download.
+ */
+export function openListDownloadName(paths: string[], singleIsDir = false): string {
+  const first = paths[0]?.split("/").pop() || "download";
+  if (paths.length === 1) return singleIsDir ? `${first}.zip` : first;
+  return `${first}-等${paths.length}项.zip`;
+}
+
+async function fsListAll(
+  cfg: OpenListConfig,
+  dirPath: string,
+): Promise<OpenListEntry[]> {
+  const base = requireBaseUrl(cfg);
+  const entries: OpenListEntry[] = [];
+  for (let page = 1; ; page++) {
+    const data = await withToken<{ content?: RawOpenListObj[]; total?: number }>(
+      cfg,
+      `列目录 ${dirPath}`,
+      (token) =>
+        axios.post(
+          `${base}/api/fs/list`,
+          { path: dirPath, password: "", page, per_page: 500, refresh: false },
+          {
+            headers: { Authorization: token },
+            timeout: cfg.timeoutSec * 1000,
+            validateStatus: () => true,
+          },
+        ),
+    );
+    const batch = (data?.content || [])
+      .map((x) => toEntry(x, dirPath))
+      .filter((x): x is OpenListEntry => !!x);
+    entries.push(...batch);
+    const total = Number.isFinite(data?.total) ? Number(data?.total) : entries.length;
+    if (!batch.length || entries.length >= total) return entries;
+  }
+}
+
+interface ArchiveItem {
+  srcPath: string;
+  arcName: string;
+  isDir: boolean;
+  size: number;
+}
+
+/** Recursively collect zip entries; trash dirs are never packed. */
+async function collectArchiveItems(
+  cfg: OpenListConfig,
+  paths: string[],
+): Promise<ArchiveItem[]> {
+  const items: ArchiveItem[] = [];
+  const usedNames = new Set<string>();
+  const claimName = (arcName: string, isDir: boolean): string => {
+    let candidate = arcName;
+    for (let n = 2; usedNames.has(candidate); n++) {
+      if (isDir) {
+        candidate = `${arcName.replace(/\/$/, "")} (${n})/`;
+      } else {
+        const dot = arcName.lastIndexOf(".");
+        candidate =
+          dot > arcName.lastIndexOf("/")
+            ? `${arcName.slice(0, dot)} (${n})${arcName.slice(dot)}`
+            : `${arcName} (${n})`;
+      }
+    }
+    usedNames.add(candidate);
+    return candidate;
+  };
+  const walk = async (dirPath: string, arcPrefix: string, depth: number): Promise<void> => {
+    if (depth > ARCHIVE_MAX_DEPTH) {
+      throw new Error(`目录层级超过 ${ARCHIVE_MAX_DEPTH} 层，无法打包：${dirPath}`);
+    }
+    for (const entry of await fsListAll(cfg, dirPath)) {
+      if (entry.name === ".musegram-trash") continue;
+      const arcName = `${arcPrefix}${entry.name}`;
+      if (entry.isDir) {
+        items.push({
+          srcPath: entry.path,
+          arcName: claimName(`${arcName}/`, true),
+          isDir: true,
+          size: 0,
+        });
+        await walk(entry.path, `${arcName}/`, depth + 1);
+      } else {
+        items.push({
+          srcPath: entry.path,
+          arcName: claimName(arcName, false),
+          isDir: false,
+          size: entry.size,
+        });
+        if (items.filter((i) => !i.isDir).length > ARCHIVE_MAX_FILES) {
+          throw new Error(
+            `打包文件数超过 ${ARCHIVE_MAX_FILES} 个，请缩小选择范围后分批下载`,
+          );
+        }
+      }
+    }
+  };
+  for (const p of paths) {
+    const data = await fsGet(cfg, p);
+    const name = data?.name || p.split("/").pop() || "file";
+    if (data?.is_dir) {
+      items.push({ srcPath: p, arcName: claimName(`${name}/`, true), isDir: true, size: 0 });
+      await walk(p, `${name}/`, 1);
+    } else {
+      items.push({
+        srcPath: p,
+        arcName: claimName(name, false),
+        isDir: false,
+        size: Number.isFinite(data?.size) ? Number(data?.size) : 0,
+      });
+    }
+  }
+  return items;
+}
+
+/**
+ * Pack the collected entries into a streaming zip. Files are fetched
+ * and appended one at a time (awaiting each entry) so a folder with
+ * thousands of files never opens thousands of upstream connections
+ * or buffers whole files in memory. Level-1 deflate: most OpenList
+ * content is already-compressed media, so CPU stays low.
+ */
+async function openArchiveStream(
+  cfg: OpenListConfig,
+  paths: string[],
+): Promise<OpenListFileStream> {
+  const items = await collectArchiveItems(cfg, paths);
+  const zipName = openListDownloadName(paths, paths.length === 1);
+  const totalSize = items.reduce((sum, i) => sum + i.size, 0);
+  // archiver v8 is ESM-only; this codebase compiles to CJS.
+  const { ZipArchive } = await import("archiver");
+  const archive = new ZipArchive({ zlib: { level: 1 } });
+  let currentSource: Readable | null = null;
+  let failure: Error | null = null;
+  archive.on("error", (e: Error) => {
+    failure = failure || e;
+  });
+  // Client went away mid-download: stop pulling from OpenList too.
+  archive.on("close", () => currentSource?.destroy());
+  const appendAndWait = (source: Readable | Buffer, name: string): Promise<void> =>
+    new Promise((resolve, reject) => {
+      const onEntry = () => {
+        archive.off("error", onError);
+        resolve();
+      };
+      const onError = (e: Error) => {
+        archive.off("entry", onEntry);
+        reject(e);
+      };
+      archive.once("entry", onEntry);
+      archive.once("error", onError);
+      archive.append(source, { name });
+    });
+  void (async () => {
+    try {
+      for (const item of items) {
+        if (archive.destroyed) return;
+        if (item.isDir) {
+          await appendAndWait(Buffer.alloc(0), item.arcName);
+          continue;
+        }
+        const data = await fsGet(cfg, item.srcPath);
+        const file = await openFileStream(cfg, item.srcPath, data, {
+          disposition: "attachment",
+          verb: "下载",
+        });
+        if (file.status !== 200) {
+          file.stream.destroy();
+          throw new Error(`下载 ${item.srcPath} 失败：OpenList 返回 HTTP ${file.status}`);
+        }
+        currentSource = file.stream;
+        await appendAndWait(file.stream, item.arcName);
+        currentSource = null;
+      }
+      if (failure) throw failure;
+      await archive.finalize();
+    } catch (e) {
+      currentSource?.destroy();
+      archive.destroy(e instanceof Error ? e : new Error(String(e)));
+    }
+  })();
+  return {
+    status: 200,
+    headers: {
+      "Content-Type": "application/zip",
+      "Cache-Control": "private, no-store",
+      "Content-Disposition": contentDisposition("attachment", zipName),
+    },
+    stream: archive as unknown as Readable,
+    name: zipName,
+    size: totalSize,
+  };
+}
+
+/**
+ * Open a download stream: one file streams directly (Range forwarded,
+ * resumable); one folder or several paths stream as a zip archive.
+ */
+export async function openOpenListDownload(opts: {
+  paths?: unknown;
+  range?: string;
+}): Promise<OpenListFileStream> {
+  const cfg = await resolveOpenListConfig();
+  requireBaseUrl(cfg);
+  const paths = normalizeDownloadPaths(opts.paths);
+  if (paths.length === 1) {
+    const data = await fsGet(cfg, paths[0]);
+    if (!data?.is_dir) {
+      return openFileStream(cfg, paths[0], data, {
+        range: opts.range,
+        disposition: "attachment",
+        verb: "下载",
+      });
+    }
+  }
+  return openArchiveStream(cfg, paths);
 }
 
 /* ===== P2: mkdir / rename / delete-to-trash (30-day auto purge) ===== */

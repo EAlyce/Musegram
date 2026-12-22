@@ -159,49 +159,63 @@ async function requireSession(
 }
 
 
-/* OpenList preview links: media elements cannot send the session
- * Authorization header, so /api/openlist/get issues a short-lived
- * HMAC link bound to one file path instead of exposing the session
- * token in a URL. */
-const PREVIEW_LINK_TTL_MS = 30 * 60 * 1000;
+/* OpenList preview/download links: media elements and the system
+ * downloader cannot send the session Authorization header, so the
+ * panel issues short-lived HMAC links instead of exposing the
+ * session token in a URL. The signature binds the purpose
+ * (preview vs download), the exact path list, and the expiry, so a
+ * preview link cannot be replayed as a download or retargeted at
+ * another file. */
+const OPENLIST_LINK_TTL_MS = 30 * 60 * 1000;
 
-async function signPreviewPath(filePath: string): Promise<string> {
+async function signOpenListLink(
+  purpose: "preview" | "download",
+  paths: string[],
+): Promise<string> {
   const cfg = await readPanelConfig();
-  const exp = Date.now() + PREVIEW_LINK_TTL_MS;
+  const exp = Date.now() + OPENLIST_LINK_TTL_MS;
   const sig = crypto
     .createHmac("sha256", cfg.sessionSecret)
-    .update(`openlist-preview\n${filePath}\n${exp}`)
+    .update(`openlist-${purpose}\n${paths.join("\n")}\n${exp}`)
     .digest("hex");
-  return `/api/openlist/preview?path=${encodeURIComponent(filePath)}&exp=${exp}&sig=${sig}`;
+  const qs = paths.map((p) => `path=${encodeURIComponent(p)}`).join("&");
+  return `/api/openlist/${purpose}?${qs}&exp=${exp}&sig=${sig}`;
 }
 
-async function verifyPreviewLink(url: URL): Promise<string | null> {
-  const filePath = url.searchParams.get("path") || "";
+async function verifyOpenListLink(
+  purpose: "preview" | "download",
+  url: URL,
+): Promise<string[] | null> {
+  const paths = url.searchParams.getAll("path").filter(Boolean);
   const exp = Number(url.searchParams.get("exp"));
   const sig = url.searchParams.get("sig") || "";
-  if (!filePath || !Number.isFinite(exp) || exp < Date.now() || !sig) return null;
+  if (!paths.length || !Number.isFinite(exp) || exp < Date.now() || !sig) return null;
   const cfg = await readPanelConfig();
   const expect = crypto
     .createHmac("sha256", cfg.sessionSecret)
-    .update(`openlist-preview\n${filePath}\n${exp}`)
+    .update(`openlist-${purpose}\n${paths.join("\n")}\n${exp}`)
     .digest("hex");
   const a = Buffer.from(expect);
   const b = Buffer.from(sig);
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
-  return filePath;
+  return paths;
 }
 
-async function handleOpenListPreview(
+/** Shared streaming handler for signed preview (inline) and download
+ * (attachment; folder / multi-path packs a zip) responses. */
+async function handleOpenListStream(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   url: URL,
+  purpose: "preview" | "download",
 ): Promise<void> {
-  // Either a signed preview link or a normal panel session.
-  let filePath = await verifyPreviewLink(url);
-  if (!filePath) {
+  const verb = purpose === "preview" ? "预览" : "下载";
+  // Either a signed link or a normal panel session.
+  let paths = await verifyOpenListLink(purpose, url);
+  if (!paths) {
     try {
       await requireSession(req);
-      filePath = url.searchParams.get("path") || "";
+      paths = url.searchParams.getAll("path").filter(Boolean);
     } catch (e: unknown) {
       const err = e as Error & { status?: number };
       sendJson(res, err.status || 401, { error: err.message || "未授权" });
@@ -210,22 +224,28 @@ async function handleOpenListPreview(
   }
   try {
     const range = typeof req.headers.range === "string" ? req.headers.range : undefined;
-    const preview = await openlist.openOpenListPreview({ path: filePath, range });
-    if (preview.status !== 200 && preview.status !== 206) {
-      preview.stream.destroy();
-      sendJson(res, preview.status >= 400 && preview.status < 600 ? preview.status : 502, {
-        error: `预览失败：OpenList 返回 HTTP ${preview.status}`,
+    const file =
+      purpose === "preview"
+        ? await openlist.openOpenListPreview({ path: paths[0], range })
+        : await openlist.openOpenListDownload({ paths, range });
+    if (file.status !== 200 && file.status !== 206) {
+      file.stream.destroy();
+      sendJson(res, file.status >= 400 && file.status < 600 ? file.status : 502, {
+        error: `${verb}失败：OpenList 返回 HTTP ${file.status}`,
       });
       return;
     }
-    res.writeHead(preview.status, preview.headers);
-    req.on("close", () => preview.stream.destroy());
-    preview.stream.on("error", () => res.destroy());
-    preview.stream.pipe(res);
+    res.writeHead(file.status, file.headers);
+    req.on("close", () => file.stream.destroy());
+    file.stream.on("error", (e: Error) => {
+      logger.warn(`OpenList ${verb}流中断：${e.message}`);
+      res.destroy();
+    });
+    file.stream.pipe(res);
   } catch (e: unknown) {
     const err = e as Error & { status?: number };
     if (!res.headersSent) {
-      sendJson(res, err.status || 500, { error: err.message || "预览失败" });
+      sendJson(res, err.status || 500, { error: err.message || `${verb}失败` });
     } else {
       res.destroy();
     }
@@ -568,7 +588,34 @@ async function routeApi(
         ...detail,
         previewUrl: detail.entry.isDir
           ? null
-          : await signPreviewPath(detail.entry.path),
+          : await signOpenListLink("preview", [detail.entry.path]),
+        // Files download directly; folders pack into a zip.
+        downloadUrl: await signOpenListLink("download", [detail.entry.path]),
+        downloadName: openlist.openListDownloadName(
+          [detail.entry.path],
+          detail.entry.isDir,
+        ),
+      },
+    };
+  }
+  // Issue a signed download link for one file/folder or a multi-select
+  // batch (packed server-side into one zip). Session required here;
+  // the returned link itself is short-lived and path-bound.
+  if (method === "POST" && p === "/api/openlist/download-link") {
+    const body = await parseJsonBody(req);
+    const paths = openlist.normalizeDownloadPaths(body.paths);
+    let singleIsDir = false;
+    if (paths.length === 1) {
+      const detail = await openlist.getOpenListEntry(paths[0]);
+      singleIsDir = detail.entry.isDir;
+    }
+    return {
+      status: 200,
+      body: {
+        url: await signOpenListLink("download", paths),
+        name: openlist.openListDownloadName(paths, singleIsDir),
+        count: paths.length,
+        packed: paths.length > 1 || singleIsDir,
       },
     };
   }
@@ -991,9 +1038,19 @@ async function handler(
         await handleTpmUpdateStream(req, res);
         return;
       }
-      // OpenList preview stream — handles its own response (Range).
-      if (method === "GET" && url.pathname === "/api/openlist/preview") {
-        await handleOpenListPreview(req, res, url);
+      // OpenList preview/download streams — handle their own
+      // responses (Range, attachment, zip packing).
+      if (
+        method === "GET" &&
+        (url.pathname === "/api/openlist/preview" ||
+          url.pathname === "/api/openlist/download")
+      ) {
+        await handleOpenListStream(
+          req,
+          res,
+          url,
+          url.pathname.endsWith("/download") ? "download" : "preview",
+        );
         return;
       }
       try {

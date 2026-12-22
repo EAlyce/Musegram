@@ -2054,7 +2054,7 @@
 
   function renderOpenListBrowserSection(values) {
     return `<div class="field-group openlist-browser" id="openlist-browser">
-      <label>文件浏览与预览</label>
+      <label>文件浏览、预览与下载</label>
       <div class="ol-crumbs" id="ol-crumbs"></div>
       <div class="ol-toolbar">
         <button type="button" class="btn sm tonal ol-tool-btn" id="ol-up"><span class="material-icons-round">keyboard_arrow_up</span>上级</button>
@@ -2084,6 +2084,7 @@
       <div class="ol-select-bar hidden" id="ol-select-bar">
         <div class="ol-select-info" id="ol-select-info">已选 0 项</div>
         <div class="ol-select-actions">
+          <button type="button" class="btn sm filled ol-batch-download" id="ol-batch-download"><span class="material-icons-round">download</span>下载所选（打包 zip）</button>
           <button type="button" class="btn sm tonal" id="ol-select-all">全选</button>
           <button type="button" class="btn sm tonal" id="ol-select-invert">反选</button>
           <button type="button" class="btn sm tonal" id="ol-batch-move"><span class="material-icons-round">drive_file_move</span>移动</button>
@@ -2178,7 +2179,7 @@
       selectInfo.textContent = "已选 " + selected.size + " 项 · 文件共 " +
         fmtBytes(fileBytes) + (dirCount ? "（含 " + dirCount + " 个目录，大小未计）" : "");
       const has = selected.size > 0;
-      ["#ol-batch-move", "#ol-batch-copy", "#ol-batch-remove"].forEach((sel) => {
+      ["#ol-batch-download", "#ol-batch-move", "#ol-batch-copy", "#ol-batch-remove"].forEach((sel) => {
         const b = section.querySelector(sel);
         if (b) b.disabled = !has;
       });
@@ -2323,32 +2324,91 @@
       }
     }
 
+    /* ===== Download: single file direct, folder / batch as one zip =====
+       Trigger order inside Telegram: native downloadFile popup
+       (Bot API 8.0+, hands the signed URL to the system downloader),
+       then openLink (system browser downloads the attachment), then
+       a plain a[download] click outside Telegram. a[download] alone
+       is unreliable in the mini-app webview, so it is only a fallback. */
+    function triggerDownload(url, name) {
+      return new Promise((resolve) => {
+        if (tg && typeof tg.downloadFile === "function") {
+          try {
+            tg.downloadFile({ url, file_name: name }, (accepted) =>
+              resolve(accepted ? "accepted" : "cancelled"));
+            return;
+          } catch { /* fall through to openLink */ }
+        }
+        if (tg && typeof tg.openLink === "function") {
+          try { tg.openLink(url); resolve("opened"); return; } catch { /* fall through */ }
+        }
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = name || "";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        resolve("opened");
+      });
+    }
+    async function startDownload(url, name, packed, count) {
+      const result = await triggerDownload(url, name);
+      if (result === "cancelled") { toast("已取消下载", 2000); return false; }
+      try { tg?.HapticFeedback?.notificationOccurred("success"); } catch {}
+      toast(packed
+        ? "✅ 已开始下载 " + name + "（" + count + " 项打包，链接 30 分钟内有效）"
+        : "✅ 已开始下载 " + name, 3400);
+      return true;
+    }
+    async function downloadPaths(paths, btn) {
+      if (!paths.length) { toast("请先选择要下载的文件"); return; }
+      if (btn && btn.disabled) return;
+      const done = btn ? setBtnLoading(btn, "准备下载…") : null;
+      try {
+        const r = await post("/openlist/download-link", { paths });
+        await startDownload(window.location.origin + r.url, r.name, r.packed, r.count);
+      } catch (e) {
+        toast("❌ 下载失败：" + e.message, 5200);
+        try { tg?.HapticFeedback?.notificationOccurred("error"); } catch {}
+      } finally {
+        if (done) done();
+      }
+    }
+
     async function previewEntry(entry, btn) {
       if (btn && btn.disabled) return;
       const doneBtn = btn ? setBtnLoading(btn, "") : null;
       try {
         const detail = await get("/openlist/get?path=" + encodeURIComponent(entry.path));
         const url = window.location.origin + detail.previewUrl;
+        const downloadUrl = window.location.origin + detail.downloadUrl;
+        const previewActions = [
+          { label: "关闭", primary: false },
+          { label: "下载", primary: true, keepOpen: true, action: async () => {
+            try { await startDownload(downloadUrl, detail.downloadName || entry.name, false, 1); }
+            catch (e) { toast("❌ 下载失败：" + e.message, 5200); }
+          } },
+        ];
         const kind = olKind(entry);
         const meta = fmtBytes(entry.size) + (entry.modified ? " · " + olFmtTime(entry.modified) : "");
         if (kind === "image") {
           modal(entry.name,
             `<div class="ol-preview-meta">${escape(meta)}</div><img class="ol-preview-media" src="${escape(url)}" alt="${escape(entry.name)}" />`,
-            [{ label: "关闭", primary: true }]);
+            previewActions);
         } else if (kind === "video") {
           modal(entry.name,
             `<div class="ol-preview-meta">${escape(meta)}</div><video class="ol-preview-media" src="${escape(url)}" controls playsinline preload="metadata"></video>`,
-            [{ label: "关闭", primary: true }],
+            previewActions,
             () => { const v = $("#modal-body video"); if (v) { v.pause(); v.removeAttribute("src"); v.load(); } });
         } else if (kind === "audio") {
           modal(entry.name,
             `<div class="ol-preview-meta">${escape(meta)}</div><audio class="ol-preview-audio" src="${escape(url)}" controls preload="metadata"></audio>`,
-            [{ label: "关闭", primary: true }],
+            previewActions,
             () => { const a = $("#modal-body audio"); if (a) { a.pause(); a.removeAttribute("src"); a.load(); } });
         } else if (kind === "pdf") {
           modal(entry.name,
             `<div class="ol-preview-meta">${escape(meta)}</div><iframe class="ol-preview-pdf" src="${escape(url)}" title="${escape(entry.name)}"></iframe>`,
-            [{ label: "关闭", primary: true }]);
+            previewActions);
         } else if (kind === "text") {
           const LIMIT = 2 * 1024 * 1024;
           const res = await fetch(url, { headers: { Range: "bytes=0-" + (LIMIT - 1) } });
@@ -2358,16 +2418,17 @@
           modal(entry.name,
             `<div class="ol-preview-meta">${escape(meta)}${truncated ? " · 文件较大，只预览前 2 MB" : ""}</div>` +
             `<pre class="ol-preview-text">${escape(text)}</pre>`,
-            [{ label: "关闭", primary: true }]);
+            previewActions);
         } else {
           modal(entry.name,
-            `<div class="upload-intro">${escape(meta)}<br />此类型暂不支持内嵌预览，可复制预览链接在浏览器打开（30 分钟内有效）。</div>`,
+            `<div class="upload-intro">${escape(meta)}<br />此类型暂不支持内嵌预览，可直接下载，或复制下载链接到浏览器打开（30 分钟内有效）。</div>`,
             [
               { label: "关闭", primary: false },
-              { label: "复制链接", primary: true, keepOpen: true, action: async () => {
-                try { await navigator.clipboard.writeText(url); toast("✅ 预览链接已复制", 2000); }
-                catch { toast("复制失败，请长按链接手动复制：" + url, 6000); }
+              { label: "复制下载链接", primary: false, keepOpen: true, action: async () => {
+                try { await navigator.clipboard.writeText(downloadUrl); toast("✅ 下载链接已复制", 2000); }
+                catch { toast("复制失败，请长按链接手动复制：" + downloadUrl, 6000); }
               } },
+              previewActions[1],
             ]);
         }
       } catch (e) {
@@ -2546,6 +2607,10 @@
       modal(entry.name,
         `<div class="ol-sheet-path">${escape(entry.path)}${menuMeta ? " · " + escape(menuMeta) : ""}</div>`,
         [
+          { label: entry.isDir ? "下载（打包 zip）" : "下载", icon: "download", keepOpen: true, action: async () => {
+            closeModal();
+            await downloadPaths([entry.path], btn);
+          } },
           { label: "重命名", icon: "edit", keepOpen: true, action: () => {
             promptNameModal("重命名", entry.name, "保存", async (name) => {
               if (name === entry.name) { closeModal(); return; }
@@ -2704,6 +2769,8 @@
       renderList();
     };
     section.querySelector("#ol-select-cancel").onclick = () => setSelecting(false);
+    section.querySelector("#ol-batch-download").onclick = (ev) =>
+      downloadPaths([...selected.values()].map((e) => e.path), ev.currentTarget);
     section.querySelector("#ol-batch-move").onclick = (ev) =>
       pickTransferTarget("move", [...selected.values()], ev.currentTarget);
     section.querySelector("#ol-batch-copy").onclick = (ev) =>
