@@ -2933,6 +2933,12 @@
         hideSettingsSave();
         return;
       }
+      if (id === "shift") {
+        form.innerHTML = renderShiftEditor(values);
+        wireShiftEditor(id, form);
+        hideSettingsSave();
+        return;
+      }
       if (id === "status") {
         form.innerHTML = renderStatusEditor(values);
         wireStatusEditor(id, form);
@@ -2966,6 +2972,261 @@
   }
 
   /* ===== Custom editor renderers ===== */
+
+  /* ===== shift 转发方案编辑器 =====
+     添加方案：源 + 目标 + 转发类型 + 处理方案，点「添加方案」一次提交保存。
+     方案列表：点卡片展开详情，在展开区修改设置后点「保存修改」。 */
+  const SHIFT_TYPES = [
+    ["all", "全部"], ["text", "文本"], ["photo", "图片"], ["document", "文件"],
+    ["video", "视频"], ["sticker", "贴纸"], ["animation", "动图"],
+    ["voice", "语音"], ["audio", "音频"],
+  ];
+  function shiftTypeChips(selected) {
+    const sel = new Set(selected && selected.length ? selected : ["all"]);
+    return `<div class="shift-chips" data-shift-types>${SHIFT_TYPES.map(([v, label]) =>
+      `<button type="button" class="shift-chip${sel.has(v) ? " on" : ""}" data-shift-type="${v}">${label}</button>`).join("")}</div>`;
+  }
+  function shiftSwitch(name, label, on) {
+    return `<div class="switch shift-switch"><span>${escape(label)}</span><input type="checkbox" data-shift-field="${name}" ${on ? "checked" : ""} /></div>`;
+  }
+  function shiftPlanForm(prefix, plan) {
+    const p = plan || {};
+    const opts = p.options || [];
+    const types = opts.filter((o) => SHIFT_TYPES.some(([v]) => v === o));
+    const topic = (opts.find((o) => String(o).startsWith("replyTo:")) || "").slice(8);
+    return `
+      ${prefix === "new" ? `
+      <div class="field-group"><label>源</label>
+        <input type="text" data-shift-field="source" maxlength="500" placeholder="@频道用户名 / -100… ID / t.me 链接（含邀请链接）" /></div>
+      <div class="field-group"><label>目标</label>
+        <input type="text" data-shift-field="target" maxlength="500" placeholder="@群组用户名 / -100… ID / t.me 链接" /></div>` : `
+      <div class="field-group"><label>目标</label>
+        <input type="text" data-shift-field="target" maxlength="500" value="${escape(String(p.targetId ?? ""))}" placeholder="@群组用户名 / -100… ID / t.me 链接" />
+        <div class="hint">当前目标：${escape(p.targetLabel || "")}（ID ${escape(String(p.targetId ?? ""))}），改成新目标后点保存修改</div></div>
+      ${shiftSwitch("paused", "暂停此方案", p.paused)}`}
+      <div class="field-group"><label>转发类型</label>${shiftTypeChips(types)}
+        <div class="hint">点选要转发的消息类型；选「全部」转发所有类型</div></div>
+      <div class="field-group"><label>处理方案</label>
+        ${shiftSwitch("silent", "静音转发（silent）", opts.includes("silent"))}
+        ${shiftSwitch("handle_edited", "监听编辑（handle_edited）", opts.includes("handle_edited"))}
+        ${shiftSwitch("whitelist", "白名单模式（仅转发匹配正则）", p.whitelistMode)}
+      </div>
+      <div class="field-group"><label>话题 ID（可选）</label>
+        <input type="text" data-shift-field="topic" maxlength="20" inputmode="numeric" value="${escape(topic)}" placeholder="留空 = 不指定话题" /></div>
+      <div class="field-group"><label>过滤词（黑名单，每行一个）</label>
+        <textarea data-shift-field="filters" maxlength="10000" placeholder="包含任一关键词的消息不转发">${escape((p.filters || []).join("\n"))}</textarea></div>
+      <div class="field-group"><label>白名单正则（每行一个）</label>
+        <textarea data-shift-field="patterns" maxlength="10000" placeholder="白名单模式开启时，任一正则匹配才转发">${escape((p.whitelistPatterns || []).join("\n"))}</textarea></div>`;
+  }
+  function shiftCollectForm(root) {
+    const get = (name) => root.querySelector(`[data-shift-field="${name}"]`);
+    const types = [...root.querySelectorAll("[data-shift-type].on")].map((b) => b.dataset.shiftType);
+    return {
+      source: get("source")?.value.trim() || "",
+      target: get("target")?.value.trim() || "",
+      paused: !!get("paused")?.checked,
+      silent: !!get("silent")?.checked,
+      handleEdited: !!get("handle_edited")?.checked,
+      whitelist: !!get("whitelist")?.checked,
+      topic: get("topic")?.value.trim() || "",
+      filters: get("filters")?.value || "",
+      patterns: get("patterns")?.value || "",
+      types,
+    };
+  }
+  function renderShiftEditor(values) {
+    const plans = Array.isArray(values.rules_detail) ? values.rules_detail : [];
+    const planCards = plans.length ? plans.map((p, i) => `
+      <div class="shift-plan" data-shift-plan="${escape(String(p.sourceId))}">
+        <button type="button" class="shift-plan-head" data-shift-toggle>
+          <span class="shift-plan-main">
+            <span class="shift-plan-title">方案 ${i + 1}：${escape(p.sourceLabel)} → ${escape(p.targetLabel)}</span>
+            <span class="shift-plan-sub">${escape(p.summary || "")}</span>
+          </span>
+          <span class="material-icons-round shift-chevron">expand_more</span>
+        </button>
+        <div class="shift-plan-body hidden">
+          <div class="shift-detail">
+            <div><span>源</span><b>${escape(p.sourceLabel)}（ID ${escape(String(p.sourceId))}）</b></div>
+            <div><span>目标</span><b>${escape(p.targetLabel)}（ID ${escape(String(p.targetId))}）</b></div>
+            <div><span>状态</span><b>${p.paused ? "已暂停" : "运行中"}</b></div>
+            <div><span>选项</span><b>${escape((p.options || []).join(" ") || "all")}</b></div>
+            <div><span>过滤</span><b>${p.whitelistMode ? `白名单 ${(p.whitelistPatterns || []).length} 个正则` : `黑名单 ${(p.filters || []).length} 个关键词`}</b></div>
+            <div><span>创建</span><b>${escape(userListTime(p.created_at) || "—")}</b></div>
+          </div>
+          <div class="shift-edit-title">设置修改</div>
+          <div data-shift-edit-form>${shiftPlanForm("edit", p)}</div>
+          <button type="button" class="btn filled shift-wide" data-shift-save>保存修改</button>
+          <button type="button" class="btn text btn-danger-text shift-wide" data-shift-delete>删除此方案</button>
+        </div>
+      </div>`).join("") : `<div class="empty">暂无转发方案，在上方填写后点「添加方案」</div>`;
+    return `<div class="shift-editor" id="shift-editor">
+      <div class="card shift-card">
+        <div class="card-title">添加方案</div>
+        <div data-shift-new-form>${shiftPlanForm("new", null)}</div>
+        <button type="button" class="btn filled shift-wide" id="shift-add">添加方案</button>
+        <div class="hint">同源已有方案时将覆盖为新方案；保存后出现在下方方案列表</div>
+      </div>
+      <div class="info-section-title">方案列表（共 ${plans.length} 个，点开查看与修改）</div>
+      <div class="shift-plans">${planCards}</div>
+      <details class="card shift-card">
+        <summary class="card-title">全局配置与统计</summary>
+        ${shiftSwitch("cfg_auto_clean", "自动清理旧统计", values.cfg_auto_clean)}
+        <div class="field-group"><label>统计保留天数</label>
+          <input type="number" data-shift-field="cfg_retention_days" min="1" max="365" value="${escape(String(values.cfg_retention_days ?? 30))}" /></div>
+        ${shiftSwitch("cfg_chain", "链式转发", values.cfg_chain)}
+        <div class="field-group"><label>转发统计（只读）</label>
+          <textarea readonly maxlength="20000">${escape(String(values.stats_overview || ""))}</textarea></div>
+        <div class="field-group"><label>备份任务状态（只读）</label>
+          <textarea readonly maxlength="20000">${escape(String(values.backups_overview || ""))}</textarea></div>
+      </details>
+      <details class="card shift-card">
+        <summary class="card-title">历史备份</summary>
+        <div class="field-group"><label>备份源</label>
+          <input type="text" data-shift-field="backup_source" maxlength="500" placeholder="@频道用户名 / -100… ID / t.me 链接" /></div>
+        <div class="field-group"><label>备份目标</label>
+          <input type="text" data-shift-field="backup_target" maxlength="500" placeholder="@群组用户名 / -100… ID / t.me 链接" /></div>
+        ${shiftSwitch("backup_asc", "正序（旧→新）", values.backup_asc)}
+        <button type="button" class="btn filled shift-wide" id="shift-backup-start">启动备份</button>
+        <div class="field-group"><label>恢复任务 ID</label>
+          <input type="text" data-shift-field="backup_resume_id" maxlength="200" value="${escape(String(values.backup_resume_id || ""))}" placeholder="backup_…" /></div>
+        <button type="button" class="btn tonal shift-wide" id="shift-backup-resume">恢复中断任务</button>
+      </details>
+      <details class="card shift-card">
+        <summary class="card-title">导入 / 导出 / 清理</summary>
+        <div class="field-group"><label>导出规则（Base64，只读）</label>
+          <textarea readonly maxlength="200000">${escape(String(values.export_data || ""))}</textarea></div>
+        <div class="field-group"><label>导入规则（Base64，覆盖全部）</label>
+          <textarea data-shift-field="import_data" maxlength="200000" placeholder="粘贴导出的 Base64"></textarea></div>
+        <button type="button" class="btn tonal shift-wide" id="shift-import">导入并覆盖全部方案</button>
+        <button type="button" class="btn text shift-wide" id="shift-clean">清理损坏规则</button>
+        <button type="button" class="btn text shift-wide" id="shift-migrate">迁移到 lowdb</button>
+      </details>
+    </div>`;
+  }
+  function wireShiftEditor(id, form) {
+    const root = form.querySelector("#shift-editor");
+    if (!root) return;
+    const ruleKey = (sourceId, field) => `rule_${String(sourceId).replace("-", "m")}_${field}`;
+    const busy = async (btn, label, patch, doneLabel) => {
+      if (btn.disabled) return false;
+      const done = setBtnLoading(btn, label);
+      try {
+        const ok = await hotSave(id, patch, btn, doneLabel);
+        if (ok) await loadSettingsDetail(id);
+        return ok;
+      } finally { done(); }
+    };
+    root.addEventListener("click", async (e) => {
+      const chip = e.target.closest("[data-shift-type]");
+      if (chip) {
+        const box = chip.closest("[data-shift-types]");
+        if (chip.dataset.shiftType === "all") {
+          box.querySelectorAll("[data-shift-type]").forEach((b) => b.classList.toggle("on", b === chip));
+        } else {
+          chip.classList.toggle("on");
+          box.querySelector('[data-shift-type="all"]')?.classList.remove("on");
+          if (!box.querySelector("[data-shift-type].on")) {
+            box.querySelector('[data-shift-type="all"]')?.classList.add("on");
+          }
+        }
+        return;
+      }
+      const toggle = e.target.closest("[data-shift-toggle]");
+      if (toggle) {
+        const plan = toggle.closest(".shift-plan");
+        const body = plan.querySelector(".shift-plan-body");
+        const open = body.classList.toggle("hidden") === false;
+        plan.classList.toggle("open", open);
+        return;
+      }
+      if (e.target.closest("#shift-add")) {
+        const btn = e.target.closest("#shift-add");
+        const v = shiftCollectForm(root.querySelector("[data-shift-new-form]"));
+        if (!v.source || !v.target) { toast("请先填写源和目标"); return; }
+        if (v.topic && !/^\d+$/.test(v.topic)) { toast("话题 ID 必须是数字"); return; }
+        await busy(btn, "保存中…", {
+          new_source: v.source, new_target: v.target,
+          new_silent: v.silent, new_handle_edited: v.handleEdited,
+          new_types: v.types.join(" "), new_topic: v.topic,
+          new_filters: v.filters, new_whitelist: v.whitelist,
+          new_patterns: v.patterns, new_create: true,
+        }, "方案已保存");
+        return;
+      }
+      const saveBtn = e.target.closest("[data-shift-save]");
+      if (saveBtn) {
+        const plan = saveBtn.closest(".shift-plan");
+        const sourceId = plan.dataset.shiftPlan;
+        const v = shiftCollectForm(plan.querySelector("[data-shift-edit-form]"));
+        if (!v.target) { toast("目标不能为空"); return; }
+        if (v.topic && !/^\d+$/.test(v.topic)) { toast("话题 ID 必须是数字"); return; }
+        const options = [...v.types];
+        if (v.silent) options.push("silent");
+        if (v.handleEdited) options.push("handle_edited");
+        if (v.topic) options.push("replyTo:" + v.topic);
+        await busy(saveBtn, "保存中…", {
+          [ruleKey(sourceId, "target")]: v.target,
+          [ruleKey(sourceId, "paused")]: v.paused,
+          [ruleKey(sourceId, "options")]: options.join(" "),
+          [ruleKey(sourceId, "filters")]: v.filters,
+          [ruleKey(sourceId, "whitelist")]: v.whitelist,
+          [ruleKey(sourceId, "patterns")]: v.patterns,
+        }, "方案修改已保存");
+        return;
+      }
+      const delBtn = e.target.closest("[data-shift-delete]");
+      if (delBtn) {
+        const plan = delBtn.closest(".shift-plan");
+        const sourceId = plan.dataset.shiftPlan;
+        const title = plan.querySelector(".shift-plan-title")?.textContent || "此方案";
+        modal("删除方案", `确定删除 <b>${escape(title)}</b>？删除后不再转发。`, [
+          { label: "取消", primary: false },
+          { label: "删除", primary: true, danger: true, action: async () => {
+            await busy(delBtn, "删除中…", { [ruleKey(sourceId, "delete")]: true }, "方案已删除");
+          } },
+        ]);
+        return;
+      }
+      const simple = [
+        ["#shift-backup-start", "启动中…", () => ({
+          backup_source: root.querySelector('[data-shift-field="backup_source"]').value.trim(),
+          backup_target: root.querySelector('[data-shift-field="backup_target"]').value.trim(),
+          backup_asc: root.querySelector('[data-shift-field="backup_asc"]').checked,
+          backup_start: true,
+        }), "备份已启动"],
+        ["#shift-backup-resume", "恢复中…", () => ({
+          backup_resume_id: root.querySelector('[data-shift-field="backup_resume_id"]').value.trim(),
+          backup_resume: true,
+        }), "备份恢复已启动"],
+        ["#shift-clean", "清理中…", () => ({ clean_broken: true }), "损坏规则已清理"],
+        ["#shift-migrate", "迁移中…", () => ({ migrate_lowdb: true }), "已迁移到 lowdb"],
+      ];
+      for (const [sel, label, make, doneLabel] of simple) {
+        const btn = e.target.closest(sel);
+        if (btn) { await busy(btn, label, make(), doneLabel); return; }
+      }
+      const importBtn = e.target.closest("#shift-import");
+      if (importBtn) {
+        const data = root.querySelector('[data-shift-field="import_data"]').value.trim();
+        if (!data) { toast("请先粘贴导入数据"); return; }
+        modal("导入覆盖", "导入将覆盖现有全部方案，不可撤销。确定继续？", [
+          { label: "取消", primary: false },
+          { label: "导入覆盖", primary: true, danger: true, action: async () => {
+            await busy(importBtn, "导入中…", { import_data: data, import_confirm: true }, "规则已导入");
+          } },
+        ]);
+      }
+    });
+    // 全局配置热生效
+    root.querySelectorAll('[data-shift-field^="cfg_"]').forEach((el) => {
+      el.addEventListener("change", () => {
+        const key = el.dataset.shiftField;
+        const v = el.type === "checkbox" ? el.checked : Number(el.value) || 30;
+        hotSave(id, { [key]: v }, el, "全局配置已生效");
+      });
+    });
+  }
 
   function renderAliasEditor(values) {
     const entries = (() => { try { return JSON.parse(values.entries || "{}"); } catch { return {}; } })();

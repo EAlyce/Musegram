@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.0
+// @musegram-plugin-version: 1.2.0
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import path from "path";
 import Database from "better-sqlite3";
@@ -726,6 +726,18 @@ async function resolveTarget(
     return await client.getEntity(Number(targetInput.trim()));
   }
 
+  // 邀请链接 t.me/+hash / t.me/joinchat/hash：已加入则直接解析出对话
+  const invite = targetInput.trim().match(
+    /^(?:https?:\/\/)?(?:t\.me|telegram\.me)\/(?:\+|joinchat\/)([A-Za-z0-9_-]+)\/?$/i
+  );
+  if (invite) {
+    const checked: any = await client.invoke(
+      new Api.messages.CheckChatInvite({ hash: invite[1] })
+    );
+    if (checked?.chat) return checked.chat;
+    throw new Error("邀请链接对应的对话尚未加入，请先在 Telegram 里加入后再添加方案");
+  }
+
   return await client.getEntity(targetInput);
 }
 
@@ -1372,6 +1384,9 @@ const panelPending = {
   newHandleEdited: false,
   newTypes: [] as string[],
   newTopic: "",
+  newFilters: "",
+  newWhitelist: false,
+  newPatterns: "",
   importData: "",
   backupSource: "",
   backupTarget: "",
@@ -1416,7 +1431,7 @@ function panelRuleKey(sourceId: number, field: string): string {
 function parsePanelRuleKey(
   key: string
 ): { sourceId: number; field: string } | null {
-  const m = key.match(/^rule_(m?\d+)_(paused|options|filters|whitelist|patterns|delete)$/);
+  const m = key.match(/^rule_(m?\d+)_(paused|options|filters|whitelist|patterns|delete|target)$/);
   if (!m) return null;
   return { sourceId: Number(m[1].replace(/^m/, "-")), field: m[2] };
 }
@@ -1527,13 +1542,13 @@ async function panelCreateRule(): Promise<void> {
   let target: any;
   try {
     source = await resolveTarget(client, sourceInput, 0);
-  } catch {
-    throw new Error(`源对话无效: ${sourceInput}（请检查频道/群组 ID 或用户名）`);
+  } catch (e: any) {
+    throw new Error(e?.message?.includes("尚未加入") ? e.message : `源对话无效: ${sourceInput}（请检查频道/群组 ID、用户名或邀请链接）`);
   }
   try {
     target = await resolveTarget(client, targetInput, 0);
-  } catch {
-    throw new Error(`目标对话无效: ${targetInput}（请检查频道/群组 ID 或用户名）`);
+  } catch (e: any) {
+    throw new Error(e?.message?.includes("尚未加入") ? e.message : `目标对话无效: ${targetInput}（请检查频道/群组 ID、用户名或邀请链接）`);
   }
   const sourceId = normalizeChatId(source);
   const targetId = normalizeChatId(target);
@@ -1557,13 +1572,23 @@ async function panelCreateRule(): Promise<void> {
     } catch {}
   }
   // 与命令 set 语义一致：同源已有规则直接覆盖，过滤词重置为空
+  const patterns = [...new Set(splitPanelLines(panelPending.newPatterns))].slice(0, 100);
+  for (const pattern of patterns) {
+    try {
+      new RegExp(pattern, "i");
+    } catch {
+      throw new Error(`无效的白名单正则: ${pattern}`);
+    }
+  }
   const rule: ShiftRule = {
     target_id: targetId,
     options: Array.from(options),
     target_type: source.className === "User" ? "user" : "chat",
     paused: false,
     created_at: new Date().toISOString(),
-    filters: [],
+    filters: [...new Set(splitPanelLines(panelPending.newFilters))].slice(0, 200),
+    whitelistMode: panelPending.newWhitelist,
+    whitelistPatterns: patterns,
   };
   if (useLowdb) {
     rule.source_display = sourceDisplay || htmlEscape(getDisplayName(source));
@@ -1573,6 +1598,12 @@ async function panelCreateRule(): Promise<void> {
   panelPending.newSource = "";
   panelPending.newTarget = "";
   panelPending.newTopic = "";
+  panelPending.newFilters = "";
+  panelPending.newPatterns = "";
+  panelPending.newWhitelist = false;
+  panelPending.newSilent = false;
+  panelPending.newHandleEdited = false;
+  panelPending.newTypes = [];
 }
 
 async function panelImportRules(): Promise<void> {
@@ -1631,7 +1662,7 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
   id: "shift",
   title: "shift 转发规则",
   description:
-    "智能转发：规则列表与暂停/恢复/删除、新增规则、过滤词与白名单正则、全局配置、统计与备份状态、导出/导入。所有修改热生效；新增/删除规则后重新打开本页刷新列表",
+    "智能转发方案：填写源和目标、选择转发类型与处理方案后点「添加方案」保存；方案列表点开可查看详情并修改设置。所有修改热生效",
   category: "插件配置",
   icon: "🚀",
   getSchema: async (): Promise<PanelSettingField[]> => {
@@ -1651,6 +1682,13 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
     rules.forEach(({ sourceId, rule }, i) => {
       const title = `规则 ${i + 1}：${ruleSourceLabel(sourceId, rule)} → ${ruleTargetLabel(rule)}`;
       fields.push(
+        {
+          key: panelRuleKey(sourceId, "target"),
+          label: `${title} · 目标`,
+          type: "string",
+          placeholder: "@群组用户名 / -100… ID / t.me 链接",
+          description: "修改转发目标，保存后热生效；源不变，过滤词与白名单保留",
+        },
         {
           key: panelRuleKey(sourceId, "paused"),
           label: `${title} · 暂停`,
@@ -1727,6 +1765,25 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
         type: "string",
         placeholder: "留空 = 不指定话题",
         description: "目标为论坛群组时转发到该话题，等同命令的目标|TopicID",
+      },
+      {
+        key: "new_filters",
+        label: "新增规则 · 过滤词（黑名单）",
+        type: "textarea",
+        description: "每行一个关键词，包含任一关键词不转发；白名单模式开启时不生效",
+      },
+      {
+        key: "new_whitelist",
+        label: "新增规则 · 白名单模式",
+        type: "boolean",
+        description: "开启后仅转发匹配白名单正则的消息",
+      },
+      {
+        key: "new_patterns",
+        label: "新增规则 · 白名单正则",
+        type: "textarea",
+        collapseWhen: { key: "new_whitelist", equals: false },
+        description: "每行一个正则表达式（不区分大小写）",
       },
       {
         key: "new_create",
@@ -1860,6 +1917,22 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
       new_handle_edited: panelPending.newHandleEdited,
       new_types: panelPending.newTypes.join(" "),
       new_topic: panelPending.newTopic,
+      new_filters: panelPending.newFilters,
+      new_whitelist: panelPending.newWhitelist,
+      new_patterns: panelPending.newPatterns,
+      rules_detail: rules.map(({ sourceId, rule }) => ({
+        sourceId,
+        sourceLabel: ruleSourceLabel(sourceId, rule),
+        targetId: rule.target_id,
+        targetLabel: ruleTargetLabel(rule),
+        paused: !!rule.paused,
+        options: rule.options || [],
+        filters: rule.filters || [],
+        whitelistMode: !!rule.whitelistMode,
+        whitelistPatterns: rule.whitelistPatterns || [],
+        created_at: rule.created_at || "",
+        summary: ruleSummary(sourceId, rule),
+      })),
       new_create: false,
       cfg_auto_clean: cfg.autoCleanOldStats,
       cfg_retention_days: cfg.statsRetentionDays,
@@ -1879,6 +1952,7 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
       migrate_lowdb: false,
     };
     for (const { sourceId, rule } of rules) {
+      values[panelRuleKey(sourceId, "target")] = String(rule.target_id);
       values[panelRuleKey(sourceId, "paused")] = !!rule.paused;
       values[panelRuleKey(sourceId, "options")] = (rule.options || []).join(" ");
       values[panelRuleKey(sourceId, "filters")] = (rule.filters || []).join("\n");
@@ -1897,7 +1971,8 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
         key === "rules_overview" ||
         key === "stats_overview" ||
         key === "backups_overview" ||
-        key === "export_data"
+        key === "export_data" ||
+        key === "rules_detail"
       ) {
         continue;
       }
@@ -1919,6 +1994,15 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
           continue;
         case "new_topic":
           panelPending.newTopic = String(value ?? "");
+          continue;
+        case "new_filters":
+          panelPending.newFilters = String(value ?? "");
+          continue;
+        case "new_whitelist":
+          panelPending.newWhitelist = value === true;
+          continue;
+        case "new_patterns":
+          panelPending.newPatterns = String(value ?? "");
           continue;
         case "import_data":
           panelPending.importData = String(value ?? "");
@@ -1967,7 +2051,30 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
       const entry = getAllShiftRules().find((r) => r.sourceId === sourceId);
       if (!entry) throw new Error(`规则不存在（可能已被删除）: ${sourceId}，请重新打开本页刷新`);
       const rule = entry.rule;
-      if (field === "paused") {
+      if (field === "target") {
+        const targetInput = normalizePanelChatInput(String(value ?? ""));
+        if (!targetInput) throw new Error("目标不能为空");
+        if (targetInput === String(rule.target_id)) continue;
+        const client = await getGlobalClient();
+        let target: any;
+        try {
+          target = await resolveTarget(client, targetInput, 0);
+        } catch (e: any) {
+          throw new Error(e?.message?.includes("尚未加入") ? e.message : `目标对话无效: ${targetInput}`);
+        }
+        const targetId = normalizeChatId(target);
+        if (targetId === rule.target_id) continue;
+        const { isCircular, message } = await isCircularForward(sourceId, targetId);
+        if (isCircular) throw new Error(message);
+        rule.target_id = targetId;
+        if (useLowdb) {
+          try {
+            rule.target_display = (await formatEntity(target)).display;
+          } catch {
+            rule.target_display = htmlEscape(getDisplayName(target));
+          }
+        }
+      } else if (field === "paused") {
         rule.paused = value === true;
       } else if (field === "options") {
         const options = [...new Set(splitPanelTags(value))];

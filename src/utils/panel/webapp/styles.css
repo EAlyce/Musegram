@@ -811,3 +811,32 @@ button,.chip,.segment,.nav-item,.list-item,.ol-entry{touch-action:manipulation}
 @media (prefers-reduced-motion:reduce){
   .res-fill,.stream-fill,.segmented-thumb{transition:none!important}
 }
+
+/* shift 转发方案编辑器 */
+.shift-editor{display:flex;flex-direction:column;gap:14px}
+.shift-card{display:flex;flex-direction:column;gap:12px;margin-bottom:0}
+.shift-card summary{cursor:pointer;list-style:none}
+.shift-card summary::-webkit-details-marker{display:none}
+.shift-wide{width:100%;padding:12px 18px}
+.shift-chips{display:flex;flex-wrap:wrap;gap:8px}
+.shift-chip{border:0;cursor:pointer;font:inherit;font-size:13.5px;font-weight:600;
+  padding:8px 14px;border-radius:999px;background:var(--fill);color:var(--text2)}
+.shift-chip.on{background:var(--ios-blue);color:#fff}
+.shift-switch{background:var(--fill2);border-radius:14px;padding:10px 14px}
+.shift-plans{display:flex;flex-direction:column;gap:10px}
+.shift-plan{background:var(--card-solid);border:.5px solid var(--sep);border-radius:18px;overflow:hidden}
+.shift-plan-head{display:flex;align-items:center;gap:10px;width:100%;border:0;cursor:pointer;
+  font:inherit;text-align:left;background:transparent;color:var(--text);padding:14px 16px}
+.shift-plan-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.shift-plan-title{font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.shift-plan-sub{font-size:12.5px;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.shift-chevron{color:var(--text3);transition:transform .2s ease;flex:none}
+.shift-plan.open .shift-chevron{transform:rotate(180deg)}
+.shift-plan-body{display:flex;flex-direction:column;gap:12px;padding:0 16px 16px}
+.shift-detail{display:flex;flex-direction:column;background:var(--fill2);border-radius:14px;padding:6px 14px}
+.shift-detail>div{display:flex;gap:12px;padding:8px 0;border-bottom:.5px solid var(--sep);font-size:13.5px}
+.shift-detail>div:last-child{border-bottom:0}
+.shift-detail span{color:var(--text2);flex:none;min-width:36px}
+.shift-detail b{font-weight:600;word-break:break-all}
+.shift-edit-title{font-size:15px;font-weight:600;margin-top:2px}
+[data-shift-new-form],[data-shift-edit-form]{display:flex;flex-direction:column;gap:12px}
