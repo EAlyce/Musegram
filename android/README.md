@@ -21,6 +21,15 @@
 - 隧道模式下地址会变：地址变化后需回面板首页复制新 Token 重新连接；
   固定域名用户不受影响。
 
+## 版本规则
+
+主版本跟仓库走（`package.json` 的 SemVer），小版本为构建时间
+（年月日时分，Asia/Shanghai）：文件名
+`Musegram-<主版本>_<年月日时分>.apk`，versionName 与文件名逐字
+一致。面板功能由服务端下发，App 只是外壳，服务端升版不需要
+重装 App；面板概览同时显示面板版本与客户端版本。完整规范见
+仓库 `docs/VERSIONING.md`。
+
 ## 构建
 
 需要 JDK 17、Android SDK（build-tools 34、platform android-34）、clang、zip。

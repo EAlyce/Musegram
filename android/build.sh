@@ -20,8 +20,14 @@ KEYSTORE_PASS="${KEYSTORE_PASS:-android}"
 VERSION="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' ../package.json | head -1)"
 [ -n "$VERSION" ] || VERSION="$(grep -o 'android:versionName="[^"]*"' AndroidManifest.xml | cut -d'"' -f2)"
 BUILD_TS="${BUILD_TS:-$(TZ=Asia/Shanghai date +%Y%m%d%H%M)}"
+# 统一版本规则见 docs/VERSIONING.md：主版本跟仓库 package.json，
+# 小版本为构建时间；versionName 与文件名逐字一致，versionCode 由
+# BUILD_TS 确定性推导（分钟级 Unix 时间戳），三者永远对得上。
+echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "主版本不是 SemVer: $VERSION" >&2; exit 1; }
+echo "$BUILD_TS" | grep -Eq '^[0-9]{12}$' || { echo "BUILD_TS 必须是年月日时分 12 位: $BUILD_TS" >&2; exit 1; }
 VERSION_NAME="${VERSION}_${BUILD_TS}"
-VERSION_CODE="$(( $(date +%s) / 60 ))"
+VERSION_CODE="$(( $(TZ=Asia/Shanghai date -d "${BUILD_TS:0:4}-${BUILD_TS:4:2}-${BUILD_TS:6:2} ${BUILD_TS:8:2}:${BUILD_TS:10:2}" +%s) / 60 ))"
+echo "Musegram $VERSION_NAME (versionCode $VERSION_CODE)"
 
 FFMPEGKIT_VERSION="8.1.7"
 FFMPEGKIT_AAR="ffmpeg-kit-full-gpl-${FFMPEGKIT_VERSION}.aar"

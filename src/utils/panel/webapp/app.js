@@ -639,7 +639,7 @@
       }
 
       const stats = [
-        { label: "版本", value: escape(status.version || "-") },
+        { label: "面板版本", value: escape(status.version || "-") },
         { label: "插件数", value: status.pluginCount ?? "-" },
         { label: "命令数", value: status.commandCount ?? "-" },
         { label: "内置", value: status.builtinCount ?? "-" },
@@ -687,6 +687,12 @@
               <div class="info-label">MTProto</div>
               <div class="info-value" id="dyn-mtproto">-</div>
             </div>
+            ${(window.MusegramNative && window.MusegramNative.getVersion) ? `
+            <div class="info-row">
+              <div class="info-icon"><span class="material-icons-round">phone_android</span></div>
+              <div class="info-label">客户端版本</div>
+              <div class="info-value">${escape(window.MusegramNative.getVersion() || "-")}</div>
+            </div>` : ""}
           </div>
         </div>
 
@@ -2532,11 +2538,26 @@
           } },
         ];
         const kind = olKind(entry);
-        if (kind === "video" && window.MusegramNative && window.MusegramNative.playVideo) {
-          previewActions.splice(1, 0, { label: "全屏播放", primary: true, keepOpen: true, action: () => {
+        if (kind === "video") {
+          // 全屏播放三端一致：App 内走原生 FFmpeg 播放器，面板
+          // （Telegram 小程序/浏览器）走 HTML5 全屏，横屏锁定尽力而为。
+          previewActions.splice(1, 0, { label: "全屏播放", primary: true, keepOpen: true, action: async () => {
             const v = $("#modal-body video");
-            if (v) v.pause();
-            window.MusegramNative.playVideo(url, entry.name);
+            if (window.MusegramNative && window.MusegramNative.playVideo) {
+              if (v) v.pause();
+              window.MusegramNative.playVideo(url, entry.name);
+              return;
+            }
+            if (!v) return;
+            try {
+              if (v.requestFullscreen) await v.requestFullscreen();
+              else if (v.webkitEnterFullscreen) v.webkitEnterFullscreen();
+              else if (v.webkitRequestFullscreen) v.webkitRequestFullscreen();
+              if (screen.orientation && screen.orientation.lock) {
+                try { await screen.orientation.lock("landscape"); } catch (_) {}
+              }
+              await v.play();
+            } catch (e) { toast("❌ 全屏失败：" + e.message, 4200); }
           } });
         }
         const meta = fmtBytes(entry.size) + (entry.modified ? " · " + olFmtTime(entry.modified) : "");

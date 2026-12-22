@@ -17,6 +17,11 @@ jobs:
         with:
           fetch-depth: 0
 
+      # 统一版本规则见 docs/VERSIONING.md；APK 因签名密钥不入库，
+      # 不在 CI 构建，由维护者发版时构建上传到对应 Release。
+      - name: Version consistency check
+        run: node scripts/version-check.mjs
+
       - name: Check new commits and release patch version
         env:
           GH_TOKEN: ${{ github.token }}
@@ -59,5 +64,6 @@ jobs:
             git commit -m "chore(release): ${NEW_TAG} [skip ci]"
             git push origin HEAD:main
           fi
+          node scripts/version-check.mjs "$NEW_TAG"
           gh release create "$NEW_TAG" --title "$NEW_TAG" --notes-file /tmp/release-notes.md --target "$(git rev-parse HEAD)"
           echo "Released $NEW_TAG"

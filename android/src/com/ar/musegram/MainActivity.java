@@ -418,6 +418,16 @@ public class MainActivity extends Activity {
 
     /** Native bridge exposed to the panel page as window.MusegramNative. */
     private class NativeBridge {
+        /** Panel shows this as 客户端版本 next to the server 面板版本. */
+        @JavascriptInterface
+        public String getVersion() {
+            try {
+                return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            } catch (Exception e) {
+                return "";
+            }
+        }
+
         @JavascriptInterface
         public void playVideo(String url, String title) {
             if (url == null || !url.startsWith("https://")) return;

@@ -272,21 +272,14 @@ release 与 Telegram 官方 schema layer，变化时开 issue 报告；能干净
 
 ## 版本标准
 
-框架与插件采用相互独立的 SemVer 版本号，每位不设上限。框架版本唯一
-来源是 `package.json` 的 `version`，帮助、更新检查、登录设备显示与
-User-Agent 均读取该值。GitHub Release 标签为 `v<version>`，由
-daily-release workflow 每日北京时间 01:00 检查新提交后自动发布，
-无新提交则跳过；升位规则按提交类型确定，0.x 阶段破坏性变更与新
-功能均升 minor，1.0.0 由人工设定。Release 说明以专业书面语撰写，
-按变更类别分组，提交明细折叠于文末。
-
-插件版本记录于 `plugins.json`，插件文件头另有一行
-`// @musegram-plugin-version: x.y.z` 与清单保持一致。插件文件变更时
-运行 `node scripts/plugin-manifest.mjs bump <插件名> [patch|minor|major]`
-升版并刷新哈希；`node scripts/plugin-manifest.mjs check` 校验清单、
-文件头版本、哈希与本 README 计数和清单一致，推送前应运行该校验；
-`node scripts/plugin-manifest.mjs generate` 重新生成清单与 README
-插件计数和清单。
+全项目一套版本规则，详见 [docs/VERSIONING.md](docs/VERSIONING.md)。
+主版本唯一来源是 `package.json` 的 `version`（SemVer，每位不设
+上限；`feat:` 升 minor，破坏性变更升 major，0.x 阶段均升 minor，
+1.0.0 人工设定）。Git 标签与 Release 为 `v<version>`；面板概览
+显示 `x.y.z(提交短号)`，括号内仅供排障；Android 安装包文件名为
+`Musegram-<version>_<年月日时分>.apk`，主版本跟仓库、小版本为
+构建时间，versionName 与文件名逐字一致。插件与协议层各自独立
+SemVer。推送前可运行 `node scripts/version-check.mjs` 校验一致性。
 
 ## 迁移说明（旧名称兼容已移除）
 
