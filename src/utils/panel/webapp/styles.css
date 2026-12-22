@@ -723,3 +723,54 @@ span.ol-crumb{cursor:default}
 @media (prefers-reduced-motion:reduce){
   .ol-entry-menu.loading::after,.icon-btn.loading::after{animation:none}
 }
+
+/* ===== Performance pass: frame rate =====
+   Root cause of scroll jank: every card/list row carried
+   backdrop-filter blur(20px)+saturate and a 28px-blur shadow, so a
+   123-item shop list repainted a full-screen blur per row per frame.
+   Cards sit on a flat background, so the blur was invisible anyway.
+   Frosted glass stays only on the few fixed/sticky surfaces
+   (app bar, tab bar, select bar) at a cheaper radius. */
+.card,.list-item,.boot-card,.empty,.source-info{
+  backdrop-filter:none;-webkit-backdrop-filter:none;background:var(--card-solid)}
+.list-item{box-shadow:0 1px 3px rgba(0,0,0,.05)}
+body.tg-dark .list-item{box-shadow:none}
+@media(prefers-color-scheme:dark){.list-item{box-shadow:none}}
+.app-bar{backdrop-filter:blur(16px) saturate(160%);-webkit-backdrop-filter:blur(16px) saturate(160%)}
+.nav-bar{backdrop-filter:blur(16px) saturate(160%);-webkit-backdrop-filter:blur(16px) saturate(160%)}
+.ol-select-bar{backdrop-filter:blur(16px) saturate(160%);-webkit-backdrop-filter:blur(16px) saturate(160%)}
+/* Full-screen / animated surfaces: no backdrop blur (repainted every
+   animation frame over the whole list). Dim + solid card reads the same. */
+.modal,.modal-overlay{backdrop-filter:none;-webkit-backdrop-filter:none}
+.toast{backdrop-filter:none;-webkit-backdrop-filter:none}
+.stream-box{background:var(--card-solid);backdrop-filter:none;-webkit-backdrop-filter:none}
+.modal-sheet .modal-card{background:var(--card-solid);backdrop-filter:none;-webkit-backdrop-filter:none}
+/* Long lists: skip layout/paint for off-screen rows. intrinsic-size
+   `auto` remembers each row's real height after first render. */
+.list-item{content-visibility:auto;contain-intrinsic-size:auto 72px}
+.plugin-card{content-visibility:auto;contain-intrinsic-size:auto 96px}
+.ol-entry-row{content-visibility:auto;contain-intrinsic-size:auto 56px}
+.ol-trash-row{content-visibility:auto;contain-intrinsic-size:auto 60px}
+.user-list-row{content-visibility:auto;contain-intrinsic-size:auto 56px}
+.help-cmd-row{content-visibility:auto;contain-intrinsic-size:auto 44px}
+.log-line{content-visibility:auto;contain-intrinsic-size:auto 18px}
+/* Stagger only the first screenful; animating all 123 rows forced
+   123 composited layers and kept off-screen rows invisible till delay. */
+.list-enter-left>.list-item:nth-child(n+9),.list-enter-right>.list-item:nth-child(n+9),
+.list-enter-fade>.list-item:nth-child(n+9),.list-enter-fade>.plugin-card:nth-child(n+9){animation:none}
+.list-enter-left,.list-enter-right{animation-duration:.22s}
+.list-enter-fade,.page-enter{animation-duration:.2s}
+.list-enter-left>.list-item,.list-enter-right>.list-item,
+.list-enter-fade>.list-item,.list-enter-fade>.plugin-card{animation-duration:.22s}
+/* Switch knob: transform (compositor) instead of left (layout). */
+input[type=checkbox]::after{transition:transform .2s}
+input[type=checkbox]:checked::after{left:2px;transform:translateX(20px)}
+/* Field fold: drop filter transition/grayscale (full-subtree repaint);
+   opacity already signals disabled. */
+.field-group{transition:opacity .22s ease,height .24s ease}
+.field-group.field-disabled{filter:none}
+/* Scroll container: keep momentum, stop scroll chaining repaints. */
+.content{overscroll-behavior:contain}
+/* Home wrapper is a container, not a card: transparent so inner
+   solid cards keep their separation without a nested white slab. */
+#home-status{background:transparent;box-shadow:none}

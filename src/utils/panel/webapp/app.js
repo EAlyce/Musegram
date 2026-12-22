@@ -1735,6 +1735,13 @@
         : f.collapseWhen ? [f.collapseWhen] : [];
       // Temporarily inactive (disabledWhen) folds too, every field type.
       const folded = off || conds.some((c) => conditionMatches(form, c));
+      // Perf: this runs on every keystroke (input event). When the
+      // field's state is unchanged, skip the subtree scan + attribute
+      // writes below — typing in a many-field form (pmcaptcha/shift)
+      // otherwise re-queries every control per character.
+      const stateKey = (off ? "1" : "0") + (folded ? "1" : "0");
+      if (group.dataset.disabledState === stateKey) return;
+      group.dataset.disabledState = stateKey;
       group.classList.toggle("field-disabled", off && !folded);
       group.setAttribute("aria-disabled", off || folded ? "true" : "false");
       group.querySelectorAll("input,select,textarea,button").forEach((el) => {

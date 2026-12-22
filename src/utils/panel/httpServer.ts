@@ -940,6 +940,19 @@ function sendStaticFile(
     "Content-Type": type,
     "Cache-Control": cacheControl,
   };
+  // ETag revalidation: js/css stay no-cache (updates apply on next
+  // open) but unchanged files answer 304 with no body instead of
+  // re-sending ~50KB gzip on every panel open.
+  if (ext !== ".html") {
+    const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
+    headers.ETag = etag;
+    const inm = req?.headers["if-none-match"];
+    if (inm && inm.split(",").some((t) => t.trim() === etag || t.trim() === "*")) {
+      res.writeHead(304, headers);
+      res.end();
+      return;
+    }
+  }
   if (!GZIP_EXTS.has(ext)) {
     const buf = fs.readFileSync(filePath);
     res.writeHead(200, { ...headers, "Content-Length": String(buf.length) });
