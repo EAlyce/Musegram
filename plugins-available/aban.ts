@@ -1,5 +1,5 @@
-// @musegram-plugin-version: 1.0.2
-import { Plugin } from "@utils/pluginBase";
+// @musegram-plugin-version: 1.1.0
+import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { getCurrentGenerationContext } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
 import { getGlobalClient } from "@utils/runtimeManager";
@@ -1537,6 +1537,17 @@ class CommandHandlers {
   }
 }
 
+function applyAbanPanelConfig(patch: Record<string, unknown>): void {
+  const num = (v: unknown, min: number, max: number) =>
+    typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.round(v))) : null;
+  const m = num(patch.message_auto_delete, 0, 3600);
+  if (m !== null) CONFIG.MESSAGE_AUTO_DELETE = m;
+  const h = num(patch.help_auto_delete, 0, 3600);
+  if (h !== null) CONFIG.HELP_AUTO_DELETE = h;
+  const b = num(patch.batch_concurrency, 1, 16);
+  if (b !== null) CONFIG.BATCH_CONCURRENCY = b;
+}
+
 // ==================== 插件主类 ====================
 class AbanPlugin extends Plugin {
   description: string = HELP_TEXT;
@@ -1557,6 +1568,48 @@ class AbanPlugin extends Plugin {
     }
     await fn(client);
   }
+
+  async setup(): Promise<void> {
+    try {
+      const saved = await CacheManager.getInstance().get("panel_config");
+      if (saved && typeof saved === "object") applyAbanPanelConfig(saved);
+    } catch { /* panel config optional, defaults stay */ }
+  }
+
+  panelAdapter: PanelSettingsAdapter = {
+    id: "aban",
+    title: "aban 封禁管理",
+    description: "跨群封禁/禁言：状态与自动删除、并发设置。封禁动作仍在聊天内用命令执行。",
+    category: "插件配置",
+    icon: "🚫",
+    getSchema: (): PanelSettingField[] => [
+      { key: "managed_groups", label: "有封禁权的群组（缓存）", type: "string", description: "只读状态；用 .refresh 刷新" },
+      { key: "message_auto_delete", label: "结果消息自动删除（秒）", type: "number", min: 0, max: 3600, description: "0=不自动删除" },
+      { key: "help_auto_delete", label: "帮助消息自动删除（秒）", type: "number", min: 0, max: 3600, description: "0=不自动删除" },
+      { key: "batch_concurrency", label: "批量操作并发", type: "number", min: 1, max: 16, description: "跨群封禁/解封并发，过高易触发 FLOOD" },
+    ],
+    getValues: async (): Promise<Record<string, unknown>> => {
+      let groups = "未缓存";
+      try {
+        const cached = await CacheManager.getInstance().get("managed_groups_v6");
+        if (cached && Array.isArray(cached.groups)) groups = `${cached.groups.length} 个`;
+      } catch { /* status only */ }
+      return {
+        managed_groups: groups,
+        message_auto_delete: CONFIG.MESSAGE_AUTO_DELETE,
+        help_auto_delete: CONFIG.HELP_AUTO_DELETE,
+        batch_concurrency: CONFIG.BATCH_CONCURRENCY,
+      };
+    },
+    setValues: async (patch: Record<string, unknown>): Promise<void> => {
+      applyAbanPanelConfig(patch);
+      await CacheManager.getInstance().set("panel_config", {
+        message_auto_delete: CONFIG.MESSAGE_AUTO_DELETE,
+        help_auto_delete: CONFIG.HELP_AUTO_DELETE,
+        batch_concurrency: CONFIG.BATCH_CONCURRENCY,
+      });
+    },
+  };
 
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     aban: async (msg) => {

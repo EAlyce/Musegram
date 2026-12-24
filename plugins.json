@@ -1,8 +1,8 @@
 {
   "aban": {
-    "version": "1.0.2",
+    "version": "1.1.0",
     "desc": "",
-    "sha256": "2c01043df976ad09cad0455ac777a3cae72b43068f268b6f1cabe859102001c4",
+    "sha256": "806be2a8d3915a4bb2f7c68a1fe3a4299d4a843671d4322c1930ee0cb50b7b87",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/aban.ts"
   },
@@ -168,9 +168,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/checkapi.ts"
   },
   "checkin": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "",
-    "sha256": "2d9d7b1b670f413dfcede9fa3d193e13bb850bfe5e23f2ebfa1bb475f949079c",
+    "sha256": "5b025725632299f23921dfaf867f9cf492d9091a7420c001c799d525b2ac994e",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/checkin.ts"
   },
@@ -231,9 +231,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/crazy4.ts"
   },
   "cy": {
-    "version": "1.0.2",
+    "version": "1.0.3",
     "desc": "词云",
-    "sha256": "50f33781fd139ed09247425433a6050f036ecc4fae639a592ae13da35e75ae50",
+    "sha256": "9f98ddf2f7750e3d1ca107d25c867ce48aecdc18559cea08d506f33065998bb2",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/cy.ts"
   },
@@ -420,9 +420,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/isalive.ts"
   },
   "javdb": {
-    "version": "1.0.2",
+    "version": "1.0.3",
     "desc": "JavDB 番号查询",
-    "sha256": "775ec3afeebef7d0e96f203e0655c26d120bd5f24abcb2999d1b34820b74909c",
+    "sha256": "8331ec96a763e8428ec7ed8e51887090290ad18209d1e90d624292c985df0f8b",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/javdb.ts"
   },
@@ -685,17 +685,10 @@
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/soutu.ts"
   },
-  "speedlink": {
-    "version": "1.0.2",
-    "desc": "⚡️ 网络速度测试工具 (多服务器)",
-    "sha256": "2ebcba6c205729424f9bfb2d5b20ee55adbfb4f5a4f70c2d0e47b6f1e39c67b3",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/speedlink.ts"
-  },
   "speedtest": {
-    "version": "1.2.0",
+    "version": "1.3.0",
     "desc": "⚡️ 网络速度测试工具 | SpeedTest by Ookla",
-    "sha256": "13897727194fba12ecafb64fdb18d5c521060a93b9ec89e2d1a4f93b8880e64a",
+    "sha256": "649ce36543c809c9ef94533c6481d5a349418afd6294e16e5b13db54e2d544f4",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/speedtest.ts"
   },

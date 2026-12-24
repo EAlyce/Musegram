@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -268,9 +268,15 @@ class ConfigManager {
 class CheckInPlugin extends Plugin {
   description = helpText();
   private readonly cfg = new ConfigManager();
-  private timer: NodeJS.Timeout | null = setInterval(() => void this.tick(), 30_000);
+  private timer: NodeJS.Timeout | null = null;
   private running = false;
   private readonly pendingAdds = new Map<string, PendingAdd>();
+
+  setup(): void {
+    if (this.timer) return;
+    this.timer = setInterval(() => void this.tick(), 30_000);
+    this.timer.unref?.();
+  }
 
   cleanup(): void {
     if (this.timer) clearInterval(this.timer);

@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.2
+// @musegram-plugin-version: 1.0.3
 import { openStore as JSONFilePreset } from "@utils/lowdbStore";
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { getPrefixes } from "@utils/pluginManager";
@@ -8,6 +8,7 @@ import { Api } from "teleproto";
 import { CustomFile } from "teleproto/client/uploads";
 import { createCanvas, registerFont } from "canvas";
 import fs from "fs";
+import { createDirectoryInAssets } from "@utils/pathHelpers";
 import path from "path";
 
 const prefixes = getPrefixes();
@@ -18,7 +19,16 @@ const MAX_LIMIT = 2000;
 const WIDTH = 900;
 const HEIGHT = 640;
 const MARGIN = 32;
-const CONFIG_PATH = path.join(__dirname, "cy_schedule.json");
+// Config lives in assets/cy (survives plugin update/uninstall), not in
+// the plugin directory. Migrate a legacy in-plugin-dir file once.
+const CONFIG_PATH = (() => {
+  const target = path.join(createDirectoryInAssets("cy"), "cy_schedule.json");
+  const legacy = path.join(__dirname, "cy_schedule.json");
+  try {
+    if (!fs.existsSync(target) && fs.existsSync(legacy)) fs.copyFileSync(legacy, target);
+  } catch { /* defaults apply */ }
+  return target;
+})();
 const CJK_FONT_FAMILY = "MusegramCJK";
 const CJK_FONT_STACK = `"${CJK_FONT_FAMILY}", "Droid Sans Fallback", sans-serif`;
 const CJK_FONT_CANDIDATES = [
@@ -395,15 +405,17 @@ class CyPlugin extends Plugin {
   private lastRuns = new Set<string>();
   private runningRuns = new Set<string>();
 
-  constructor() {
-    super();
+  setup(): void {
+    if (this.timer) return;
     this.timer = setInterval(() => {
       this.tickSchedule().catch((error) => console.error("[cy] 定时词云失败:", error));
     }, 30_000);
+    this.timer.unref?.();
   }
 
   cleanup(): void {
     if (this.timer) clearInterval(this.timer);
+    this.timer = undefined;
   }
 
   private async tickSchedule(): Promise<void> {
@@ -541,11 +553,11 @@ class CyPlugin extends Plugin {
       }
 ],
     getValues: async (): Promise<Record<string, unknown>> => {
-      const db = await JSONFilePreset<CyScheduleConfig>(path.join(__dirname, "cy_schedule.json"), DEFAULT_SCHEDULE);
+      const db = await JSONFilePreset<CyScheduleConfig>(CONFIG_PATH, DEFAULT_SCHEDULE);
       return db.data as unknown as Record<string, unknown>;
     },
     setValues: async (patch: Record<string, unknown>): Promise<void> => {
-      const db = await JSONFilePreset<CyScheduleConfig>(path.join(__dirname, "cy_schedule.json"), DEFAULT_SCHEDULE);
+      const db = await JSONFilePreset<CyScheduleConfig>(CONFIG_PATH, DEFAULT_SCHEDULE);
       Object.assign(db.data, patch);
       await db.write();
     },

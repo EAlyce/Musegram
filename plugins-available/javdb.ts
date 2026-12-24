@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.2
+// @musegram-plugin-version: 1.0.3
 /**
  * @name javdb
  * @desc JavDB 番号查询插件
@@ -217,8 +217,7 @@ const help_text = `🎬 <b>JavDB 番号查询</b>
 <b>指令格式：</b>
 <code>${mainPrefix}javdb &lt;番号&gt;</code>
 <code>${mainPrefix}av &lt;番号&gt;</code>
-<code>${mainPrefix}jav &lt;番号&gt;</code>
-<code>${mainPrefix}jd &lt;番号&gt;</code>
+<code>${mainPrefix}av &lt;番号&gt;</code>（别名）
 
 <b>使用示例：</b>
 <code>${mainPrefix}av ABP-123</code>
@@ -244,9 +243,7 @@ class JavDBPlugin extends Plugin {
     // 注册指令别名（独立指令模式）
     const h = this.handleAv.bind(this);
     this.cmdHandlers["javdb"] = h;  // 主指令
-    this.cmdHandlers["av"] = h;     // 别名1：通用
-    this.cmdHandlers["jav"] = h;    // 别名2：简写
-    this.cmdHandlers["jd"] = h;     // 别名3：超短
+    this.cmdHandlers["av"] = h;     // 唯一别名
   }
 
   /** 处理番号查询指令 */

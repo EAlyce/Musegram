@@ -53,6 +53,9 @@ interface PluginRecord {
   loaded: boolean;
   runtime?: MusegramRuntime;
   loading?: Promise<Plugin>;
+  /** listenMessage/event/cron hooks already registered for this record. */
+  hooksRegistered?: boolean;
+  cronRegistered?: boolean;
 }
 const pluginRecords = new Map<string, PluginRecord>();
 let pluginLoadDepth = 0;
@@ -782,7 +785,11 @@ function trackClientEventHandler<TEvent>(
 }
 
 function dealListenMessagePlugin(runtime: MusegramRuntime, only?: PluginRecord): void {
-  const records = only ? [only] : [...pluginRecords.values()].filter((r) => r.loaded);
+  const records = (only ? [only] : [...pluginRecords.values()].filter((r) => r.loaded))
+    .filter((r) => !r.hooksRegistered);
+  // Mark before registering: re-entry (lazy load racing full load,
+  // warm-up, incremental load) must not double-register listeners.
+  for (const r of records) r.hooksRegistered = true;
   for (const record of records) {
     const plugin = record.plugin;
     const messageHandler = plugin.listenMessageHandler;
@@ -841,7 +848,9 @@ function dealListenMessagePlugin(runtime: MusegramRuntime, only?: PluginRecord):
 }
 
 function dealCronPlugin(runtime: MusegramRuntime, only?: PluginRecord): void {
-  const records = only ? [only] : [...pluginRecords.values()].filter((r) => r.loaded);
+  const records = (only ? [only] : [...pluginRecords.values()].filter((r) => r.loaded))
+    .filter((r) => !r.cronRegistered);
+  for (const r of records) r.cronRegistered = true;
   for (const record of records) {
     const cronTasks = record.plugin.cronTasks;
     if (!cronTasks) continue;

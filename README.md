@@ -7,13 +7,13 @@ Musegram 来自于 TeleBox，是在其基础上独立维护的 Telegram userbot 
 [musegram-proto](https://github.com/EAlyce/musegram-proto)。官方功能插件
 随仓库一并下载至 `plugins-available/`，默认不启用，由用户通过 `.tpm`
 命令或面板商城按需启用。当前官方功能插件共
-<!-- PLUGIN_COUNT -->122<!-- /PLUGIN_COUNT --> 个，清单见文末「插件清单」，
+<!-- PLUGIN_COUNT -->121<!-- /PLUGIN_COUNT --> 个，清单见文末「插件清单」，
 由脚本自动生成。
 
 ## 功能概览
 
 - **插件体系**：内置插件 25 个（核心 7、系统 15、自用 3），官方功能
-  插件 <!-- PLUGIN_COUNT -->122<!-- /PLUGIN_COUNT --> 个远程可安装、更新与卸载，
+  插件 <!-- PLUGIN_COUNT -->121<!-- /PLUGIN_COUNT --> 个远程可安装、更新与卸载，
   并支持注册多个第三方插件源。
 - **默认关闭原则**：带自动副作用的插件（消息监听、定时任务、启动自动
   执行）禁止默认启用，安装后只落盘不加载，须由用户发送启用指令后生效。
@@ -294,13 +294,13 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - 安装脚本只认 `MUSEGRAM_DIR` 等新环境变量与 `~/musegram` 目录。
 - 主题导出文件只认 `musegramExport` 字段。
 
-## 插件清单（<!-- PLUGIN_COUNT -->122<!-- /PLUGIN_COUNT -->）
+## 插件清单（<!-- PLUGIN_COUNT -->121<!-- /PLUGIN_COUNT -->）
 
 以下清单由 `node scripts/plugin-manifest.mjs generate` 根据
 `plugins-available/` 与 `plugins.json` 自动生成，请勿手工编辑计数与条目。
 
 <!-- PLUGIN_LIST -->
-- `aban` v1.0.2
+- `aban` v1.1.0
 - `acron` v1.0.1 — 定时发送/转发/复制/置顶/取消置顶/删除消息/执行命令
 - `admin_board` v1.0.1
 - `aff` v1.0.1 — ✈️ 机场Affiliate信息管理
@@ -324,7 +324,7 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `bulk_delete` v1.0.1 — 回复消息并使用 bd, 删除从被回复的消息到当前指令之间的所有消息。或使用 bd ＜数字＞ 删除您最近的消息
 - `calc` v1.0.1 — 🧮 计算器插件
 - `checkapi` v1.0.1 — 🔍 API 检测 v6
-- `checkin` v1.0.1
+- `checkin` v1.0.2
 - `clean` v1.0.1
 - `clean_member` v1.0.1
 - `clear_sticker` v1.0.1 — 🧹 清理群内贴纸消息
@@ -333,7 +333,7 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `copy_sticker_set` v1.0.1 — 📦 复制贴纸包
 - `cosplay` v1.0.1
 - `crazy4` v1.0.1 — 疯狂星期四文案插件
-- `cy` v1.0.2 — 词云
+- `cy` v1.0.3 — 词云
 - `da` v1.0.1 — 群组消息批量删除插件
 - `dbdj` v1.0.1 — 点兵点将
 - `dc` v1.0.1 — 获取指定用户或当前群组/频道的 DC
@@ -360,7 +360,7 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `im` v1.0.2
 - `ip` v1.0.1
 - `isalive` v1.0.1 — isalive
-- `javdb` v1.0.2 — JavDB 番号查询
+- `javdb` v1.0.3 — JavDB 番号查询
 - `jupai` v1.0.1 — 举牌小人
 - `keyword` v1.0.2 — 关键词回复管理
 - `kkp` v1.0.1 — 🎲 随机色色视频获取
@@ -398,8 +398,7 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `service` v1.0.1
 - `shift` v1.4.0 — 智能转发助手 - 自动转发消息到指定目标
 - `soutu` v1.0.1 — 回复图片进行搜图
-- `speedlink` v1.0.2 — ⚡️ 网络速度测试工具 (多服务器)
-- `speedtest` v1.2.0 — ⚡️ 网络速度测试工具 | SpeedTest by Ookla
+- `speedtest` v1.3.0 — ⚡️ 网络速度测试工具 | SpeedTest by Ookla
 - `ssh` v1.1.0 — SSH管理和服务器配置
 - `sticker` v1.0.1
 - `sticker_to_pic` v1.0.1

@@ -1,6 +1,6 @@
-// @musegram-plugin-version: 1.0.2
+// Speedlink multi-server speed test core, merged into the speedtest
+// plugin (commands .speedlink / .sl preserved there).
 import { openStore as JSONFilePreset } from "@utils/lowdbStore";
-import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import { execSync, execFile, ChildProcess, spawn } from "child_process";
 import { promisify } from "util";
@@ -234,7 +234,7 @@ let Database: any = null;
 if (dependenciesInstalled) Database = require("better-sqlite3");
 
 // --- Constants ---
-const PLUGIN_NAME = path.basename(__filename, path.extname(__filename));
+const PLUGIN_NAME = "speedlink"; // keep existing assets dir after merge
 const ASSETS_DIR = createDirectoryInAssets(PLUGIN_NAME);
 const TEMP_DIR = createDirectoryInTemp("speedtest");
 const DB_PATH = path.join(ASSETS_DIR, "servers.db");
@@ -1072,15 +1072,5 @@ const speedtest = async (msg: Api.Message): Promise<void> => {
   }
 };
 
-// --- Plugin class ---
-class SpeedlinkPlugin extends Plugin {
-
-  description: string = `⚡️ 网络速度测试工具 (多服务器)\n\n${HELP_TEXT}`;
-  cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
-    speedlink: speedtest,
-    sl: speedtest,
-  };
-
-}
-
-export default new SpeedlinkPlugin();
+export const speedlinkHandler = speedtest;
+export const SPEEDLINK_HELP = HELP_TEXT;

@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.2.0
+// @musegram-plugin-version: 1.3.0
 import { openStore as JSONFilePreset } from "@utils/lowdbStore";
 /**
  * SpeedNext plugin for Musegram - Network Speed Test
@@ -24,6 +24,7 @@ import sharp from "sharp";
 import { getPrefixes } from "@utils/pluginManager";
 
 import { htmlEscape } from "@utils/htmlEscape";
+import { speedlinkHandler, SPEEDLINK_HELP } from "@utils/speedlinkCore";
 
 const prefixes = getPrefixes();
 const mainPrefix = prefixes[0];
@@ -302,21 +303,16 @@ async function downloadCli(): Promise<void> {
     // 解压文件
     const extractDir = fs.mkdtempSync(path.join(ASSETS_DIR, "extract-"));
     try {
-      if (platform === "linux" || platform === "darwin") {
-        const { stdout: listing } = await execFileAsync("tar", ["-tzf", tempFile], { timeout: 60000 });
-        for (const entry of listing.split(/\r?\n/).filter(Boolean)) {
-          if (entry.startsWith("/") || entry.split("/").includes("..")) throw new Error("Speedtest CLI 压缩包包含不安全路径，已中止");
-        }
-        await execFileAsync("tar", ["-xzf", tempFile, "-C", extractDir]);
-      } else if (platform === "win32") {
-        const AdmZip = require("adm-zip");
-        const zip = new AdmZip(tempFile);
-        for (const entry of zip.getEntries()) {
-          const name = entry.entryName.replace(/\\/g, "/");
-          if (name.startsWith("/") || name.split("/").includes("..")) throw new Error("Speedtest CLI 压缩包包含不安全路径，已中止");
-        }
-        zip.extractAllTo(extractDir, true);
+      // System tar (bsdtar on Windows 10+ also reads .zip); no extra
+      // archive dependency needed on any platform.
+      const listFlag = isZip ? "-tf" : "-tzf";
+      const extractFlag = isZip ? "-xf" : "-xzf";
+      const { stdout: listing } = await execFileAsync("tar", [listFlag, tempFile], { timeout: 60000 });
+      for (const entry of listing.split(/\r?\n/).filter(Boolean)) {
+        const name = entry.replace(/\\/g, "/");
+        if (name.startsWith("/") || name.split("/").includes("..")) throw new Error("Speedtest CLI 压缩包包含不安全路径，已中止");
       }
+      await execFileAsync("tar", [extractFlag, tempFile, "-C", extractDir]);
       const extracted = path.join(extractDir, getSpeedtestExecutableName());
       if (!fs.existsSync(extracted)) throw new Error(`Speedtest executable not found after extraction: ${extracted}`);
       fs.copyFileSync(extracted, SPEEDTEST_PATH);
@@ -1523,10 +1519,12 @@ const speedtest = async (msg: Api.Message) => {
 
 class SpeednextPlugin extends Plugin {
 
-  description: string = `⚡️ 网络速度测试工具 | SpeedTest by Ookla\n${help_txt}`;
+  description: string = `⚡️ 网络速度测试工具 | SpeedTest by Ookla\n${help_txt}\n\n⚡️ 多服务器测速（原 speedlink 插件，已合并）：\n${SPEEDLINK_HELP}`;
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     speedtest,
     st: speedtest,
+    speedlink: speedlinkHandler,
+    sl: speedlinkHandler,
   };
 
   // Panel Settings Adapter
