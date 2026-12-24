@@ -1,6 +1,6 @@
 {
   "name": "musegram",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "Musegram - Telegram userbot framework (personal fork)",
   "scripts": {
     "start": "node scripts/run-tsx.cjs ./src/index.ts",
@@ -67,5 +67,5 @@
     "@types/qrcode-terminal": "^0.12.2",
     "typescript": "^7.1.2"
   },
-  "packageManager": "pnpm@11.8.0"
+  "packageManager": "pnpm@11.29.1"
 }

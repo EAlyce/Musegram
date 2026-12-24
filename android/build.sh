@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build Musegram App APK (arm64-v8a only).
-# Requires: JDK 17, Android SDK build-tools 34 + platform android-34, clang, zip, curl.
+# Requires: JDK 17, Android SDK (newest installed build-tools/platform; targetSdk 36), clang, zip, curl.
 # Env: ANDROID_SDK (default $ANDROID_HOME or ~/Android/Sdk), KEYSTORE, KEYSTORE_PASS.
 #
 # Full FFmpeg: dev.ffmpegkit-maintained:ffmpeg-kit-full-gpl (maintained fork of
@@ -12,8 +12,12 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 SDK="${ANDROID_SDK:-${ANDROID_HOME:-$HOME/Android/Sdk}}"
-BT="$SDK/build-tools/34.0.0"
-ANDROID_JAR="$SDK/platforms/android-34/android.jar"
+# compileSdk: newest installed platform (37 > targetSdk 36 in manifest);
+# build-tools: newest installed. Falls back to 34-era layout.
+BT="$(ls -d "$SDK"/build-tools/*/ 2>/dev/null | sort -V | tail -1)"; BT="${BT%/}"
+ANDROID_JAR="$(ls "$SDK"/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -1)"
+[ -n "$BT" ] && [ -n "$ANDROID_JAR" ] || { echo "Android SDK build-tools/platform not found under $SDK" >&2; exit 1; }
+echo "SDK: $BT / $ANDROID_JAR"
 KEYSTORE="${KEYSTORE:-debug.keystore}"
 KEYSTORE_PASS="${KEYSTORE_PASS:-android}"
 # APK version format: Musegram-<musegram-version>_<YYYYMMDDHHmm>.apk (Asia/Shanghai)
@@ -29,10 +33,10 @@ VERSION_NAME="${VERSION}_${BUILD_TS}"
 VERSION_CODE="$(( $(TZ=Asia/Shanghai date -d "${BUILD_TS:0:4}-${BUILD_TS:4:2}-${BUILD_TS:6:2} ${BUILD_TS:8:2}:${BUILD_TS:10:2}" +%s) / 60 ))"
 echo "Musegram $VERSION_NAME (versionCode $VERSION_CODE)"
 
-FFMPEGKIT_VERSION="8.1.7"
+FFMPEGKIT_VERSION="8.1.9"
 FFMPEGKIT_AAR="ffmpeg-kit-full-gpl-${FFMPEGKIT_VERSION}.aar"
 FFMPEGKIT_URL="https://repo1.maven.org/maven2/dev/ffmpegkit-maintained/ffmpeg-kit-full-gpl/${FFMPEGKIT_VERSION}/${FFMPEGKIT_AAR}"
-FFMPEGKIT_SHA256="374d3734755fd4a4f2241da23b93ab0b3bcae9bd39f01cf3bf29a5731914658b"
+FFMPEGKIT_SHA256="72094919ac812598ec3f77ba2631e5b2dbd50b1daa98dfa64e9fc565f2b52ede"
 SMARTEX_VERSION="0.2.1"
 SMARTEX_JAR="smart-exception-java-${SMARTEX_VERSION}.jar"
 SMARTEX_URL="https://repo1.maven.org/maven2/com/arthenica/smart-exception-java/${SMARTEX_VERSION}/${SMARTEX_JAR}"

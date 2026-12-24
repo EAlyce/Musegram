@@ -3,9 +3,12 @@ package com.ar.musegram;
 import android.app.Activity;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -55,6 +58,10 @@ public class VideoActivity extends Activity {
     private long transcodeSessionId = -1;
     private int savedPosition;
     private boolean wasPlaying;
+    private MediaController controller;
+    private MediaPlayer player;
+    private TextView gestureHint;
+    private AudioManager audio;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -74,10 +81,11 @@ public class VideoActivity extends Activity {
         vlp.gravity = Gravity.CENTER;
         root.addView(video, vlp);
 
-        MediaController controller = new MediaController(this);
+        controller = new MediaController(this);
         controller.setAnchorView(video);
         video.setMediaController(controller);
         video.setOnPreparedListener(mp -> {
+            player = mp;
             hideOverlay();
             if (savedPosition > 0) video.seekTo(savedPosition);
             video.start();
@@ -161,8 +169,161 @@ public class VideoActivity extends Activity {
         root.addView(overlay, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
+        // Gesture hint pill (seek / volume / brightness / speed)
+        gestureHint = new TextView(this);
+        gestureHint.setTextColor(Color.WHITE);
+        gestureHint.setTextSize(15);
+        gestureHint.setGravity(Gravity.CENTER);
+        GradientDrawable hintBg = new GradientDrawable();
+        hintBg.setColor(Color.argb(140, 28, 28, 30));
+        hintBg.setCornerRadius(dp(999));
+        gestureHint.setBackground(hintBg);
+        gestureHint.setPadding(dp(18), dp(10), dp(18), dp(10));
+        gestureHint.setVisibility(View.GONE);
+        FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        hlp.gravity = Gravity.CENTER;
+        root.addView(gestureHint, hlp);
+        audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+        installGestures(root);
+
+        // Cutout / gesture-bar insets: keep close button + title clear
+        // of the punch-hole in landscape; video itself stays full-bleed.
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets bars = insets.getInsets(
+                        WindowInsets.Type.statusBars()
+                                | WindowInsets.Type.navigationBars()
+                                | WindowInsets.Type.displayCutout());
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            }
+            return insets;
+        });
+
         setContentView(root);
         playDirect();
+    }
+
+
+    private void showHint(String s) {
+        gestureHint.setText(s);
+        gestureHint.setVisibility(View.VISIBLE);
+    }
+
+    private void hideHintDelayed() {
+        gestureHint.postDelayed(() -> gestureHint.setVisibility(View.GONE), 450);
+    }
+
+    /**
+     * Full-screen video gestures. Touches starting within 28dp of any
+     * edge are left to the system (back / home gesture) so edge-swipe
+     * back never fights seek/volume. Elsewhere:
+     * single tap = play/pause + controls, double tap left/right = -/+10s,
+     * horizontal drag = seek preview (commit on release),
+     * vertical drag left half = brightness, right half = volume,
+     * long press = 2x while held.
+     */
+    private void installGestures(FrameLayout root) {
+        final float edge = dp(28);
+        final float[] down = new float[4]; // x, y, time, lastTapTime
+        final int[] mode = {0}; // 0 none 1 seek 2 bright 3 volume 4 speed
+        final float[] startVal = new float[3]; // pos ms, brightness, volume
+        final boolean[] moved = new boolean[1];
+        root.setOnTouchListener((v, e) -> {
+            int w = v.getWidth(), h = v.getHeight();
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN: {
+                    down[0] = e.getX(); down[1] = e.getY();
+                    down[2] = e.getEventTime();
+                    moved[0] = false; mode[0] = 0;
+                    if (e.getX() < edge || e.getX() > w - edge
+                            || e.getY() < edge || e.getY() > h - edge) {
+                        mode[0] = -1; // system gesture zone
+                    }
+                    startVal[0] = video.getCurrentPosition();
+                    float b = getWindow().getAttributes().screenBrightness;
+                    startVal[1] = b < 0 ? 0.5f : b;
+                    startVal[2] = audio != null
+                            ? audio.getStreamVolume(AudioManager.STREAM_MUSIC) : 0;
+                    return true;
+                }
+                case MotionEvent.ACTION_MOVE: {
+                    if (mode[0] == -1) return true;
+                    float dx = e.getX() - down[0], dy = e.getY() - down[1];
+                    if (!moved[0] && Math.hypot(dx, dy) > dp(14)) {
+                        moved[0] = true;
+                        mode[0] = Math.abs(dx) > Math.abs(dy) ? 1
+                                : (down[0] < w / 2f ? 2 : 3);
+                    }
+                    if (!moved[0]) {
+                        if (mode[0] == 0 && e.getEventTime() - down[2] > 450
+                                && player != null) {
+                            mode[0] = 4;
+                            try {
+                                player.setPlaybackParams(
+                                        player.getPlaybackParams().setSpeed(2f));
+                                showHint("2.0x");
+                            } catch (Exception ignored) { }
+                        }
+                        return true;
+                    }
+                    if (mode[0] == 1) {
+                        int dur = Math.max(1, video.getDuration());
+                        int target = (int) Math.max(0, Math.min(dur,
+                                startVal[0] + dx / Math.max(1, w) * dur));
+                        showHint(fmtTime(target / 1000.0) + " / "
+                                + fmtTime(dur / 1000.0));
+                        down[3] = target; // reuse slot as pending seek
+                    } else if (mode[0] == 2) {
+                        float nb = Math.max(0.02f, Math.min(1f,
+                                startVal[1] - dy / Math.max(1, h)));
+                        WindowManager.LayoutParams lp = getWindow().getAttributes();
+                        lp.screenBrightness = nb;
+                        getWindow().setAttributes(lp);
+                        showHint("亮度 " + Math.round(nb * 100) + "%");
+                    } else if (mode[0] == 3 && audio != null) {
+                        int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                        int nv = (int) Math.max(0, Math.min(max,
+                                startVal[2] - dy / Math.max(1, h) * max));
+                        audio.setStreamVolume(AudioManager.STREAM_MUSIC, nv, 0);
+                        showHint("音量 " + Math.round(nv * 100f / Math.max(1, max)) + "%");
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL: {
+                    if (mode[0] == 1 && moved[0]) video.seekTo((int) down[3]);
+                    if (mode[0] == 4 && player != null) {
+                        try {
+                            player.setPlaybackParams(
+                                    player.getPlaybackParams().setSpeed(1f));
+                        } catch (Exception ignored) { }
+                    }
+                    if (mode[0] == 0 && !moved[0]
+                            && e.getActionMasked() == MotionEvent.ACTION_UP) {
+                        long now = e.getEventTime();
+                        // down[3] holds last tap time outside seek mode
+                        if (now - (long) down[3] < 300) {
+                            int delta = e.getX() < w / 2f ? -10000 : 10000;
+                            video.seekTo(Math.max(0,
+                                    video.getCurrentPosition() + delta));
+                            showHint(delta < 0 ? "-10s" : "+10s");
+                            down[3] = 0;
+                        } else {
+                            down[3] = now;
+                            if (video.isPlaying()) video.pause();
+                            else video.start();
+                            controller.show(3000);
+                        }
+                    }
+                    hideHintDelayed();
+                    mode[0] = 0;
+                    return true;
+                }
+                default:
+                    return true;
+            }
+        });
     }
 
     private int dp(int v) {

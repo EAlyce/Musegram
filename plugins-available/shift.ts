@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.3.0
+// @musegram-plugin-version: 1.4.0
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import path from "path";
 import Database from "better-sqlite3";
@@ -20,6 +20,8 @@ import {
 import { getPrefixes } from "@utils/pluginManager";
 import { openStore as JSONFilePreset } from "@utils/lowdbStore";
 import * as fs from "fs";
+import { CustomFile } from "teleproto/client/uploads.js";
+import os from "os";
 
 import { htmlEscape } from "@utils/htmlEscape";
 
@@ -173,6 +175,7 @@ async function initDatabase() {
         filters TEXT NOT NULL
       )
     `);
+    try { sqliteDb.exec("ALTER TABLE shift_rules ADD COLUMN extras TEXT"); } catch {}
 
     sqliteDb.exec(`
       CREATE TABLE IF NOT EXISTS shift_stats (
@@ -212,6 +215,7 @@ async function migrateToLowdb(): Promise<boolean> {
         paused: rule.paused === 1,
         created_at: rule.created_at,
         filters: JSON.parse(rule.filters || "[]"),
+        ...(rule.extras ? JSON.parse(rule.extras) : {}),
       };
     }
 
@@ -274,6 +278,18 @@ interface ShiftRule {
   target_display?: string;
   whitelistMode?: boolean;
   whitelistPatterns?: string[];
+  // 1.4.0 细致转发对象（全部默认关/不限，旧规则行为不变；多条件 AND）
+  senderMode?: "any" | "include" | "exclude";
+  senderList?: string[]; // 用户 ID 或 @用户名，每行一个
+  senderKind?: "any" | "human" | "bot" | "channel" | "self";
+  linkMode?: "any" | "only" | "exclude"; // only=仅含链接，exclude=排除含链接
+  onlyExts?: string[]; // 仅这些文件后缀（小写无点）
+  excludeExts?: string[]; // 排除这些文件后缀
+  minSizeMB?: number; // 文件最小 MB，0/缺省不限
+  maxSizeMB?: number; // 文件最大 MB，0/缺省不限
+  originMode?: "any" | "original" | "forwarded";
+  customExt?: string; // 自定义文件后缀（小写无点），空=不改名
+  customExtMode?: "replace" | "append"; // replace 换后缀，append 追加后缀
 }
 
 // Cache for rules
@@ -319,6 +335,7 @@ async function getShiftRule(sourceId: number): Promise<ShiftRule | null> {
         paused: row.paused === 1,
         created_at: row.created_at,
         filters: JSON.parse(row.filters || "[]"),
+        ...(row.extras ? JSON.parse(row.extras) : {}),
       };
     }
 
@@ -359,9 +376,9 @@ function saveShiftRule(
     } else if (sqliteDb) {
       // 保存到 SQLite
       const stmt = sqliteDb.prepare(`
-      INSERT OR REPLACE INTO shift_rules 
-      (source_id, target_id, options, target_type, paused, created_at, filters)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT OR REPLACE INTO shift_rules
+      (source_id, target_id, options, target_type, paused, created_at, filters, extras)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
       stmt.run(
@@ -371,7 +388,15 @@ function saveShiftRule(
         rule.target_type,
         rule.paused ? 1 : 0,
         rule.created_at,
-        JSON.stringify(rule.filters)
+        JSON.stringify(rule.filters),
+        JSON.stringify({
+          senderMode: rule.senderMode, senderList: rule.senderList, senderKind: rule.senderKind,
+          linkMode: rule.linkMode, onlyExts: rule.onlyExts, excludeExts: rule.excludeExts,
+          minSizeMB: rule.minSizeMB, maxSizeMB: rule.maxSizeMB, originMode: rule.originMode,
+          customExt: rule.customExt, customExtMode: rule.customExtMode,
+          whitelistMode: rule.whitelistMode, whitelistPatterns: rule.whitelistPatterns,
+          source_display: rule.source_display, target_display: rule.target_display,
+        })
       );
 
       ruleCache.set(sourceId, { rule, timestamp: Date.now() });
@@ -432,6 +457,7 @@ function getAllShiftRules(): Array<{ sourceId: number; rule: ShiftRule }> {
           paused: row.paused === 1,
           created_at: row.created_at,
           filters: JSON.parse(row.filters || "[]"),
+          ...(row.extras ? JSON.parse(row.extras) : {}),
         },
       }));
     }
@@ -538,6 +564,168 @@ function getMediaType(message: any): string {
   return "text";
 }
 
+
+// ====== 1.4.0 细致筛选 / 链接识别 / 自定义后缀 ======
+function normalizeExt(raw: unknown): string {
+  return String(raw ?? "").trim().toLowerCase().replace(/^\.+/, "").replace(/[^a-z0-9]/g, "").slice(0, 16);
+}
+function normalizeExtList(value: unknown): string[] {
+  const arr = Array.isArray(value) ? value : String(value ?? "").split(/[\s,，;；]+/);
+  return [...new Set(arr.map(normalizeExt).filter(Boolean))].slice(0, 50);
+}
+function getDocument(message: any): any | null {
+  const doc = message?.document || message?.video || message?.audio || message?.voice || message?.animation || message?.sticker;
+  if (doc && (doc.attributes || doc.mimeType || doc.size !== undefined)) return doc;
+  const mediaDoc = message?.media?.document;
+  return mediaDoc && mediaDoc.className === "Document" ? mediaDoc : null;
+}
+function getFileName(message: any): string {
+  const doc = getDocument(message);
+  const attr = doc?.attributes?.find((a: any) => a?.className === "DocumentAttributeFilename");
+  if (attr?.fileName) return String(attr.fileName);
+  return String(message?.file?.name || "");
+}
+function getFileExt(message: any): string {
+  const name = getFileName(message);
+  const m = name.match(/\.([A-Za-z0-9]{1,16})$/);
+  if (m) return m[1].toLowerCase();
+  const mime = String(getDocument(message)?.mimeType || "");
+  const sub = mime.split("/")[1]?.split(";")[0]?.trim().toLowerCase();
+  return sub && /^[a-z0-9.+-]+$/.test(sub) ? sub.replace(/^x-/, "") : "";
+}
+function getFileSizeBytes(message: any): number | null {
+  const size = getDocument(message)?.size ?? message?.file?.size;
+  if (size === undefined || size === null) return null;
+  const n = typeof size === "object" ? Number(size.toString()) : Number(size);
+  return Number.isFinite(n) ? n : null;
+}
+function messageHasLink(message: any): boolean {
+  const entities = message?.entities || message?.media?.entities || [];
+  for (const e of entities) {
+    const cn = e?.className || "";
+    if (cn === "MessageEntityUrl" || cn === "MessageEntityTextUrl") return true;
+  }
+  if (message?.media?.className === "MessageMediaWebPage" && message.media.webpage?.url) return true;
+  const text = String(message?.message ?? message?.text ?? "");
+  return /(https?:\/\/|www\.|t\.me\/|telegram\.me\/|tg:\/\/)/i.test(text);
+}
+function senderIdOf(message: any): string {
+  const raw = message?.senderId ?? message?.fromId?.userId ?? message?.fromId?.channelId ?? message?.fromId?.chatId;
+  if (raw === undefined || raw === null) return "";
+  return typeof raw === "object" ? String(raw.toString()) : String(raw);
+}
+/** 返回不匹配原因，null=通过。所有已启用条件 AND；未启用不限制。 */
+async function ruleExtrasRejectReason(message: any, rule: ShiftRule): Promise<string | null> {
+  const linkMode = rule.linkMode || "any";
+  if (linkMode !== "any") {
+    const has = messageHasLink(message);
+    if (linkMode === "only" && !has) return "不含链接";
+    if (linkMode === "exclude" && has) return "含链接";
+  }
+  const origin = rule.originMode || "any";
+  if (origin === "original" && message?.fwdFrom) return "是转发消息";
+  if (origin === "forwarded" && !message?.fwdFrom) return "不是转发消息";
+  const onlyExts = normalizeExtList(rule.onlyExts || []);
+  const excludeExts = normalizeExtList(rule.excludeExts || []);
+  if (onlyExts.length || excludeExts.length) {
+    const ext = getFileExt(message);
+    if (onlyExts.length && !onlyExts.includes(ext)) return `后缀 ${ext || "无"} 不在仅转发列表`;
+    if (excludeExts.length && excludeExts.includes(ext)) return `后缀 ${ext} 被排除`;
+  }
+  const minMB = Number(rule.minSizeMB) || 0;
+  const maxMB = Number(rule.maxSizeMB) || 0;
+  if (minMB > 0 || maxMB > 0) {
+    const bytes = getFileSizeBytes(message);
+    if (bytes === null) return "无文件大小";
+    if (minMB > 0 && bytes < minMB * 1024 * 1024) return "文件太小";
+    if (maxMB > 0 && bytes > maxMB * 1024 * 1024) return "文件太大";
+  }
+  const kind = rule.senderKind || "any";
+  const mode = rule.senderMode || "any";
+  const list = (rule.senderList || []).map((x) => String(x).trim().toLowerCase()).filter(Boolean);
+  if (kind !== "any" || (mode !== "any" && list.length)) {
+    let sender: any = message?.sender || null;
+    if (!sender && typeof message?.getSender === "function") {
+      try { sender = await message.getSender(); } catch {}
+    }
+    const isChannelPost = !!message?.post || !!message?.fromId?.channelId || sender?.className === "Channel";
+    const isBot = !!sender?.bot;
+    const isSelf = !!message?.out;
+    if (kind === "human" && (isChannelPost || isBot || !sender)) return "发送者不是人类用户";
+    if (kind === "bot" && !isBot) return "发送者不是机器人";
+    if (kind === "channel" && !isChannelPost) return "不是频道发布";
+    if (kind === "self" && !isSelf) return "不是自己发的";
+    if (mode !== "any" && list.length) {
+      const sid = senderIdOf(message);
+      const uname = sender?.username ? `@${String(sender.username).toLowerCase()}` : "";
+      const hit = list.some((x) => x === sid || (uname && (x === uname || x === uname.slice(1))));
+      if (mode === "include" && !hit) return "发送者不在名单";
+      if (mode === "exclude" && hit) return "发送者在排除名单";
+    }
+  }
+  return null;
+}
+function applyCustomExt(fileName: string, extRaw: string, mode?: string): string {
+  const ext = normalizeExt(extRaw);
+  const safe = String(fileName || "file").replace(/[\\/:*?"<>|]/g, "_").trim() || "file";
+  if (!ext) return safe;
+  if (mode === "append") return `${safe}.${ext}`;
+  const base = safe.replace(/\.[A-Za-z0-9]{1,16}$/, "") || "file";
+  return `${base}.${ext}`;
+}
+function normalizeRuleExtras(rule: ShiftRule): ShiftRule {
+  const pick = <T extends string>(v: any, allowed: T[], dflt: T): T => (allowed.includes(v) ? v : dflt);
+  rule.senderMode = pick(rule.senderMode, ["any", "include", "exclude"], "any");
+  rule.senderList = [...new Set((Array.isArray(rule.senderList) ? rule.senderList : []).map((x) => String(x).trim()).filter(Boolean))].slice(0, 200);
+  rule.senderKind = pick(rule.senderKind, ["any", "human", "bot", "channel", "self"], "any");
+  rule.linkMode = pick(rule.linkMode, ["any", "only", "exclude"], "any");
+  rule.onlyExts = normalizeExtList(rule.onlyExts || []);
+  rule.excludeExts = normalizeExtList(rule.excludeExts || []);
+  rule.minSizeMB = Math.max(0, Number(rule.minSizeMB) || 0);
+  rule.maxSizeMB = Math.max(0, Number(rule.maxSizeMB) || 0);
+  rule.originMode = pick(rule.originMode, ["any", "original", "forwarded"], "any");
+  rule.customExt = normalizeExt(rule.customExt || "");
+  rule.customExtMode = pick(rule.customExtMode, ["replace", "append"], "replace");
+  return rule;
+}
+function ruleExtrasSummary(rule: ShiftRule): string {
+  const parts: string[] = [];
+  if (rule.linkMode === "only") parts.push("仅含链接");
+  if (rule.linkMode === "exclude") parts.push("排除链接");
+  if (rule.senderKind && rule.senderKind !== "any") parts.push(`发送者:${rule.senderKind}`);
+  if (rule.senderMode && rule.senderMode !== "any" && rule.senderList?.length) parts.push(`名单${rule.senderMode === "include" ? "仅" : "排除"}${rule.senderList.length}人`);
+  if (rule.onlyExts?.length) parts.push(`仅后缀:${rule.onlyExts.join("/")}`);
+  if (rule.excludeExts?.length) parts.push(`排除后缀:${rule.excludeExts.join("/")}`);
+  if (rule.minSizeMB || rule.maxSizeMB) parts.push(`大小:${rule.minSizeMB || 0}-${rule.maxSizeMB || "∞"}MB`);
+  if (rule.originMode && rule.originMode !== "any") parts.push(rule.originMode === "original" ? "仅原创" : "仅转发来的");
+  if (rule.customExt) parts.push(`改后缀:.${rule.customExt}${rule.customExtMode === "append" ? "(追加)" : ""}`);
+  return parts.join(" · ");
+}
+
+
+function isExtraOptionToken(opt: string): boolean {
+  return /^(link:(only|exclude)|ext:[a-z0-9.,]+|noext:[a-z0-9.,]+|customext\+?:[a-z0-9.]+|sender:(human|bot|channel|self)|from:\S+|nofrom:\S+|minmb:\d+(\.\d+)?|maxmb:\d+(\.\d+)?|origin:(original|forwarded))$/i.test(opt);
+}
+function applyExtraOptionTokens(rule: ShiftRule, tokens: string[]): void {
+  for (const t of tokens) {
+    const [k, ...rest] = t.split(":");
+    const v = rest.join(":");
+    switch (k.toLowerCase()) {
+      case "link": rule.linkMode = v.toLowerCase() as any; break;
+      case "ext": rule.onlyExts = normalizeExtList(v); break;
+      case "noext": rule.excludeExts = normalizeExtList(v); break;
+      case "customext": rule.customExt = normalizeExt(v); rule.customExtMode = "replace"; break;
+      case "customext+": rule.customExt = normalizeExt(v); rule.customExtMode = "append"; break;
+      case "sender": rule.senderKind = v.toLowerCase() as any; break;
+      case "from": rule.senderMode = "include"; rule.senderList = [...(rule.senderList || []), v]; break;
+      case "nofrom": rule.senderMode = "exclude"; rule.senderList = [...(rule.senderList || []), v]; break;
+      case "minmb": rule.minSizeMB = Number(v) || 0; break;
+      case "maxmb": rule.maxSizeMB = Number(v) || 0; break;
+      case "origin": rule.originMode = v.toLowerCase() as any; break;
+    }
+  }
+  normalizeRuleExtras(rule);
+}
 type TimerHandle = ReturnType<typeof setTimeout>;
 
 function isAbortError(error: unknown): boolean {
@@ -877,6 +1065,12 @@ const HELP_TEXT = `🚀 <b>转发规则管理插件</b>
 • <code>${mainPrefix}shift whitelist &lt;序号&gt; del &lt;正则&gt;</code> - 删除白名单正则
 • <code>${mainPrefix}shift whitelist &lt;序号&gt; list</code> - 查看白名单正则
 
+<b>🎯 细致筛选（面板方案里设置，多条件同时满足才转发）</b>
+• 发送者名单（仅/排除，ID 或 @用户名）、发送者类型（人类/机器人/频道/自己）
+• 链接：仅转发含链接 / 排除含链接（URL、t.me、文本链接都算）
+• 文件后缀仅/排除、文件大小范围（MB）、仅原创/仅转发来的
+• 自定义文件后缀：换后缀或追加后缀（下载重传，只改文件名不转码）
+
 <b>💾 数据管理</b>
 • <code>${mainPrefix}shift migrate</code> - 迁移到lowdb数据库
 • <code>${mainPrefix}shift export</code> - 导出规则配置(Base64编码)
@@ -908,7 +1102,10 @@ const HELP_TEXT = `🚀 <b>转发规则管理插件</b>
 • <code>${mainPrefix}shift del 1</code>
 • <code>${mainPrefix}shift filter 1 add 广告</code>
 • <code>${mainPrefix}shift backup @oldchat @newchat</code>
-• <code>${mainPrefix}shift backup @oldchat @newchat --asc</code>`;
+• <code>${mainPrefix}shift backup @oldchat @newchat --asc</code>
+• <code>${mainPrefix}shift set @a @b link:only</code> - 仅转发含链接
+• <code>${mainPrefix}shift set @a @b ext:apk customext:zip</code> - 仅 apk 且改后缀为 zip
+• <code>${mainPrefix}shift set @a @b sender:human from:@user minmb:1 maxmb:100</code>`;
 // 规范：提供 help_text 常量并在 description 中引用
 const help_text = HELP_TEXT;
 
@@ -1325,6 +1522,7 @@ async function importRules(jsonData: string, merge = false): Promise<void> {
     v.target_type = typeof v.target_type === "string" ? v.target_type : "chat";
     v.created_at = typeof v.created_at === "string" ? v.created_at : new Date().toISOString();
     if (v.whitelistPatterns !== undefined && !Array.isArray(v.whitelistPatterns)) delete v.whitelistPatterns;
+    normalizeRuleExtras(v as ShiftRule);
   }
   const newRules = parsed as { [key: string]: ShiftRule };
 
@@ -1499,6 +1697,7 @@ const panelPending = {
   newFilters: "",
   newWhitelist: false,
   newPatterns: "",
+  newExtras: "" as string, // JSON: 细致筛选+自定义后缀
   importData: "",
   backupSource: "",
   backupTarget: "",
@@ -1532,7 +1731,8 @@ function ruleSummary(sourceId: number, rule: ShiftRule): string {
     rule.whitelistMode
       ? `白名单: ${(rule.whitelistPatterns || []).length} 个正则`
       : `过滤: ${(rule.filters || []).length} 个关键词`,
-  ];
+    ruleExtrasSummary(rule),
+  ].filter(Boolean);
   return parts.join(" · ");
 }
 
@@ -1543,7 +1743,7 @@ function panelRuleKey(sourceId: number, field: string): string {
 function parsePanelRuleKey(
   key: string
 ): { sourceId: number; field: string } | null {
-  const m = key.match(/^rule_(m?\d+)_(paused|options|filters|whitelist|patterns|delete|target)$/);
+  const m = key.match(/^rule_(m?\d+)_(paused|options|filters|whitelist|patterns|delete|target|extras)$/);
   if (!m) return null;
   return { sourceId: Number(m[1].replace(/^m/, "-")), field: m[2] };
 }
@@ -1709,6 +1909,10 @@ async function panelCreateRule(): Promise<void> {
     whitelistMode: panelPending.newWhitelist,
     whitelistPatterns: patterns,
   };
+  if (panelPending.newExtras) {
+    try { Object.assign(rule, JSON.parse(panelPending.newExtras)); } catch { throw new Error("细致筛选参数无效"); }
+  }
+  normalizeRuleExtras(rule);
   if (useLowdb) {
     rule.source_display = sourceDisplay || htmlEscape(getDisplayName(source));
     rule.target_display = targetDisplay || htmlEscape(getDisplayName(target));
@@ -1723,6 +1927,7 @@ async function panelCreateRule(): Promise<void> {
   panelPending.newSilent = false;
   panelPending.newHandleEdited = false;
   panelPending.newTypes = [];
+  panelPending.newExtras = "";
 }
 
 async function panelImportRules(): Promise<void> {
@@ -2016,6 +2221,12 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
           description: "每行一个正则表达式（不区分大小写），任一匹配即转发；白名单开启且为空时全部不转发",
         },
         {
+          key: panelRuleKey(sourceId, "extras"),
+          label: `${title} · 细致筛选与自定义后缀（JSON）`,
+          type: "textarea",
+          description: "senderMode/senderList/senderKind/linkMode(only=仅含链接)/onlyExts/excludeExts/minSizeMB/maxSizeMB/originMode/customExt/customExtMode；多条件 AND，留空 JSON {} 为不限",
+        },
+        {
           key: panelRuleKey(sourceId, "delete"),
           label: `${title} · 删除此规则`,
           type: "boolean",
@@ -2077,6 +2288,12 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
         type: "textarea",
         collapseWhen: { key: "new_whitelist", equals: false },
         description: "每行一个正则表达式（不区分大小写）",
+      },
+      {
+        key: "new_extras",
+        label: "新增规则 · 细致筛选与自定义后缀（JSON）",
+        type: "textarea",
+        description: "同上；面板方案编辑器里有可视化设置，此处为通用表单兜底",
       },
       {
         key: "new_create",
@@ -2220,6 +2437,7 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
       new_filters: panelPending.newFilters,
       new_whitelist: panelPending.newWhitelist,
       new_patterns: panelPending.newPatterns,
+      new_extras: panelPending.newExtras,
       rules_detail: rules.map(({ sourceId, rule }) => ({
         sourceId,
         sourceLabel: ruleSourceLabel(sourceId, rule),
@@ -2230,6 +2448,18 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
         filters: rule.filters || [],
         whitelistMode: !!rule.whitelistMode,
         whitelistPatterns: rule.whitelistPatterns || [],
+        senderMode: rule.senderMode || "any",
+        senderList: rule.senderList || [],
+        senderKind: rule.senderKind || "any",
+        linkMode: rule.linkMode || "any",
+        onlyExts: rule.onlyExts || [],
+        excludeExts: rule.excludeExts || [],
+        minSizeMB: rule.minSizeMB || 0,
+        maxSizeMB: rule.maxSizeMB || 0,
+        originMode: rule.originMode || "any",
+        customExt: rule.customExt || "",
+        customExtMode: rule.customExtMode || "replace",
+        extrasSummary: ruleExtrasSummary(rule),
         created_at: rule.created_at || "",
         summary: ruleSummary(sourceId, rule),
       })),
@@ -2262,6 +2492,14 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
       values[panelRuleKey(sourceId, "filters")] = (rule.filters || []).join("\n");
       values[panelRuleKey(sourceId, "whitelist")] = !!rule.whitelistMode;
       values[panelRuleKey(sourceId, "patterns")] = (rule.whitelistPatterns || []).join("\n");
+      values[panelRuleKey(sourceId, "extras")] = JSON.stringify({
+        senderMode: rule.senderMode || "any", senderList: rule.senderList || [],
+        senderKind: rule.senderKind || "any", linkMode: rule.linkMode || "any",
+        onlyExts: rule.onlyExts || [], excludeExts: rule.excludeExts || [],
+        minSizeMB: rule.minSizeMB || 0, maxSizeMB: rule.maxSizeMB || 0,
+        originMode: rule.originMode || "any", customExt: rule.customExt || "",
+        customExtMode: rule.customExtMode || "replace",
+      });
       values[panelRuleKey(sourceId, "delete")] = false;
     }
     return values;
@@ -2310,6 +2548,9 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
           continue;
         case "new_patterns":
           panelPending.newPatterns = String(value ?? "");
+          continue;
+        case "new_extras":
+          panelPending.newExtras = String(value ?? "");
           continue;
         case "import_data":
           panelPending.importData = String(value ?? "");
@@ -2386,6 +2627,13 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
             rule.target_display = htmlEscape(getDisplayName(target));
           }
         }
+      } else if (field === "extras") {
+        let parsedExtras: any;
+        try { parsedExtras = JSON.parse(String(value ?? "{}")); } catch { throw new Error("细致筛选 JSON 无效"); }
+        if (!parsedExtras || typeof parsedExtras !== "object" || Array.isArray(parsedExtras)) throw new Error("细致筛选必须是 JSON 对象");
+        const allowed = ["senderMode","senderList","senderKind","linkMode","onlyExts","excludeExts","minSizeMB","maxSizeMB","originMode","customExt","customExtMode"];
+        for (const k of allowed) if (k in parsedExtras) (rule as any)[k] = parsedExtras[k];
+        normalizeRuleExtras(rule);
       } else if (field === "paused") {
         rule.paused = value === true;
       } else if (field === "options") {
@@ -2612,10 +2860,11 @@ class ShiftPlugin extends Plugin {
           let sourceInput: string;
           let targetInput: string;
           let options: Set<string>;
+          let extraTokens: string[] = [];
 
           if (
             params.length === 1 ||
-            params.slice(1).every((opt) => AVAILABLE_OPTIONS.has(opt))
+            params.slice(1).every((opt) => AVAILABLE_OPTIONS.has(opt) || isExtraOptionToken(opt))
           ) {
             // shift set [目标] [选项...]：当前对话作为源
             sourceInput = "here";
@@ -2623,12 +2872,14 @@ class ShiftPlugin extends Plugin {
             options = new Set(
               params.slice(1).filter((opt) => AVAILABLE_OPTIONS.has(opt))
             );
+            extraTokens = params.slice(1).filter(isExtraOptionToken);
           } else {
             sourceInput = params[0];
             targetInput = params[1];
             options = new Set(
               params.slice(2).filter((opt) => AVAILABLE_OPTIONS.has(opt))
             );
+            extraTokens = params.slice(2).filter(isExtraOptionToken);
           }
           const [realTargetInput, ...rest] =
             targetInput
@@ -2719,6 +2970,7 @@ class ShiftPlugin extends Plugin {
             created_at: new Date().toISOString(),
             filters: [],
           };
+          applyExtraOptionTokens(rule, extraTokens);
 
           if (useLowdb) {
             rule.source_display =
@@ -3432,6 +3684,46 @@ function getChatIdFromMessage(message: any, isEdited?: boolean): number | null {
   return null;
 }
 
+
+/** 自定义后缀：原生转发改不了文件名，下载后以新文件名重传（不转码，保留原属性/caption/实体）。 */
+async function sendRenamedDocument(
+  client: TelegramClient, message: any, toChatId: number, rule: ShiftRule,
+  options?: { silent?: boolean; replyTo?: number }
+): Promise<number | null> {
+  const doc = getDocument(message);
+  const ext = normalizeExt(rule.customExt || "");
+  if (!doc || !ext) return null;
+  const oldName = getFileName(message) || `file.${getFileExt(message) || "bin"}`;
+  const newName = applyCustomExt(oldName, ext, rule.customExtMode);
+  const tmp = path.join(os.tmpdir(), `shift-rename-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  try {
+    await client.downloadMedia(message, { outputFile: tmp } as any);
+    const size = fs.statSync(tmp).size;
+    const uploaded = await client.uploadFile({ file: new CustomFile(newName, size, tmp), workers: 2 } as any);
+    const attrs = (doc.attributes || []).filter((a: any) => a?.className !== "DocumentAttributeFilename");
+    attrs.push(new Api.DocumentAttributeFilename({ fileName: newName }));
+    const toEntity = await getEntityWithHash(client, toChatId);
+    const result: any = await client.invoke(new Api.messages.SendMedia({
+      peer: toEntity,
+      media: new Api.InputMediaUploadedDocument({
+        file: uploaded,
+        mimeType: doc.mimeType || "application/octet-stream",
+        attributes: attrs,
+        ...(message?.media?.spoiler ? { spoiler: true } : {}),
+      } as any),
+      message: String(message?.message ?? ""),
+      entities: message?.entities,
+      silent: options?.silent,
+      ...(options?.replyTo ? { replyTo: new Api.InputReplyToMessage({ replyToMsgId: options.replyTo, topMsgId: options.replyTo }) } : {}),
+    } as any));
+    const upd = result?.updates?.find((u: any) => u?.message?.id);
+    console.log(`[SHIFT] 改后缀重传: ${oldName} -> ${newName}, to=${toChatId}`);
+    return upd ? Number(upd.message.id) : null;
+  } finally {
+    try { fs.unlinkSync(tmp); } catch {}
+  }
+}
+
 // Forward message using universal access hash handler
 async function shiftForwardMessage(
   client: TelegramClient,
@@ -3447,12 +3739,22 @@ async function shiftForwardMessage(
   }
 
   try {
-    // 使用通用的安全转发函数
-    const forwarded = await safeForwardMessage(client, fromChatId, toChatId, messageId, {
-      maxRetries: 3,
-      silent: options?.silent,
-      replyTo: options?.replyTo,
-    });
+    let forwarded: any;
+    let renamedId: number | null = null;
+    if (options?.message && options?.rule?.customExt && getDocument(options.message)) {
+      try {
+        renamedId = await sendRenamedDocument(client, options.message, toChatId, options.rule, options);
+      } catch (e) {
+        console.error("[SHIFT] 改后缀重传失败，回退原生转发（原文件名）:", e);
+      }
+    }
+    if (!renamedId) {
+      forwarded = await safeForwardMessage(client, fromChatId, toChatId, messageId, {
+        maxRetries: 3,
+        silent: options?.silent,
+        replyTo: options?.replyTo,
+      });
+    }
 
     console.log(
       `[SHIFT] 转发成功: ${fromChatId} -> ${toChatId}, msg=${messageId}, depth=${depth}`
@@ -3461,15 +3763,22 @@ async function shiftForwardMessage(
     // Check for chained forwarding：目标对话中是新消息 ID，必须用转发返回的 ID
     if (!getShiftConfig().enableChainForwarding) return;
     const nextRule = await getShiftRule(toChatId);
-    const forwardedId = forwarded?.[0]?.id;
+    const forwardedId = renamedId || forwarded?.[0]?.id;
     if (nextRule && !nextRule.paused && nextRule.target_id && forwardedId) {
+      let nextMessage: any = undefined;
+      if (nextRule.customExt) {
+        try {
+          const entity = await getEntityWithHash(client, toChatId);
+          [nextMessage] = await safeGetMessages(client, entity, { ids: [Number(forwardedId)] });
+        } catch {}
+      }
       await shiftForwardMessage(
         client,
         toChatId,
         nextRule.target_id,
         Number(forwardedId),
         depth + 1,
-        options
+        { silent: options?.silent, message: nextMessage, rule: nextRule }
       );
     }
   } catch (error) {
@@ -3523,6 +3832,12 @@ async function handleIncomingMessage(
       return;
     }
 
+    const extrasReason = await ruleExtrasRejectReason(message, rule);
+    if (extrasReason) {
+      console.log(`[SHIFT] 细致筛选不匹配(${extrasReason}): ${rule.source_display || sourceId}`);
+      return;
+    }
+
     // Check message type
     const options = rule.options;
 
@@ -3567,7 +3882,7 @@ async function handleIncomingMessage(
         }
       }
     }
-    if (hasGroup) {
+    if (hasGroup && !rule.customExt) {
       const shouldForward =
         messageTypes.length === 0 || messageTypes.includes(messageType);
       enqueueGroupMessage(
@@ -3596,6 +3911,8 @@ async function handleIncomingMessage(
       {
         silent: options?.includes("silent"),
         replyTo,
+        message,
+        rule,
       }
     );
 

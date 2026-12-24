@@ -876,3 +876,27 @@ button,.chip,.segment,.nav-item,.list-item,.ol-entry{touch-action:manipulation}
 .page-enter,.list-enter-left,.list-enter-right,.list-enter-fade{will-change:opacity}
 .nav-item .material-icons-round{transition:transform .16s ease-out}
 .content{-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+
+/* ===== Full-screen gesture + frame-rate pass =====
+   Cards/list rows: solid background, no backdrop blur (blur over a
+   scrolling list repaints every frame); glass kept only on the fixed
+   app bar / tab bar with a smaller radius. Long rows skip off-screen
+   rendering via content-visibility. */
+.card,.boot-card,.list-item,.plugin-card{backdrop-filter:none;-webkit-backdrop-filter:none}
+.card{background:var(--card-solid)}
+.app-bar,.nav-bar{backdrop-filter:blur(14px) saturate(160%);-webkit-backdrop-filter:blur(14px) saturate(160%)}
+.modal{backdrop-filter:none;-webkit-backdrop-filter:none}
+.list-item,.ol-entry-row,.log-line,.plugin-card{
+  content-visibility:auto;contain-intrinsic-size:auto 56px}
+.log-line{contain-intrinsic-size:auto 22px}
+.content{padding-bottom:calc(var(--nav-h) + env(safe-area-inset-bottom) + 28px);
+  overscroll-behavior:contain;touch-action:pan-y}
+.source-tabs,.ol-crumbs{overscroll-behavior-x:contain;touch-action:pan-x pan-y}
+.modal-card{touch-action:pan-y;will-change:auto}
+.modal-handle{width:38px;height:5px;border-radius:999px;background:var(--text3);
+  margin:-8px auto 10px;flex:none}
+.modal.modal-sheet .modal-card{padding-bottom:max(18px,env(safe-area-inset-bottom))}
+body.kb-open .nav-bar{display:none}
+body.kb-open .content{padding-bottom:calc(16px + var(--kb,0px))}
+.toast{bottom:calc(var(--nav-h) + env(safe-area-inset-bottom) + 22px)}
+@media (prefers-reduced-motion:reduce){.modal-card{transition:none!important}}

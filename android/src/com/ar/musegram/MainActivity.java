@@ -13,6 +13,7 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
@@ -21,6 +22,12 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowManager;
+import android.window.BackEvent;
+import android.window.OnBackAnimationCallback;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
@@ -79,12 +86,16 @@ public class MainActivity extends Activity {
     private boolean reloadedForUpdate = false;
     private View customView;
     private WebChromeClient.CustomViewCallback customViewCallback;
+    private boolean backInFlight;
+    private int insetTop, insetBottom, insetLeft, insetRight, imeBottom;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         root = new FrameLayout(this);
         setContentView(root);
+        setupEdgeToEdge();
+        registerBackCallback();
         String stored = loadStoredToken();
         if (stored != null && !stored.isEmpty() && tryOptimisticOpen(stored)) {
             // Cached session + cached shell: panel opens instantly,
@@ -116,13 +127,84 @@ public class MainActivity extends Activity {
     }
 
     private void syncSystemBars(boolean dark, int bg) {
+        // Edge-to-edge (enforced at targetSdk 35+): bars transparent, the
+        // page/login background shows through; only icon contrast flips.
         Window w = getWindow();
-        w.setStatusBarColor(bg);
-        w.setNavigationBarColor(bg);
+        w.setStatusBarColor(Color.TRANSPARENT);
+        w.setNavigationBarColor(Color.TRANSPARENT);
+        root.setBackgroundColor(bg);
         int flags = w.getDecorView().getSystemUiVisibility();
-        if (dark) flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-        else flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        if (dark) flags &= ~(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        else flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
         w.getDecorView().setSystemUiVisibility(flags);
+    }
+
+    /**
+     * Full-screen gesture layout: content draws behind status/nav bars.
+     * Top inset (status bar / cutout) pads the root so the app bar never
+     * sits under the punch-hole; bottom is left to the page CSS
+     * (safe-area-inset-bottom inside the fixed tab bar) except when the
+     * keyboard is up, where IME height pads the root so inputs and the
+     * tab bar ride above the keyboard instead of being covered.
+     * HTML5 fullscreen (customView) removes all padding.
+     */
+    private void setupEdgeToEdge() {
+        Window w = getWindow();
+        if (Build.VERSION.SDK_INT >= 30) w.setDecorFitsSystemWindows(false);
+        if (Build.VERSION.SDK_INT >= 28) {
+            WindowManager.LayoutParams lp = w.getAttributes();
+            lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            w.setAttributes(lp);
+        }
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets bars = insets.getInsets(
+                        WindowInsets.Type.statusBars()
+                                | WindowInsets.Type.displayCutout());
+                android.graphics.Insets nav = insets.getInsets(
+                        WindowInsets.Type.navigationBars());
+                imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
+                insetTop = bars.top;
+                insetLeft = Math.max(bars.left, nav.left);
+                insetRight = Math.max(bars.right, nav.right);
+                insetBottom = nav.bottom;
+            } else {
+                insetTop = insets.getSystemWindowInsetTop();
+                insetBottom = insets.getSystemWindowInsetBottom();
+                insetLeft = insets.getSystemWindowInsetLeft();
+                insetRight = insets.getSystemWindowInsetRight();
+                imeBottom = 0;
+            }
+            applyRootPadding();
+            return insets;
+        });
+    }
+
+    private void applyRootPadding() {
+        if (customView != null) {
+            root.setPadding(0, 0, 0, 0);
+        } else if (web != null) {
+            // Panel: top/cutout only; tab bar handles bottom safe-area,
+            // keyboard pads the whole WebView up.
+            root.setPadding(insetLeft, insetTop, insetRight, imeBottom);
+        } else {
+            // Login: keep connect button clear of the gesture bar too.
+            root.setPadding(insetLeft, insetTop, insetRight,
+                    Math.max(insetBottom, imeBottom));
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration cfg) {
+        super.onConfigurationChanged(cfg);
+        // Rotation / dark-mode flip without activity restart (configChanges):
+        // re-tint bars, WebView keeps scroll + page state.
+        boolean dark = dark();
+        syncSystemBars(dark, dark ? Color.BLACK : Color.parseColor("#F2F2F7"));
+        root.requestApplyInsets();
     }
 
     private void pressFeedback(View v) {
@@ -140,6 +222,7 @@ public class MainActivity extends Activity {
     private void showLogin(String prefill) {
         root.removeAllViews();
         web = null;
+        applyRootPadding();
         boolean dark = dark();
         int bg = dark ? Color.parseColor("#000000") : Color.parseColor("#F2F2F7");
         int card = dark ? Color.parseColor("#1C1C1E") : Color.WHITE;
@@ -429,6 +512,9 @@ public class MainActivity extends Activity {
         ws.setCacheMode(WebSettings.LOAD_DEFAULT);
         ws.setLoadsImagesAutomatically(true);
         ws.setTextZoom(100);
+        ws.setSupportZoom(false);
+        ws.setBuiltInZoomControls(false);
+        ws.setDisplayZoomControls(false);
         // Chromium already hardware-accelerates WebView content; forcing
         // LAYER_TYPE_HARDWARE adds a full-screen offscreen texture that is
         // repainted on every scroll/animation frame (visible jank).
@@ -463,6 +549,15 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onPageFinished(WebView view, String url) {
+                // Older panel servers may not ship the layered back
+                // handler yet; inject a DOM-level fallback so the back
+                // gesture still walks modal -> subpage -> tab -> home
+                // instead of jumping straight to the exit dialog.
+                view.evaluateJavascript(BACK_FALLBACK_JS, null);
+            }
+
+            @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 Uri u = req.getUrl();
                 String scheme = u.getScheme();
@@ -493,6 +588,7 @@ public class MainActivity extends Activity {
                 if (web != null) web.setVisibility(View.GONE);
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
                 applyImmersive(true);
+                applyRootPadding();
             }
 
             @Override
@@ -522,6 +618,7 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "无法打开下载链接", Toast.LENGTH_SHORT).show();
             }
         });
+        applyRootPadding();
         root.addView(web, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         web.loadUrl(base + "/#panel_token=" + Uri.encode(session));
@@ -577,6 +674,8 @@ public class MainActivity extends Activity {
         if (web != null) web.setVisibility(View.VISIBLE);
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
         applyImmersive(false);
+        applyRootPadding();
+        root.requestApplyInsets();
     }
 
     @Override protected void onPause() { if (web != null) web.onPause(); super.onPause(); }
@@ -611,36 +710,131 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override
-    public void onBackPressed() {
+    /**
+     * Layered back: the gesture means "one level up", not "exit".
+     * Order: HTML5 fullscreen -> page layers (modal/sheet, OpenList
+     * directory, settings subpage, non-home tab; see __mgHandleBack in
+     * app.js) -> only at the home root the disconnect/exit dialog.
+     */
+    private void handleBack() {
         if (customView != null) {
             exitFullscreen();
             return;
         }
-        if (web != null && web.canGoBack()) {
-            web.goBack();
+        if (web == null) {
+            finish();
             return;
         }
-        if (web != null) {
-            new AlertDialog.Builder(this)
-                    .setTitle("Musegram")
-                    .setMessage("断开连接并清除本机保存的 Token？")
-                    .setPositiveButton("断开", (d, w) -> {
-                        clearStoredToken();
-                        if (panelCache != null) panelCache.clear();
-                        if (web != null) {
-                            web.clearCache(true);
-                            web.destroy();
-                        }
-                        showLogin("");
-                    })
-                    .setNegativeButton("退出 App", (d, w) -> finish())
-                    .setNeutralButton("取消", null)
-                    .show();
-            return;
-        }
-        super.onBackPressed();
+        if (backInFlight) return;
+        backInFlight = true;
+        web.evaluateJavascript(
+                "window.__mgHandleBack ? String(window.__mgHandleBack()) : 'false'",
+                value -> {
+                    backInFlight = false;
+                    resetBackTransform(true);
+                    if (!"\"true\"".equals(value)) showRootBackDialog();
+                });
     }
+
+    private void showRootBackDialog() {
+        if (web == null) { finish(); return; }
+        new AlertDialog.Builder(this)
+                .setTitle("Musegram")
+                .setMessage("断开连接并清除本机保存的 Token？")
+                .setPositiveButton("断开", (d, w) -> {
+                    clearStoredToken();
+                    if (panelCache != null) panelCache.clear();
+                    if (web != null) {
+                        web.clearCache(true);
+                        web.destroy();
+                        web = null;
+                    }
+                    showLogin("");
+                })
+                .setNegativeButton("退出 App", (d, w) -> finish())
+                .setNeutralButton("取消", null)
+                .show();
+    }
+
+    @Override
+    public void onBackPressed() {
+        // Pre-API-33 path (and predictive-back disabled devices).
+        handleBack();
+    }
+
+    /**
+     * Predictive back (API 33+, progress on 34+): the page follows the
+     * edge swipe (translate + slight scale, direction by swipe edge),
+     * cancelling springs it back, committing runs the layered handler.
+     * Registering a callback also stops the system from finishing the
+     * activity at the root, so root shows the dialog instead of exiting.
+     */
+    private void registerBackCallback() {
+        if (Build.VERSION.SDK_INT >= 34) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    new OnBackAnimationCallback() {
+                        @Override public void onBackStarted(BackEvent e) {
+                            applyBackProgress(e);
+                        }
+                        @Override public void onBackProgressed(BackEvent e) {
+                            applyBackProgress(e);
+                        }
+                        @Override public void onBackCancelled() {
+                            resetBackTransform(true);
+                        }
+                        @Override public void onBackInvoked() {
+                            handleBack();
+                        }
+                    });
+        } else if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    (OnBackInvokedCallback) this::handleBack);
+        }
+    }
+
+    private void applyBackProgress(BackEvent e) {
+        View target = customView != null ? customView : web;
+        if (target == null) return;
+        float p = Math.min(1f, Math.max(0f, e.getProgress()));
+        float dir = e.getSwipeEdge() == BackEvent.EDGE_LEFT ? 1f : -1f;
+        target.setTranslationX(dir * p * dp(56));
+        float s = 1f - 0.045f * p;
+        target.setScaleX(s);
+        target.setScaleY(s);
+    }
+
+    private void resetBackTransform(boolean animate) {
+        View target = customView != null ? customView : web;
+        if (target == null) return;
+        if (animate) {
+            target.animate().translationX(0f).scaleX(1f).scaleY(1f)
+                    .setDuration(180).start();
+        } else {
+            target.setTranslationX(0f);
+            target.setScaleX(1f);
+            target.setScaleY(1f);
+        }
+    }
+
+    /** DOM-level layered-back fallback for older panel builds. */
+    private static final String BACK_FALLBACK_JS =
+            "(function(){if(window.__mgHandleBack)return;"
+            + "window.__mgHandleBack=function(){"
+            + "if(document.fullscreenElement){document.exitFullscreen();return true;}"
+            + "var m=document.querySelector('#modal');"
+            + "if(m&&!m.classList.contains('hidden')){"
+            + "var c=[...m.querySelectorAll('button')].find(b=>/^(关闭|取消)$/.test(b.textContent.trim()));"
+            + "if(c)c.click();else m.classList.add('hidden');return true;}"
+            + "var vis=[...document.querySelectorAll('.page')].find(p=>!p.classList.contains('hidden'));"
+            + "var name=vis?vis.dataset.page:'';"
+            + "if(name==='settings-detail'||name==='settings-admin'){"
+            + "var b=document.querySelector('[data-go=\"settings\"].back-btn')||document.querySelector('.nav-item[data-go=\"settings\"]');"
+            + "if(b){b.click();return true;}}"
+            + "if(name&&name!=='home'){var h=document.querySelector('.nav-item[data-go=\"home\"]');"
+            + "if(h){h.click();return true;}}"
+            + "return false;};})()";
 
     /* ===== Token at rest: Android Keystore AES-GCM ===== */
     private SecretKey keystoreKey() throws Exception {

@@ -328,9 +328,82 @@
     }
   }
 
+  /* ===== Layered back (APK gesture / back key / Telegram) =====
+     Back means one level up, never straight to exit:
+     fullscreen video -> modal/sheet -> registered layers (OpenList
+     directory, select mode, search) -> settings subpage -> non-home
+     tab -> home root (return false; native shows exit dialog). */
+  const backLayers = [];
+  let pickerBack = null; // OpenList dir picker: {parent, go}
+  function pushBackLayer(fn) {
+    backLayers.push(fn);
+    return () => {
+      const i = backLayers.indexOf(fn);
+      if (i >= 0) backLayers.splice(i, 1);
+    };
+  }
+  function currentPageName() {
+    const vis = $$(".page").find((el) => !el.classList.contains("hidden"));
+    return vis ? vis.dataset.page : "home";
+  }
+  function handleBack() {
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+      return true;
+    }
+    const m = $("#modal");
+    if (m && !m.classList.contains("hidden")) {
+      if (pickerBack && pickerBack.parent) {
+        const go = pickerBack.go;
+        go(pickerBack.parent);
+        return true;
+      }
+      pickerBack = null;
+      closeModal();
+      return true;
+    }
+    for (let i = backLayers.length - 1; i >= 0; i--) {
+      try { if (backLayers[i]()) return true; } catch {}
+    }
+    const name = currentPageName();
+    if (name === "settings-detail" || name === "settings-admin") {
+      navigate("settings");
+      return true;
+    }
+    if (name !== "home") {
+      navigate("home");
+      return true;
+    }
+    return false;
+  }
+  window.__mgHandleBack = handleBack;
+  window.__mgPushBack = pushBackLayer;
+  // Browser / Telegram mini-app: hardware back via history sentinel.
+  try {
+    history.pushState({ mg: 1 }, "");
+    window.addEventListener("popstate", () => {
+      if (handleBack()) history.pushState({ mg: 1 }, "");
+    });
+  } catch {}
+  // Keyboard: hide tab bar while typing so inputs are never covered;
+  // native side pads the WebView by IME height in the APK.
+  try {
+    const vv = window.visualViewport;
+    if (vv) {
+      const onKb = () => {
+        const kb = Math.max(0, window.innerHeight - vv.height);
+        document.body.classList.toggle("kb-open", kb > 120);
+        document.documentElement.style.setProperty("--kb", kb + "px");
+      };
+      vv.addEventListener("resize", onKb);
+      onKb();
+    }
+  } catch {}
+
   /* ===== Modal helper ===== */
   let modalOnClose = null;
   function closeModal() {
+    pickerBack = null;
     const m = $("#modal");
     m.classList.add("closing");
     setTimeout(() => { if (m.classList.contains("closing")) { hide(m); m.classList.remove("closing"); } }, 160);
@@ -369,12 +442,71 @@
       $actions.appendChild(btn);
     });
     const m = $("#modal");
+    wireModalGestures(m);
     m.classList.toggle("modal-sheet", sheet);
     m.classList.remove("closing");
     show(m);
     m.classList.remove("modal-enter");
     void m.offsetWidth;
     m.classList.add("modal-enter");
+  }
+
+  /* Modal gestures: tap backdrop to close; drag the card down
+     (sheet always, dialog from its top area / when body not scrolled)
+     following the finger via transform only, release past 90px or
+     with velocity closes, otherwise springs back. */
+  let modalGesturesWired = false;
+  function wireModalGestures(m) {
+    if (modalGesturesWired || !m) return;
+    modalGesturesWired = true;
+    const card = m.querySelector(".modal-card");
+    if (!card) return;
+    if (!card.querySelector(".modal-handle")) {
+      const handle = document.createElement("div");
+      handle.className = "modal-handle";
+      card.prepend(handle);
+    }
+    m.addEventListener("click", (e) => {
+      if (e.target === m) closeModal();
+    });
+    let startY = 0, dy = 0, dragging = false, lastT = 0, vel = 0, raf = 0;
+    const apply = () => {
+      raf = 0;
+      card.style.transform = dy > 0 ? `translateY(${dy}px)` : "";
+      m.style.opacity = dy > 0 ? String(Math.max(0.35, 1 - dy / 420)) : "";
+    };
+    card.addEventListener("pointerdown", (e) => {
+      const body = m.querySelector(".modal-body");
+      const fromTop = e.clientY - card.getBoundingClientRect().top < 72;
+      if (!fromTop && body && body.scrollTop > 0) return;
+      if (e.target.closest("button,input,textarea,select,a,video")) return;
+      startY = e.clientY; dy = 0; vel = 0; lastT = e.timeStamp;
+      dragging = true;
+      card.style.transition = "none";
+    });
+    card.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      const next = Math.max(0, e.clientY - startY);
+      const dt = Math.max(1, e.timeStamp - lastT);
+      vel = (next - dy) / dt;
+      dy = next; lastT = e.timeStamp;
+      if (dy > 4 && !raf) raf = requestAnimationFrame(apply);
+    });
+    const end = () => {
+      if (!dragging) return;
+      dragging = false;
+      card.style.transition = "transform .22s cubic-bezier(.32,.72,.24,1)";
+      m.style.opacity = "";
+      if (dy > 90 || vel > 0.55) {
+        card.style.transform = `translateY(${Math.max(dy, 140)}px)`;
+        setTimeout(() => { card.style.transform = ""; closeModal(); }, 120);
+      } else {
+        card.style.transform = "";
+      }
+      dy = 0;
+    };
+    card.addEventListener("pointerup", end);
+    card.addEventListener("pointercancel", end);
   }
 
   function escape(s) {
@@ -2103,6 +2235,10 @@
           },
         },
       ]);
+    pickerBack = {
+      parent: data.parent || null,
+      go: (path) => openOpenListDirPicker(path, onPick, options),
+    };
     $$("[data-openlist-dir]").forEach((b) => {
       b.onclick = () => openOpenListDirPicker(b.dataset.openlistDir, onPick, options);
     });
@@ -2335,6 +2471,15 @@
     let selecting = false;
     const selected = new Map(); // path -> entry
     const PER_PAGE = 200;
+    // Back walks: select mode -> search -> parent directory -> (false:
+    // settings list). Only while this browser is the visible page.
+    pushBackLayer(() => {
+      if (!section.isConnected || currentPageName() !== "settings-detail") return false;
+      if (selecting) { setSelecting(false); return true; }
+      if (searching) { loadDir(currentPath); return true; }
+      if (parentPath) { loadDir(parentPath); return true; }
+      return false;
+    });
 
     function sortedEntries() {
       const [key, dir] = String(sortSel.value || "name:asc").split(":");
@@ -3144,6 +3289,10 @@
   function shiftSwitch(name, label, on) {
     return `<div class="switch shift-switch"><span>${escape(label)}</span><input type="checkbox" data-shift-field="${name}" ${on ? "checked" : ""} /></div>`;
   }
+  function shiftSelect(name, label, value, options) {
+    const opts = options.map(([v, l]) => `<option value="${v}"${String(value || options[0][0]) === v ? " selected" : ""}>${l}</option>`).join("");
+    return `<div class="field-group"><label>${label}</label><select data-shift-field="${name}">${opts}</select></div>`;
+  }
   function shiftPlanForm(prefix, plan) {
     const p = plan || {};
     const opts = p.options || [];
@@ -3168,6 +3317,22 @@
       </div>
       <div class="field-group"><label>话题 ID（可选）</label>
         <input type="text" data-shift-field="topic" maxlength="20" inputmode="numeric" value="${escape(topic)}" placeholder="留空 = 不指定话题" /></div>
+      <div class="field-group"><label>细致筛选（多条件同时满足才转发，默认不限）</label>
+        ${shiftSelect("linkMode", "链接消息", p.linkMode, [["any", "不限"], ["only", "仅转发包含链接的消息"], ["exclude", "排除包含链接的消息"]])}
+        ${shiftSelect("senderKind", "发送者类型", p.senderKind, [["any", "不限"], ["human", "仅人类用户"], ["bot", "仅机器人"], ["channel", "仅频道发布"], ["self", "仅自己发的"]])}
+        ${shiftSelect("senderMode", "发送者名单", p.senderMode, [["any", "不限"], ["include", "仅名单内"], ["exclude", "排除名单内"]])}
+        <textarea data-shift-field="senderList" maxlength="10000" placeholder="发送者名单，每行一个：用户 ID 或 @用户名">${escape((p.senderList || []).join("\n"))}</textarea>
+        ${shiftSelect("originMode", "消息来源", p.originMode, [["any", "不限"], ["original", "仅原创（非转发）"], ["forwarded", "仅转发来的"]])}
+        <input type="text" data-shift-field="onlyExts" maxlength="500" value="${escape((p.onlyExts || []).join(" "))}" placeholder="仅转发这些文件后缀，如 apk zip（空格分隔，留空不限）" />
+        <input type="text" data-shift-field="excludeExts" maxlength="500" value="${escape((p.excludeExts || []).join(" "))}" placeholder="排除这些文件后缀，如 exe bat（留空不限）" />
+        <div class="shift-pick-row"><input type="number" data-shift-field="minSizeMB" min="0" step="0.1" value="${escape(String(p.minSizeMB || 0))}" placeholder="最小 MB" /><input type="number" data-shift-field="maxSizeMB" min="0" step="0.1" value="${escape(String(p.maxSizeMB || 0))}" placeholder="最大 MB（0=不限）" /></div>
+        <div class="hint">文件大小/后缀条件只对文件类消息生效；设了大小范围时无文件消息不转发</div>
+      </div>
+      <div class="field-group"><label>自定义文件后缀（留空不改名）</label>
+        <div class="shift-pick-row"><input type="text" data-shift-field="customExt" maxlength="20" value="${escape(p.customExt || "")}" placeholder="如 zip（不用加点）" />
+        <select data-shift-field="customExtMode"><option value="replace"${p.customExtMode !== "append" ? " selected" : ""}>换后缀</option><option value="append"${p.customExtMode === "append" ? " selected" : ""}>追加后缀</option></select></div>
+        <div class="hint">下载后以新文件名重传，只改文件名不转码；图片无文件名不改；相册会逐个发送</div>
+      </div>
       <div class="field-group"><label>过滤词（黑名单，每行一个）</label>
         <textarea data-shift-field="filters" maxlength="10000" placeholder="包含任一关键词的消息不转发">${escape((p.filters || []).join("\n"))}</textarea></div>
       <div class="field-group"><label>白名单正则（每行一个）</label>
@@ -3187,6 +3352,19 @@
       filters: get("filters")?.value || "",
       patterns: get("patterns")?.value || "",
       types,
+      extras: {
+        linkMode: get("linkMode")?.value || "any",
+        senderKind: get("senderKind")?.value || "any",
+        senderMode: get("senderMode")?.value || "any",
+        senderList: (get("senderList")?.value || "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean),
+        originMode: get("originMode")?.value || "any",
+        onlyExts: (get("onlyExts")?.value || "").split(/[\s,，]+/).filter(Boolean),
+        excludeExts: (get("excludeExts")?.value || "").split(/[\s,，]+/).filter(Boolean),
+        minSizeMB: Number(get("minSizeMB")?.value) || 0,
+        maxSizeMB: Number(get("maxSizeMB")?.value) || 0,
+        customExt: (get("customExt")?.value || "").trim().replace(/^\.+/, ""),
+        customExtMode: get("customExtMode")?.value || "replace",
+      },
     };
   }
   /* 可选实体列表：后端检测对话列表 + 发送权限，缓存 10 分钟；
@@ -3307,6 +3485,7 @@
             <div><span>状态</span><b>${p.paused ? "已暂停" : "运行中"}</b></div>
             <div><span>选项</span><b>${escape((p.options || []).join(" ") || "all")}</b></div>
             <div><span>过滤</span><b>${p.whitelistMode ? `白名单 ${(p.whitelistPatterns || []).length} 个正则` : `黑名单 ${(p.filters || []).length} 个关键词`}</b></div>
+            ${p.extrasSummary ? `<div><span>细致筛选</span><b>${escape(p.extrasSummary)}</b></div>` : ""}
             <div><span>创建</span><b>${escape(userListTime(p.created_at) || "—")}</b></div>
           </div>
           <div class="shift-edit-title">设置修改</div>
@@ -3412,7 +3591,7 @@
           new_silent: v.silent, new_handle_edited: v.handleEdited,
           new_types: v.types.join(" "), new_topic: v.topic,
           new_filters: v.filters, new_whitelist: v.whitelist,
-          new_patterns: v.patterns, new_create: true,
+          new_patterns: v.patterns, new_extras: JSON.stringify(v.extras), new_create: true,
         }, "方案已保存");
         return;
       }
@@ -3435,6 +3614,7 @@
           [ruleKey(sourceId, "filters")]: v.filters,
           [ruleKey(sourceId, "whitelist")]: v.whitelist,
           [ruleKey(sourceId, "patterns")]: v.patterns,
+          [ruleKey(sourceId, "extras")]: JSON.stringify(v.extras),
         }, "方案修改已保存");
         return;
       }
