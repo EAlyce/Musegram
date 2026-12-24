@@ -251,7 +251,6 @@ run();
 
 #### 工具模块 (utils/)
 
-36个核心工具文件（+ `leech/` 子目录8文件 + `agent*.ts` 7文件 + `versionSwitch*.ts` 5文件）：
 
 | 文件名 | 功能说明 |
 |--------|----------|
@@ -279,13 +278,6 @@ run();
 | `safeGetMessages.ts` | 安全消息获取工具 |
 | `telegramFormatter.ts` | Telegram HTML 消息格式化工具 |
 | `telegraphFormatter.ts` | Telegraph 页面格式化工具 |
-| `agentCore.ts` | Agent barrel re-export（6模块汇总） |
-| `agentTypes.ts` | Agent 类型定义 |
-| `agentProvider.ts` | Agent LLM provider（5个供应商 + retry/usage） |
-| `agentTools.ts` | Agent 工具（12个工具 + 路径安全） |
-| `agentStore.ts` | Agent 配置持久化 + 会话/workspace 管理 |
-| `agentLoop.ts` | Agent 循环（runAgent + AgentStatus UI） |
-| `agentPlugin.ts` | AgentPlugin 类 + 子命令路由 |
 | `versionSwitchController.ts` | 版本切换主控逻辑 |
 | `versionSwitchCore.ts` | 版本切换核心流程 |
 | `versionSwitchFs.ts` | 版本切换文件系统操作 |
@@ -300,7 +292,6 @@ run();
 
 | 插件名 | 功能说明 |
 |--------|----------|
-| `agent.ts` | AI 智能体（多模型对话、工具调用、规划模式） |
 | `alias.ts` | 命令别名管理 |
 | `bf.ts` | 备份功能 |
 | `debug.ts` | 调试工具 |
@@ -346,13 +337,11 @@ src/
 │   ├── postReloadMessage.ts  # reload 后状态消息（teleproto）
 │   ├── htmlEscape.ts
 │   ├── generationContext.ts
-│   ├── agent*.ts         # Agent AI 7文件
 │   ├── versionSwitch*.ts # 版本切换 5文件
 │   ├── leech/            # 消息搬运 8文件
 │   └── ...
 ├── plugin/               # 系统插件 (19个文件)
 │   ├── help.ts
-│   ├── agent.ts
 │   ├── switch.ts
 │   ├── status.ts
 │   └── ...
@@ -420,7 +409,6 @@ utils/* (工具模块)
   ├── *DB.ts → 数据库操作 (aliasDB, sudoDB, sureDB, sendLogDB)
   ├── cronManager → 定时任务
   ├── conversation → 对话管理（仅 teleproto）
-  ├── agent*.ts → AI Agent 6模块 + barrel
   ├── versionSwitch*.ts → 版本切换 5模块
   └── leech/ → 消息搬运 8模块
 ```
@@ -695,7 +683,6 @@ cronTasks = {
 
 ## 📦 核心工具模块
 
-Musegram提供了36个核心工具模块，位于 `src/utils/` 目录（另含 `leech/` 子目录8文件、`agent*.ts` 7文件、`versionSwitch*.ts` 5文件）。
 
 ### 插件管理器
 

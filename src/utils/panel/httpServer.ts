@@ -257,6 +257,55 @@ async function handleOpenListStream(
   }
 }
 
+
+/* Panel result files (command output files): signed short-lived
+ * download links, same HMAC pattern as OpenList, so the system
+ * downloader / share sheet can fetch without the session header. */
+const RESULT_LINK_TTL_MS = 30 * 60 * 1000;
+
+async function signResultFileLink(id: string): Promise<string> {
+  const cfg = await readPanelConfig();
+  const exp = Date.now() + RESULT_LINK_TTL_MS;
+  const sig = crypto.createHmac("sha256", cfg.sessionSecret)
+    .update(`result-file\n${id}\n${exp}`).digest("hex");
+  return `/api/tools/files/download?id=${encodeURIComponent(id)}&exp=${exp}&sig=${sig}`;
+}
+
+async function handleResultFileDownload(
+  req: http.IncomingMessage, res: http.ServerResponse, url: URL,
+): Promise<void> {
+  const id = url.searchParams.get("id") || "";
+  const exp = Number(url.searchParams.get("exp"));
+  const sig = url.searchParams.get("sig") || "";
+  let ok = false;
+  if (id && Number.isFinite(exp) && exp >= Date.now() && sig) {
+    const cfg = await readPanelConfig();
+    const expect = crypto.createHmac("sha256", cfg.sessionSecret)
+      .update(`result-file\n${id}\n${exp}`).digest("hex");
+    const a = Buffer.from(expect), b = Buffer.from(sig);
+    ok = a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+  if (!ok) {
+    try {
+      const session = await requireSession(req);
+      ok = (await isPanelAdminUser(session.userId)).isOwner;
+    } catch { ok = false; }
+  }
+  const hit = ok ? tools.resolveResultFile(id) : null;
+  if (!hit) { sendJson(res, 404, { error: "文件不存在或链接已过期" }); return; }
+  res.writeHead(200, {
+    "Content-Type": "application/octet-stream",
+    "Content-Length": String(hit.size),
+    "Content-Disposition":
+      `attachment; filename*=UTF-8''${encodeURIComponent(hit.name)}`,
+    "Cache-Control": "no-store",
+  });
+  const stream = fs.createReadStream(hit.filePath);
+  req.on("close", () => stream.destroy());
+  stream.on("error", () => res.destroy());
+  stream.pipe(res);
+}
+
 // MTProto 探活缓存：主页自动刷新每 10 秒一次，getMe 不必每次都打；
 // 手动刷新（?manual=1）强制探活。资源占用则每次请求都现场采样。
 let mtprotoCache: { at: number; connected: boolean | null; label: string } | null = null;
@@ -820,7 +869,8 @@ async function routeApi(
         args: body.args != null ? String(body.args) : "",
         confirm: body.confirm === true,
       });
-      return { status: 200, body: out };
+      const files = await tools.collectResultFiles(out.messageId).catch(() => []);
+      return { status: 200, body: { ...out, files } };
     } catch (e) {
       return {
         status: 400,
@@ -880,6 +930,19 @@ async function routeApi(
         const body = await parseJsonBody(req);
         return { status: 200, body: await tools.sunremoveRun(String(body.chatId || "")) };
       }
+      if (method === "POST" && p === "/api/tools/files/link") {
+        const body = await parseJsonBody(req);
+        const hit = tools.resolveResultFile(String(body.id || ""));
+        if (!hit) return { status: 404, body: { error: "文件不存在" } };
+        return { status: 200, body: { url: await signResultFileLink(String(body.id)), name: hit.name } };
+      }
+      if (method === "POST" && p === "/api/tools/files/delete") {
+        const body = await parseJsonBody(req);
+        if (!tools.deleteResultFile(String(body.id || ""))) {
+          return { status: 404, body: { error: "文件不存在" } };
+        }
+        return { status: 200, body: { ok: true } };
+      }
       if (method === "POST" && p === "/api/tools/run") {
         const body = await parseJsonBody(req);
         const command = String(body.command || "");
@@ -892,7 +955,8 @@ async function routeApi(
           confirm: body.confirm === true,
           timeoutMs: 600_000,
         });
-        return { status: 200, body: out };
+        const files = await tools.collectResultFiles(out.messageId).catch(() => []);
+        return { status: 200, body: { ...out, files } };
       }
       return { status: 404, body: { error: "未找到工具接口" } };
     } catch (e) {
@@ -1321,6 +1385,10 @@ async function handler(
           url,
           url.pathname.endsWith("/download") ? "download" : "preview",
         );
+        return;
+      }
+      if (method === "GET" && url.pathname === "/api/tools/files/download") {
+        await handleResultFileDownload(req, res, url);
         return;
       }
       try {

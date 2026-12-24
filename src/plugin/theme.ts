@@ -1,4 +1,3 @@
-// @musegram-plugin-version: 1.0.4
 import { Plugin } from "@utils/pluginBase";
 import { getPrefixes } from "@utils/pluginManager";
 import { getGlobalClient } from "@utils/runtimeManager";

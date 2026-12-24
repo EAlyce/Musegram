@@ -532,6 +532,10 @@ async function setPlugins(basePath: string, runtime: MusegramRuntime) {
       console.log(`[PLUGIN] 内置插件 ${pluginName} 已在设置中关闭，跳过加载`);
       continue;
     }
+    if (basePath === USER_PLUGIN_PATH && isBuiltinPlugin(pluginName)) {
+      console.log(`[PLUGIN] ${pluginName} 已迁移为系统插件，跳过旧用户副本`);
+      continue;
+    }
     const pluginPath = path.resolve(basePath, file);
     if (basePath === USER_PLUGIN_PATH && tryRegisterLazy(pluginPath, pluginName, runtime, aliasList)) {
       continue;

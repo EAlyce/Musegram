@@ -7,13 +7,13 @@ Musegram 来自于 TeleBox，是在其基础上独立维护的 Telegram userbot 
 [musegram-proto](https://github.com/EAlyce/musegram-proto)。官方功能插件
 随仓库一并下载至 `plugins-available/`，默认不启用，由用户通过 `.tpm`
 命令或面板商城按需启用。当前官方功能插件共
-<!-- PLUGIN_COUNT -->123<!-- /PLUGIN_COUNT --> 个，清单见文末「插件清单」，
+<!-- PLUGIN_COUNT -->122<!-- /PLUGIN_COUNT --> 个，清单见文末「插件清单」，
 由脚本自动生成。
 
 ## 功能概览
 
 - **插件体系**：内置插件 25 个（核心 7、系统 15、自用 3），官方功能
-  插件 <!-- PLUGIN_COUNT -->123<!-- /PLUGIN_COUNT --> 个远程可安装、更新与卸载，
+  插件 <!-- PLUGIN_COUNT -->122<!-- /PLUGIN_COUNT --> 个远程可安装、更新与卸载，
   并支持注册多个第三方插件源。
 - **默认关闭原则**：带自动副作用的插件（消息监听、定时任务、启动自动
   执行）禁止默认启用，安装后只落盘不加载，须由用户发送启用指令后生效。
@@ -118,9 +118,9 @@ pnpm start
 功能插件。
 
 **内置插件**位于 `src/plugin/`，共 25 个：核心插件 help、panel、tpm、
-prefix、alias、reload、update 始终启用；系统插件 agent、bf、debug、
+prefix、alias、reload、update 始终启用；系统插件 bf、debug、
 exec、kitt、leech、loglevel、memory、ping、re、sendLog、sudo、sure、
-switch、watchdog 在面板设置页「内置插件」中开关；自用插件 collectbot、
+switch、theme、watchdog 在面板设置页「内置插件」中开关；自用插件 collectbot、
 dig、keep_online 默认关闭。商城「官方内置」栏只读展示内置插件，
 不可安装或卸载。
 
@@ -294,7 +294,7 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - 安装脚本只认 `MUSEGRAM_DIR` 等新环境变量与 `~/musegram` 目录。
 - 主题导出文件只认 `musegramExport` 字段。
 
-## 插件清单（<!-- PLUGIN_COUNT -->123<!-- /PLUGIN_COUNT -->）
+## 插件清单（<!-- PLUGIN_COUNT -->122<!-- /PLUGIN_COUNT -->）
 
 以下清单由 `node scripts/plugin-manifest.mjs generate` 根据
 `plugins-available/` 与 `plugins.json` 自动生成，请勿手工编辑计数与条目。
@@ -383,7 +383,7 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `pangu` v1.0.1 — 📝 Pangu 消息格式化插件
 - `parsehub` v1.0.1 — 链接解析插件状态：初始化状态、忽略消息 ID
 - `pic_to_sticker` v1.0.1 — 图片转贴纸配置
-- `pmcaptcha` v1.1.7
+- `pmcaptcha` v1.2.0
 - `portball` v1.0.1 — 🔇 临时禁言工具 - 回复消息实现XX秒禁言
 - `premium` v1.0.1 — 🎁 群组大会员统计插件
 - `qr` v1.0.1 — 📱 QR 二维码插件
@@ -409,7 +409,6 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `sunremove` v1.1.0 — 一键解除被自己做掉的用户
 - `t` v1.0.1 — 🚀 文字转语音/音乐插件
 - `teletype` v1.0.1
-- `theme` v1.0.4 — 🎨 主题转换 · 四端 + 云端
 - `tmp_admin` v1.0.1 — 临时管理员
 - `trace` v1.0.1 — 自动回应消息。
 - `tts` v1.0.2 — 微软 Azure TTS 配置：Key、Region、语音、风格、语速

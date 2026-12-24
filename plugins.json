@@ -581,9 +581,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/pic_to_sticker.ts"
   },
   "pmcaptcha": {
-    "version": "1.1.7",
+    "version": "1.2.0",
     "desc": "",
-    "sha256": "33f9e861fa00110769fadbe1855f983bb9cdcbccea717eb7d3758a5a3189b220",
+    "sha256": "4e95076224ac60063e932a2dbfaf189241dd2d4d18805425cfb217a9431b1b7a",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/pmcaptcha.ts"
   },
@@ -761,13 +761,6 @@
     "sha256": "91ffc582e7e9b5237d8740e73f8f9bdae8739d2c9b369a12fc07b657d2d0e74e",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/teletype.ts"
-  },
-  "theme": {
-    "version": "1.0.4",
-    "desc": "🎨 主题转换 · 四端 + 云端",
-    "sha256": "e798b15dad0c949e8f06fb4091c520609d6e16166ff2a4ecc2ec2f1d1f227fca",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/theme.ts"
   },
   "tmp_admin": {
     "version": "1.0.1",

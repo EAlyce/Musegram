@@ -14,6 +14,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { promisify } from "util";
+import crypto from "crypto";
 import { Api } from "teleproto";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { safeGetMe } from "@utils/authGuards";
@@ -271,33 +272,52 @@ async function collectSunTargets(chatId: string): Promise<SunTarget[]> {
   return targets;
 }
 
+/* Unban needs ban-management rights: creator, or admin with banUsers.
+ * Being a plain member (or an admin without banUsers) cannot unban,
+ * so those chats are not listed at all. Basic groups are excluded too:
+ * the kicked-list / unban APIs only exist for supergroups & channels. */
+function canUnban(e: any): boolean {
+  if (!e || e.left || e.deactivated) return false;
+  if (e.className !== "Channel") return false;
+  return !!e.creator || !!e.adminRights?.banUsers;
+}
+
 export async function sunremoveGroups(): Promise<{ items: Array<Record<string, unknown>> }> {
   const client: any = await getGlobalClient();
   if (!client) throw new Error("Telegram 客户端未连接");
-  const dialogs = await client.getDialogs({ limit: 200 });
+  const dialogs = await client.getDialogs({ limit: 500 });
   const items: Array<Record<string, unknown>> = [];
   for (const d of dialogs || []) {
     const e: any = d.entity;
-    if (!e) continue;
-    const isGroup = !!(d.isGroup || e.megagroup || e.gigagroup);
-    const isChannel = !!d.isChannel;
-    if (!isGroup && !isChannel) continue;
-    // Only chats where unban can plausibly work: admin/creator rights.
-    const admin = !!(e.creator || e.adminRights);
+    if (!canUnban(e)) continue;
     items.push({
       id: String(d.id),
       title: d.title || e.title || String(d.id),
-      kind: isGroup ? "群组" : "频道",
-      admin,
+      kind: e.broadcast ? "频道" : "群组",
+      admin: true,
+      creator: !!e.creator,
       members: e.participantsCount ?? null,
     });
   }
-  items.sort((a, b) => Number(b.admin) - Number(a.admin));
+  items.sort((a, b) =>
+    Number(b.creator) - Number(a.creator) ||
+    String(a.title).localeCompare(String(b.title)));
   return { items };
+}
+
+/* Server-side re-check before preview/run: never trust the picked id. */
+async function assertCanUnban(chatId: string): Promise<void> {
+  const client: any = await getGlobalClient();
+  if (!client) throw new Error("Telegram 客户端未连接");
+  const entity: any = await client.getEntity(chatId);
+  if (!canUnban(entity)) {
+    throw new Error("无权限：你不是该群组/频道的管理员，或没有封禁管理权限");
+  }
 }
 
 export async function sunremovePreview(chatId: string): Promise<Record<string, unknown>> {
   if (!/^-?\d+$/.test(chatId)) throw new Error("群组 ID 无效");
+  await assertCanUnban(chatId);
   const targets = await collectSunTargets(chatId);
   return {
     count: targets.length,
@@ -308,6 +328,7 @@ export async function sunremovePreview(chatId: string): Promise<Record<string, u
 
 export async function sunremoveRun(chatId: string): Promise<Record<string, unknown>> {
   if (!/^-?\d+$/.test(chatId)) throw new Error("群组 ID 无效");
+  await assertCanUnban(chatId);
   const client: any = await getGlobalClient();
   if (!client) throw new Error("Telegram 客户端未连接");
   const entity = await client.getEntity(chatId);
@@ -327,4 +348,127 @@ export async function sunremoveRun(chatId: string): Promise<Record<string, unkno
     } catch { failed++; }
   }
   return { count, failed, total: targets.length };
+}
+
+/* ================= panel result files =================
+ * Commands run from the panel send their output to Saved Messages;
+ * file results (sub backup .tgz, ssh key export, speedtest photo…)
+ * must also be visible in the panel. After a panel command finishes
+ * we collect the media messages it sent to "me", download them into
+ * temp/panel-results/ (gitignored) and hand the panel metadata for
+ * a file dialog with download / delete / share. Owner-only routes
+ * in httpServer; ids are random and paths are confined to the dir. */
+
+export interface ResultFile {
+  id: string;
+  name: string;
+  size: number;
+  mtime: number;
+  mime: string;
+  caption: string;
+}
+
+const RESULT_DIR = path.join(process.cwd(), "temp", "panel-results");
+const RESULT_MAX_BYTES = 512 * 1024 * 1024;
+
+function resultDir(): string {
+  fs.mkdirSync(RESULT_DIR, { recursive: true, mode: 0o700 });
+  return RESULT_DIR;
+}
+
+function sanitizeFileName(name: string): string {
+  const base = path.basename(String(name || "file")).replace(/[\0-\x1f/\\]/g, "_").trim();
+  return (base || "file").slice(0, 180);
+}
+
+function metaOf(filePath: string, caption = ""): ResultFile {
+  const st = fs.statSync(filePath);
+  const stored = path.basename(filePath);
+  const sep = stored.indexOf("__");
+  return {
+    id: sep > 0 ? stored.slice(0, sep) : stored,
+    name: sep > 0 ? stored.slice(sep + 2) : stored,
+    size: st.size,
+    mtime: st.mtimeMs,
+    mime: "",
+    caption,
+  };
+}
+
+/** Resolve a result-file id to a path inside RESULT_DIR, or null. */
+export function resolveResultFile(id: string): { filePath: string; name: string; size: number } | null {
+  if (!/^[a-z0-9][a-z0-9-]{7,63}$/i.test(String(id || ""))) return null;
+  const dir = resultDir();
+  const hit = fs.readdirSync(dir).find((n) => n.startsWith(id + "__"));
+  if (!hit) return null;
+  const filePath = path.join(dir, hit);
+  const real = fs.realpathSync(filePath);
+  if (!real.startsWith(fs.realpathSync(dir) + path.sep)) return null;
+  const st = fs.statSync(real);
+  if (!st.isFile()) return null;
+  return { filePath: real, name: hit.slice(id.length + 2), size: st.size };
+}
+
+export function deleteResultFile(id: string): boolean {
+  const hit = resolveResultFile(id);
+  if (!hit) return false;
+  fs.rmSync(hit.filePath, { force: true });
+  return true;
+}
+
+function mediaFileInfo(msg: any): { name: string; size: number; mime: string } | null {
+  const media = msg?.media;
+  if (!media) return null;
+  const doc = media.document;
+  if (doc) {
+    const attrs = doc.attributes || [];
+    const nameAttr = attrs.find((a: any) => a && typeof a.fileName === "string" && a.fileName);
+    const mime = String(doc.mimeType || "application/octet-stream");
+    let name = nameAttr ? String(nameAttr.fileName) : "";
+    if (!name) {
+      const ext = mime.includes("/") ? "." + mime.split("/")[1].replace(/[^a-z0-9]/gi, "") : "";
+      name = `result-${msg.id}${ext && ext.length <= 8 ? ext : ".bin"}`;
+    }
+    return { name: sanitizeFileName(name), size: Number(doc.size || 0), mime };
+  }
+  if (media.photo) return { name: `photo-${msg.id}.jpg`, size: 0, mime: "image/jpeg" };
+  return null;
+}
+
+/**
+ * Collect file results a panel command sent to Saved Messages after
+ * `afterMessageId`. Polls briefly for late follow-up messages.
+ */
+export async function collectResultFiles(afterMessageId?: number): Promise<ResultFile[]> {
+  if (!afterMessageId) return [];
+  const client: any = await getGlobalClient();
+  if (!client) return [];
+  const found = new Map<number, any>();
+  for (let round = 0; round < 3; round++) {
+    try {
+      const recent = await client.getMessages("me", { limit: 30 });
+      for (const m of recent || []) {
+        if (m && Number(m.id) > afterMessageId && mediaFileInfo(m)) found.set(Number(m.id), m);
+      }
+    } catch { /* best effort */ }
+    if (found.size || round === 2) break;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  const out: ResultFile[] = [];
+  for (const msg of [...found.values()].sort((a, b) => Number(a.id) - Number(b.id))) {
+    const info = mediaFileInfo(msg)!;
+    if (info.size > RESULT_MAX_BYTES) continue;
+    const id = Date.now().toString(36) + "-" + crypto.randomBytes(6).toString("hex");
+    const dest = path.join(resultDir(), `${id}__${info.name}`);
+    try {
+      await client.downloadMedia(msg, { outputFile: dest });
+      if (!fs.existsSync(dest)) continue;
+      const meta = metaOf(dest, String(msg.message || ""));
+      meta.mime = info.mime;
+      out.push(meta);
+    } catch {
+      fs.rmSync(dest, { force: true });
+    }
+  }
+  return out;
 }

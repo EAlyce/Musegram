@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.7
+// @musegram-plugin-version: 1.2.0
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -857,6 +857,104 @@ async function batchResolveUsers(
     }
   }
   return found;
+}
+
+
+// ─── 面板刷新实时状态探测 ─────────────────────────────────────────────────────
+// 点刷新不只查头像：实时拉 Telegram 隐私设置被屏蔽用户列表
+// （contacts.GetBlocked 分页全量）与本地黑白名单合并核对，并强制
+// users.GetUsers 绕过资料缓存探测账号状态（仍屏蔽/实际未屏蔽、
+// 已注销、bot/人类、用户名变更）。不一致只标注/合并显示，不自动改
+// 本地拦截记录语义；Telegram 侧屏蔽但本地无记录者合并进黑名单列表
+// 标注「本地无记录」，面板移除/清空时一并解除拉黑（用户显式动作）。
+interface RealtimeProbeStats {
+  field: string; checked: number; blocked: number; notBlocked: number;
+  externalBlocked: number; deleted: number; usernameChanged: number;
+  floodWaitSec: number; error?: string;
+}
+let lastRealtimeProbe: {
+  at: number; blockedIds: Set<number>; deletedIds: Set<number>;
+  externalIds: number[]; stats: RealtimeProbeStats;
+} | null = null;
+
+async function probeRealtimeStatus(
+  client: TelegramClient, field: string, wlIds: number[], blIds: number[],
+): Promise<RealtimeProbeStats> {
+  const stats: RealtimeProbeStats = {
+    field, checked: 0, blocked: 0, notBlocked: 0,
+    externalBlocked: 0, deleted: 0, usernameChanged: 0, floodWaitSec: 0,
+  };
+  const blockedIds = new Set<number>();
+  const deletedIds = new Set<number>();
+  try {
+    // 1) 被屏蔽用户列表全量分页（隐私设置里的屏蔽名单）
+    let offset = 0;
+    for (let page = 0; page < 50; page++) {
+      const res: any = await withTimeout(
+        client.invoke(new Api.contacts.GetBlocked({ offset, limit: 100 })) as Promise<any>, 8000, null);
+      if (!res) { stats.error = "GetBlocked 超时"; break; }
+      for (const b of res.blocked || []) {
+        const uid = Number(b?.peerId?.userId ?? b?.peerId);
+        if (uid > 0) blockedIds.add(uid);
+      }
+      for (const u of res.users || []) {
+        if (u && !(u instanceof Api.UserEmpty)) cacheUserFromSender(u);
+      }
+      const got = (res.blocked || []).length;
+      offset += got;
+      if (got < 100) break;
+    }
+    // 2) 黑白名单成员强制 GetUsers 实时探测（绕过 7 天资料缓存/节流）
+    const ids = [...new Set([...wlIds, ...blIds])].filter(id => id > 0);
+    stats.checked = ids.length;
+    for (let i = 0; i < ids.length; i += 100) {
+      const chunk = ids.slice(i, i + 100);
+      const inputs = chunk.map(id => new Api.InputUser({
+        userId: bigInt(id),
+        accessHash: (inputPeerCache.get(id) as any)?.accessHash ?? bigInt.zero,
+      }));
+      const res: any = await withTimeout(
+        client.invoke(new Api.users.GetUsers({ id: inputs })) as Promise<any>, 6000, null);
+      if (!res) { stats.error = stats.error || "GetUsers 超时"; break; }
+      const seen = new Set<number>();
+      for (const user of res) {
+        const uid = Number(user?.id);
+        if (!(uid > 0)) continue;
+        seen.add(uid);
+        if (user instanceof Api.UserEmpty || user.deleted) { deletedIds.add(uid); continue; }
+        const prevUsername = userInfoCache.get(uid)?.username || usernameCache.get(uid);
+        cacheUserFromSender(user);
+        const nowUsername = user.username || undefined;
+        if (prevUsername && prevUsername !== nowUsername) stats.usernameChanged++;
+        if (!nowUsername) usernameCache.delete(uid);
+      }
+      // 响应里完全缺席且不在屏蔽名单：多为已注销/不可达，标注已注销待核
+      for (const id of chunk) {
+        if (!seen.has(id) && !blockedIds.has(id)) deletedIds.add(id);
+      }
+    }
+    stats.blocked = blIds.filter(id => blockedIds.has(id)).length;
+    stats.notBlocked = blIds.filter(id => !blockedIds.has(id)).length;
+    const localSet = new Set(blIds);
+    const externalIds = [...blockedIds].filter(id => !localSet.has(id));
+    stats.externalBlocked = externalIds.length;
+    stats.deleted = deletedIds.size;
+    lastRealtimeProbe = { at: Date.now(), blockedIds, deletedIds, externalIds, stats };
+    log(LogLevel.INFO,
+      `Realtime probe (${field}): checked ${stats.checked}, blocked ${stats.blocked}, ` +
+      `notBlocked ${stats.notBlocked}, externalBlocked ${stats.externalBlocked}, ` +
+      `deleted ${stats.deleted}, usernameChanged ${stats.usernameChanged}` +
+      (stats.error ? `, error ${stats.error}` : ""));
+  } catch (e) {
+    const wait = floodWaitSeconds(e);
+    if (wait > 0) {
+      userResolveCooldownUntil = Date.now() + wait * 1000;
+      stats.floodWaitSec = wait;
+    }
+    stats.error = stats.error || String((e as any)?.message || e);
+    log(LogLevel.WARN, `Realtime probe (${field}) failed`, e);
+  }
+  return stats;
 }
 
 // 头像下载限流：并发上限 3，单个 4 秒超时
@@ -4075,8 +4173,8 @@ class PMCaptchaPlugin extends Plugin {
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "pass_wl", label: "通过动作：加入白名单", type: "boolean", description: "验证通过后加入白名单，下次免验证" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.INITIATIVE, label: "主动发出的消息加白", type: "boolean", description: "我方主动发出消息时，人类账号对方自动加入白名单放行（bot 不加白）" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.HISTORY_WL, label: "有历史对话加白", type: "boolean", description: "历史对话中存在我方发出的消息（主动发过/聊过）时，人类账号自动加入白名单放行（bot 仅放行不加白）" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "whitelist_users", label: "白名单列表", type: "user-list", userListClearable: true, userListAvatarCheck: true, userListClearHint: "白名单与已验证记录将全部删除，这些用户下次私聊需重新走验证。", description: "白名单与已验证用户合并显示（标注来源，仅人类账号，bot 记录自动清理）：头像 / 昵称 / 用户名 / ID / 时间 / 来源；无头像显示 Musegram 图标；点刷新实时拉取并强制检测无头像成员头像（绕过失败缓存重试，回报检测/命中/仍缺失数），点 × 移除同时删白名单与已验证记录，一键清空同口径批量删除，下次私聊重新走验证" },
-      { key: "blacklist_users", label: "黑名单列表", type: "user-list", userListClearable: true, userListAvatarCheck: true, userListClearHint: "黑名单记录将全部删除，并逐个解除拉黑（限流时排队等待，不丢）；解除后这些用户可再次私聊。", description: "被拦截/拉黑用户（bot 账号标注 bot 并保留拉黑）：头像 / 昵称 / 用户名 / ID / 时间 / 原因；无头像显示 Musegram 图标；点刷新实时拉取并强制检测无头像成员头像（绕过失败缓存重试，回报检测/命中/仍缺失数），点 × 移除并解除拉黑，一键清空同口径批量执行" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "whitelist_users", label: "白名单列表", type: "user-list", userListClearable: true, userListAvatarCheck: true, userListClearHint: "白名单与已验证记录将全部删除，这些用户下次私聊需重新走验证。", description: "白名单与已验证用户合并显示（标注来源，仅人类账号，bot 记录自动清理）：头像 / 昵称 / 用户名 / ID / 时间 / 来源；无头像显示 Musegram 图标；点刷新实时探测账号状态（是否已被屏蔽/已注销/用户名变更）并强制检测无头像成员头像，回报检测/变化数，点 × 移除同时删白名单与已验证记录，一键清空同口径批量删除，下次私聊重新走验证" },
+      { key: "blacklist_users", label: "黑名单列表", type: "user-list", userListClearable: true, userListAvatarCheck: true, userListClearHint: "黑名单记录将全部删除，并逐个解除拉黑（限流时排队等待，不丢）；解除后这些用户可再次私聊。", description: "被拦截/拉黑用户（bot 账号标注 bot 并保留拉黑）：头像 / 昵称 / 用户名 / ID / 时间 / 原因；无头像显示 Musegram 图标；点刷新实时拉取 Telegram 被屏蔽用户列表与本地合并核对（标注已屏蔽/实际未屏蔽/已注销，Telegram 已屏蔽但本地无记录的合并显示）并强制检测头像，点 × 移除并解除拉黑，一键清空同口径批量执行" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.HISTORY_COUNT, label: "聊天记录过白阈值", type: "number", min: -1, max: 1000, default: -1, description: "历史消息数达到该值自动通过；-1 = 禁用" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.GROUPS_IN_COMMON, label: "共同群过白阈值", type: "number", min: -1, max: 10000, default: -1, description: "共同群达到该值自动通过；-1 = 禁用" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.WL_WORDS, label: "白名单关键词", type: "tag-list", tagPlaceholder: "添加关键词", description: "首条消息包含任一关键词自动通过" },
@@ -4138,10 +4236,16 @@ class PMCaptchaPlugin extends Plugin {
       const forceMissingBefore = [...new Set(forceFieldIds)]
         .filter(id => id > 0 && !avatarHasFreshAvatar(id));
       let avatarStats: AvatarCheckStats | null = null;
+      let realtimeStats: RealtimeProbeStats | null = null;
       let client: TelegramClient | null = null;
       try { client = await getGlobalClient(); } catch {}
       if (client) {
         const allIds = [...wlIds, ...pmLogEntries.map(e => e.id), ...blacklistEntries.map(e => e.id)];
+        if (forceReq) {
+          realtimeStats = await withTimeout(
+            probeRealtimeStatus(client, forceReq.field, wlIds, blacklistEntries.map(e => e.id)),
+            30000, null);
+        }
         const wlMissingTime = wlOnlyIds.filter(id => !addedById.get(id));
         if (forceReq) {
           avatarStats = await withTimeout(
@@ -4214,7 +4318,28 @@ class PMCaptchaPlugin extends Plugin {
           time: addedById.get(id) || rec?.time, result: source });
       });
       const pmLogUsers = pmLogEntries.map(buildRow);
-      const blacklistUsers = blacklistEntries.map(buildRow);
+      const probe = lastRealtimeProbe && Date.now() - lastRealtimeProbe.at < 10 * 60_000
+        ? lastRealtimeProbe : null;
+      const statusSuffix = (id: number, kind: "wl" | "bl"): string => {
+        if (!probe) return "";
+        if (probe.deletedIds.has(id)) return " · 已注销";
+        if (kind === "bl") return probe.blockedIds.has(id) ? " · 已屏蔽" : " · 实际未屏蔽";
+        return probe.blockedIds.has(id) ? " · 已被屏蔽" : "";
+      };
+      for (const row of whitelistUsers) row.result = (row.result || "") + statusSuffix(row.id, "wl");
+      const blacklistUsers = blacklistEntries.map(e => {
+        const row = buildRow(e);
+        row.result = (row.result || "") + statusSuffix(row.id, "bl");
+        return row;
+      });
+      if (probe) {
+        for (const id of probe.externalIds.slice(0, 500)) {
+          const row = buildRow({ id, result: "Telegram已屏蔽 · 本地无记录" +
+            (userInfoCache.get(id)?.bot === true ? " · bot" : "") +
+            (probe.deletedIds.has(id) ? " · 已注销" : "") });
+          blacklistUsers.push(row);
+        }
+      }
       const fail = cfg.failActions();
       const pass = cfg.passActions();
       return {
@@ -4255,6 +4380,7 @@ class PMCaptchaPlugin extends Plugin {
         pm_log_users: pmLogUsers,
         blacklist_users: blacklistUsers,
         ...(avatarStats ? { avatar_refresh_stats: avatarStats } : {}),
+        ...(realtimeStats ? { realtime_refresh_stats: realtimeStats } : {}),
       };
     },
     setValues: async (patch: Record<string, unknown>): Promise<void> => {
@@ -4360,7 +4486,13 @@ class PMCaptchaPlugin extends Plugin {
         const current = new Set(cfg.failed().map(r => Number(r.id)).filter(id => id > 0));
         const keep = new Set((patch["blacklist_users"] as unknown[])
           .map(v => Number(v)).filter(id => Number.isInteger(id) && id > 0 && current.has(id)));
-        const removed = [...current].filter(id => !keep.has(id));
+        const externalShown = lastRealtimeProbe &&
+          Date.now() - lastRealtimeProbe.at < 10 * 60_000
+          ? lastRealtimeProbe.externalIds : [];
+        const removed = [...new Set([
+          ...[...current].filter(id => !keep.has(id)),
+          ...externalShown.filter(id => !keep.has(id)),
+        ])];
         if (removed.length) {
           set(D.FAILED, cfg.failed().filter(r => keep.has(Number(r.id))));
           set(D.REPORTED, cfg.reported().filter(id => !removed.includes(id)));

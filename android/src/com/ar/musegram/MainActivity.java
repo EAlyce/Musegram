@@ -95,6 +95,8 @@ public class MainActivity extends Activity {
         root = new FrameLayout(this);
         setContentView(root);
         setupEdgeToEdge();
+        boolean dark0 = dark();
+        syncSystemBars(dark0, dark0 ? Color.BLACK : Color.parseColor("#F2F2F7"));
         registerBackCallback();
         String stored = loadStoredToken();
         if (stored != null && !stored.isEmpty() && tryOptimisticOpen(stored)) {
@@ -130,15 +132,37 @@ public class MainActivity extends Activity {
         // Edge-to-edge (enforced at targetSdk 35+): bars transparent, the
         // page/login background shows through; only icon contrast flips.
         Window w = getWindow();
-        w.setStatusBarColor(Color.TRANSPARENT);
-        w.setNavigationBarColor(Color.TRANSPARENT);
+        // HyperOS 3 (Redmi K70E) first: solid white navigation bar in
+        // light mode (black in dark), status bar matches page bg with
+        // dark clock/battery icons via APPEARANCE_LIGHT_* below.
+        // set*BarColor is ignored under enforced edge-to-edge on some
+        // builds, so the panel .nav-bar also paints solid --nav-bg
+        // through the gesture inset; both layers agree on white/black.
+        w.setStatusBarColor(bg);
+        w.setNavigationBarColor(dark ? Color.BLACK : Color.WHITE);
+        if (Build.VERSION.SDK_INT >= 28) {
+            w.setNavigationBarDividerColor(dark ? Color.BLACK : Color.WHITE);
+        }
         root.setBackgroundColor(bg);
-        int flags = w.getDecorView().getSystemUiVisibility();
-        if (dark) flags &= ~(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-                | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-        else flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-                | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-        w.getDecorView().setSystemUiVisibility(flags);
+        // Icon contrast: light panel bg needs DARK clock/battery icons.
+        // Deprecated SYSTEM_UI_FLAG_* is ignored on newer HyperOS /
+        // targetSdk 36, leaving white icons washed out on the light
+        // background — use WindowInsetsController appearance instead.
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.view.WindowInsetsController c = w.getInsetsController();
+            if (c != null) {
+                int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                c.setSystemBarsAppearance(dark ? 0 : mask, mask);
+            }
+        } else {
+            int flags = w.getDecorView().getSystemUiVisibility();
+            if (dark) flags &= ~(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+            else flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            w.getDecorView().setSystemUiVisibility(flags);
+        }
     }
 
     /**
@@ -681,6 +705,8 @@ public class MainActivity extends Activity {
         if (web != null) web.setVisibility(View.VISIBLE);
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
         applyImmersive(false);
+        boolean dark = dark();
+        syncSystemBars(dark, dark ? Color.BLACK : Color.parseColor("#F2F2F7"));
         applyRootPadding();
         root.requestApplyInsets();
     }
@@ -688,6 +714,8 @@ public class MainActivity extends Activity {
     @Override protected void onPause() { if (web != null) web.onPause(); super.onPause(); }
     @Override protected void onResume() {
         super.onResume();
+        boolean dark = dark();
+        syncSystemBars(dark, dark ? Color.BLACK : Color.parseColor("#F2F2F7"));
         if (web != null) web.onResume();
         revalidateCacheInBackground(); // pick up panel updates without force-stop
     }

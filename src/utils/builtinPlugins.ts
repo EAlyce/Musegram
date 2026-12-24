@@ -6,7 +6,7 @@
  * tpm, alias, prefix, backup/restore bf, watchdog, exec, ...). Core
  * plugins cannot be disabled; the rest toggle in panel Settings ->
  * 内置插件. Independent feature plugins that can be uninstalled
- * without affecting the framework (music_bot, theme, kkp, ...) are
+ * without affecting the framework (music_bot, kkp, ...) are
  * NOT built-in: they ship in plugins-available/ and are installed /
  * uninstalled from the official remote source in the store.
  *
@@ -57,7 +57,6 @@ export const BUILTIN_PLUGINS: BuiltinPluginInfo[] = [
   { name: "reload", label: "重载", core: true },
   { name: "update", label: "框架更新", core: true },
   // Toggleable system plugins.
-  { name: "agent", label: "Agent 智能体", core: false },
   { name: "bf", label: "备份恢复", core: false },
   { name: "debug", label: "调试", core: false },
   { name: "exec", label: "执行系统命令", core: false },
@@ -71,6 +70,7 @@ export const BUILTIN_PLUGINS: BuiltinPluginInfo[] = [
   { name: "sudo", label: "Sudo 权限", core: false, auto: true },
   { name: "sure", label: "Sure 代发权限", core: false, auto: true },
   { name: "switch", label: "版本切换", core: false },
+  { name: "theme", label: "主题转换", core: false, auto: true },
   { name: "watchdog", label: "掉线看门狗", core: false, auto: true },
   // Self-use: owner plugins, built-in but default off, not in store.
   { name: "collectbot", label: "收藏接管", core: false, selfUse: true, auto: true },
@@ -200,7 +200,7 @@ export function getDisabledBuiltins(): Set<string> {
   const cfg = readConfig();
   const disabled = new Set(cfg.disabled);
   for (const x of BUILTIN_PLUGINS) {
-    if (x.selfUse && !cfg.enabled.includes(x.name)) disabled.add(x.name);
+    if (defaultsOff(x) && !cfg.enabled.includes(x.name)) disabled.add(x.name);
   }
   return disabled;
 }
@@ -220,8 +220,8 @@ export function setBuiltinEnabled(name: string, enabled: boolean): void {
   cfg.disabled = cfg.disabled.filter((n) => n !== name);
   cfg.enabled = cfg.enabled.filter((n) => n !== name);
   if (enabled) {
-    if (info.selfUse) cfg.enabled.push(name);
-  } else if (!info.selfUse) {
+    if (defaultsOff(info)) cfg.enabled.push(name);
+  } else if (!defaultsOff(info)) {
     cfg.disabled.push(name);
   }
   writeConfig(cfg);
