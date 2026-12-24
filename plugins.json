@@ -693,16 +693,16 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/speedlink.ts"
   },
   "speedtest": {
-    "version": "1.1.2",
+    "version": "1.2.0",
     "desc": "⚡️ 网络速度测试工具 | SpeedTest by Ookla",
-    "sha256": "7c38cf992c3eade68676a9f0e5ba297c0484491a3e5488d3b9986082e33cdfa7",
+    "sha256": "13897727194fba12ecafb64fdb18d5c521060a93b9ec89e2d1a4f93b8880e64a",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/speedtest.ts"
   },
   "ssh": {
-    "version": "1.0.1",
+    "version": "1.1.0",
     "desc": "SSH管理和服务器配置",
-    "sha256": "be638d885025210468326db258d126b58b6b0a6da6007c63a1d7d91a52b3f81b",
+    "sha256": "9fa870140481727e5b6474208e3227bda9324100ac5cf3b8db9679f8f49fb8a1",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/ssh.ts"
   },
@@ -721,9 +721,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/sticker_to_pic.ts"
   },
   "sub": {
-    "version": "1.0.2",
+    "version": "1.1.0",
     "desc": "Sub-Store 管理",
-    "sha256": "67fdf081fc757165b3a91528b11866a22bc08e16c28a24cc7bbefab70f0592a5",
+    "sha256": "f9f2463494cccf903d4de7922dae4714af11edbdf6eb273b75ed29c5128f0449",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/sub.ts"
   },
@@ -742,9 +742,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/sum.ts"
   },
   "sunremove": {
-    "version": "1.0.1",
+    "version": "1.1.0",
     "desc": "一键解除被自己做掉的用户",
-    "sha256": "a09c0ce3d6af08ce6e0c154450c829f9f37abc3b19756b26d089327d77582203",
+    "sha256": "e764e496b402f2fae858f149b70eb022ea263d6ad90be834dd440c3c6cf4fe62",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/sunremove.ts"
   },

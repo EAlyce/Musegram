@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.1.0
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -417,6 +417,18 @@ const help_text = `🔐 <b>SSH管理插件</b>
 • <code>${mainPrefix}ssh help</code> - 查看帮助`;
 
 class SSHPlugin extends Plugin {
+  // Panel visual UI entry (settings page custom renderer in webapp/app.js)
+  panelAdapter = {
+    id: "ssh",
+    title: "ssh",
+    description: "SSH 管理和服务器配置",
+    category: "插件配置",
+    icon: "🔐",
+    getSchema: () => [],
+    getValues: async () => ({}),
+    setValues: async () => {},
+  };
+
   cleanup(): void {
     ConfigManager.cleanup();
   }

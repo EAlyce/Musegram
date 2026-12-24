@@ -411,7 +411,7 @@ public class MainActivity extends Activity {
 
     /** Background shell revalidation: download only changed files. */
     private void revalidateCacheInBackground() {
-        if (panelCache == null || cacheRevalidated) return;
+        if (panelCache == null) return;
         cacheRevalidated = true;
         final PanelCache cache = panelCache;
         exec.execute(() -> {
@@ -426,6 +426,7 @@ public class MainActivity extends Activity {
                 if (web != null) {
                     Toast.makeText(this, "面板已更新", Toast.LENGTH_SHORT).show();
                     web.reload();
+                    reloadedForUpdate = false; // next update may reload again
                 }
             });
         });
@@ -637,6 +638,12 @@ public class MainActivity extends Activity {
             }
         }
 
+        /** Panel detected a new shell via manifest poll: pull it now. */
+        @JavascriptInterface
+        public void forceShellUpdate() {
+            runOnUiThread(() -> revalidateCacheInBackground());
+        }
+
         @JavascriptInterface
         public void playVideo(String url, String title) {
             if (url == null || !url.startsWith("https://")) return;
@@ -679,7 +686,11 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onPause() { if (web != null) web.onPause(); super.onPause(); }
-    @Override protected void onResume() { super.onResume(); if (web != null) web.onResume(); }
+    @Override protected void onResume() {
+        super.onResume();
+        if (web != null) web.onResume();
+        revalidateCacheInBackground(); // pick up panel updates without force-stop
+    }
     @Override public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         // Keep HTTP cache (fonts) and the optimistic shell cache intact;

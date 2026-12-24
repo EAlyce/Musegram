@@ -199,6 +199,40 @@
     } catch { /* SW unsupported (some mini-app webviews): HTTP ETag still applies */ }
   }
 
+
+  /* Long-open sessions (APK kept in background, mini-app not closed)
+   * never re-ran the launch-time cache check, so a deployed panel
+   * update stayed invisible until force-stop. Poll the manifest and
+   * apply the update in place when it changes. */
+  let shellBaseline = null;
+  async function checkShellUpdate() {
+    try {
+      const res = await fetch("/app-manifest.json", { cache: "no-cache" });
+      if (!res.ok) return;
+      const m = await res.json();
+      const sig = m.version + "|" + (m.files || []).map((f) => f.sha256).join(",");
+      if (!shellBaseline) { shellBaseline = sig; return; }
+      if (sig === shellBaseline) return;
+      const key = "shell_reloaded_for";
+      if (sessionStorage.getItem(key) === sig) return;
+      sessionStorage.setItem(key, sig);
+      toast("面板已更新，正在刷新…");
+      if (window.MusegramNative && window.MusegramNative.forceShellUpdate) {
+        window.MusegramNative.forceShellUpdate();
+      } else {
+        setTimeout(() => location.reload(), 600);
+      }
+    } catch { /* offline: keep current shell */ }
+  }
+  function watchShellUpdates() {
+    checkShellUpdate();
+    setInterval(checkShellUpdate, 45_000);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) checkShellUpdate();
+    });
+    window.addEventListener("focus", checkShellUpdate);
+  }
+
   /* ===== Toast ===== */
   let toastTimer;
 
@@ -3233,6 +3267,30 @@
         hideSettingsSave();
         return;
       }
+      if (id === "speedtest") {
+        form.innerHTML = renderSpeedtestEditor(values);
+        wireSpeedtestEditor(id, form);
+        hideSettingsSave();
+        return;
+      }
+      if (id === "ssh") {
+        form.innerHTML = renderSshEditor(values);
+        wireSshEditor(id, form);
+        hideSettingsSave();
+        return;
+      }
+      if (id === "sub") {
+        form.innerHTML = renderSubEditor(values);
+        wireSubEditor(id, form);
+        hideSettingsSave();
+        return;
+      }
+      if (id === "sunremove") {
+        form.innerHTML = renderSunremoveEditor(values);
+        wireSunremoveEditor(id, form);
+        hideSettingsSave();
+        return;
+      }
       if (id === "shift") {
         form.innerHTML = renderShiftEditor(values);
         wireShiftEditor(id, form);
@@ -3272,6 +3330,437 @@
   }
 
   /* ===== Custom editor renderers ===== */
+
+  /* ===== Plugin tools visual UIs: speedtest / ssh / sub / sunremove =====
+     Actions run the real plugin commands via /tools/run (owner only,
+     same semantics as chat); structured status comes from /tools/*. */
+  function toolResultBox(form) {
+    return form.querySelector("[data-tool-result]");
+  }
+  function toolShowResult(form, text) {
+    const box = toolResultBox(form);
+    if (!box) return;
+    box.classList.remove("hidden");
+    box.textContent = String(text || "已执行，无输出");
+  }
+  async function toolRun(form, btn, command, args, opts) {
+    const o = opts || {};
+    if (o.confirmText && !confirm(o.confirmText)) return null;
+    const done = setBtnLoading(btn, o.loading || "执行中…");
+    try {
+      const out = await post("/tools/run", {
+        command, args: args || "", confirm: !!o.confirmText,
+      });
+      toolShowResult(form, out.result);
+      toast("✅ 已执行");
+      if (o.after) await o.after(out);
+      return out;
+    } catch (e) {
+      toolShowResult(form, "❌ " + e.message);
+      toast("❌ " + e.message, 5000);
+      return null;
+    } finally { done(); }
+  }
+  function toolStat(label, value) {
+    return `<div class="tool-stat"><div class="tool-stat-label">${escape(label)}</div><div class="tool-stat-value">${escape(String(value ?? "-"))}</div></div>`;
+  }
+  function toolSection(title, inner) {
+    return `<div class="card tool-card"><div class="card-title">${escape(title)}</div>${inner}</div>`;
+  }
+  const TOOL_RESULT = `<pre class="tool-result hidden" data-tool-result></pre>`;
+
+  /* ---- speedtest ---- */
+  function renderSpeedtestEditor(values) {
+    const v = values || {};
+    return `
+    ${toolSection("测速", `
+      <div class="tool-stats" data-st-stats>${toolStat("状态", "读取中…")}</div>
+      <div class="tool-gauge hidden" data-st-gauge>
+        ${toolStat("下载 Mbps", "-")}${toolStat("上传 Mbps", "-")}${toolStat("延迟 ms", "-")}
+      </div>
+      <div class="field-group"><label>服务器 ID（留空自动多候选实测取最优）</label>
+        <input type="number" data-st-server inputmode="numeric" placeholder="如 12345" /></div>
+      <label class="tool-check"><input type="checkbox" data-st-system /> 使用系统 speedtest（--system）</label>
+      <div class="tool-btns">
+        <button type="button" class="btn filled" data-st-run>开始测速</button>
+        <button type="button" class="btn tonal" data-st-best>最佳服务器</button>
+        <button type="button" class="btn tonal" data-st-list>服务器列表</button>
+      </div>
+      <div class="tool-btns">
+        <button type="button" class="btn tonal sm" data-st-test>测试指定服务器</button>
+        <button type="button" class="btn tonal sm" data-st-check>网络检查</button>
+        <button type="button" class="btn tonal sm" data-st-config>查看配置</button>
+      </div>`)}
+    ${toolSection("默认与展示", `
+      <div class="field-group"><label>默认服务器 ID（留空自动）</label>
+        <input type="number" data-st-default inputmode="numeric" value="${escape(String(v.default_server_id ?? ""))}" /></div>
+      <div class="tool-btns">
+        <button type="button" class="btn tonal sm" data-st-set>设为默认</button>
+        <button type="button" class="btn tonal sm" data-st-clear>清除默认</button>
+      </div>
+      <div class="field-group"><label>自动模式候选实测次数（1-5）</label>
+        <input type="number" data-st-attempts min="1" max="5" value="${escape(String(v.attempts ?? 3))}" /></div>
+      <div class="field-group"><label>首选消息类型</label>
+        <select data-st-type>
+          ${[["photo", "图片"], ["sticker", "贴纸"], ["file", "文件"], ["txt", "文本"]]
+            .map(([val, label]) => `<option value="${val}"${v.preferred_type === val ? " selected" : ""}>${label}</option>`).join("")}
+        </select></div>`)}
+    ${toolSection("维护", `
+      <div class="tool-btns">
+        <button type="button" class="btn tonal sm" data-st-diagnose>诊断 CLI</button>
+        <button type="button" class="btn tonal sm" data-st-fix>自动修复</button>
+        <button type="button" class="btn tonal sm" data-st-update>更新 CLI</button>
+      </div>`)}
+    ${TOOL_RESULT}`;
+  }
+  function wireSpeedtestEditor(id, form) {
+    const q = (s) => form.querySelector(s);
+    const serverArgs = () => {
+      const sid = q("[data-st-server]").value.trim();
+      const sys = q("[data-st-system]").checked ? "--system " : "";
+      return (sys + sid).trim();
+    };
+    get("/tools/speedtest/status").then((s) => {
+      q("[data-st-stats]").innerHTML =
+        toolStat("CLI", s.cliInstalled ? (s.cliVersion || "已安装") : "未安装") +
+        toolStat("系统 CLI", s.systemCli || "无");
+    }).catch((e) => { q("[data-st-stats]").innerHTML = toolStat("状态", "❌ " + e.message); });
+    q("[data-st-run]").onclick = async (ev) => {
+      const out = await toolRun(form, ev.currentTarget, "speedtest", serverArgs(), { loading: "测速中…" });
+      if (out) {
+        const t = out.result || "";
+        const down = t.match(/下载[^0-9]*([\d.]+)\s*Mbps/i) || t.match(/Download[^0-9]*([\d.]+)/i);
+        const up = t.match(/上传[^0-9]*([\d.]+)\s*Mbps/i) || t.match(/Upload[^0-9]*([\d.]+)/i);
+        const ping = t.match(/(?:延迟|Ping)[^0-9]*([\d.]+)\s*ms/i);
+        const g = q("[data-st-gauge]");
+        g.classList.remove("hidden");
+        g.innerHTML = toolStat("下载 Mbps", down ? down[1] : "-") +
+          toolStat("上传 Mbps", up ? up[1] : "-") + toolStat("延迟 ms", ping ? ping[1] : "-");
+      }
+    };
+    q("[data-st-best]").onclick = (ev) => toolRun(form, ev.currentTarget, "speedtest", "best", { loading: "查找中…" });
+    q("[data-st-list]").onclick = (ev) => toolRun(form, ev.currentTarget, "speedtest", "list", { loading: "读取中…" });
+    q("[data-st-test]").onclick = (ev) => {
+      const sid = q("[data-st-server]").value.trim();
+      toolRun(form, ev.currentTarget, "speedtest", ("test " + sid).trim(), { loading: "测试中…" });
+    };
+    q("[data-st-check]").onclick = (ev) => toolRun(form, ev.currentTarget, "speedtest", "check", { loading: "检查中…" });
+    q("[data-st-config]").onclick = (ev) => toolRun(form, ev.currentTarget, "speedtest", "config", { loading: "读取中…" });
+    q("[data-st-set]").onclick = (ev) => {
+      const sid = q("[data-st-default]").value.trim();
+      if (!sid) { toast("先填默认服务器 ID"); return; }
+      toolRun(form, ev.currentTarget, "speedtest", "set " + sid);
+    };
+    q("[data-st-clear]").onclick = (ev) => {
+      q("[data-st-default]").value = "";
+      toolRun(form, ev.currentTarget, "speedtest", "clear");
+    };
+    q("[data-st-attempts]").onchange = (ev) =>
+      hotSave(id, { attempts: Number(ev.target.value) }, ev.target, "候选次数");
+    q("[data-st-type]").onchange = (ev) =>
+      hotSave(id, { preferred_type: ev.target.value }, ev.target, "消息类型");
+    q("[data-st-diagnose]").onclick = (ev) => toolRun(form, ev.currentTarget, "speedtest", "diagnose", { loading: "诊断中…" });
+    q("[data-st-fix]").onclick = (ev) => toolRun(form, ev.currentTarget, "speedtest", "fix",
+      { loading: "修复中…", confirmText: "自动修复 speedtest 安装问题？" });
+    q("[data-st-update]").onclick = (ev) => toolRun(form, ev.currentTarget, "speedtest", "update",
+      { loading: "更新中…", confirmText: "更新 Speedtest CLI？" });
+  }
+
+  /* ---- ssh ---- */
+  function renderSshEditor() {
+    return `
+    ${toolSection("SSH 状态", `
+      <div class="tool-stats" data-ssh-stats>${toolStat("状态", "读取中…")}</div>
+      <div data-ssh-keys></div>
+      <div class="tool-btns">
+        <button type="button" class="btn tonal sm" data-ssh-refresh>刷新状态</button>
+        <button type="button" class="btn tonal sm" data-ssh-info>详细配置（info）</button>
+        <button type="button" class="btn tonal sm" data-ssh-restart>重启 SSH 服务</button>
+      </div>`)}
+    ${toolSection("登录方式", `
+      <div class="tool-btns">
+        <button type="button" class="btn tonal sm" data-ssh-cmd="pwauth on">开启密码登录</button>
+        <button type="button" class="btn tonal sm" data-ssh-cmd="pwauth off">关闭密码登录</button>
+        <button type="button" class="btn tonal sm" data-ssh-cmd="keyauth on">开启密钥登录</button>
+        <button type="button" class="btn tonal sm" data-ssh-cmd="keyauth off">关闭密钥登录</button>
+      </div>
+      <div class="tool-btns">
+        <button type="button" class="btn tonal sm" data-ssh-cmd="rootlogin on">允许 root 登录</button>
+        <button type="button" class="btn tonal sm" data-ssh-cmd="rootlogin keyonly">root 仅密钥</button>
+        <button type="button" class="btn tonal sm" data-ssh-cmd="rootlogin off">禁止 root 登录</button>
+      </div>
+      <div class="field-group"><label>修改 root 密码（不经过 Telegram 消息）</label>
+        <input type="password" data-ssh-passwd autocomplete="new-password" placeholder="至少 8 位" /></div>
+      <div class="tool-btns"><button type="button" class="btn filled sm" data-ssh-passwd-btn>修改密码</button></div>
+      <div class="field-group"><label>修改 SSH 端口</label>
+        <input type="number" data-ssh-port inputmode="numeric" placeholder="如 2222" /></div>
+      <div class="tool-btns"><button type="button" class="btn tonal sm" data-ssh-port-btn>修改端口</button></div>`)}
+    ${toolSection("密钥管理", `
+      <div class="tool-btns">
+        <button type="button" class="btn tonal sm" data-ssh-cmd="keys">查看授权密钥</button>
+        <button type="button" class="btn tonal sm" data-ssh-cmd="keys export">导出密钥包到收藏夹</button>
+      </div>
+      <div class="tool-btns">
+        <button type="button" class="btn tonal sm" data-ssh-gen>生成新密钥（追加）</button>
+        <button type="button" class="btn tonal sm" data-ssh-gen-replace>生成并替换全部旧密钥</button>
+        <button type="button" class="btn tonal sm btn-danger-text" data-ssh-keys-clear>清空全部授权密钥</button>
+      </div>
+      <div class="tool-note">密钥包只发送到收藏夹，不在面板显示私钥。</div>`)}
+    ${toolSection("防火墙端口", `
+      <div class="field-group"><label>端口号</label>
+        <input type="number" data-ssh-fwport inputmode="numeric" placeholder="如 8443" /></div>
+      <div class="tool-btns">
+        <button type="button" class="btn tonal sm" data-ssh-open>开放端口</button>
+        <button type="button" class="btn tonal sm" data-ssh-close>关闭端口</button>
+      </div>`)}
+    ${TOOL_RESULT}`;
+  }
+  function wireSshEditor(id, form) {
+    const q = (s) => form.querySelector(s);
+    const refresh = async () => {
+      try {
+        const s = await get("/tools/ssh/status");
+        q("[data-ssh-stats]").innerHTML =
+          toolStat("服务", s.service) + toolStat("端口", s.port) +
+          toolStat("密码登录", s.passwordAuth) + toolStat("密钥登录", s.pubkeyAuth) +
+          toolStat("root 登录", s.permitRootLogin) +
+          toolStat("fail2ban 封禁", s.bannedCount ?? "-");
+        q("[data-ssh-keys]").innerHTML = (s.keys || []).length
+          ? `<div class="tool-list">${s.keys.map((k) =>
+              `<div class="tool-row"><span>${escape(k.type)}</span><span class="tool-row-sub">${escape(k.comment || "")} ${escape(k.fingerprint || "")}</span></div>`).join("")}</div>`
+          : `<div class="tool-note">无授权密钥</div>`;
+      } catch (e) {
+        q("[data-ssh-stats]").innerHTML = toolStat("状态", "❌ " + e.message);
+      }
+    };
+    refresh();
+    q("[data-ssh-refresh]").onclick = async (ev) => {
+      const done = setBtnLoading(ev.currentTarget, "刷新中…");
+      await refresh(); done(); toast("✅ 已刷新");
+    };
+    q("[data-ssh-info]").onclick = (ev) => toolRun(form, ev.currentTarget, "ssh", "info", { loading: "读取中…" });
+    q("[data-ssh-restart]").onclick = (ev) => toolRun(form, ev.currentTarget, "ssh", "restart",
+      { loading: "重启中…", confirmText: "重启 SSH 服务？现有连接可能断开。", after: refresh });
+    form.querySelectorAll("[data-ssh-cmd]").forEach((btn) => {
+      btn.onclick = () => toolRun(form, btn, "ssh", btn.dataset.sshCmd, { after: refresh });
+    });
+    q("[data-ssh-passwd-btn]").onclick = async (ev) => {
+      const input = q("[data-ssh-passwd]");
+      const pw = input.value;
+      if (pw.length < 8) { toast("密码至少 8 位"); return; }
+      if (!confirm("修改 root 密码？")) return;
+      const done = setBtnLoading(ev.currentTarget, "修改中…");
+      try {
+        await post("/tools/ssh/passwd", { password: pw });
+        input.value = "";
+        toolShowResult(form, "✅ root 密码已修改");
+        toast("✅ 密码已修改");
+      } catch (e) {
+        toolShowResult(form, "❌ " + e.message);
+        toast("❌ " + e.message, 5000);
+      } finally { done(); }
+    };
+    q("[data-ssh-port-btn]").onclick = (ev) => {
+      const port = q("[data-ssh-port]").value.trim();
+      if (!port) { toast("先填端口号"); return; }
+      toolRun(form, ev.currentTarget, "ssh", "port " + port,
+        { confirmText: `SSH 端口改为 ${port}？改错可能登不上服务器。`, after: refresh });
+    };
+    q("[data-ssh-gen]").onclick = (ev) => toolRun(form, ev.currentTarget, "ssh", "gen",
+      { loading: "生成中…", confirmText: "生成新密钥并追加？密钥包发到收藏夹。", after: refresh });
+    q("[data-ssh-gen-replace]").onclick = (ev) => toolRun(form, ev.currentTarget, "ssh", "gen replace confirm",
+      { loading: "生成中…", confirmText: "替换全部旧密钥？旧密钥立即失效。", after: refresh });
+    q("[data-ssh-keys-clear]").onclick = (ev) => toolRun(form, ev.currentTarget, "ssh", "keys clear confirm",
+      { confirmText: "清空全部授权密钥？之后只能用密码或控制台登录。", after: refresh });
+    q("[data-ssh-open]").onclick = (ev) => {
+      const port = q("[data-ssh-fwport]").value.trim();
+      if (!port) { toast("先填端口号"); return; }
+      toolRun(form, ev.currentTarget, "ssh", "open " + port);
+    };
+    q("[data-ssh-close]").onclick = (ev) => {
+      const port = q("[data-ssh-fwport]").value.trim();
+      if (!port) { toast("先填端口号"); return; }
+      toolRun(form, ev.currentTarget, "ssh", "close " + port,
+        { confirmText: `关闭防火墙端口 ${port}？` });
+    };
+  }
+
+  /* ---- sub ---- */
+  function renderSubEditor() {
+    return `
+    ${toolSection("Sub-Store 状态", `
+      <div class="tool-stats" data-sub-stats>${toolStat("状态", "读取中…")}</div>
+      <div class="tool-btns">
+        <button type="button" class="btn tonal sm" data-sub-refresh>刷新状态</button>
+        <button type="button" class="btn tonal sm" data-sub-info>综合信息（info）</button>
+        <button type="button" class="btn tonal sm" data-sub-logs>导出今日日志到收藏夹</button>
+      </div>`)}
+    ${toolSection("安装与更新", `
+      <div class="tool-btns">
+        <button type="button" class="btn tonal sm" data-sub-node-up>安装 Node 版</button>
+        <button type="button" class="btn tonal sm" data-sub-node-update>更新 Node 版</button>
+        <button type="button" class="btn tonal sm" data-sub-node-clean>卸载 Node 版（保留数据）</button>
+      </div>
+      <div class="tool-btns">
+        <button type="button" class="btn tonal sm" data-sub-up>安装 Docker 版</button>
+        <button type="button" class="btn tonal sm" data-sub-update>更新 Docker 版</button>
+        <button type="button" class="btn tonal sm" data-sub-fix-docker>重装 Docker</button>
+      </div>
+      <div class="tool-btns">
+        <button type="button" class="btn tonal sm" data-sub-auto-on>开启每天凌晨4点更新</button>
+        <button type="button" class="btn tonal sm" data-sub-auto-off>关闭定时更新</button>
+        <button type="button" class="btn tonal sm" data-sub-auto>查看定时更新状态</button>
+      </div>`)}
+    ${toolSection("备份与恢复", `
+      <div class="tool-btns">
+        <button type="button" class="btn tonal sm" data-sub-backup>备份到收藏夹</button>
+      </div>
+      <div class="field-group"><label>从备份文件恢复（.tgz，校验后替换数据）</label>
+        <input type="file" data-sub-restore-file accept=".tgz,.tar.gz" /></div>
+      <div class="tool-btns">
+        <button type="button" class="btn filled sm" data-sub-restore>恢复备份</button>
+      </div>
+      <div class="tool-btns">
+        <button type="button" class="btn tonal sm btn-danger-text" data-sub-clean>卸载并删除数据</button>
+      </div>`)}
+    ${TOOL_RESULT}`;
+  }
+  function wireSubEditor(id, form) {
+    const q = (s) => form.querySelector(s);
+    const refresh = async () => {
+      try {
+        const s = await get("/tools/sub/status");
+        q("[data-sub-stats]").innerHTML =
+          toolStat("运行模式", s.mode) + toolStat("版本", s.version) +
+          toolStat("前端 3001", s.frontend || "无响应") + toolStat("后端 3000", s.backend || "无响应") +
+          toolStat("定时更新", s.autoupdate ? "开启" : "关闭") + toolStat("数据大小", s.dataSize);
+      } catch (e) {
+        q("[data-sub-stats]").innerHTML = toolStat("状态", "❌ " + e.message);
+      }
+    };
+    refresh();
+    q("[data-sub-refresh]").onclick = async (ev) => {
+      const done = setBtnLoading(ev.currentTarget, "刷新中…");
+      await refresh(); done(); toast("✅ 已刷新");
+    };
+    const run = (sel, args, opts) => {
+      q(sel).onclick = (ev) => toolRun(form, ev.currentTarget, "sub", args,
+        { ...(opts || {}), after: refresh });
+    };
+    run("[data-sub-info]", "info", { loading: "读取中…" });
+    run("[data-sub-logs]", "logs", { loading: "导出中…" });
+    run("[data-sub-node-up]", "node-up", { loading: "安装中…", confirmText: "安装 Node 版 Sub-Store？" });
+    run("[data-sub-node-update]", "node-update", { loading: "更新中…", confirmText: "更新 Node 版 Sub-Store？" });
+    run("[data-sub-node-clean]", "node-clean", { confirmText: "卸载 Node 版（保留数据）？" });
+    run("[data-sub-up]", "up", { loading: "安装中…", confirmText: "安装 Docker 版 Sub-Store？会停 Node 版。" });
+    run("[data-sub-update]", "update", { loading: "更新中…", confirmText: "更新 Docker 版 Sub-Store？" });
+    run("[data-sub-fix-docker]", "fix-docker confirm", { loading: "重装中…", confirmText: "重装 Docker？危险操作。" });
+    run("[data-sub-auto-on]", "autoupdate on");
+    run("[data-sub-auto-off]", "autoupdate off");
+    run("[data-sub-auto]", "autoupdate", { loading: "读取中…" });
+    run("[data-sub-backup]", "backup", { loading: "备份中…" });
+    run("[data-sub-clean]", "clean confirm", { confirmText: "卸载并删除 Sub-Store 全部数据？建议先备份。" });
+    q("[data-sub-restore]").onclick = async (ev) => {
+      const file = q("[data-sub-restore-file]").files?.[0];
+      if (!file) { toast("先选备份文件"); return; }
+      if (!confirm("恢复备份并替换现有数据？")) return;
+      const done = setBtnLoading(ev.currentTarget, "恢复中…");
+      try {
+        const res = await fetch(API + "/tools/sub/restore", {
+          method: "POST",
+          headers: TOKEN ? { Authorization: "Bearer " + TOKEN } : {},
+          body: file,
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok) throw new Error((data && data.error) || ("请求失败（" + res.status + "）"));
+        toolShowResult(form, "✅ 已恢复");
+        toast("✅ 已恢复");
+        await refresh();
+      } catch (e) {
+        toolShowResult(form, "❌ " + e.message);
+        toast("❌ " + e.message, 5000);
+      } finally { done(); }
+    };
+  }
+
+  /* ---- sunremove ---- */
+  function renderSunremoveEditor() {
+    return `
+    ${toolSection("选择群组", `
+      <div class="tool-note">解除该群中被你踢掉（封禁）的用户。先预览名单，确认后再执行。</div>
+      <div class="field-group"><label>群组 / 频道（管理员优先）</label>
+        <select data-sun-group><option value="">读取中…</option></select></div>
+      <div class="tool-btns">
+        <button type="button" class="btn tonal sm" data-sun-refresh>刷新群组</button>
+        <button type="button" class="btn tonal sm" data-sun-preview>预览待解除名单</button>
+      </div>
+      <div data-sun-list></div>
+      <div class="tool-btns">
+        <button type="button" class="btn filled" data-sun-run disabled>一键解除</button>
+      </div>`)}
+    ${TOOL_RESULT}`;
+  }
+  function wireSunremoveEditor(id, form) {
+    const q = (s) => form.querySelector(s);
+    let previewCount = null;
+    const loadGroups = async () => {
+      const sel = q("[data-sun-group]");
+      try {
+        const data = await get("/tools/sunremove/groups");
+        sel.innerHTML = (data.items || []).map((g) =>
+          `<option value="${escape(g.id)}">${escape(g.title)}（${escape(g.kind)}${g.admin ? " · 管理员" : ""}${g.members != null ? " · " + g.members + "人" : ""}）</option>`).join("")
+          || `<option value="">无群组</option>`;
+      } catch (e) {
+        sel.innerHTML = `<option value="">❌ ${escape(e.message)}</option>`;
+      }
+    };
+    loadGroups();
+    q("[data-sun-refresh]").onclick = async (ev) => {
+      const done = setBtnLoading(ev.currentTarget, "刷新中…");
+      await loadGroups(); done(); toast("✅ 已刷新");
+    };
+    q("[data-sun-group]").onchange = () => {
+      previewCount = null;
+      q("[data-sun-run]").disabled = true;
+      q("[data-sun-list]").innerHTML = "";
+    };
+    q("[data-sun-preview]").onclick = async (ev) => {
+      const chatId = q("[data-sun-group]").value;
+      if (!chatId) { toast("先选群组"); return; }
+      const done = setBtnLoading(ev.currentTarget, "预览中…");
+      try {
+        const data = await get("/tools/sunremove/preview?chatId=" + encodeURIComponent(chatId));
+        previewCount = data.count;
+        q("[data-sun-list]").innerHTML = data.count
+          ? `<div class="tool-note">待解除 ${data.count} 人${data.truncated ? "（仅显示前 200）" : ""}</div>
+             <div class="tool-list">${data.items.map((u) =>
+               `<div class="tool-row"><span>${escape(u.name || u.id)}</span><span class="tool-row-sub">${u.username ? "@" + escape(u.username) + " " : ""}${escape(u.id)}</span></div>`).join("")}</div>`
+          : `<div class="tool-note">没有被你踢掉的用户</div>`;
+        q("[data-sun-run]").disabled = !data.count;
+        toast(data.count ? `待解除 ${data.count} 人` : "名单为空");
+      } catch (e) {
+        toolShowResult(form, "❌ " + e.message);
+        toast("❌ " + e.message, 5000);
+      } finally { done(); }
+    };
+    q("[data-sun-run]").onclick = async (ev) => {
+      const chatId = q("[data-sun-group]").value;
+      if (!chatId || !previewCount) return;
+      if (!confirm(`解除 ${previewCount} 个被你踢掉的用户？`)) return;
+      const done = setBtnLoading(ev.currentTarget, "解除中…");
+      try {
+        const data = await post("/tools/sunremove/run", { chatId });
+        toolShowResult(form, `搞定，解除了 ${data.count} 个${data.failed ? `，失败 ${data.failed} 个` : ""}`);
+        toast("✅ 已解除 " + data.count + " 个");
+        previewCount = null;
+        ev.currentTarget.disabled = true;
+        q("[data-sun-list]").innerHTML = "";
+      } catch (e) {
+        toolShowResult(form, "❌ " + e.message);
+        toast("❌ " + e.message, 5000);
+      } finally { done(); }
+    };
+  }
 
   /* ===== shift 转发方案编辑器 =====
      添加方案：源 + 目标 + 转发类型 + 处理方案，点「添加方案」一次提交保存。
@@ -4482,6 +4971,7 @@
   /* ===== Boot ===== */
   async function boot() {
     registerServiceWorker();
+    watchShellUpdates();
     view("view-boot");
     // APK hands the session token over via URL fragment (never sent to server).
     try {

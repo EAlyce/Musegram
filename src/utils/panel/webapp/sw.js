@@ -4,7 +4,7 @@
  * and notifies the page to reload once when an update lands.
  * API requests are never cached here (home data cache lives in app.js).
  */
-const CACHE = "musegram-shell-v1";
+const CACHE = "musegram-shell-v2";
 const SHELL = ["/", "/index.html", "/app.js", "/styles.css", "/logo-circle.png"];
 
 self.addEventListener("install", (e) => {
@@ -21,6 +21,7 @@ self.addEventListener("activate", (e) => {
       .then((keys) => Promise.all(
         keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
+      .then(() => notifyUpdated())
   );
 });
 

@@ -396,17 +396,17 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `search` v1.0.1 — 强大的多频道资源搜索插件，具备高级功能：
 - `sendat` v1.0.1
 - `service` v1.0.1
-- `shift` v1.3.0 — 智能转发助手 - 自动转发消息到指定目标
+- `shift` v1.4.0 — 智能转发助手 - 自动转发消息到指定目标
 - `soutu` v1.0.1 — 回复图片进行搜图
 - `speedlink` v1.0.2 — ⚡️ 网络速度测试工具 (多服务器)
-- `speedtest` v1.1.2 — ⚡️ 网络速度测试工具 | SpeedTest by Ookla
-- `ssh` v1.0.1 — SSH管理和服务器配置
+- `speedtest` v1.2.0 — ⚡️ 网络速度测试工具 | SpeedTest by Ookla
+- `ssh` v1.1.0 — SSH管理和服务器配置
 - `sticker` v1.0.1
 - `sticker_to_pic` v1.0.1
-- `sub` v1.0.2 — Sub-Store 管理
+- `sub` v1.1.0 — Sub-Store 管理
 - `subinfo` v1.0.1 — 📈 订阅链接多维度查询工具
 - `sum` v1.0.1 — 群消息总结插件
-- `sunremove` v1.0.1 — 一键解除被自己做掉的用户
+- `sunremove` v1.1.0 — 一键解除被自己做掉的用户
 - `t` v1.0.1 — 🚀 文字转语音/音乐插件
 - `teletype` v1.0.1
 - `theme` v1.0.4 — 🎨 主题转换 · 四端 + 云端

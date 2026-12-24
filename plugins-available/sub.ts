@@ -1,5 +1,5 @@
-// @musegram-plugin-version: 1.0.2
-import { Plugin } from "@utils/pluginBase";
+// @musegram-plugin-version: 1.1.0
+import { Plugin, type PanelSettingsAdapter } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
 import { createDirectoryInTemp, createDirectoryInAssets } from "@utils/pathHelpers";
@@ -341,6 +341,18 @@ const help = `🧩 <b>Sub-Store 管理</b>
 • <code>${mainPrefix}sub autoupdate</code> - 查看定时更新状态`;
 
 class SubStorePlugin extends Plugin {
+  // Panel visual UI entry (settings page custom renderer in webapp/app.js)
+  panelAdapter = {
+    id: "sub",
+    title: "sub",
+    description: "Sub-Store 管理",
+    category: "插件配置",
+    icon: "🧩",
+    getSchema: () => [],
+    getValues: async () => ({}),
+    setValues: async () => {},
+  };
+
   description = "Sub-Store 管理\n\n" + help;
 
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {

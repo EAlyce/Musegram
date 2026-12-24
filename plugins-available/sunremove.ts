@@ -1,5 +1,5 @@
-// @musegram-plugin-version: 1.0.1
-import { Plugin } from "@utils/pluginBase";
+// @musegram-plugin-version: 1.1.0
+import { Plugin, type PanelSettingsAdapter } from "@utils/pluginBase";
 import { getPrefixes } from "@utils/pluginManager";
 import { Api } from "teleproto";
 import { getGlobalClient } from "@utils/runtimeManager";
@@ -10,6 +10,18 @@ const mainPrefix = prefixes[0];
 
 // 从 PagerMaid-Modify 的 sunremove 转写：解除本群中被自己踢掉（封禁）的用户
 class SunRemovePlugin extends Plugin {
+  // Panel visual UI entry (settings page custom renderer in webapp/app.js)
+  panelAdapter = {
+    id: "sunremove",
+    title: "sunremove",
+    description: "一键解除被自己做掉的用户",
+    category: "插件配置",
+    icon: "♻️",
+    getSchema: () => [],
+    getValues: async () => ({}),
+    setValues: async () => {},
+  };
+
   description = `一键解除被自己做掉的用户\n用法: ${mainPrefix}sunremove（在群里发送）`;
   cmdHandlers = {
     sunremove: async (msg: Api.Message) => {

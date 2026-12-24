@@ -39,6 +39,7 @@ import {
 import * as tpm from "./tpmService";
 import * as openlist from "./openlistService";
 import * as help from "./helpService";
+import * as tools from "./pluginToolsService";
 import type { PanelSession, PanelStatusSnapshot } from "./types";
 import { getMenuButtonState } from "./menuButton";
 import { readMergedLog } from "@utils/logFile";
@@ -835,6 +836,68 @@ async function routeApi(
   }
   if (method === "GET" && p === "/api/plugins") {
     return { status: 200, body: { items: await help.listLoadedPlugins() } };
+  }
+
+
+  // ---- Plugin tools (speedtest/ssh/sub/sunremove visual UIs): owner only ----
+  if (p.startsWith("/api/tools/")) {
+    const gate = await isPanelAdminUser(session.userId);
+    if (!gate.isOwner) {
+      return { status: 403, body: { error: "仅主人可使用插件工具" } };
+    }
+    try {
+      if (method === "GET" && p === "/api/tools/speedtest/status") {
+        return { status: 200, body: await tools.speedtestStatus() };
+      }
+      if (method === "GET" && p === "/api/tools/ssh/status") {
+        return { status: 200, body: await tools.sshStatus() };
+      }
+      if (method === "POST" && p === "/api/tools/ssh/passwd") {
+        const body = await parseJsonBody(req);
+        return { status: 200, body: await tools.sshChangePassword(String(body.password || "")) };
+      }
+      if (method === "GET" && p === "/api/tools/sub/status") {
+        return { status: 200, body: await tools.subStatus() };
+      }
+      if (method === "POST" && p === "/api/tools/sub/restore") {
+        const chunks: Buffer[] = [];
+        let total = 0;
+        for await (const chunk of req) {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          total += buf.length;
+          if (total > 512 * 1024 * 1024) throw new Error("备份文件过大（上限 512MB）");
+          chunks.push(buf);
+        }
+        return { status: 200, body: await tools.subRestore(Buffer.concat(chunks)) };
+      }
+      if (method === "GET" && p === "/api/tools/sunremove/groups") {
+        return { status: 200, body: await tools.sunremoveGroups() };
+      }
+      if (method === "GET" && p === "/api/tools/sunremove/preview") {
+        return { status: 200, body: await tools.sunremovePreview(url.searchParams.get("chatId") || "") };
+      }
+      if (method === "POST" && p === "/api/tools/sunremove/run") {
+        const body = await parseJsonBody(req);
+        return { status: 200, body: await tools.sunremoveRun(String(body.chatId || "")) };
+      }
+      if (method === "POST" && p === "/api/tools/run") {
+        const body = await parseJsonBody(req);
+        const command = String(body.command || "");
+        if (!["speedtest", "st", "ssh", "sub"].includes(command)) {
+          return { status: 400, body: { error: "不支持的插件指令" } };
+        }
+        const out = await help.runHelpCommand({
+          command,
+          args: body.args != null ? String(body.args) : "",
+          confirm: body.confirm === true,
+          timeoutMs: 600_000,
+        });
+        return { status: 200, body: out };
+      }
+      return { status: 404, body: { error: "未找到工具接口" } };
+    } catch (e) {
+      return { status: 400, body: { error: e instanceof Error ? e.message : String(e) } };
+    }
   }
 
   // ---- Settings hooks ----

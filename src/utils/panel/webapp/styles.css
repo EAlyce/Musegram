@@ -900,3 +900,19 @@ body.kb-open .nav-bar{display:none}
 body.kb-open .content{padding-bottom:calc(16px + var(--kb,0px))}
 .toast{bottom:calc(var(--nav-h) + env(safe-area-inset-bottom) + 22px)}
 @media (prefers-reduced-motion:reduce){.modal-card{transition:none!important}}
+
+/* Plugin tools visual UIs (speedtest/ssh/sub/sunremove) */
+.tool-card{margin-bottom:14px}
+.tool-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:10px;margin-bottom:12px}
+.tool-stat{background:var(--bg);border-radius:16px;padding:12px}
+.tool-stat-label{font-size:12px;color:var(--text2);margin-bottom:4px}
+.tool-stat-value{font-size:17px;font-weight:600;word-break:break-all}
+.tool-gauge{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px}
+.tool-gauge .tool-stat-value{font-size:22px;color:var(--ios-blue)}
+.tool-btns{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.tool-check{display:flex;align-items:center;gap:8px;font-size:14px;margin:8px 0}
+.tool-note{font-size:13px;color:var(--text2);margin:8px 0}
+.tool-list{margin:8px 0}
+.tool-row{display:flex;justify-content:space-between;gap:12px;padding:10px 2px;border-bottom:1px solid var(--sep,rgba(0,0,0,.06));content-visibility:auto;contain-intrinsic-size:auto 40px}
+.tool-row-sub{color:var(--text2);font-size:12.5px;text-align:right;word-break:break-all}
+.tool-result{white-space:pre-wrap;word-break:break-word;background:var(--card-solid);border-radius:18px;padding:16px;font-size:13.5px;line-height:1.55;max-height:46dvh;overflow-y:auto;margin-bottom:14px}

@@ -23,6 +23,12 @@ function readVersion(): string {
 function readDisplayVersion(): string {
   const version = readVersion();
   try {
+    // Deployed instances copy files into an older checkout, so git HEAD
+    // there is stale; deploy writes the real commit to .build-commit.
+    const stamp = fs.readFileSync(path.join(process.cwd(), ".build-commit"), "utf-8").trim();
+    if (stamp) return `${version}(${stamp.slice(0, 7)})`;
+  } catch { /* no stamp: fall through to git */ }
+  try {
     const commit = execSync("git rev-parse --short HEAD", {
       cwd: process.cwd(),
       encoding: "utf-8",

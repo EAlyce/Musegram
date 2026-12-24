@@ -323,6 +323,7 @@ export async function runHelpCommand(input: {
   command: string;
   args?: string;
   confirm?: boolean;
+  timeoutMs?: number;
 }): Promise<{ command: string; text: string; result: string }> {
   const prefix = getPrefixes()[0] || ".";
   const name = String(input.command || "").trim().toLowerCase();
@@ -345,6 +346,6 @@ export async function runHelpCommand(input: {
   // undefined -> "is not a function", 2026-12-21) and whose plugin
   // registry is empty. pluginManager is excluded from reload cache
   // purge, so the static binding is the single live instance.
-  const out = await executeCommandFromPanel(text);
+  const out = await executeCommandFromPanel(text, input.timeoutMs);
   return { command: name, text, result: out.result };
 }
