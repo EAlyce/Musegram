@@ -27,20 +27,6 @@
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/aff.ts"
   },
-  "ai": {
-    "version": "1.0.2",
-    "desc": "管理 API 配置",
-    "sha256": "e780d70c5400077d8bb154b0abd6e3f73b19181a1640f69636614c8cca4fd4f3",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/ai.ts"
-  },
-  "aitc": {
-    "version": "1.0.1",
-    "desc": "",
-    "sha256": "3e7bcec808b1b95e0454a64bf6df359a7756351cd86de02f63a9039d16f72955",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/aitc.ts"
-  },
   "annualreport": {
     "version": "1.0.2",
     "desc": "📊 年度报告插件",
@@ -49,16 +35,16 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/annualreport.ts"
   },
   "atadmins": {
-    "version": "1.0.1",
+    "version": "1.1.0",
     "desc": "👮 一键 AT 管理员",
-    "sha256": "fa0a00d42f518d45e6ddb5f476412582ef54b5e678e04beb237b03f003688fbd",
+    "sha256": "3d70b0582c18ea49a14d1d10873877c0fec2fc59e2006cdc21122078eec1e1f0",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/atadmins.ts"
   },
   "atall": {
-    "version": "1.0.1",
+    "version": "1.1.0",
     "desc": "📢 AtAll",
-    "sha256": "87f1d1eedf85bdcf9e8fe60a1d714b1d4340c14e4a6c3820039ed1c2b5b6ef10",
+    "sha256": "f9e6e81d3d7ccf3cc48381cea4ed2fac69cf2b530b1bbca3d9d0f58432fb644e",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/atall.ts"
   },
@@ -77,9 +63,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/autochangename.ts"
   },
   "autodel": {
-    "version": "1.0.1",
+    "version": "1.1.0",
     "desc": "🕒 定时自动删除消息",
-    "sha256": "999d64b301afaa99d00f3fb440945ff9d94e41dc31e1eb49a5dfe677a3b4d8be",
+    "sha256": "d7e97fb60ff95dd791223b6d562fa7d8ac21c5580e0f7e7e8e2e3c79bf8c0f6a",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/autodel.ts"
   },
@@ -91,32 +77,11 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/autodelcmd.ts"
   },
   "autorepeat": {
-    "version": "1.0.1",
+    "version": "1.1.0",
     "desc": "",
-    "sha256": "ce11dddf48115dc8889e57123f79374af978f475d76f2e0002083d9b5d608a4f",
+    "sha256": "59a76d4e832e4c4ed1da77b76a778fe984827f60118a4a38350863431ee7cffc",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/autorepeat.ts"
-  },
-  "banana": {
-    "version": "1.0.1",
-    "desc": "Nano-Banana 图像编辑插件",
-    "sha256": "582cc6dd36034dc1b5efa16ec036fb1155846c507bf8d01a1333dd43e0e08bb4",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/banana.ts"
-  },
-  "bgp": {
-    "version": "1.0.2",
-    "desc": "🌐 BGP路由图查询工具",
-    "sha256": "8939212854f3e8a5116c1ad87aface999ff9ebe9f1e471751c3982faf09f5095",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/bgp.ts"
-  },
-  "biko": {
-    "version": "1.0.1",
-    "desc": "",
-    "sha256": "eb777440a3607bd4974a1db70488096d0e5dc988591849df90bbadfaacb1e6bc",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/biko.ts"
   },
   "bin": {
     "version": "1.0.1",
@@ -125,47 +90,12 @@
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/bin.ts"
   },
-  "bizhi": {
-    "version": "1.0.1",
-    "desc": "高品质壁纸",
-    "sha256": "c71d1a5b596e5ee10aeaf593fbc1b549c67b9f0201f5059c3afc3b9d6d9adb73",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/bizhi.ts"
-  },
-  "botmzt": {
-    "version": "1.0.1",
-    "desc": "妹子图片插件 - 从 获取各类图片",
-    "sha256": "f1d03b31a23f7ed51a4e9765d3b449cf7f522b40fb78fbd92bcf05ee1ead0b9d",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/botmzt.ts"
-  },
-  "bs": {
-    "version": "1.0.1",
-    "desc": "保送被回复的消息至指定目标",
-    "sha256": "60dcf7ce7142656f9262321654116ee59af4a214f7a79e35112d39199076f037",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/bs.ts"
-  },
   "bulk_delete": {
-    "version": "1.0.1",
+    "version": "1.1.0",
     "desc": "回复消息并使用 bd, 删除从被回复的消息到当前指令之间的所有消息。或使用 bd ＜数字＞ 删除您最近的消息",
-    "sha256": "0c57f869b1af04623334af942430b88a2b77cc4057076157fba3c343610d82c9",
+    "sha256": "7ad1b711f9b8b7aac60131cbaf0803331ab496b889279cf05945449fc2f32a13",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/bulk_delete.ts"
-  },
-  "calc": {
-    "version": "1.0.1",
-    "desc": "🧮 计算器插件",
-    "sha256": "1229348d5fdb6b6c63bd31462da15fe28f0a66debded448f5cfa080caedbc5fe",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/calc.ts"
-  },
-  "checkapi": {
-    "version": "1.0.1",
-    "desc": "🔍 API 检测 v6",
-    "sha256": "bcedd5f9c54591f81b4c9c48c100a03e7f2dd510b4893c8874df8c196a1c8ba4",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/checkapi.ts"
   },
   "checkin": {
     "version": "1.0.2",
@@ -182,9 +112,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/clean.ts"
   },
   "clean_member": {
-    "version": "1.0.1",
+    "version": "1.1.0",
     "desc": "",
-    "sha256": "7a4280d9e056b3bffac623b73904fef4b5951cfb6265f1559326160517917a25",
+    "sha256": "fef03ba4aab5a1f3307ab8d229173523a5f3902d6f091d7b908c9e51068a53a4",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/clean_member.ts"
   },
@@ -194,13 +124,6 @@
     "sha256": "ef0f65941193577a16fc8e87f01750e3f855f4e29e462db4c12a25af7141b0b1",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/clear_sticker.ts"
-  },
-  "codex_image": {
-    "version": "1.0.1",
-    "desc": "通过codex调用gpt-image-2",
-    "sha256": "6a5a547912494fc0f9df310c4fc69cb183c7161e0c8762a6e592bfe2896449c2",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/codex_image.ts"
   },
   "convert": {
     "version": "1.0.1",
@@ -257,13 +180,6 @@
     "sha256": "888f53c6986b29d47e49ca8107eb1224ed2f41f0430bb5bd7c490d27ae910e5b",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/dc.ts"
-  },
-  "deepwiki": {
-    "version": "1.0.2",
-    "desc": "",
-    "sha256": "019fac0d8bc3f6cfb598797c0a1c724af07b568914ce4aa30486b239a7da8a0f",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/deepwiki.ts"
   },
   "diss": {
     "version": "1.0.1",
@@ -434,9 +350,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/jupai.ts"
   },
   "keyword": {
-    "version": "1.0.2",
+    "version": "1.1.0",
     "desc": "关键词回复管理",
-    "sha256": "db09eeecdeb07ea1f6a21988ea3bd73a41c756b40eeb4e0dfba2f5baa96f8d89",
+    "sha256": "3cc1135551084602e13e4e88b539d8e7d88ef7e687e85a8695977f9a7966b1ee",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/keyword.ts"
   },
@@ -483,9 +399,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/manage_admin.ts"
   },
   "mode": {
-    "version": "1.0.1",
+    "version": "1.1.0",
     "desc": "📌 消息模式插件",
-    "sha256": "27643e9536ac5c5cbfdd3abe7266f4b6dcbc46ffdd3c0c4882a625315614829e",
+    "sha256": "76de02527922c996f42df875e28628cd45f2ebf5a7de806a06e0ad93486901c2",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/mode.ts"
   },
@@ -727,13 +643,6 @@
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/subinfo.ts"
   },
-  "sum": {
-    "version": "1.0.1",
-    "desc": "群消息总结插件",
-    "sha256": "76639fed450b8a672e7212feee2d127006daa4e11ea5783850441a284e54bce6",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/sum.ts"
-  },
   "sunremove": {
     "version": "1.1.0",
     "desc": "一键解除被自己做掉的用户",
@@ -775,13 +684,6 @@
     "sha256": "07f9e75473a32b2dcaf468f3331a243cf2674c013594392e5628ee26e176a26d",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/tts.ts"
-  },
-  "uai": {
-    "version": "1.0.1",
-    "desc": "",
-    "sha256": "e0af841393045f2aa6759d26a3f4daf97c526ddb20075a7db6c984dfeda2d5fd",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/uai.ts"
   },
   "warp": {
     "version": "1.0.2",

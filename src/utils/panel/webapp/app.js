@@ -2259,10 +2259,25 @@
 
   function renderGenericField(f, values) {
     const val = fieldValue(f, values);
-    let input = "";
+    const hints = [f.description, rangeHint(f)].filter(Boolean).join(" · ");
+    const hint = hints ? `<div class="hint">${escape(hints)}</div>` : "";
+    const group = (inner) =>
+      `<div class="field-group" data-field-key="${escape(f.key)}">${inner}${hint}</div>`;
+    // Status list row: current state on the left, value on the right.
+    if (f.type === "status") {
+      return group(`<div class="status-row"><span class="status-label">${escape(f.label)}</span><span class="status-value">${escape(String(val == null || val === "" ? "—" : val))}</span></div>`);
+    }
     if (f.type === "boolean") {
-      input = `<div class="switch"><span>${escape(f.label)}</span><input type="checkbox" name="${escape(f.key)}" ${val ? "checked" : ""} /></div>`;
-    } else if (f.type === "select" && f.options?.length) {
+      return group(`<div class="switch"><span>${escape(f.label)}</span><input type="checkbox" name="${escape(f.key)}" ${val ? "checked" : ""} /></div>`);
+    }
+    if (f.type === "textarea") {
+      const ro = f.readonly ? " readonly" : "";
+      return group(`<label>${escape(f.label)}</label><textarea name="${escape(f.key)}" maxlength="${f.maxLength || 10000}" placeholder="${escape(f.placeholder || "")}"${ro}>${escape(String(val))}</textarea>`);
+    }
+    // Single-line controls share the status-list row shape: label left,
+    // input / picker right — never stacked, never vertical text.
+    let input = "";
+    if (f.type === "select" && f.options?.length) {
       const cur = f.options.some((o) => o.value === String(val)) ? String(val) : (f.default != null ? String(f.default) : f.options[0].value);
       input = pickerFieldHTML({
         title: f.label, value: cur,
@@ -2271,19 +2286,17 @@
       });
     } else if (f.type === "number") {
       input = `<input ${numberAttrs(f)} name="${escape(f.key)}" value="${escape(String(val))}" placeholder="${escape(f.placeholder || String(fieldBounds(f).def))}" />`;
-    } else if (f.type === "textarea") {
-      input = `<textarea name="${escape(f.key)}" maxlength="${f.maxLength || 10000}" placeholder="${escape(f.placeholder || "")}">${escape(String(val))}</textarea>`;
     } else {
-      input = `<input type="${f.secret ? "password" : "text"}" name="${escape(f.key)}" maxlength="${f.maxLength || 500}" value="${escape(String(val))}" placeholder="${escape(f.placeholder || "")}" />`;
+      const ro = f.readonly ? " readonly" : "";
+      input = `<input type="${f.secret ? "password" : "text"}" name="${escape(f.key)}" maxlength="${f.maxLength || 500}" value="${escape(String(val))}" placeholder="${escape(f.placeholder || "")}"${ro} />`;
     }
-    const hints = [f.description, rangeHint(f)].filter(Boolean).join(" · ");
-    const hint = hints ? `<div class="hint">${escape(hints)}</div>` : "";
-    return `<div class="field-group" data-field-key="${escape(f.key)}"><label>${escape(f.label)}</label>${input}${hint}</div>`;
+    return group(`<div class="field-row"><label>${escape(f.label)}</label>${input}</div>`);
   }
 
   /* Every control hot-applies: switches/selects instantly, text/number debounced. */
   function wireHotFields(id, schema, form) {
     schema.forEach((f) => {
+      if (f.type === "status" || f.readonly) return;
       const el = form.elements[f.key];
       if (!el || el.dataset.hotWired) return;
       el.dataset.hotWired = "1";

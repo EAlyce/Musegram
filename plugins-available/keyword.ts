@@ -1,5 +1,5 @@
-// @musegram-plugin-version: 1.0.2
-import { Plugin } from "@utils/pluginBase";
+// @musegram-plugin-version: 1.1.0
+import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { TelegramClient } from "teleproto";
@@ -374,7 +374,45 @@ if (db) {
       to_cid INTEGER NOT NULL
     )
   `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS keyword_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    )
+  `);
 }
+
+// ==================== 面板配置（默认值与原行为一致：启用、冷却 5 秒） ====================
+const panelConfig = { enabled: true, cooldown_sec: 5 };
+
+function loadPanelConfig(): void {
+  if (!db) return;
+  try {
+    const rows = db.prepare("SELECT key, value FROM keyword_meta").all() as any[];
+    for (const row of rows) {
+      if (row.key === "enabled") panelConfig.enabled = row.value !== "0";
+      if (row.key === "cooldown_sec") {
+        const v = Number(row.value);
+        if (Number.isFinite(v)) {
+          panelConfig.cooldown_sec = Math.min(3600, Math.max(0, Math.round(v)));
+        }
+      }
+    }
+  } catch (error) {
+    console.error("[keyword] 面板配置加载失败，使用默认值:", error);
+  }
+}
+
+function savePanelConfig(): void {
+  if (!db) return;
+  const stmt = db.prepare(
+    "INSERT OR REPLACE INTO keyword_meta (key, value) VALUES (?, ?)"
+  );
+  stmt.run("enabled", panelConfig.enabled ? "1" : "0");
+  stmt.run("cooldown_sec", String(panelConfig.cooldown_sec));
+}
+loadPanelConfig();
 
 function codeTag(text: string | number): string {
   return `<code>${htmlEscape(String(text))}</code>`;
@@ -549,12 +587,13 @@ class KeywordTasks {
   private passCooldown(task: KeywordTask, message: Api.Message): boolean {
     const k = `${task.task_id}:${message.senderId ?? ""}:${message.chatId ?? ""}`;
     const now = Date.now();
-    if (now - (this.cooldown.get(k) || 0) < 5000) return false;
+    if (now - (this.cooldown.get(k) || 0) < panelConfig.cooldown_sec * 1000) return false;
     if (this.cooldown.size > 5000) this.cooldown.clear();
     this.cooldown.set(k, now);
     return true;
   }
   async checkAndReply(message: Api.Message): Promise<void> {
+    if (!panelConfig.enabled) return;
     try {
       const chatId = getChatId(message);
       if (!chatId || chatId === 0) return;
@@ -899,6 +938,64 @@ class KeywordPlugin extends Plugin {
   }
 
   description: string = `关键词回复管理`;
+
+  panelAdapter: PanelSettingsAdapter = {
+    id: "keyword",
+    title: "keyword 关键词回复",
+    description: "命中关键词自动回复/删除/封禁；总开关与冷却可在面板调，任务增删仍在目标聊天内用命令（任务带封禁等动作，不在面板直接改）。",
+    category: "插件配置",
+    icon: "🔑",
+    getSchema: (): PanelSettingField[] => [
+      { key: "task_count", label: "关键词任务", type: "status" },
+      { key: "chat_count", label: "覆盖聊天", type: "status" },
+      { key: "alias_count", label: "继承关系", type: "status" },
+      { key: "enabled", label: "启用关键词回复", type: "boolean" },
+      { key: "cooldown_sec", label: "同一用户触发冷却（秒）", type: "number", min: 0, max: 3600,
+        description: "同一任务对同一用户在此间隔内只触发一次" },
+      { key: "task_list", label: "任务列表（只读）", type: "textarea", readonly: true, maxLength: 10000,
+        description: "每行 ID · 聊天ID · 关键词 · 动作；增删任务请在聊天内用命令" },
+    ],
+    getValues: async (): Promise<Record<string, unknown>> => {
+      const tasks = keywordTasks.getAll();
+      const chats = new Set(tasks.map((t) => t.cid));
+      let aliasCount = 0;
+      try {
+        const row = db?.prepare("SELECT COUNT(*) AS n FROM keyword_alias").get() as any;
+        aliasCount = Number(row?.n || 0);
+      } catch { /* status only */ }
+      const lines = tasks.slice(0, 100).map((t) => {
+        const actions = [
+          t.reply ? "回复" : "",
+          t.delete ? "删原消息" : "",
+          t.ban ? `封禁${t.ban}秒` : "",
+          t.restrict ? `限制${t.restrict}秒` : "",
+        ].filter(Boolean).join("/") || "无动作";
+        const key = t.key.length > 40 ? `${t.key.slice(0, 40)}…` : t.key;
+        return `#${t.task_id} · ${t.cid} · ${key} · ${actions}`;
+      });
+      if (tasks.length > 100) lines.push(`…共 ${tasks.length} 个，仅显示前 100 个`);
+      return {
+        task_count: `${tasks.length} 个`,
+        chat_count: `${chats.size} 个`,
+        alias_count: `${aliasCount} 条`,
+        enabled: panelConfig.enabled,
+        cooldown_sec: panelConfig.cooldown_sec,
+        task_list: lines.length ? lines.join("\n") : "暂无任务",
+      };
+    },
+    setValues: async (patch: Record<string, unknown>): Promise<void> => {
+      let changed = false;
+      if (typeof patch.enabled === "boolean") {
+        panelConfig.enabled = patch.enabled;
+        changed = true;
+      }
+      if (typeof patch.cooldown_sec === "number" && Number.isFinite(patch.cooldown_sec)) {
+        panelConfig.cooldown_sec = Math.min(3600, Math.max(0, Math.round(patch.cooldown_sec)));
+        changed = true;
+      }
+      if (changed) savePanelConfig();
+    },
+  };
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     keyword,
   };

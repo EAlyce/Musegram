@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.1.0
 /**
  * @file messageMode.ts
  * @description 消息格式化插件（支持 per-chat 模式、全局模式、白名单、黑名单、频道身份）
@@ -8,7 +8,7 @@
 
 import _ from "lodash";
 import { getPrefixes } from "@utils/pluginManager";
-import { Plugin } from "@utils/pluginBase";
+import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import {
   resolvePluginAssetFile,
@@ -141,6 +141,63 @@ class MessageModePlugin extends Plugin {
   async setup(): Promise<void> {
     await this.initDB();
   }
+
+  panelAdapter: PanelSettingsAdapter = {
+    id: "mode",
+    title: "mode 消息模式",
+    description: "自己发送的消息自动套格式；全局模式与黑白名单可在面板调，单个会话模式仍在该会话内用命令设置。白名单非空时只处理白名单会话。",
+    category: "插件配置",
+    icon: "📌",
+    getSchema: (): PanelSettingField[] => [
+      { key: "chat_mode_count", label: "已单独设置模式的会话", type: "status" },
+      { key: "global_mode", label: "全局模式", type: "select", options: [
+        { value: "off", label: "关闭" },
+        { value: "del", label: "删除线" },
+        { value: "bold", label: "加粗" },
+        { value: "italic", label: "斜体" },
+        { value: "underline", label: "下划线" },
+        { value: "mask", label: "遮罩" },
+        { value: "all", label: "全格式" },
+      ] },
+      { key: "whitelist", label: "白名单会话 ID", type: "tag-list", tagPlaceholder: "添加会话ID",
+        description: "只填数字会话 ID；非空时仅这些会话启用" },
+      { key: "blacklist", label: "黑名单会话 ID", type: "tag-list", tagPlaceholder: "添加会话ID",
+        description: "只填数字会话 ID；这些会话禁用" },
+    ],
+    getValues: async (): Promise<Record<string, unknown>> => {
+      if (!this.db) await this.initDB();
+      const chats = Object.keys(this.db.data.chats || {})
+        .filter((id) => id !== LEGACY_CHAT_ID);
+      const ids = (list: string[]) =>
+        (list || []).filter((id) => id !== LEGACY_CHAT_ID).join(" ");
+      return {
+        chat_mode_count: `${chats.length} 个`,
+        global_mode: this.db.data.globalMode || Mode.OFF,
+        whitelist: ids(this.db.data.whitelist),
+        blacklist: ids(this.db.data.blacklist),
+      };
+    },
+    setValues: async (patch: Record<string, unknown>): Promise<void> => {
+      if (!this.db) await this.initDB();
+      let changed = false;
+      if (typeof patch.global_mode === "string"
+        && Object.values(Mode).includes(patch.global_mode as Mode)) {
+        this.db.data.globalMode = patch.global_mode as Mode;
+        changed = true;
+      }
+      // tag-list 以空格分隔回传；只保留数字 ID。显式编辑即迁移：
+      // 旧串条目不再保留（与命令 add/remove 的迁移行为一致）。
+      const parseIds = (v: unknown): string[] | null => {
+        if (typeof v !== "string") return null;
+        return [...new Set(v.split(/\s+/).filter((id) => /^-?\d+$/.test(id)))].slice(0, 1000);
+      };
+      const white = parseIds(patch.whitelist);
+      if (white) { this.db.data.whitelist = white; changed = true; }
+      const black = parseIds(patch.blacklist);
+      if (black) { this.db.data.blacklist = black; changed = true; }
+      if (changed) await this.db.write();
+    },
+  };
 
   /* ===================== 初始化数据库 ===================== */
 

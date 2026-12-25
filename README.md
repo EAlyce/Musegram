@@ -7,13 +7,13 @@ Musegram 来自于 TeleBox，是在其基础上独立维护的 Telegram userbot 
 [musegram-proto](https://github.com/EAlyce/musegram-proto)。官方功能插件
 随仓库一并下载至 `plugins-available/`，默认不启用，由用户通过 `.tpm`
 命令或面板商城按需启用。当前官方功能插件共
-<!-- PLUGIN_COUNT -->121<!-- /PLUGIN_COUNT --> 个，清单见文末「插件清单」，
+<!-- PLUGIN_COUNT -->107<!-- /PLUGIN_COUNT --> 个，清单见文末「插件清单」，
 由脚本自动生成。
 
 ## 功能概览
 
 - **插件体系**：内置插件 25 个（核心 7、系统 15、自用 3），官方功能
-  插件 <!-- PLUGIN_COUNT -->121<!-- /PLUGIN_COUNT --> 个远程可安装、更新与卸载，
+  插件 <!-- PLUGIN_COUNT -->107<!-- /PLUGIN_COUNT --> 个远程可安装、更新与卸载，
   并支持注册多个第三方插件源。
 - **默认关闭原则**：带自动副作用的插件（消息监听、定时任务、启动自动
   执行）禁止默认启用，安装后只落盘不加载，须由用户发送启用指令后生效。
@@ -294,7 +294,7 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - 安装脚本只认 `MUSEGRAM_DIR` 等新环境变量与 `~/musegram` 目录。
 - 主题导出文件只认 `musegramExport` 字段。
 
-## 插件清单（<!-- PLUGIN_COUNT -->121<!-- /PLUGIN_COUNT -->）
+## 插件清单（<!-- PLUGIN_COUNT -->107<!-- /PLUGIN_COUNT -->）
 
 以下清单由 `node scripts/plugin-manifest.mjs generate` 根据
 `plugins-available/` 与 `plugins.json` 自动生成，请勿手工编辑计数与条目。
@@ -304,31 +304,20 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `acron` v1.0.1 — 定时发送/转发/复制/置顶/取消置顶/删除消息/执行命令
 - `admin_board` v1.0.1
 - `aff` v1.0.1 — ✈️ 机场Affiliate信息管理
-- `ai` v1.0.2 — 管理 API 配置
-- `aitc` v1.0.1
 - `annualreport` v1.0.2 — 📊 年度报告插件
-- `atadmins` v1.0.1 — 👮 一键 AT 管理员
-- `atall` v1.0.1 — 📢 AtAll
+- `atadmins` v1.1.0 — 👮 一键 AT 管理员
+- `atall` v1.1.0 — 📢 AtAll
 - `audio_to_voice` v1.0.1 — 🎙️ 音频转语音
 - `autochangename` v1.0.2
-- `autodel` v1.0.1 — 🕒 定时自动删除消息
+- `autodel` v1.1.0 — 🕒 定时自动删除消息
 - `autodelcmd` v1.0.1 — 🗑️ 自动删除命令消息插件
-- `autorepeat` v1.0.1
-- `banana` v1.0.1 — Nano-Banana 图像编辑插件
-- `bgp` v1.0.2 — 🌐 BGP路由图查询工具
-- `biko` v1.0.1
+- `autorepeat` v1.1.0
 - `bin` v1.0.1 — BIN 查询插件
-- `bizhi` v1.0.1 — 高品质壁纸
-- `botmzt` v1.0.1 — 妹子图片插件 - 从 获取各类图片
-- `bs` v1.0.1 — 保送被回复的消息至指定目标
-- `bulk_delete` v1.0.1 — 回复消息并使用 bd, 删除从被回复的消息到当前指令之间的所有消息。或使用 bd ＜数字＞ 删除您最近的消息
-- `calc` v1.0.1 — 🧮 计算器插件
-- `checkapi` v1.0.1 — 🔍 API 检测 v6
+- `bulk_delete` v1.1.0 — 回复消息并使用 bd, 删除从被回复的消息到当前指令之间的所有消息。或使用 bd ＜数字＞ 删除您最近的消息
 - `checkin` v1.0.2
 - `clean` v1.0.1
-- `clean_member` v1.0.1
+- `clean_member` v1.1.0
 - `clear_sticker` v1.0.1 — 🧹 清理群内贴纸消息
-- `codex_image` v1.0.1 — 通过codex调用gpt-image-2
 - `convert` v1.0.1
 - `copy_sticker_set` v1.0.1 — 📦 复制贴纸包
 - `cosplay` v1.0.1
@@ -337,7 +326,6 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `da` v1.0.1 — 群组消息批量删除插件
 - `dbdj` v1.0.1 — 点兵点将
 - `dc` v1.0.1 — 获取指定用户或当前群组/频道的 DC
-- `deepwiki` v1.0.2
 - `diss` v1.0.1 — 🗣️ 儒雅随和版祖安语录
 - `dme` v1.0.2 — 智能防撤回删除插件
 - `duckduckgo` v1.0.2 — DuckDuckGo 搜索（TLS 伪装 + Firecrawl 回退）
@@ -362,14 +350,14 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `isalive` v1.0.1 — isalive
 - `javdb` v1.0.3 — JavDB 番号查询
 - `jupai` v1.0.1 — 举牌小人
-- `keyword` v1.0.2 — 关键词回复管理
+- `keyword` v1.1.0 — 关键词回复管理
 - `kkp` v1.0.1 — 🎲 随机色色视频获取
 - `komari` v1.0.1
 - `listusernames` v1.0.1 — 📋 listusernames - 列出公开群组/频道
 - `lottery` v1.0.1
 - `lu_bs` v1.0.1 — 鲁小迅整点报时
 - `manage_admin` v1.0.1 — 管理管理员
-- `mode` v1.0.1 — 📌 消息模式插件
+- `mode` v1.1.0 — 📌 消息模式插件
 - `moyu` v1.0.1 — 摸鱼日报
 - `music` v1.0.2 — 🎵 音乐下载助手
 - `music_bot` v1.0.1 — 多音源音乐搜索
@@ -404,14 +392,12 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `sticker_to_pic` v1.0.1
 - `sub` v1.1.0 — Sub-Store 管理
 - `subinfo` v1.0.1 — 📈 订阅链接多维度查询工具
-- `sum` v1.0.1 — 群消息总结插件
 - `sunremove` v1.1.0 — 一键解除被自己做掉的用户
 - `t` v1.0.1 — 🚀 文字转语音/音乐插件
 - `teletype` v1.0.1
 - `tmp_admin` v1.0.1 — 临时管理员
 - `trace` v1.0.1 — 自动回应消息。
 - `tts` v1.0.2 — 微软 Azure TTS 配置：Key、Region、语音、风格、语速
-- `uai` v1.0.1
 - `warp` v1.0.2 — Cloudflare WARP 管理
 - `weather` v1.0.1 — 🌡️ 温度: °C
 - `whois` v1.0.2

@@ -1,5 +1,8 @@
-// @musegram-plugin-version: 1.0.1
-import { Plugin } from "@utils/pluginBase";
+// @musegram-plugin-version: 1.1.0
+import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
+import { createDirectoryInAssets } from "@utils/pathHelpers";
+import { openStore, type Store } from "@utils/lowdbStore";
+import path from "path";
 import { Api } from "teleproto";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -36,6 +39,53 @@ const splitMessagesByMention = (mentions: string[], maxLength = 4000): string[] 
   return messages;
 };
 
+// ==================== 面板配置（默认值与原硬编码一致） ====================
+const PANEL_DEFAULTS = {
+  header: "@所有人:",
+  skip_bots: true,
+  split_length: 4000,
+  send_interval_ms: 500,
+};
+const panelConfig = { ...PANEL_DEFAULTS };
+let panelStore: Store<typeof PANEL_DEFAULTS> | null = null;
+let panelLoaded: Promise<void> | null = null;
+
+function applyPanelConfig(patch: Record<string, unknown>): void {
+  if (typeof patch.header === "string" && patch.header.trim()) {
+    panelConfig.header = patch.header.trim().slice(0, 100);
+  }
+  if (typeof patch.skip_bots === "boolean") panelConfig.skip_bots = patch.skip_bots;
+  const num = (v: unknown, min: number, max: number) =>
+    typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.round(v))) : null;
+  const split = num(patch.split_length, 500, 4000);
+  if (split !== null) panelConfig.split_length = split;
+  const interval = num(patch.send_interval_ms, 0, 5000);
+  if (interval !== null) panelConfig.send_interval_ms = interval;
+}
+
+async function ensurePanelConfig(): Promise<void> {
+  if (!panelLoaded) {
+    panelLoaded = (async () => {
+      try {
+        const dir = createDirectoryInAssets("atall");
+        panelStore = await openStore(path.join(dir, "panel_config.json"), { ...PANEL_DEFAULTS });
+        applyPanelConfig(panelStore.data as Record<string, unknown>);
+      } catch (error) {
+        console.error("[atall] 面板配置加载失败，使用默认值:", error);
+        panelStore = null;
+      }
+    })();
+  }
+  await panelLoaded;
+}
+
+async function savePanelConfig(): Promise<void> {
+  await ensurePanelConfig();
+  if (!panelStore) return;
+  Object.assign(panelStore.data, panelConfig);
+  await panelStore.write();
+}
+
 // 帮助文本
 const help_text = `📢 <b>AtAll</b>
 
@@ -55,10 +105,35 @@ const help_text = `📢 <b>AtAll</b>
 class AtAllPlugin extends Plugin {
 
   description = help_text;
+
+  panelAdapter: PanelSettingsAdapter = {
+    id: "atall",
+    title: "atall @所有人",
+    description: "一键 @ 群组所有成员；召唤动作仍在群内用命令执行，面板只调发送参数。",
+    category: "插件配置",
+    icon: "📢",
+    getSchema: (): PanelSettingField[] => [
+      { key: "usage", label: "召唤方式", type: "status", description: "在目标群内发送命令，面板不直接召唤" },
+      { key: "header", label: "消息标题", type: "string", maxLength: 100 },
+      { key: "skip_bots", label: "跳过机器人", type: "boolean" },
+      { key: "split_length", label: "单条最大字符", type: "number", min: 500, max: 4000 },
+      { key: "send_interval_ms", label: "分条发送间隔（毫秒）", type: "number", min: 0, max: 5000 },
+    ],
+    getValues: async (): Promise<Record<string, unknown>> => {
+      await ensurePanelConfig();
+      return { usage: `${getPrefixes()[0]}atall`, ...panelConfig };
+    },
+    setValues: async (patch: Record<string, unknown>): Promise<void> => {
+      await ensurePanelConfig();
+      applyPanelConfig(patch);
+      await savePanelConfig();
+    },
+  };
   
   cmdHandlers = {
     atall: async (msg: Api.Message) => {
       try {
+        await ensurePanelConfig();
         const client = await getGlobalClient();
         if (!client) {
           await msg.edit({ text: "❌ 无法获取客户端", parseMode: "html" });
@@ -95,8 +170,8 @@ class AtAllPlugin extends Plugin {
         let mentionList: string[] = [];
         
         for (const participant of participants) {
-          // 跳过机器人自身
-          if (participant.bot) continue;
+          // 跳过机器人（面板可关，默认跳过）
+          if (panelConfig.skip_bots && participant.bot) continue;
           
           if ("username" in participant && participant.username) {
             mentionList.push(`@${participant.username}`);
@@ -134,7 +209,7 @@ class AtAllPlugin extends Plugin {
         });
 
         // 分割消息（基于mention单位），限制调整为4000
-        const messageParts = splitMessagesByMention(mentionList, 4000);
+        const messageParts = splitMessagesByMention(mentionList, panelConfig.split_length);
         
         // 删除处理中消息
         await processingMsg.delete({ revoke: true }).catch(() => {});
@@ -144,7 +219,7 @@ class AtAllPlugin extends Plugin {
           const part = messageParts[i];
           
           // 在每条消息开头加上"@所有人:"标题
-          const messageContent = `<b>@所有人:</b>\n${part}`;
+          const messageContent = `<b>${htmlEscape(panelConfig.header)}</b>\n${part}`;
           
           await client.sendMessage(chatId, {
             message: messageContent,
@@ -154,7 +229,7 @@ class AtAllPlugin extends Plugin {
           
           // 为避免消息发送过快，添加短暂延迟
           if (i < messageParts.length - 1) {
-            await new Promise(resolve => setTimeout(resolve, 500));
+            await new Promise(resolve => setTimeout(resolve, panelConfig.send_interval_ms));
           }
         }
 

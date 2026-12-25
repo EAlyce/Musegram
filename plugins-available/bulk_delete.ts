@@ -1,6 +1,7 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.1.0
 import { Api } from "teleproto";
-import { Plugin } from "@utils/pluginBase";
+import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
+import { getGlobalClient } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
 import { resolvePluginAssetFile } from "@utils/pathHelpers";
 import { openStore as JSONFilePreset } from "@utils/lowdbStore";
@@ -23,6 +24,21 @@ const filePath = resolvePluginAssetFile({
 // 数据库类型定义
 interface BdDB {
   userDeleteMode: Record<string, boolean>;
+  panel?: { max_delete_count?: number };
+}
+
+// .bd <数字> 单次上限（面板可调，默认与原硬编码 99 一致）
+const DEFAULT_MAX_DELETE_COUNT = 99;
+async function getMaxDeleteCount(): Promise<number> {
+  try {
+    const db = await getDB();
+    const v = db.data.panel?.max_delete_count;
+    return typeof v === "number" && Number.isFinite(v)
+      ? Math.min(500, Math.max(1, Math.round(v)))
+      : DEFAULT_MAX_DELETE_COUNT;
+  } catch {
+    return DEFAULT_MAX_DELETE_COUNT;
+  }
 }
 
 // 获取数据库实例
@@ -56,7 +72,7 @@ async function saveUserSetting(userId: string, canDeleteOthers: boolean) {
 /**
  * 批量向下删除插件
  * 1. 回复一条消息并输入 .bd 来删除从该消息到当前指令之间的所有消息。
- * 2. 输入 .bd <数字> 来删除自己最近的 <数字> 条消息 (最多99条)。
+ * 2. 输入 .bd <数字> 来删除自己最近的 <数字> 条消息 (上限面板可调，默认99条)。
  * 3. 输入 .bd on/off 来切换删除他人消息的权限。
  */
 const bd = async (msg: Api.Message) => {
@@ -94,12 +110,15 @@ const bd = async (msg: Api.Message) => {
     const numArg = parseInt(numArgStr, 10);
 
     // A. 如果是 .bd <数字>
-    if (!isNaN(numArg) && numArg > 0 && numArg <= 99) {
+    const maxDeleteCount = await getMaxDeleteCount();
+    if (!isNaN(numArg) && numArg > 0 && numArg <= maxDeleteCount) {
       const messagesToDelete: number[] = [msg.id]; // 包含指令本身
       let count = 0;
 
       // 获取最近的消息
-      const recentMessages = await safeGetMessages(client, chatId, { limit: 100 });
+      const recentMessages = await safeGetMessages(client, chatId, {
+        limit: Math.max(100, maxDeleteCount + 1),
+      });
       const filteredMessages = recentMessages.filter((m: Api.Message) => {
         return m.senderId?.equals(me.id) && m.id !== msg.id;
       });
@@ -253,6 +272,53 @@ const bd = async (msg: Api.Message) => {
 };
 
 class BulkDeletePlugin extends Plugin {
+
+  panelAdapter: PanelSettingsAdapter = {
+    id: "bulk_delete",
+    title: "bulk_delete 批量删除",
+    description: "回复消息删区间、或删自己最近 N 条；删除动作仍在聊天内用命令执行，面板只调权限开关与单次上限。",
+    category: "插件配置",
+    icon: "🧹",
+    getSchema: (): PanelSettingField[] => [
+      { key: "usage", label: "删除方式", type: "status", description: "回复一条消息发命令删区间；带数字删自己最近 N 条" },
+      { key: "can_delete_others", label: "允许删除他人消息", type: "boolean",
+        description: "区间删除时是否连带删除他人消息（仍需群管理员删消息权限）" },
+      { key: "max_delete_count", label: "单次最多删除条数", type: "number", min: 1, max: 500,
+        description: "带数字删除自己消息时的上限" },
+    ],
+    getValues: async (): Promise<Record<string, unknown>> => {
+      let canDeleteOthers = true;
+      try {
+        const client = await getGlobalClient();
+        const me = client ? await safeGetMe(client) : null;
+        if (me) canDeleteOthers = await getUserDeleteMode(me.id.toString());
+      } catch { /* client not ready: show stored default */ }
+      return {
+        usage: `${mainPrefix}bd`,
+        can_delete_others: canDeleteOthers,
+        max_delete_count: await getMaxDeleteCount(),
+      };
+    },
+    setValues: async (patch: Record<string, unknown>): Promise<void> => {
+      if (typeof patch.can_delete_others === "boolean") {
+        let me: Awaited<ReturnType<typeof safeGetMe>> = null;
+        try {
+          const client = await getGlobalClient();
+          me = client ? await safeGetMe(client) : null;
+        } catch { /* runtime not ready */ }
+        if (!me) throw new Error("客户端未就绪，无法保存删除他人权限");
+        await saveUserSetting(me.id.toString(), patch.can_delete_others);
+      }
+      if (typeof patch.max_delete_count === "number" && Number.isFinite(patch.max_delete_count)) {
+        const db = await getDB();
+        db.data.panel = {
+          ...(db.data.panel || {}),
+          max_delete_count: Math.min(500, Math.max(1, Math.round(patch.max_delete_count))),
+        };
+        await db.write();
+      }
+    },
+  };
 
   description: string = `回复消息并使用 ${mainPrefix}bd, 删除从被回复的消息到当前指令之间的所有消息。或使用 ${mainPrefix}bd ＜数字＞ 删除您最近的消息。使用 ${mainPrefix}bd on/off 切换删除他人消息的权限。`;
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {

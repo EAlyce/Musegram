@@ -1,5 +1,6 @@
-// @musegram-plugin-version: 1.0.1
-import { Plugin } from "@utils/pluginBase";
+// @musegram-plugin-version: 1.1.0
+import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
+import { openStore, type Store } from "@utils/lowdbStore";
 import { Api, TelegramClient } from "teleproto";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -15,6 +16,55 @@ const CACHE_DIR = createDirectoryInAssets("clean_member", ["clean_member_cache"]
 
 const prefixes = getPrefixes();
 const mainPrefix = prefixes[0];
+
+// ==================== 面板配置（默认值与原硬编码一致） ====================
+const PANEL_DEFAULTS = {
+  scan_batch_size: 200,
+  remove_interval_ms: 1000,
+  unban_wait_ms: 2000,
+  flood_max_wait_sec: 120,
+};
+const panelConfig = { ...PANEL_DEFAULTS };
+let panelStore: Store<typeof PANEL_DEFAULTS> | null = null;
+let panelLoaded: Promise<void> | null = null;
+
+function applyPanelConfig(patch: Record<string, unknown>): void {
+  const num = (v: unknown, min: number, max: number) =>
+    typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.round(v))) : null;
+  const batch = num(patch.scan_batch_size, 50, 500);
+  if (batch !== null) panelConfig.scan_batch_size = batch;
+  const remove = num(patch.remove_interval_ms, 0, 10000);
+  if (remove !== null) panelConfig.remove_interval_ms = remove;
+  const unban = num(patch.unban_wait_ms, 0, 15000);
+  if (unban !== null) panelConfig.unban_wait_ms = unban;
+  const flood = num(patch.flood_max_wait_sec, 0, 600);
+  if (flood !== null) panelConfig.flood_max_wait_sec = flood;
+}
+
+async function ensurePanelConfig(): Promise<void> {
+  if (!panelLoaded) {
+    panelLoaded = (async () => {
+      try {
+        panelStore = await openStore(
+          path.join(CACHE_DIR, "panel_config.json"),
+          { ...PANEL_DEFAULTS },
+        );
+        applyPanelConfig(panelStore.data as Record<string, unknown>);
+      } catch (error) {
+        console.error("[clean_member] 面板配置加载失败，使用默认值:", error);
+        panelStore = null;
+      }
+    })();
+  }
+  await panelLoaded;
+}
+
+async function savePanelConfig(): Promise<void> {
+  await ensurePanelConfig();
+  if (!panelStore) return;
+  Object.assign(panelStore.data, panelConfig);
+  await panelStore.write();
+}
 
 interface UserInfo {
   id: number;
@@ -203,7 +253,7 @@ async function removeChatMember(client: TelegramClient, channelEntity: any, user
         embedLinks: true,
       }),
     }));
-    await sleep(2000 + Math.random() * 1000);
+    await sleep(panelConfig.unban_wait_ms + Math.random() * 1000);
     await client.invoke(new Api.channels.EditBanned({
       channel: channelEntity,
       participant: userEntity,
@@ -237,7 +287,7 @@ async function removeChatMember(client: TelegramClient, channelEntity: any, user
     console.error(`移出用户 ${userId} 失败:`, error);
     if (error.errorMessage && error.errorMessage.includes("FLOOD_WAIT") && floodRetries < 3) {
       const seconds = Number(error.seconds) || parseInt(error.errorMessage.match(/\d+/)?.[0] || "60");
-      if (seconds > 120) throw error; // 等太久不挂死任务，记为失败
+      if (seconds > panelConfig.flood_max_wait_sec) throw error; // 等太久不挂死任务，记为失败
       console.log(`遇到频率限制，等待 ${seconds} 秒后重试`);
       await sleep(seconds * 1000);
       await removeChatMember(client, channelEntity, user, floodRetries + 1);
@@ -307,7 +357,7 @@ async function streamProcessMembers(options: StreamProcessOptions): Promise<Stre
   const targets: { user: Api.User; info: UserInfo }[] = [];
   const seenIds = new Set<number>();
   let offset = 0;
-  const limit = 200;
+  const limit = panelConfig.scan_batch_size;
   let hasMore = true;
   let batchNumber = 0;
   try {
@@ -460,7 +510,7 @@ async function streamProcessMembers(options: StreamProcessOptions): Promise<Stre
               false
             );
           }
-          await sleep(1000 + Math.random() * 500);
+          await sleep(panelConfig.remove_interval_ms + Math.random() * 500);
         } catch (error: any) {
           console.error(`Failed to remove user ${t.info.id}:`, error);
           result.failedUsers.push({ ...t.info, error_message: error.message || error.toString() });
@@ -558,6 +608,7 @@ const clean_member = async (msg: Api.Message) => {
     await msg.edit({ text: `❌ <b>未知模式</b>\n\n支持模式: 1-5\n\n${getHelpText()}`, parseMode: "html" });
     return;
   }
+  await ensurePanelConfig();
   const client = await getGlobalClient();
   if (!client) {
     await msg.edit({ text: "❌ 客户端未初始化", parseMode: "html" });
@@ -803,6 +854,44 @@ const clean_member = async (msg: Api.Message) => {
 class CleanMemberPlugin extends Plugin {
 
   description: string = getHelpText();
+
+  panelAdapter: PanelSettingsAdapter = {
+    id: "clean_member",
+    title: "clean_member 成员清理",
+    description: "按未上线/未发言/注销等条件清理群成员；清理动作仍在群内用命令执行（先 search 预览），面板只调扫描与移出节奏。",
+    category: "插件配置",
+    icon: "🧹",
+    getSchema: (): PanelSettingField[] => [
+      { key: "running", label: "正在运行的清理任务", type: "status" },
+      { key: "reports", label: "历史报告文件", type: "status" },
+      { key: "scan_batch_size", label: "每批扫描人数", type: "number", min: 50, max: 500 },
+      { key: "remove_interval_ms", label: "移出间隔（毫秒）", type: "number", min: 0, max: 10000,
+        description: "每移出一人后的等待，另加 0~500 毫秒随机" },
+      { key: "unban_wait_ms", label: "移出后解封等待（毫秒）", type: "number", min: 0, max: 15000,
+        description: "移出后等多久再解封，另加 0~1000 毫秒随机" },
+      { key: "flood_max_wait_sec", label: "限流最大等待（秒）", type: "number", min: 0, max: 600,
+        description: "FLOOD_WAIT 超过此值记为失败，不挂死任务" },
+    ],
+    getValues: async (): Promise<Record<string, unknown>> => {
+      await ensurePanelConfig();
+      let reports = "0 个";
+      try {
+        const files = fs.readdirSync(CACHE_DIR)
+          .filter((name) => /^(report|failed)_.*\.csv$/.test(name));
+        reports = `${files.length} 个`;
+      } catch { /* cache dir may not exist yet */ }
+      return {
+        running: `${runningChats.size} 个`,
+        reports,
+        ...panelConfig,
+      };
+    },
+    setValues: async (patch: Record<string, unknown>): Promise<void> => {
+      await ensurePanelConfig();
+      applyPanelConfig(patch);
+      await savePanelConfig();
+    },
+  };
 
 
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {

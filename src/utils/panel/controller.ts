@@ -13,10 +13,6 @@ import {
   unregisterBuiltinPanelProviders,
 } from "./builtinProviders";
 import {
-  registerAiPanelProviders,
-  unregisterAiPanelProviders,
-} from "./aiPanelProviders";
-import {
   registerPluginPanelAdapters,
   unregisterPluginPanelAdapters,
   syncPluginPanelAdapters,
@@ -48,7 +44,6 @@ let applying: Promise<void> | null = null;
 export function ensurePanelProviders(): void {
   if (!providersReady) {
     registerBuiltinPanelProviders();
-    registerAiPanelProviders();
     registerPluginPanelAdapters();
     providersReady = true;
     return;
@@ -61,7 +56,6 @@ export function ensurePanelProviders(): void {
 export function teardownPanelProviders(): void {
   if (!providersReady) return;
   unregisterBuiltinPanelProviders();
-  unregisterAiPanelProviders();
   unregisterPluginPanelAdapters();
   providersReady = false;
 }

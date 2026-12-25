@@ -53,6 +53,12 @@ export interface PanelSettingField {
   options?: Array<{ value: string; label: string }>;
   default?: unknown;
   secret?: boolean;
+  /**
+   * Read-only display: "status" fields are always read-only (label left,
+   * current value right); for string/textarea this renders a disabled
+   * input that never hot-saves (e.g. a task list summary).
+   */
+  readonly?: boolean;
   required?: boolean;
   min?: number;
   max?: number;
@@ -105,6 +111,7 @@ export interface PanelSettingField {
 
 /** Supported field types */
 export type PanelFieldType =
+  | "status"
   | "string"
   | "number"
   | "boolean"

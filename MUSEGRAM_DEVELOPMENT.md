@@ -1359,14 +1359,6 @@ Musegram内置19个系统插件，位于 `src/plugin/` 目录。
 - 结果聚合
 - 搜索历史
 
-#### deepwiki - Wiki 查询
-
-**文件**: `plugins/deepwiki.ts`
-
-**功能**：
-- 查询 DeepWiki
-- 获取项目文档摘要
-
 #### soutu - 搜图
 
 **文件**: `plugins/soutu.ts`
@@ -1685,25 +1677,6 @@ Musegram内置19个系统插件，位于 `src/plugin/` 目录。
 - ID信息导出
 
 ### AI与自动化类
-
-#### ai - AI助手
-
-**文件**: `plugins/ai.ts`
-
-**功能**：
-- 多模型AI对话
-- 上下文管理
-- 智能回复
-- 配置管理
-
-#### aitc - AI文本分类
-
-**文件**: `plugins/aitc.ts`
-
-**功能**：
-- 文本分类
-- 情感分析
-- 内容审核
 
 #### acron - 高级定时任务
 

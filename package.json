@@ -1,6 +1,6 @@
 {
   "name": "musegram",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Musegram - Telegram userbot framework (personal fork)",
   "scripts": {
     "start": "node scripts/run-tsx.cjs ./src/index.ts",
@@ -26,7 +26,6 @@
     "node": "24.x"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
     "@vitalets/google-translate-api": "^9.2.1",
     "archiver": "^8.0.0",
     "axios": "^1.22.0",

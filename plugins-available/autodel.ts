@@ -1,5 +1,5 @@
-// @musegram-plugin-version: 1.0.1
-import { Plugin } from "@utils/pluginBase";
+// @musegram-plugin-version: 1.1.0
+import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { getPrefixes } from "@utils/pluginManager";
 import { getGlobalClient, type GenerationContext } from "@utils/runtimeManager";
 import { Api } from "teleproto";
@@ -22,6 +22,7 @@ class AutoDelPlugin extends Plugin {
     this.db = null;
     this.settings.clear();
     this.lifecycle = null;
+    this.initPromise = null;
   }
 
   description: string = `🕒 <b>定时自动删除消息</b><br/><br/>
@@ -42,6 +43,7 @@ class AutoDelPlugin extends Plugin {
   private db: Database.Database | null = null;
   private settings: Map<string, number> = new Map();
   private lifecycle: GenerationContext | null = null;
+  private initPromise: Promise<void> | null = null;
 
   async setup(context: { lifecycle: GenerationContext }): Promise<void> {
     this.lifecycle = context.lifecycle;
@@ -50,17 +52,74 @@ class AutoDelPlugin extends Plugin {
     // re-initializing here, autodel silently stops working after .reload (db is
     // null, settings empty) until a full process restart. Re-init on every load.
     if (!this.db) {
-      await this.initDatabase();
+      await this.ensureDatabase();
     }
+  }
+
+  private ensureDatabase(): Promise<void> {
+    if (this.db) return Promise.resolve();
+    if (!this.initPromise) {
+      this.initPromise = this.initDatabase().finally(() => {
+        this.initPromise = null;
+      });
+    }
+    return this.initPromise;
   }
   
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     autodel: this.handleAutoDel.bind(this)
   };
 
+  panelAdapter: PanelSettingsAdapter = {
+    id: "autodel",
+    title: "autodel 定时删除",
+    description: "自己发送的消息到时自动删除；全局秒数可在面板调，单个聊天仍在该聊天内用命令设置。",
+    category: "插件配置",
+    icon: "🕒",
+    getSchema: (): PanelSettingField[] => [
+      { key: "global_status", label: "全局设置", type: "status" },
+      { key: "chat_count", label: "已单独配置的聊天", type: "status" },
+      { key: "global_seconds", label: "全局自动删除（秒）", type: "number", min: 0, max: 604800,
+        description: "0=取消全局；开启时最少 5 秒，只删自己发送的消息" },
+      { key: "chat_list", label: "各聊天设置（只读）", type: "textarea", readonly: true, maxLength: 10000,
+        description: "每行 聊天ID：秒数；改单个聊天请在该聊天内用命令" },
+    ],
+    getValues: async (): Promise<Record<string, unknown>> => {
+      await this.ensureDatabase();
+      const globalSeconds = this.settings.get("0") || 0;
+      const chats = [...this.settings.entries()].filter(([id]) => id !== "0");
+      return {
+        global_status: globalSeconds ? `${globalSeconds} 秒` : "未设置",
+        chat_count: `${chats.length} 个`,
+        global_seconds: globalSeconds,
+        chat_list: chats.length
+          ? chats.map(([id, sec]) => `${id}：${sec} 秒`).join("\n")
+          : "无",
+      };
+    },
+    setValues: async (patch: Record<string, unknown>): Promise<void> => {
+      if (typeof patch.global_seconds !== "number" || !Number.isFinite(patch.global_seconds)) return;
+      const seconds = Math.round(patch.global_seconds);
+      // 与命令一致：最小 5 秒；0 表示取消全局
+      if (seconds !== 0 && seconds < 5) {
+        throw new Error("自动删除时间不能少于 5 秒（填 0 取消全局）");
+      }
+      await this.ensureDatabase();
+      if (seconds === 0) {
+        this.settings.delete("0");
+        this.db?.prepare("DELETE FROM autodel_settings WHERE chat_id = ?").run("0");
+      } else {
+        this.settings.set("0", seconds);
+        this.db?.prepare(
+          "INSERT OR REPLACE INTO autodel_settings (chat_id, seconds) VALUES (?, ?)"
+        ).run("0", seconds);
+      }
+    },
+  };
+
   constructor() {
     super();
-    this.initDatabase();
+    void this.ensureDatabase();
   }
 
   private async initDatabase(): Promise<void> {
