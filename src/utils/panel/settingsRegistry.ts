@@ -50,7 +50,6 @@ export async function getProviderSnapshot(id: string): Promise<{
   title: string;
   description?: string;
   category?: string;
-  icon?: string;
   schema: PanelSettingField[];
   values: Record<string, unknown>;
 }> {
@@ -72,7 +71,6 @@ export async function getProviderSnapshot(id: string): Promise<{
     title: p.title,
     description: p.description,
     category: p.category,
-    icon: p.icon,
     schema,
     values: safeValues,
   };
@@ -138,7 +136,6 @@ export function registerPluginPanelAdapters(): void {
       title: adapter.title,
       description: adapter.description,
       category: adapter.category || "插件配置",
-      icon: adapter.icon || "⚙️",
       getSchema: adapter.getSchema.bind(adapter),
       getValues: adapter.getValues.bind(adapter),
       setValues: adapter.setValues.bind(adapter),
@@ -171,7 +168,6 @@ export function syncPluginPanelAdapters(): void {
       title: adapter.title,
       description: adapter.description,
       category: adapter.category || "插件配置",
-      icon: adapter.icon || "⚙️",
       getSchema: adapter.getSchema.bind(adapter),
       getValues: adapter.getValues.bind(adapter),
       setValues: adapter.setValues.bind(adapter),

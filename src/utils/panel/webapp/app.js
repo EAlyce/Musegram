@@ -495,7 +495,6 @@
         btn.className = "sheet-row" + (a.danger ? " sheet-row-danger" : "") +
           (a.cancel ? " sheet-row-cancel" : "");
         btn.innerHTML =
-          (a.icon ? `<span class="sheet-row-icon"><span class="material-icons-round">${a.icon}</span></span>` : "") +
           `<span class="sheet-row-label"></span>`;
         btn.querySelector(".sheet-row-label").textContent = a.label;
       } else {
@@ -1031,18 +1030,15 @@
         <div class="stats">${stats}</div>
         <div class="info-rows">
           <div class="info-row">
-            <div class="info-icon"><span class="material-icons-round">schedule</span></div>
             <div class="info-label">运行时长</div>
             <div class="info-value" id="dyn-uptime">-</div>
           </div>
           <div class="info-row">
-            <div class="info-icon"><span class="material-icons-round">hub</span></div>
             <div class="info-label">MTProto</div>
             <div class="info-value" id="dyn-mtproto">-</div>
           </div>
           ${(window.MusegramNative && window.MusegramNative.getVersion) ? `
           <div class="info-row">
-            <div class="info-icon"><span class="material-icons-round">phone_android</span></div>
             <div class="info-label">客户端版本</div>
             <div class="info-value">${escape(window.MusegramNative.getVersion() || "-")}</div>
           </div>` : ""}
@@ -1067,22 +1063,18 @@
         <div class="info-section-title">服务状态</div>
         <div class="info-rows">
           <div class="info-row">
-            <div class="info-icon"><span class="material-icons-round">lan</span></div>
             <div class="info-label">HTTP</div>
             <div class="info-value mono">${escape(status.bind || "-")}</div>
           </div>
           <div class="info-row">
-            <div class="info-icon"><span class="material-icons-round">public</span></div>
             <div class="info-label">公网</div>
             <div class="info-value mono">${escape(status.publicBaseUrl || "-")}</div>
           </div>
           <div class="info-row">
-            <div class="info-icon"><span class="material-icons-round">smart_toy</span></div>
             <div class="info-label">Bot</div>
             <div class="info-value">${status.botConfigured ? "已配置" : "未配置"} · ${status.botRunning ? '<span class="badge ok">运行中</span>' : '<span class="badge err">停止</span>'}</div>
           </div>
           <div class="info-row">
-            <div class="info-icon"><span class="material-icons-round">vpn_lock</span></div>
             <div class="info-label">Tunnel</div>
             <div class="info-value mono">${escape(config.tunnelMode || "-")} · ${escape(tunnelText)}</div>
           </div>
@@ -1093,17 +1085,14 @@
         <div class="info-section-title">用户信息</div>
         <div class="info-rows">
           <div class="info-row">
-            <div class="info-icon"><span class="material-icons-round">person</span></div>
             <div class="info-label">用户</div>
             <div class="info-value">@${escape(me.username || "-")} <span class="muted">(${escape(String(me.id))})</span></div>
           </div>
           <div class="info-row">
-            <div class="info-icon"><span class="material-icons-round">verified_user</span></div>
             <div class="info-label">角色</div>
             <div class="info-value">${me.isOwner ? '<span class="badge ok">Owner</span>' : '<span class="badge">Admin</span>'}</div>
           </div>
           <div class="info-row">
-            <div class="info-icon"><span class="material-icons-round">key</span></div>
             <div class="info-label">Owner</div>
             <div class="info-value mono">${status.ownerId ? escape(String(status.ownerId)) : "未知"}</div>
           </div>
@@ -1223,7 +1212,6 @@
       return;
     }
     renderChunked(list, items, (p) => `<div class="list-item plugin-item">
-        <div class="leading">🔌</div>
         <div class="body">
           <div class="title">${escape(p.name)} ${pluginBadges(p)}</div>
           <div class="desc">${escape(cleanDesc(p.desc))}</div>
@@ -1477,7 +1465,6 @@
           return;
         }
         renderChunked(list, items, (p) => `<div class="list-item plugin-item">
-            <div class="leading">🧩</div>
             <div class="body">
               <div class="title">${escape(p.name)} ${pluginBadges(p)}</div>
               <div class="desc">${escape(cleanDesc(p.desc))}</div>
@@ -1501,7 +1488,6 @@
           return;
         }
         renderChunked(list, items, (p) => `<div class="list-item plugin-item">
-            <div class="leading">⚙️</div>
             <div class="body">
               <div class="title">${escape(p.label)} · ${escape(p.name)}
                 <span class="badge ok">内置</span>${p.core ? '<span class="badge warn">核心</span>' : ""}${p.selfUse ? '<span class="badge warn">自用</span>' : ""}${p.auto ? '<span class="badge warn">自动</span>' : ""}<span class="badge ${p.enabled ? "ok" : "err"}">${p.enabled ? "已启用" : "已关闭"}</span>
@@ -1524,7 +1510,6 @@
           const installedAt = p.updatedAt ? new Date(p.updatedAt).toLocaleString("zh-CN") : "";
           const view = { ...p, status: p.enabled === false ? "disabled" : p.thirdParty ? "local" : "installed" };
           return `<div class="list-item plugin-item">
-            <div class="leading">📦</div>
             <div class="body">
               <div class="title">${escape(p.name)} ${pluginBadges(view)}</div>
               <div class="desc">${p.desc ? escape(cleanDesc(p.desc)) : ""}${installedAt ? " · 安装于 " + installedAt : ""}</div>
@@ -2015,7 +2000,6 @@
       return `<div class="plugin-card card elevation-1" data-plugin-name="${escape(g.name)}">
         <div class="plugin-header" data-toggle-plugin>
           <div class="plugin-title-row">
-            <span class="plugin-icon">${g.isBuiltin ? "⚙️" : "🔌"}</span>
             <span class="plugin-name">${escape(g.label ? g.label + " · " : "")}${escape(g.name)}</span>
             ${badges.join(" ")}
             <span class="plugin-arrow material-icons-round">expand_more</span>
@@ -2142,7 +2126,6 @@
           id: "__admins__",
           title: "管理员",
           description: "管理 Panel 管理员名单",
-          icon: "👑",
           category: "权限",
         });
       }
@@ -2154,7 +2137,6 @@
         return `<div class="settings-group">
           <div class="settings-group-title">${escape(cat)}</div>
           ${items.map((s) => `<div class="list-item" style="cursor:pointer" data-settings-id="${escape(s.id)}">
-            <div class="leading">${s.icon || "⚙️"}</div>
             <div class="body">
               <div class="title">${escape(s.title)}</div>
               <div class="desc">${escape(s.description || "")}</div>
@@ -4780,7 +4762,6 @@
         const list = $("#admins-list");
         const items = data.admins || [];
         const rows = items.map((a) => `<div class="list-item">
-          <div class="leading">👤</div>
           <div class="body">
             <div class="title">${escape(String(a.userId))}</div>
             <div class="desc">${a.note ? escape(a.note) : ""} · 添加于 ${new Date(a.addedAt).toLocaleString("zh-CN")}</div>
@@ -4791,7 +4772,6 @@
         </div>`).join("");
 
         const ownerRow = `<div class="list-item" style="opacity:0.7">
-          <div class="leading">👑</div>
           <div class="body">
             <div class="title">${escape(String(data.ownerId))}</div>
             <div class="desc">Owner · 始终允许</div>

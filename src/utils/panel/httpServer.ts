@@ -991,7 +991,6 @@ async function routeApi(
         title: x.title,
         description: x.description,
         category: x.category || "其他",
-        icon: x.icon || "⚙️",
       }));
     return { status: 200, body: { items: list } };
   }

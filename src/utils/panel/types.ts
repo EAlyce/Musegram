@@ -134,8 +134,6 @@ export interface PanelSettingsProvider {
   description?: string;
   /** Grouping label in the settings list. */
   category?: string;
-  /** Optional icon emoji for UI. */
-  icon?: string;
   /**
    * Always list this provider in Settings, even when its id is not a
    * loaded plugin (built-in service configs such as OpenList).

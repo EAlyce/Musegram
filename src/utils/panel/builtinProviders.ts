@@ -63,7 +63,6 @@ function registerPanelSelf(): void {
     title: "Panel 本体",
     description: "管理小程序开关、Bot Token、公网地址与绑定端口",
     category: "系统",
-    icon: "🎛️",
     getSchema: (): PanelSettingField[] => [
       {
         key: "enabled",
@@ -139,7 +138,6 @@ function registerPrefix(): void {
     title: "命令前缀",
     description: "Musegram 指令前缀（写入 .env MUSEGRAM_PREFIX）",
     category: "系统",
-    icon: "❕",
     getSchema: (): PanelSettingField[] => [
       {
         key: "prefixes",
@@ -173,7 +171,6 @@ function registerStatus(): void {
     title: "Status 模板",
     description: "系统状态消息自定义模板",
     category: "系统",
-    icon: "📊",
     getSchema: (): PanelSettingField[] => [
       {
         key: "template",
@@ -217,7 +214,6 @@ function registerAlias(): void {
     title: "命令别名",
     description: "管理命令别名映射",
     category: "系统",
-    icon: "🔗",
     getSchema: (): PanelSettingField[] => [
       {
         key: "entries",
@@ -284,7 +280,6 @@ function registerSudo(): void {
     title: "Sudo 用户",
     description: "可使用 userbot 命令的授权用户与对话白名单",
     category: "权限",
-    icon: "🛡️",
     getSchema: (): PanelSettingField[] => [
       {
         key: "users",
@@ -367,7 +362,6 @@ function registerEnv(): void {
     title: "运行环境",
     description: "常用环境开关（写入 .env）",
     category: "系统",
-    icon: "🧩",
     getSchema: (): PanelSettingField[] => [
       {
         key: "MUSEGRAM_CMD_IGNORE_EDITED",
@@ -410,7 +404,6 @@ function registerTpm(): void {
     title: "TPM 插件管理",
     description: "自定义插件源、批量更新等设置",
     category: "系统",
-    icon: "📦",
     getSchema: (): PanelSettingField[] => [
       {
         key: "customSourceUrl",
@@ -456,7 +449,6 @@ function registerBuiltinPlugins(): void {
     title: "内置插件",
     description: "系统级插件随框架内置，不进商城；核心插件不可关，官方/自用/自动监听定时类插件默认关闭，必须手动开启，保存后重载生效",
     category: "系统",
-    icon: "⚙️",
     getSchema: (): PanelSettingField[] =>
       listBuiltinPlugins().map((x) => ({
         key: x.name,
@@ -504,7 +496,6 @@ function registerOpenList(): void {
     title: "OpenList",
     description: "OpenList 网盘配置、文件浏览预览与管理：本机装有 OpenList 时自动免登录直连；远程服务填地址后可用用户名/密码登录，或直接填 Token；密码与 Token 脱敏保存、不回显",
     category: "插件配置",
-    icon: "☁️",
     alwaysShow: true,
     getSchema: async (): Promise<PanelSettingField[]> => [
       {
