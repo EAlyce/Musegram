@@ -210,7 +210,14 @@ class Logger {
     const timeLabel = `${COLORS.gray}[${timestamp}]${COLORS.reset}`;
     
     const line = `${timeLabel} ${levelLabel}${contextStr}${caller} ${msgParts.join(' ')}`;
-    return line.replace(/bot\d+:[A-Za-z0-9_-]{20,}/g, "bot[REDACTED]");
+    return line
+      .replace(/bot\d+:[A-Za-z0-9_-]{20,}/g, "bot[已遮罩]")
+      .replace(/\b\d{6,}:[A-Za-z0-9_-]{30,}\b/g, "[已遮罩]")
+      .replace(/\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, "[已遮罩]")
+      .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, "[已遮罩]")
+      .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, "[已遮罩]")
+      .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, "$1[已遮罩]")
+      .replace(/((?:token|api[_-]?key|secret|password)\s*[:=]\s*)\S+/gi, "$1[已遮罩]");
   }
 
   // 从原始 console 参数中尝试推断 GramJS 的日志等级（若存在）

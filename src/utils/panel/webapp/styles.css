@@ -1043,3 +1043,27 @@ body.css-safe-top .modal{
   padding-right:max(16px, env(safe-area-inset-right))}
 .nav-bar{padding-left:env(safe-area-inset-left);
   padding-right:env(safe-area-inset-right)}
+
+/* ===== Home: compact, no decorative icons/gradient ===== */
+.home-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:2px 2px 12px}
+.home-head-main{min-width:0}
+.home-title{font-size:20px;font-weight:700;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.home-sub{color:var(--text2);font-size:13px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.home-status{display:inline-flex;align-items:center;gap:6px;flex:none;font-size:13px;font-weight:600;color:var(--text2)}
+.status-dot{width:8px;height:8px;border-radius:50%;background:#8e8e93;flex:none}
+.status-dot.ok{background:#34c759}.status-dot.warn{background:#ff9500}.status-dot.err{background:#ff3b30}
+.home-card{padding:14px 16px;margin-bottom:12px}
+.home-card .info-section-title{margin:0 0 8px;font-size:14px}
+.home-card .info-row{padding:8px 0}
+.home-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px 12px;padding-bottom:6px}
+.home-stat{min-width:0}
+.home-stat-label{font-size:12px;color:var(--text2)}
+.home-stat-value{font-size:19px;font-weight:700;letter-spacing:-.01em;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.home-token-note{font-size:13px;margin-bottom:8px}
+.home-token-value{word-break:break-all;font-size:12px;background:var(--surface-2,rgba(127,127,127,.12));border-radius:12px;padding:10px;min-height:38px}
+.home-token-actions{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.subpage-title{font-size:20px;font-weight:700;letter-spacing:-.02em;margin:2px 2px 12px}
+.plugin-wrap{margin-bottom:10px}
+.plugin-wrap .list-item{margin-bottom:0}
+.plugin-detail{background:var(--card);border-radius:18px;box-shadow:var(--shadow);padding:14px 16px;margin-top:6px}
+.plugin-detail .help-go-settings{margin-top:10px}

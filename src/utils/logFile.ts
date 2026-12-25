@@ -16,6 +16,18 @@ const ANSI = /\x1b\[[0-9;]*m/g;
 const LEVEL_RE = /\[(DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\s*\]/;
 const PM2_TS = /^(\d{4}-\d{2}-\d{2}T[\d:.]+Z?):\s?/;
 
+/** Mask credentials wherever they surface in log text (panel + bot). */
+export function redactSecrets(text: string): string {
+  return text
+    .replace(/bot\d+:[A-Za-z0-9_-]{20,}/g, "bot[已遮罩]")
+    .replace(/\b\d{6,}:[A-Za-z0-9_-]{30,}\b/g, "[已遮罩]")
+    .replace(/\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, "[已遮罩]")
+    .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, "[已遮罩]")
+    .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, "[已遮罩]")
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, "$1[已遮罩]")
+    .replace(/((?:token|api[_-]?key|secret|password)\s*[:=]\s*)\S+/gi, "$1[已遮罩]");
+}
+
 export function mergedLogPath(cwd = process.cwd()): string {
   return path.join(cwd, "logs", "musegram.log");
 }
@@ -37,7 +49,7 @@ function toLines(raw: string): LogLine[] {
   const out: LogLine[] = [];
   let prev: LogLevelName = "OTHER";
   for (const line of raw.split("\n")) {
-    const text = line.replace(ANSI, "").replace(PM2_TS, "").trimEnd();
+    const text = redactSecrets(line.replace(ANSI, "").replace(PM2_TS, "").trimEnd());
     if (!text.trim()) continue;
     const m = LEVEL_RE.exec(text);
     let level: LogLevelName = prev;

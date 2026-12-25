@@ -3,6 +3,7 @@ package com.ar.musegram;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
+import android.content.ContentValues;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
@@ -15,6 +16,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
@@ -39,6 +42,9 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
+import android.text.InputType;
+import android.text.method.HideReturnsTransformationMethod;
+import android.text.method.PasswordTransformationMethod;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -307,7 +313,31 @@ public class MainActivity extends Activity {
         tokenInput.setPadding(dp(14), dp(12), dp(14), dp(12));
         tokenInput.setMinLines(3);
         tokenInput.setGravity(Gravity.TOP);
+        // Token masked by default; tap 查看 to reveal.
+        tokenInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        tokenInput.setTransformationMethod(PasswordTransformationMethod.getInstance());
         cardBox.addView(tokenInput);
+
+        Button toggleToken = new Button(this);
+        toggleToken.setText("查看 Token");
+        toggleToken.setAllCaps(false);
+        toggleToken.setTextColor(Color.parseColor("#007AFF"));
+        toggleToken.setBackground(round(dark ? Color.parseColor("#14304D") : Color.parseColor("#E5F1FF"), 999));
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
+        tp.topMargin = dp(10);
+        final boolean[] tokenShown = {false};
+        toggleToken.setOnClickListener(v -> {
+            tokenShown[0] = !tokenShown[0];
+            tokenInput.setTransformationMethod(tokenShown[0]
+                    ? HideReturnsTransformationMethod.getInstance()
+                    : PasswordTransformationMethod.getInstance());
+            toggleToken.setText(tokenShown[0] ? "隐藏 Token" : "查看 Token");
+        });
+        pressFeedback(toggleToken);
+        cardBox.addView(toggleToken, tp);
 
         Button paste = new Button(this);
         paste.setText("从剪贴板粘贴");
@@ -666,6 +696,57 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void forceShellUpdate() {
             runOnUiThread(() -> revalidateCacheInBackground());
+        }
+
+        /** Share a text file (e.g. redacted logs) via the system sheet. */
+        @JavascriptInterface
+        public void shareTextFile(String name, String content) {
+            runOnUiThread(() -> {
+                try {
+                    String text = content == null ? "" : content;
+                    if (text.length() > 200000) text = text.substring(0, 200000) + "\n[已截断，完整内容请用下载]";
+                    Intent i = new Intent(Intent.ACTION_SEND);
+                    i.setType("text/plain");
+                    i.putExtra(Intent.EXTRA_SUBJECT, name == null ? "musegram.log" : name);
+                    i.putExtra(Intent.EXTRA_TEXT, text);
+                    startActivity(Intent.createChooser(i, "分享"));
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, "分享失败", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+
+        /** Save a text file (e.g. redacted logs) to the Downloads folder. */
+        @JavascriptInterface
+        public void downloadTextFile(String name, String content) {
+            new Thread(() -> {
+                boolean ok = false;
+                try {
+                    String fileName = (name == null || name.isEmpty()) ? "musegram.log" : name;
+                    byte[] bytes = (content == null ? "" : content).getBytes(StandardCharsets.UTF_8);
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        ContentValues cv = new ContentValues();
+                        cv.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                        cv.put(MediaStore.Downloads.MIME_TYPE, "text/plain");
+                        cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                        Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                        if (uri != null) {
+                            try (java.io.OutputStream os = getContentResolver().openOutputStream(uri)) {
+                                if (os != null) { os.write(bytes); ok = true; }
+                            }
+                        }
+                    } else {
+                        java.io.File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                        if (dir != null) {
+                            java.nio.file.Files.write(new java.io.File(dir, fileName).toPath(), bytes);
+                            ok = true;
+                        }
+                    }
+                } catch (Exception ignored) { }
+                final boolean done = ok;
+                runOnUiThread(() -> Toast.makeText(MainActivity.this,
+                        done ? "已保存到下载目录" : "保存失败，请用分享", Toast.LENGTH_SHORT).show());
+            }).start();
         }
 
         @JavascriptInterface

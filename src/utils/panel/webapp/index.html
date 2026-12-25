@@ -86,7 +86,7 @@
           <div class="toolbar">
             <div class="search-field">
               <span class="material-icons-round">search</span>
-              <input id="tpm-q" type="search" placeholder="搜索插件名 / 描述" enterkeyhint="search" />
+              <input id="tpm-q" type="search" placeholder="搜索插件名 / 描述 / 指令" enterkeyhint="search" />
             </div>
             <button class="btn tonal" id="tpm-search-btn">搜索</button>
           </div>
@@ -111,20 +111,12 @@
           <div class="list" id="tpm-list"></div>
         </div>
 
-        <!-- Help & Plugins (merged) -->
-        <div class="page hidden" data-page="plugins">
-          <div class="toolbar">
-            <div class="search-field">
-              <span class="material-icons-round">search</span>
-              <input id="plugins-q" type="search" placeholder="搜索插件名 / 命令" enterkeyhint="search" />
-            </div>
-            <button class="btn tonal" id="plugins-search-btn">搜索</button>
-          </div>
-          <div class="list" id="plugins-list"></div>
-        </div>
-
-        <!-- Logs: one merged page -->
+        <!-- Logs: settings subpage (formerly a bottom tab) -->
         <div class="page hidden" data-page="logs">
+          <button class="btn text back-btn" data-go="settings">
+            <span class="material-icons-round">arrow_back</span> 返回
+          </button>
+          <div class="subpage-title">日志</div>
           <div class="toolbar">
             <div class="search-field">
               <span class="material-icons-round">search</span>
@@ -138,6 +130,11 @@
             <button class="chip" data-log-level="WARN">WARN</button>
             <button class="chip" data-log-level="ERROR">ERROR</button>
             <button class="chip" data-log-level="DEBUG">DEBUG</button>
+          </div>
+          <div class="chip-row wrap" id="logs-actions">
+            <button class="chip outlined" id="logs-export-btn">导出</button>
+            <button class="chip outlined" id="logs-download-btn">下载</button>
+            <button class="chip outlined" id="logs-share-btn">分享</button>
           </div>
           <div class="card elevation-1 stats-inline" id="logs-stats"></div>
           <div class="card elevation-1 log-view" id="logs-view"></div>
@@ -183,14 +180,6 @@
         <button class="nav-item" data-go="tpm">
           <span class="material-icons-round">extension</span>
           <span>商城</span>
-        </button>
-        <button class="nav-item" data-go="plugins">
-          <span class="material-icons-round">help_outline</span>
-          <span>帮助</span>
-        </button>
-        <button class="nav-item" data-go="logs">
-          <span class="material-icons-round">article</span>
-          <span>日志</span>
         </button>
         <button class="nav-item" data-go="settings">
           <span class="material-icons-round">tune</span>

@@ -75,6 +75,24 @@
     try { tg?.HapticFeedback?.impactOccurred(style || "light"); } catch {}
   }
 
+  /* ===== Token masking: masked by default everywhere, tap to reveal ===== */
+  function maskSecret(v) {
+    const t = String(v || "");
+    if (!t) return "";
+    if (t.length <= 10) return "••••••••";
+    return t.slice(0, 4) + "••••••••" + t.slice(-4);
+  }
+  function maskSecretsInText(text) {
+    return String(text == null ? "" : text)
+      .replace(/bot\d+:[A-Za-z0-9_-]{20,}/g, "bot[已遮罩]")
+      .replace(/\b\d{6,}:[A-Za-z0-9_-]{30,}\b/g, "[已遮罩]")
+      .replace(/\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, "[已遮罩]")
+      .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, "[已遮罩]")
+      .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, "[已遮罩]")
+      .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, "$1[已遮罩]")
+      .replace(/((?:token|api[_-]?key|secret|password)\s*[:=]\s*)\S+/gi, "$1[已遮罩]");
+  }
+
   /* iOS segmented control: sliding thumb follows the active segment */
   function moveSegmentThumb(btn) {
     const thumb = $("#tpm-thumb");
@@ -383,7 +401,7 @@
   /* ===== Layered back (APK gesture / back key / Telegram) =====
      Back means one level up, never straight to exit:
      fullscreen video -> modal/sheet -> registered layers (OpenList
-     directory, select mode, search) -> settings subpage -> non-home
+     directory, select mode, search) -> settings subpage (incl. logs) -> non-home
      tab -> home root (return false; native shows exit dialog). */
   const backLayers = [];
   let pickerBack = null; // OpenList dir picker: {parent, go}
@@ -418,7 +436,7 @@
       try { if (backLayers[i]()) return true; } catch {}
     }
     const name = currentPageName();
-    if (name === "settings-detail" || name === "settings-admin") {
+    if (name === "settings-detail" || name === "settings-admin" || name === "logs") {
       navigate("settings");
       return true;
     }
@@ -811,17 +829,22 @@
   }
 
   /* ===== Navigation ===== */
+  const NAV_PAGES = ["home", "tpm", "settings"];
   function navigate(pageName) {
+    // Legacy deep link / stale tab state: "logs" is a settings subpage,
+    // "plugins" (former help tab) lands on the shop; unknown -> home.
+    if (pageName === "plugins") pageName = "tpm";
+    if (!NAV_PAGES.includes(pageName) && pageName !== "logs") pageName = "home";
     if (pageName !== "home") stopHomeAutoRefresh();
     page(pageName);
-    $$(".nav-item").forEach((n) => n.classList.toggle("active", n.dataset.go === pageName));
+    const navName = pageName === "logs" ? "settings" : pageName;
+    $$(".nav-item").forEach((n) => n.classList.toggle("active", n.dataset.go === navName));
     // Let the tap feedback + page switch paint before fetch/render work
     // competes for the main thread (plugin tab was the worst offender).
     requestAnimationFrame(() => setTimeout(() => {
       switch (pageName) {
         case "home": loadHome(); startHomeAutoRefresh(); break;
-        case "tpm": loadTpm("remote"); break;
-        case "plugins": loadPlugins(); break;
+        case "tpm": loadTpm(tpmTab || "remote"); break;
         case "logs": loadLogs(); break;
         case "settings": loadSettings(); break;
       }
@@ -840,7 +863,7 @@
       const view = $("#logs-view");
       if ((data.lines || []).length) {
         renderChunked(view, data.lines,
-          (l) => `<div class="log-line log-${l.level}">${escape(l.text)}</div>`,
+          (l) => `<div class="log-line log-${l.level}">${escape(maskSecretsInText(l.text))}</div>`,
           { first: 80, onDone: () => { view.scrollTop = view.scrollHeight; } });
       } else {
         cancelChunked(view);
@@ -850,6 +873,72 @@
       if (opts?.rethrow) throw e;
       toast("❌ " + e.message);
     }
+  }
+
+  /* Log export: always redacted before it leaves the page. */
+  async function fetchLogExport() {
+    const q = ($("#logs-q")?.value || "").trim();
+    const data = await get("/logs?limit=1000&level=" + logLevel + (q ? "&q=" + encodeURIComponent(q) : ""));
+    const lines = (data.lines || []).map((l) => maskSecretsInText(l.text));
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+    return { name: "musegram-log-" + stamp + ".log", text: lines.join("\n") + "\n", count: lines.length };
+  }
+  async function exportLogsPreview(btn) {
+    const done = setBtnLoading(btn, "导出中…");
+    try {
+      const f = await fetchLogExport();
+      modal("导出日志（已脱敏）",
+        `<div class="cmd-result">${escape(f.text.slice(0, 20000))}</div>` +
+        (f.text.length > 20000 ? '<div class="muted small">预览仅显示前 20000 字，下载 / 分享为完整内容。</div>' : ""),
+        [
+          { label: "复制全文", primary: false, keepOpen: true, action: async () => {
+              try { await navigator.clipboard.writeText(f.text); toast("✅ 已复制 " + f.count + " 行"); }
+              catch { toast("复制失败，请用下载"); }
+            } },
+          { label: "关闭", primary: true },
+        ]);
+    } catch (e) { toast("❌ " + e.message); }
+    finally { done(); }
+  }
+  async function downloadLogs(btn) {
+    const done = setBtnLoading(btn, "下载中…");
+    try {
+      const f = await fetchLogExport();
+      if (window.MusegramNative && window.MusegramNative.downloadTextFile) {
+        window.MusegramNative.downloadTextFile(f.name, f.text);
+        toast("✅ 已保存到下载目录 " + f.name, 3400);
+      } else {
+        const blob = new Blob([f.text], { type: "text/plain;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url; a.download = f.name;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        toast("✅ 已开始下载 " + f.name, 3400);
+      }
+    } catch (e) { toast("❌ " + e.message); }
+    finally { done(); }
+  }
+  async function shareLogs(btn) {
+    const done = setBtnLoading(btn, "分享中…");
+    try {
+      const f = await fetchLogExport();
+      if (window.MusegramNative && window.MusegramNative.shareTextFile) {
+        window.MusegramNative.shareTextFile(f.name, f.text);
+      } else if (navigator.share) {
+        const file = new File([f.text], f.name, { type: "text/plain" });
+        if (navigator.canShare && navigator.canShare({ files: [file] })) {
+          await navigator.share({ title: f.name, files: [file] });
+        } else {
+          await navigator.share({ title: f.name, text: f.text.slice(0, 50000) });
+        }
+      } else {
+        try { await navigator.clipboard.writeText(f.text); toast("当前环境不支持系统分享，日志已复制"); }
+        catch { toast("当前环境不支持分享，请用下载"); }
+      }
+    } catch (e) {
+      if (!e || e.name !== "AbortError") toast("❌ " + (e.message || e));
+    } finally { done(); }
   }
 
   /* ===== Home ===== */
@@ -943,10 +1032,23 @@
   async function wireAppTokenCard() {
     const val = $("#app-token-value");
     if (!val) return;
-    const show = (d) => {
-      val.textContent = d && d.configured ? d.pairingToken : "未生成，点「重新生成」创建";
-      val.dataset.token = d && d.configured ? d.pairingToken : "";
+    let revealed = false;
+    const render = () => {
+      const t = val.dataset.token || "";
+      val.textContent = t ? (revealed ? t : maskSecret(t)) : "未生成，点「重新生成」创建";
+      const btn = $("#app-token-toggle");
+      if (btn) btn.textContent = revealed ? "隐藏" : "查看";
     };
+    const show = (d) => {
+      val.dataset.token = d && d.configured ? d.pairingToken : "";
+      revealed = false;
+      render();
+    };
+    val.style.cursor = "pointer";
+    val.title = "点击查看 / 隐藏";
+    val.onclick = () => { if (val.dataset.token) { revealed = !revealed; render(); } };
+    const toggleBtn = $("#app-token-toggle");
+    if (toggleBtn) toggleBtn.onclick = () => val.onclick();
     try { show(await get("/app-token")); }
     catch (e) { val.textContent = "仅 Owner 可见"; }
     const copyBtn = $("#app-token-copy");
@@ -991,43 +1093,25 @@
     }
 
     const stats = [
-      { label: "面板版本", value: escape(status.version || "-") },
-      { label: "插件数", value: status.pluginCount ?? "-" },
-      { label: "命令数", value: status.commandCount ?? "-" },
+      { label: "版本", value: escape(status.version || "-") },
+      { label: "插件", value: status.pluginCount ?? "-" },
+      { label: "命令", value: status.commandCount ?? "-" },
       { label: "内置", value: status.builtinCount ?? "-" },
       { label: "前缀", value: escape((status.prefixes || ["."]).join(" ")) },
       { label: "管理员", value: status.adminCount ?? "-" },
-    ].map(s => `<div class="stat"><div class="label">${s.label}</div><div class="value">${s.value}</div></div>`).join("");
+    ].map(s => `<div class="home-stat"><div class="home-stat-label">${s.label}</div><div class="home-stat-value">${s.value}</div></div>`).join("");
 
     card.innerHTML = `
-      <div class="hero-card">
-        <div class="hero-row">
-          <img src="/logo-circle.png" alt="" class="hero-logo" width="56" height="56" decoding="async" />
-          <div class="hero-info">
-            <div class="hero-title">${escape(status.displayName || "Musegram Panel")}</div>
-            <div class="hero-sub">@${escape(me.username || "-")} · ${me.isOwner ? "Owner" : "Admin"}</div>
-          </div>
+      <div class="home-head">
+        <div class="home-head-main">
+          <div class="home-title">${escape(status.displayName || "Musegram Panel")}</div>
+          <div class="home-sub">@${escape(me.username || "-")} · ${me.isOwner ? "Owner" : "Admin"} · v${escape(status.version || "-")}</div>
         </div>
-        <div class="hero-status">
-          <span class="status-dot ${statusClass}"></span>
-          ${escape(statusText)}
-        </div>
+        <span class="home-status"><span class="status-dot ${statusClass}"></span>${escape(statusText)}</span>
       </div>
 
-      <div class="card info-card elevation-1" id="app-token-card">
-        <div class="info-section-title">App 登录 Token</div>
-        <div class="muted" style="font-size:13px;margin-bottom:8px">复制到 Musegram App 输入即可连接。持有 Token 等于 Owner 登录，勿外泄；轮换后旧 Token 立即失效。</div>
-        <div class="mono" id="app-token-value" style="word-break:break-all;font-size:12px;background:var(--surface-2,rgba(127,127,127,.12));border-radius:12px;padding:10px;min-height:38px">加载中…</div>
-        <div style="display:flex;gap:8px;margin-top:10px">
-          <button class="btn filled" id="app-token-copy" style="flex:1">复制 Token</button>
-          <button class="btn" id="app-token-rotate">重新生成</button>
-          <button class="btn" id="app-token-revoke" style="color:#e5484d">撤销</button>
-        </div>
-      </div>
-
-      <div class="card info-card elevation-1">
-        <div class="info-section-title">概览</div>
-        <div class="stats">${stats}</div>
+      <div class="card info-card home-card">
+        <div class="home-stats">${stats}</div>
         <div class="info-rows">
           <div class="info-row">
             <div class="info-label">运行时长</div>
@@ -1045,21 +1129,17 @@
         </div>
       </div>
 
-      <div class="card info-card elevation-1">
+      <div class="card info-card home-card">
         <div class="info-section-title">资源占用</div>
         ${resRow("cpu", "CPU")}
         ${resRow("mem", "内存")}
         ${resRow("disk", "硬盘")}
-      </div>
-
-      <div class="card info-card elevation-1">
-        <div class="info-section-title">Musegram 占用</div>
         ${resRow("proc-cpu", "进程 CPU")}
         ${resRow("proc-mem", "进程内存")}
         <div class="res-sampled" id="dyn-sampled"></div>
       </div>
 
-      <div class="card info-card elevation-1">
+      <div class="card info-card home-card">
         <div class="info-section-title">服务状态</div>
         <div class="info-rows">
           <div class="info-row">
@@ -1078,24 +1158,26 @@
             <div class="info-label">Tunnel</div>
             <div class="info-value mono">${escape(config.tunnelMode || "-")} · ${escape(tunnelText)}</div>
           </div>
-        </div>
-      </div>
-
-      <div class="card info-card elevation-1">
-        <div class="info-section-title">用户信息</div>
-        <div class="info-rows">
           <div class="info-row">
             <div class="info-label">用户</div>
-            <div class="info-value">@${escape(me.username || "-")} <span class="muted">(${escape(String(me.id))})</span></div>
-          </div>
-          <div class="info-row">
-            <div class="info-label">角色</div>
-            <div class="info-value">${me.isOwner ? '<span class="badge ok">Owner</span>' : '<span class="badge">Admin</span>'}</div>
+            <div class="info-value">@${escape(me.username || "-")} <span class="muted">(${escape(String(me.id))})</span> · ${me.isOwner ? '<span class="badge ok">Owner</span>' : '<span class="badge">Admin</span>'}</div>
           </div>
           <div class="info-row">
             <div class="info-label">Owner</div>
             <div class="info-value mono">${status.ownerId ? escape(String(status.ownerId)) : "未知"}</div>
           </div>
+        </div>
+      </div>
+
+      <div class="card info-card home-card" id="app-token-card">
+        <div class="info-section-title">App 登录 Token</div>
+        <div class="muted home-token-note">默认遮罩，点击查看；复制无需展开。持有 Token 等于 Owner 登录，勿外泄；轮换后旧 Token 立即失效。</div>
+        <div class="mono home-token-value" id="app-token-value">加载中…</div>
+        <div class="home-token-actions">
+          <button class="btn filled" id="app-token-copy" style="flex:1">复制 Token</button>
+          <button class="btn" id="app-token-toggle">查看</button>
+          <button class="btn" id="app-token-rotate">重新生成</button>
+          <button class="btn" id="app-token-revoke" style="color:#e5484d">撤销</button>
         </div>
       </div>
     `;
@@ -1211,17 +1293,12 @@
       list.innerHTML = `<div class="empty">${src && src.error ? "❌ 该源拉取失败" : "无结果"}</div>`;
       return;
     }
-    renderChunked(list, items, (p) => `<div class="list-item plugin-item">
-        <div class="body">
+    renderChunked(list, items, (p) => pluginCard(p, `
           <div class="title">${escape(p.name)} ${pluginBadges(p)}</div>
           <div class="desc">${escape(cleanDesc(p.desc))}</div>
           ${pluginVersionLine(p)}
-          ${pluginMetaLine(p)}
-        </div>
-        <div class="trailing">
-          ${pluginActionButtons(p)}
-        </div>
-      </div>`, { first: 20, onChunk: () => wireTpmButtons("remote") });
+          ${pluginMetaLine(p)}`, pluginActionButtons(p)),
+      { first: 20, onChunk: () => { wireTpmButtons("remote"); wirePluginDetails(); } });
     animateListIn(list, 0);
   }
   let currentSettingsId = "";
@@ -1439,6 +1516,7 @@
     list.classList.add("list-loading");
     list.setAttribute("aria-busy", "true");
     try {
+      await ensureHelpData();
       if (tpmTab === "remote") {
         const q = $("#tpm-q").value.trim();
         const data = await get("/tpm/search?q=" + encodeURIComponent(q));
@@ -1464,15 +1542,12 @@
           list.innerHTML = '<div class="empty">暂无第三方插件，可在设置里添加第三方源</div>';
           return;
         }
-        renderChunked(list, items, (p) => `<div class="list-item plugin-item">
-            <div class="body">
+        renderChunked(list, items, (p) => pluginCard(p, `
               <div class="title">${escape(p.name)} ${pluginBadges(p)}</div>
               <div class="desc">${escape(cleanDesc(p.desc))}</div>
               ${pluginVersionLine(p)}
-              ${pluginMetaLine(p)}
-            </div>
-            <div class="trailing">${pluginActionButtons(p)}</div>
-          </div>`, { first: 20, onChunk: () => wireTpmButtons("remote") });
+              ${pluginMetaLine(p)}`, pluginActionButtons(p)),
+          { first: 20, onChunk: () => { wireTpmButtons("remote"); wirePluginDetails(); } });
       } else if (tpmTab === "builtin") {
         renderSourceTabs();
         renderSourceInfo();
@@ -1487,41 +1562,37 @@
           list.innerHTML = '<div class="empty">无结果</div>';
           return;
         }
-        renderChunked(list, items, (p) => `<div class="list-item plugin-item">
-            <div class="body">
+        renderChunked(list, items, (p) => pluginCard(p, `
               <div class="title">${escape(p.label)} · ${escape(p.name)}
                 <span class="badge ok">内置</span>${p.core ? '<span class="badge warn">核心</span>' : ""}${p.selfUse ? '<span class="badge warn">自用</span>' : ""}${p.auto ? '<span class="badge warn">自动</span>' : ""}<span class="badge ${p.enabled ? "ok" : "err"}">${p.enabled ? "已启用" : "已关闭"}</span>
               </div>
               <div class="desc">${escape(cleanDesc(p.desc))}</div>
-              ${p.commands && p.commands.length ? `<div class="plugin-meta">${p.commands.map((c) => "." + escape(c)).join("  ")}</div>` : ""}
-            </div>
-          </div>`, { first: 20 });
+              ${p.commands && p.commands.length ? `<div class="plugin-meta">${p.commands.map((c) => "." + escape(c)).join("  ")}</div>` : ""}`, ""),
+          { first: 20, onChunk: () => wirePluginDetails() });
       } else {
         renderSourceTabs();
         renderSourceInfo();
         const data = await get("/tpm/installed?verbose=1");
+        const iq = $("#tpm-q").value.trim().toLowerCase();
+        const installedItems = (data.items || []).filter((p) => !iq ||
+          p.name.toLowerCase().includes(iq) || (p.desc || "").toLowerCase().includes(iq) ||
+          (helpGroupFor(p.name)?.commands || []).some((c) => c.name.toLowerCase().includes(iq) || (c.usage || "").toLowerCase().includes(iq)));
         stats.innerHTML = `已安装 ${data.count} 个插件`;
-        if (!data.items.length) {
+        if (!installedItems.length) {
           list.innerHTML = '<div class="empty">暂无已安装插件</div>';
           return;
         }
-        renderChunked(list, data.items, (p) => {
+        renderChunked(list, installedItems, (p) => {
           const size = p.fileSize ? ` ${(p.fileSize / 1024).toFixed(1)}KB` : "";
           const installedAt = p.updatedAt ? new Date(p.updatedAt).toLocaleString("zh-CN") : "";
           const view = { ...p, status: p.enabled === false ? "disabled" : p.thirdParty ? "local" : "installed" };
-          return `<div class="list-item plugin-item">
-            <div class="body">
+          return pluginCard(p, `
               <div class="title">${escape(p.name)} ${pluginBadges(view)}</div>
               <div class="desc">${p.desc ? escape(cleanDesc(p.desc)) : ""}${installedAt ? " · 安装于 " + installedAt : ""}</div>
               ${pluginVersionLine(p)}
-              ${pluginMetaLine(p)}
-            </div>
-            <div class="trailing">
-              <span class="badge">${size}</span>
-              ${pluginActionButtons(view)}
-            </div>
-          </div>`;
-        }, { first: 20, onChunk: () => wireTpmButtons("installed") });
+              ${pluginMetaLine(p)}`,
+            `<span class="badge">${size}</span>` + pluginActionButtons(view));
+        }, { first: 20, onChunk: () => { wireTpmButtons("installed"); wirePluginDetails(); } });
       }
     } catch (e) {
       if (opts?.rethrow) throw e;
@@ -1932,105 +2003,95 @@
     });
   }
 
-  /* ===== Help & Plugins (merged) ===== */
-  let pluginsData = [];
+  /* ===== Plugin help (merged into shop): expand a card for the full
+     command help; 配置 jumps to its settings page when it has one. ===== */
   let helpGroups = [];
   let helpPrefix = ".";
+  let helpLoaded = false;
+  let helpLoading = null;
 
-  async function loadPlugins(opts) {
-    try {
-      const [helpData, allData] = await Promise.all([get("/help"), get("/help/all")]);
-      helpGroups = allData.groups || [];
-      helpPrefix = allData.prefix || ".";
-      pluginsData = helpGroups;
-      void helpData;
-      renderPluginsList($("#plugins-q")?.value || "");
-    } catch (e) {
-      if (opts?.rethrow) throw e;
-      $("#plugins-list").innerHTML = `<div class="empty">❌ ${escape(e.message)}</div>`;
-    }
+  async function ensureHelpData(force) {
+    if (helpLoaded && !force) return helpGroups;
+    if (helpLoading) return helpLoading;
+    helpLoading = (async () => {
+      try {
+        const allData = await get("/help/all");
+        helpGroups = allData.groups || [];
+        helpPrefix = allData.prefix || ".";
+        helpLoaded = true;
+      } catch { /* detail falls back to card description */ }
+      helpLoading = null;
+      return helpGroups;
+    })();
+    return helpLoading;
   }
-
-  function renderPluginsList(filter) {
-    const list = $("#plugins-list");
-    const kw = (filter || "").trim().toLowerCase();
-    let items = helpGroups;
-    if (kw) {
-      items = items.filter((g) =>
-        g.name.toLowerCase().includes(kw) ||
-        (g.label || "").toLowerCase().includes(kw) ||
-        (g.description || "").toLowerCase().includes(kw) ||
-        (g.commands || []).some((c) =>
-          c.name.toLowerCase().includes(kw) ||
-          (c.usage || "").toLowerCase().includes(kw)),
-      );
-    }
-    if (!items.length) {
-      list.innerHTML = '<div class="empty">无匹配插件</div>';
-      return;
-    }
-    renderChunked(list, items, (g) => {
-      const badges = [];
-      badges.push(g.isBuiltin
-        ? '<span class="badge ok">内置</span>'
-        : '<span class="badge warn">用户</span>');
-      if (g.hasSettings) badges.push('<span class="badge ok">可设置</span>');
-      if (g.hasCron) badges.push('<span class="badge">⏱ 定时</span>');
-      // Plugins configurable in 设置 are not duplicated here: help shows
-      // the command text only, operations go through the settings page.
-      const cmdRows = g.hasSettings
-        ? (g.commands || []).map((c) => `
-        <div class="help-cmd-row">
-          <div class="grow"><code>${escape(c.usage)}</code></div>
-        </div>`).join("") +
-          `<div class="help-settings-note">该插件可在「设置」中操作，帮助页只显示指令文案。</div>
-           <button class="btn filled help-go-settings" data-go-settings="${escape(g.settingsId || g.name)}">去设置</button>`
-        : (g.commands || []).map((c) => `
-        <div class="help-cmd-row">
-          <div class="grow">
-            <code>${escape(c.usage)}</code>
-            ${c.dangerous ? '<span class="badge err">危险</span>' : ""}
-          </div>
-          <button class="btn sm filled" data-run-cmd="${escape(c.name)}"
-            data-args-hint="${escape(c.argsHint || "")}"
-            data-needs-args="${c.needsArgs ? "1" : ""}"
-            data-dangerous="${c.dangerous ? "1" : ""}">运行</button>
-        </div>`).join("");
-      const firstDesc = cleanDesc(g.description);
-      return `<div class="plugin-card card elevation-1" data-plugin-name="${escape(g.name)}">
-        <div class="plugin-header" data-toggle-plugin>
-          <div class="plugin-title-row">
-            <span class="plugin-name">${escape(g.label ? g.label + " · " : "")}${escape(g.name)}</span>
-            ${badges.join(" ")}
-            <span class="plugin-arrow material-icons-round">expand_more</span>
-          </div>
-          <div class="plugin-desc">${escape(firstDesc)}</div>
-          <div class="plugin-cmds">${(g.commands || []).map((c) => `<code>${escape(helpPrefix + c.name)}</code>`).join(" ")}</div>
-        </div>
-        <div class="plugin-body hidden">
-          <div class="plugin-helptext">${escape(g.description || "暂无描述")}</div>
-          <div class="help-cmd-list">${cmdRows || '<div class="empty">无可运行指令</div>'}</div>
-        </div>
-      </div>`;
-    }, { first: 10, onChunk: wirePluginsList });
-    animateListIn(list, 0);
+  function helpGroupFor(name) {
+    return helpGroups.find((g) => g.name === name) || null;
   }
-  function wirePluginsList() {
-    $$("[data-toggle-plugin]:not([data-wired])").forEach((header) => {
-      header.dataset.wired = "1";
-      header.onclick = () => {
-        const card = header.closest(".plugin-card");
-        const body = card.querySelector(".plugin-body");
-        const arrow = card.querySelector(".plugin-arrow");
-        body.classList.toggle("hidden");
-        arrow.textContent = body.classList.contains("hidden") ? "expand_more" : "expand_less";
+  function pluginDetailHTML(p) {
+    const g = helpGroupFor(p.name);
+    const desc = (g && g.description) || p.desc || "";
+    let html = "";
+    if (desc) html += `<div class="plugin-helptext">${escape(cleanDesc(desc) === desc ? desc : desc)}</div>`;
+    if (g && g.hasSettings) {
+      html += `<button class="btn filled help-go-settings" data-go-settings="${escape(g.settingsId || g.name)}">配置</button>`;
+    }
+    if (g && (g.commands || []).length) {
+      html += `<div class="help-cmd-list">` + g.commands.map((c) => g.hasSettings
+        ? `<div class="help-cmd-row"><div class="grow"><code>${escape(c.usage)}</code></div></div>`
+        : `<div class="help-cmd-row"><div class="grow"><code>${escape(c.usage)}</code>${c.dangerous ? ' <span class="badge err">危险</span>' : ""}</div><button class="btn sm filled" data-run-cmd="${escape(c.name)}" data-args-hint="${escape(c.argsHint || "")}" data-needs-args="${c.needsArgs ? "1" : ""}" data-dangerous="${c.dangerous ? "1" : ""}">运行</button></div>`
+      ).join("") + `</div>`;
+      if (g.hasSettings) html += `<div class="help-settings-note">该插件可在「配置」中操作，此处只显示指令文案。</div>`;
+    } else if (p.commands && p.commands.length) {
+      html += `<div class="help-cmd-list">` + p.commands.map((c) =>
+        `<div class="help-cmd-row"><div class="grow"><code>${escape(helpPrefix + (typeof c === "string" ? c : c.name))}</code></div></div>`).join("") + `</div>`;
+    } else {
+      html += `<div class="muted small">${p.status === "remote" || (!g && p.status !== "installed" && p.status !== "local") ? "安装并启用后可查看指令帮助。" : "暂无指令帮助。"}</div>`;
+    }
+    return html;
+  }
+  function pluginCard(p, bodyHTML, trailingHTML) {
+    const g = helpGroupFor(p.name);
+    const cfgBtn = g && g.hasSettings
+      ? `<button class="btn sm tonal" data-go-settings="${escape(g.settingsId || g.name)}">配置</button>` : "";
+    return `<div class="plugin-wrap" data-plugin-name="${escape(p.name)}">
+      <div class="list-item plugin-item">
+        <div class="body" data-toggle-detail style="cursor:pointer">${bodyHTML}</div>
+        <div class="trailing">${cfgBtn}${trailingHTML || ""}<button class="btn sm outlined" data-toggle-detail>详情</button></div>
+      </div>
+      <div class="plugin-detail hidden"></div>
+    </div>`;
+  }
+  function wirePluginDetails() {
+    $$("[data-toggle-detail]:not([data-wired])").forEach((el) => {
+      el.dataset.wired = "1";
+      el.onclick = async (e) => {
+        if (e.target.closest("button") && !e.target.closest("[data-toggle-detail]")) return;
+        const wrap = el.closest(".plugin-wrap");
+        if (!wrap) return;
+        const detail = wrap.querySelector(".plugin-detail");
+        const opening = detail.classList.contains("hidden");
+        detail.classList.toggle("hidden");
+        wrap.querySelectorAll("button[data-toggle-detail]").forEach((b) => b.textContent = opening ? "收起" : "详情");
+        if (opening && !detail.dataset.filled) {
+          detail.innerHTML = '<div class="muted small">加载帮助…</div>';
+          await ensureHelpData();
+          const name = wrap.dataset.pluginName;
+          const p = tpmItems.find((x) => x.name === name) || { name, desc: wrap.querySelector(".desc")?.textContent || "" };
+          detail.innerHTML = pluginDetailHTML(p);
+          detail.dataset.filled = "1";
+          wireDetailActions(detail);
+        }
       };
     });
-    $$("[data-run-cmd]:not([data-wired])").forEach((btn) => {
+    wireDetailActions(document);
+  }
+  function wireDetailActions(root) {
+    root.querySelectorAll("[data-run-cmd]:not([data-wired])").forEach((btn) => {
       btn.dataset.wired = "1";
-      btn.onclick = () => runHelpCommandUi(btn);
+      btn.onclick = (e) => { e.stopPropagation(); runHelpCommandUi(btn); };
     });
-    $$("[data-go-settings]:not([data-wired])").forEach((btn) => {
+    root.querySelectorAll("[data-go-settings]:not([data-wired])").forEach((btn) => {
       btn.dataset.wired = "1";
       btn.onclick = (e) => {
         e.stopPropagation();
@@ -2082,7 +2143,7 @@
       const out = await post("/help/run", { command: name, args, confirm: dangerous });
       const resultText = out.result || "指令已执行，无输出（结果见收藏夹）";
       modal("指令结果 " + out.text,
-        `<div class="cmd-result">${escape(resultText)}</div>` + resultFilesHTML(out.files),
+        `<div class="cmd-result">${escape(maskSecretsInText(resultText))}</div>` + resultFilesHTML(out.files),
         [
           { label: "复制输出", primary: false, keepOpen: true, action: async () => {
               try { await navigator.clipboard.writeText(resultText); toast("✅ 已复制"); }
@@ -2109,16 +2170,22 @@
     try {
       const data = await get("/settings");
       const list = $("#settings-list");
-      if (!data.items?.length) {
-        list.innerHTML = '<div class="empty">暂无设置提供者</div>';
-        return;
-      }
       const groups = {};
-      data.items.forEach((s) => {
+      (data.items || []).forEach((s) => {
         const cat = s.category || "其他";
         if (!groups[cat]) groups[cat] = [];
         groups[cat].push(s);
       });
+      // 系统组末尾追加「日志」入口（原底部 tab，现为设置二级页）
+      if (!groups["系统"]) groups["系统"] = [];
+      if (!groups["系统"].some((s) => s.id === "__logs__")) {
+        groups["系统"].push({
+          id: "__logs__",
+          title: "日志",
+          description: "查看运行日志",
+          category: "系统",
+        });
+      }
       // 权限组末尾追加「管理员」入口（与 Sudo 同级）
       if (!groups["权限"]) groups["权限"] = [];
       if (!groups["权限"].some((s) => s.id === "__admins__")) {
@@ -2147,6 +2214,11 @@
       }).join("");
       $$("[data-settings-id]").forEach((el) => {
         el.onclick = () => {
+          if (el.dataset.settingsId === "__logs__") {
+            haptic();
+            navigate("logs");
+            return;
+          }
           if (el.dataset.settingsId === "__admins__") {
             page("settings-admin");
             loadAdminsTab();
@@ -3598,7 +3670,7 @@
     const box = toolResultBox(form);
     if (box) {
       box.classList.remove("hidden");
-      box.textContent = String(text || "已执行，无输出");
+      box.textContent = maskSecretsInText(text || "已执行，无输出");
     }
     const holder = form.querySelector("[data-tool-files]");
     if (holder) {
@@ -4801,15 +4873,28 @@
 
   // ============ Custom editor renderers for new field types ============
 
+  function providerKeyColumn(field) {
+    const columns = (field.providerColumns || "name|url|key|model|type").split("|");
+    return columns.findIndex((c) => /key|token|secret/i.test(c));
+  }
+  function maskProviderList(value, field) {
+    const ki = providerKeyColumn(field);
+    if (ki < 0) return value || "";
+    return String(value || "").split("\n").map((line) => {
+      if (!line.trim()) return line;
+      const parts = line.split("|");
+      if (parts[ki] && parts[ki].trim()) parts[ki] = maskSecret(parts[ki].trim());
+      return parts.join("|");
+    }).join("\n");
+  }
   function renderProviderListEditor(values, field) {
-    const lines = (values[field.key] || "").split("\n").filter(l => l.trim());
     const columns = (field.providerColumns || "name|url|key|model|type").split("|");
     const headers = columns.map(c => c.charAt(0).toUpperCase() + c.slice(1).replace("_", " ")).join(" | ");
-    
+
     let html = `<div class="provider-list-editor" data-field-key="${escape(field.key)}">`;
     html += `<div class="provider-list-header">${escape(headers)}</div>`;
-    html += `<textarea maxlength="20000" class="provider-list-textarea" placeholder="每行一个供应商，用 | 分隔${field.description ? ` — ${escape(field.description)}` : ''}">${escape(values[field.key] || "")}</textarea>`;
-    html += `<div class="provider-list-hint">列顺序: ${escape(field.providerColumns || "name|base_url|api_key|model|type")} | 留空 Key 保持原值</div>`;
+    html += `<textarea maxlength="20000" class="provider-list-textarea" placeholder="每行一个供应商，用 | 分隔${field.description ? ` — ${escape(field.description)}` : ''}">${escape(maskProviderList(values[field.key] || "", field))}</textarea>`;
+    html += `<div class="provider-list-hint">列顺序: ${escape(field.providerColumns || "name|base_url|api_key|model|type")} | Key 默认遮罩，留空或保持遮罩即保持原值，填新 Key 才替换</div>`;
     html += `</div>`;
     return html;
   }
@@ -5071,7 +5156,15 @@
   function collectCustomValue(f, form) {
     if (f.type === "provider-list") {
       const ta = form.querySelector(`.provider-list-textarea[data-field-key="${f.key}"]`);
-      return ta ? ta.value.slice(0, 20000) : undefined;
+      if (!ta) return undefined;
+      const ki = providerKeyColumn(f);
+      const text = ki < 0 ? ta.value : ta.value.split("\n").map((line) => {
+        if (!line.trim()) return line;
+        const parts = line.split("|");
+        if (parts[ki] && parts[ki].includes("••••")) parts[ki] = "";
+        return parts.join("|");
+      }).join("\n");
+      return text.slice(0, 20000);
     }
     if (f.type === "prompt-map") {
       const c = form.querySelector(`.prompt-map-editor[data-field-key="${f.key}"]`);
@@ -5152,7 +5245,7 @@
     const doTpmSearch = async () => {
       haptic();
       const done = setBtnLoading($("#tpm-search-btn"), "搜索中…");
-      try { await loadTpm(tpmTab === "builtin" ? "builtin" : "remote"); } finally { done(); }
+      try { await loadTpm(tpmTab); } finally { done(); }
     };
     $("#tpm-search-btn").onclick = doTpmSearch;
     $("#tpm-q").onkeydown = (e) => { if (e.key === "Enter") doTpmSearch(); };
@@ -5234,19 +5327,6 @@
       }
     };
 
-    // Plugins search
-    $("#plugins-search-btn").onclick = () => {
-      haptic();
-      renderPluginsList($("#plugins-q").value);
-      animateListIn($("#plugins-list"), 0);
-    };
-    $("#plugins-q").onkeydown = (e) => {
-      if (e.key === "Enter") {
-        const q = $("#plugins-q").value;
-        renderPluginsList(q);
-      }
-    };
-
     // Refresh — immediate spin + disable, reload current page in place, toast result
     let refreshing = false;
     $("#btn-refresh").onclick = async () => {
@@ -5263,7 +5343,7 @@
         const current = visible?.dataset.page || $(".nav-item.active")?.dataset.go || "home";
         const opts = { rethrow: true };
         if (current === "tpm") await loadTpm(tpmTab, false, opts);
-        else if (current === "plugins") await loadPlugins(opts);
+        else if (current === "plugins") await loadTpm(tpmTab, false, opts);
         else if (current === "logs") await loadLogs(opts);
         else if (current === "settings") await loadSettings(opts);
         else if (current === "settings-detail" && currentSettingsId) await loadSettingsDetail(currentSettingsId, opts);
@@ -5296,6 +5376,9 @@
       };
     });
     $("#logs-search-btn").onclick = () => { haptic(); loadLogs(); };
+    $("#logs-export-btn").onclick = (e) => { haptic(); exportLogsPreview(e.currentTarget); };
+    $("#logs-download-btn").onclick = (e) => { haptic(); downloadLogs(e.currentTarget); };
+    $("#logs-share-btn").onclick = (e) => { haptic(); shareLogs(e.currentTarget); };
     $("#logs-q").onkeydown = (e) => { if (e.key === "Enter") loadLogs(); };
 
     // Retry auth
