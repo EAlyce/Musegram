@@ -209,7 +209,8 @@ class Logger {
     const levelLabel = `${levelColor}[${level}]${COLORS.reset}`;
     const timeLabel = `${COLORS.gray}[${timestamp}]${COLORS.reset}`;
     
-    return `${timeLabel} ${levelLabel}${contextStr}${caller} ${msgParts.join(' ')}`;
+    const line = `${timeLabel} ${levelLabel}${contextStr}${caller} ${msgParts.join(' ')}`;
+    return line.replace(/bot\d+:[A-Za-z0-9_-]{20,}/g, "bot[REDACTED]");
   }
 
   // 从原始 console 参数中尝试推断 GramJS 的日志等级（若存在）

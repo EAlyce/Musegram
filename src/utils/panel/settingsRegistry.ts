@@ -22,8 +22,9 @@ export function registerPanelSettings(provider: PanelSettingsProvider): void {
   if (typeof provider.getSchema !== "function" || typeof provider.getValues !== "function" || typeof provider.setValues !== "function") {
     throw new Error(`panel settings provider "${provider.id}" missing getSchema/getValues/setValues`);
   }
+  const isNew = !providers.has(provider.id);
   providers.set(provider.id, provider);
-  logger.info(`[panel] settings provider registered: ${provider.id}`);
+  if (isNew) logger.info(`[panel] settings provider registered: ${provider.id}`);
 }
 
 export function unregisterPanelSettings(id: string): void {

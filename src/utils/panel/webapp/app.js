@@ -1569,6 +1569,8 @@
       toast("切到「远程」标签页后可全部安装当前源插件");
       return;
     }
+    // 先刷新商城数据，避免用旧列表装已删除插件
+    await loadTpm("remote").catch(() => {});
     const targets = tpmItems.filter(
       (x) => (x.sourceId || "official") === tpmSourceId && x.status === "remote",
     );

@@ -458,12 +458,22 @@ async function registerPresetCommands(instance: Telegraf): Promise<void> {
     { scope: { type: "all_private_chats" } },
     { scope: { type: "all_private_chats" }, language_code: "zh" },
   ];
-  const results = await Promise.allSettled(
-    variants.map((extra) => instance.telegram.setMyCommands([...PRESET_COMMANDS], extra)),
-  );
-  const failed = results.filter((r) => r.status === "rejected");
+  const failed: string[] = [];
+  for (const extra of variants) {
+    const label = `${extra.scope?.type ?? "default"}/${extra.language_code ?? "-"}`;
+    try {
+      await instance.telegram.setMyCommands([...PRESET_COMMANDS], extra);
+    } catch {
+      await new Promise((r) => setTimeout(r, 1000));
+      try {
+        await instance.telegram.setMyCommands([...PRESET_COMMANDS], extra);
+      } catch (e2) {
+        failed.push(`${label}: ${e2 instanceof Error ? e2.message : String(e2)}`);
+      }
+    }
+  }
   if (failed.length) {
-    logger.warn(`[panel-bot] setMyCommands failed for ${failed.length}/${variants.length} scopes`);
+    logger.warn(`[panel-bot] setMyCommands failed for ${failed.length}/${variants.length} scopes: ${failed.join("; ")}`);
   } else {
     logger.info("[panel-bot] preset / commands registered");
   }

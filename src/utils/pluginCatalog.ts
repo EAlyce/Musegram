@@ -494,7 +494,9 @@ export async function clearCustomSourceConfig(): Promise<void> {
 
 async function fetchIndex(url: string): Promise<unknown | null> {
   try {
-    const res = await fetchWithRetry<unknown>(url);
+    // 防 CDN 缓存：raw 清单删除插件后缓存最长数分钟，全部安装会装已删插件报错
+    const bust = url.includes("?") ? `&t=${Date.now()}` : `?t=${Date.now()}`;
+    const res = await fetchWithRetry<unknown>(url + bust);
     if (res.status === 200 && res.data && typeof res.data === "object") {
       return res.data;
     }
