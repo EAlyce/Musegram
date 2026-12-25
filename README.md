@@ -330,7 +330,7 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `fbi` v1.0.1 — FBI 跨群组追踪
 - `getstickers` v1.0.1 — 🧩 贴纸包打包下载
 - `gif` v1.0.1 — GIF 和视频转贴纸插件
-- `git_PR` v1.0.1 — 通过Git API管理PR
+- `git` v1.1.0 — GitHub API 管理配置：仓库/PR/Issue/Release/Actions
 - `goodnight` v1.0.1
 - `google` v1.0.1 — Google 搜索（直抓 + Firecrawl 回退）
 - `gt` v1.0.1
