@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.0
+// @musegram-plugin-version: 1.1.1
 /*自动昵称更新插件 v3*/
 
 import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
@@ -1019,7 +1019,7 @@ class NamePlugin extends Plugin {
     }
   }
 
-  description: string = help_text;
+  description: string = "自动昵称更新：时间/文案/天气/样式";
 
   cmdHandlers: Record<string, (msg: Api.Message, trigger?: Api.Message) => Promise<void>> = {
     name: async (msg: Api.Message, trigger?: Api.Message) => {

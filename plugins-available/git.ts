@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.0
+// @musegram-plugin-version: 1.1.1
 import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import { getPrefixes } from "@utils/pluginManager";
@@ -305,11 +305,12 @@ class GitPlugin extends Plugin {
 
   panelAdapter: PanelSettingsAdapter = {
     id: "git",
-    title: "git",
+    title: "git GitHub 管理",
     description: "GitHub API 管理配置：仓库/PR/Issue/Release/Actions",
     category: "插件配置",
     icon: "🔀",
     getSchema: (): PanelSettingField[] => [
+      { key: "status", label: "配置状态", type: "status" },
       { key: "username", label: "用户名", type: "string", description: "GitHub 用户名" },
       { key: "token", label: "Access Token", type: "password", secret: true, description: "GitHub 个人访问令牌" },
       { key: "baseUrl", label: "Git API 地址", type: "string", default: "https://api.github.com", placeholder: "https://api.github.com", description: "GitHub 用 https://api.github.com" },
@@ -317,6 +318,7 @@ class GitPlugin extends Plugin {
     getValues: async (): Promise<Record<string, unknown>> => {
       const d = await ConfigManager.all();
       return {
+        status: d[CONFIG_KEYS.TOKEN] ? "已配置 Token" : "未配置 Token",
         username: d[CONFIG_KEYS.USERNAME] || "",
         token: d[CONFIG_KEYS.TOKEN] ? "********" : "",
         baseUrl: d[CONFIG_KEYS.API_BASE_URL] || "https://api.github.com",

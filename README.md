@@ -328,7 +328,7 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `fbi` v1.0.1 — FBI 跨群组追踪
 - `getstickers` v1.0.1 — 🧩 贴纸包打包下载
 - `gif` v1.0.1 — GIF 和视频转贴纸插件
-- `git` v1.1.0 — GitHub API 管理配置：仓库/PR/Issue/Release/Actions
+- `git` v1.1.1 — GitHub API 管理配置：仓库/PR/Issue/Release/Actions
 - `goodnight` v1.0.1
 - `google` v1.0.1 — Google 搜索（直抓 + Firecrawl 回退）
 - `gt` v1.0.1
@@ -351,7 +351,7 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `moyu` v1.0.1 — 摸鱼日报
 - `music` v1.0.2 — 🎵 音乐下载助手
 - `music_bot` v1.0.1 — 多音源音乐搜索
-- `name` v1.1.0
+- `name` v1.1.1 — 自动昵称更新：时间/文案/天气/样式
 - `netease` v1.0.1 — netease
 - `news` v1.0.2 — 🔧 NEWS
 - `nezha` v1.0.1
