@@ -341,7 +341,7 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `fbi` v1.0.1 — 跨群组追踪目标用户：最新消息、蹲守、活跃群组分析
 - `getstickers` v1.0.1 — 回复贴纸打包下载整个贴纸包并转换为 GIF 压缩包
 - `gif` v1.0.1 — 将 GIF 或短视频转换为 Telegram 动态贴纸
-- `git` v1.2.1 — 通过 GitHub API 管理仓库、PR、Issue、Release、Actions 等
+- `git` v1.3.0 — 通过 GitHub API 管理仓库、PR、Issue、Release、Actions 等
 - `goodnight` v1.0.1 — 群内早晚安自动回复与当日排名统计
 - `google` v1.0.1 — Google 搜索，直抓失败时自动回退 Firecrawl
 - `gt` v1.0.1 — 谷歌翻译：默认译为中文，en 译为英文，可回复消息翻译

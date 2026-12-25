@@ -138,6 +138,10 @@ export interface PanelSettingField {
   pickManualLabel?: string;
   actionLabel?: string;
   actionConfirm?: string;
+  actionPickOptions?: Array<{ value: string; label: string; sub?: string; badge?: string }>;
+  actionPickTitle?: string;
+  actionDanger?: boolean;
+  actionConfirmInput?: string;
 }
 
 export interface PanelSettingsProvider {

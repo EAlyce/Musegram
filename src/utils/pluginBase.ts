@@ -123,6 +123,17 @@ export interface PanelSettingField {
   actionLabel?: string;
   /** For action: confirm dialog text before running (dangerous ops). */
   actionConfirm?: string;
+  /** For action: pick a target from a bottom sheet first; the picked
+   *  value is sent as __action_arg. */
+  actionPickOptions?: Array<{ value: string; label: string; sub?: string; badge?: string }>;
+  /** For action: picker sheet title (default field label). */
+  actionPickTitle?: string;
+  /** For action: render the button as destructive (red). */
+  actionDanger?: boolean;
+  /** For action with actionPickOptions: require typing the picked
+   *  value exactly to confirm (dangerous ops); sent as
+   *  __action_confirm. Text may contain {value}. */
+  actionConfirmInput?: string;
 }
 
 /** Supported field types */

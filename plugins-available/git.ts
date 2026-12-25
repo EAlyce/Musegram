@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.2.1
+// @musegram-plugin-version: 1.3.0
 import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import { getPrefixes } from "@utils/pluginManager";
@@ -36,7 +36,7 @@ const help_text = `⚙️ <b>Git 插件（GitHub API）</b>
 <code>${P}gitsearch &lt;关键词&gt;</code> - 搜索仓库
 <code>${P}gitnotif</code> - 未读通知
 <code>${P}gitclose &lt;owner/repo&gt; &lt;编号&gt;</code> - 关闭 Issue/PR
-<code>${P}gitreopen &lt;owner/repo&gt; &lt;编号&gt;</code> - 重开 Issue/PR`;
+<code>${P}gitreopen &lt;owner/repo&gt; &lt;编号&gt;</code> - 重开 Issue/PR\n<code>${P}gitdeleterepo &lt;owner/repo&gt; &lt;owner/repo&gt;</code> - 彻底删除仓库（第二参数须重复完整仓库名确认，需 delete_repo 权限）`;
 
 const CONFIG_KEYS = { EMAIL: "git_email", USERNAME: "git_username", TOKEN: "git_token", API_BASE_URL: "git_api_base_url" };
 const DEFAULT_CONFIG: Record<string, string> = {
@@ -189,6 +189,41 @@ async function checkAvailability(): Promise<CheckResult> {
   } catch (e: any) { repos = `读取失败：${apiError(e)}`; }
   lastCheck = { ok: true, repoOptions, account: `${me.data.login}${me.data.name ? `（${me.data.name}）` : ""}`, scopes, rate, latency, repos, repoList, at: new Date().toLocaleTimeString("zh-CN", { hour12: false }) };
   return lastCheck;
+}
+async function deleteRepo(repo: string, confirm: string): Promise<string> {
+  const [owner, name] = parseRepo(repo);
+  const full = `${owner}/${name}`;
+  if (confirm !== full) throw new Error(`确认不一致：须输入完整仓库名 ${full} 才能删除`);
+  const api = await getApi();
+  // Permission pre-check: classic/OAuth tokens expose scopes in the
+  // x-oauth-scopes header; deleting a repo requires delete_repo.
+  // Fine-grained tokens send no scope header — the DELETE result
+  // itself decides, and a 403 is reported as missing permission.
+  const me = await api.get("/user");
+  const scopeHeader = String(me.headers?.["x-oauth-scopes"] || "").trim();
+  if (scopeHeader) {
+    const scopes = scopeHeader.split(",").map((s: string) => s.trim());
+    if (!scopes.includes("delete_repo"))
+      throw new Error("Token 缺少 delete_repo 权限，无法删除仓库。请重新生成带 delete_repo 的 Token 后在面板更新");
+  }
+  // Only repos the token account administers can be deleted.
+  let info: any;
+  try { info = (await api.get(repoPath(full))).data; }
+  catch (e: any) { throw new Error(apiError(e)); }
+  if (!info?.permissions?.admin)
+    throw new Error(`${full} 不是当前 Token 账号的管理员仓库，无法删除`);
+  try {
+    await api.delete(repoPath(full));
+  } catch (e: any) {
+    const st = e?.response?.status;
+    if (st === 403) throw new Error("删除被拒（403）：Token 缺少删除仓库权限（经典 Token 需 delete_repo，细粒度 Token 需 Administration 写权限）");
+    throw new Error(apiError(e));
+  }
+  // Refresh the cached list so the deleted repo disappears everywhere.
+  try { await checkAvailability(); } catch { lastCheck = null; }
+  const d = await ConfigManager.all();
+  if (d["git_default_repo"] === full) await ConfigManager.setMany({ git_default_repo: "" });
+  return full;
 }
 const stateArg = (s?: string) => (["open", "closed", "all"].includes((s || "").toLowerCase()) ? s!.toLowerCase() : "open");
 
@@ -380,6 +415,14 @@ class GitPlugin extends Plugin {
       await api.patch(`${repoPath(args[0])}/issues/${n}`, { state: "open" });
       await reply(msg, `✅ 已重开 #${n}`);
     }, true),
+    gitdeleterepo: wrap(async (msg, args) => {
+      if (!args[0] || !args[1]) {
+        await reply(msg, `⚠️ 彻底删除仓库不可恢复。确认请发送 <code>${P}gitdeleterepo &lt;owner/repo&gt; &lt;owner/repo&gt;</code>（重复完整仓库名）`);
+        return;
+      }
+      const full = await deleteRepo(args[0], args[1]);
+      await reply(msg, `🗑️ 已彻底删除仓库 <code>${htmlEscape(full)}</code>`);
+    }, true),
   };
 
   panelAdapter: PanelSettingsAdapter = {
@@ -403,6 +446,11 @@ class GitPlugin extends Plugin {
       { key: "quickReleases", label: "Release 列表", type: "action", actionLabel: "查看" },
       { key: "quickActions", label: "Actions 状态", type: "action", actionLabel: "查看" },
       { key: "quickResult", label: "快捷结果", type: "textarea", readonly: true },
+      { key: "deleteRepo", label: "删除仓库", type: "action", actionLabel: "删除", actionDanger: true,
+        actionPickTitle: "选择要删除的仓库",
+        actionPickOptions: (lastCheck?.repoOptions || []).filter((o) => o.badge === "管理员"),
+        actionConfirmInput: "将彻底删除 {value}，仓库、Issue、PR、Release 全部消失，不可恢复。输入完整仓库名确认：",
+        description: "彻底删除自己管理员的仓库，需 Token 有 delete_repo 权限；列表为空先点检测" },
       { key: "username", label: "用户名", type: "string", description: "GitHub 用户名" },
       { key: "token", label: "Access Token", type: "password", secret: true, description: "GitHub 个人访问令牌" },
       { key: "baseUrl", label: "Git API 地址", type: "string", default: "https://api.github.com", placeholder: "https://api.github.com", pickOptions: [{ value: "https://api.github.com", label: "GitHub 官方", sub: "api.github.com" }], pickManualLabel: "手动输入企业版地址…", description: "GitHub 用 https://api.github.com" },
@@ -430,7 +478,13 @@ class GitPlugin extends Plugin {
       if (typeof patch.__action === "string") {
         const act = patch.__action;
         try {
-          if (act === "check") {
+          if (act === "deleteRepo") {
+            const repo = String(patch.__action_arg || "");
+            const confirm = String(patch.__action_confirm || "");
+            const full = await deleteRepo(repo, confirm);
+            lastQuickResult = "";
+            lastActionResult = `🗑️ 已彻底删除 ${full}`;
+          } else if (act === "check") {
             const c = await checkAvailability();
             lastActionResult = `✅ 可用：${c.account}，延迟 ${c.latency}`;
           } else if (["quickPrs", "quickIssues", "quickReleases", "quickActions"].includes(act)) {

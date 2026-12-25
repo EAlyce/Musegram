@@ -2397,7 +2397,7 @@
       return group(`<div class="status-row"><span class="status-label">${escape(f.label)}</span><span class="status-value">${escape(String(val == null || val === "" ? "—" : val))}</span></div>`);
     }
     if (f.type === "action") {
-      return group(`<div class="status-row"><span class="status-label">${escape(f.label)}</span><button type="button" class="btn sm tonal action-btn" data-action-key="${escape(f.key)}">${escape(f.actionLabel || "运行")}</button></div>`);
+      return group(`<div class="status-row"><span class="status-label">${escape(f.label)}</span><button type="button" class="btn sm tonal action-btn${f.actionDanger ? " ol-danger-btn" : ""}" data-action-key="${escape(f.key)}">${escape(f.actionLabel || "运行")}</button></div>`);
     }
     if (f.type === "boolean") {
       return group(`<div class="switch"><span>${escape(f.label)}</span><input type="checkbox" name="${escape(f.key)}" ${val ? "checked" : ""} /></div>`);
@@ -2450,10 +2450,10 @@
         if (!btn || btn.dataset.hotWired) return;
         btn.dataset.hotWired = "1";
         btn.onclick = async () => {
-          if (f.actionConfirm && !(await confirmSheet(f.actionConfirm))) return;
+          const runAction = async (payload) => {
           const done = setBtnLoading(btn, "运行中…");
           try {
-            const data = await put("/settings/" + encodeURIComponent(id), { __action: f.key });
+            const data = await put("/settings/" + encodeURIComponent(id), payload);
             const values = data.values || {};
             schema.forEach((sf) => {
               if (sf.type !== "status") return;
@@ -2466,6 +2466,30 @@
             if (values.__reload_schema) await loadSettingsDetail(id);
           } catch (e) { toast("❌ " + e.message, 4500); }
           finally { done(); }
+          };
+          // Dangerous targeted action: pick the target from a bottom
+          // sheet, then type its exact value to confirm (e.g. deleting
+          // a GitHub repo). Backend re-validates __action_confirm.
+          if (f.actionPickOptions?.length) {
+            openPickerSheet(f.actionPickTitle || f.label, f.actionPickOptions, "", (picked) => {
+              if (!f.actionConfirmInput) { runAction({ __action: f.key, __action_arg: picked.value }); return; }
+              const text = String(f.actionConfirmInput).replaceAll("{value}", picked.value);
+              modal(f.label, `<div class="confirm-text">${escape(text)}</div>
+                <input type="text" class="manual-entry-input action-confirm-input" maxlength="500"
+                  placeholder="${escapeAttr(picked.value)}" autocomplete="off" style="width:100%;margin-top:12px" />`,
+                [{ label: f.actionLabel || "确定", danger: true, keepOpen: true, action: () => {
+                    const v = document.querySelector(".action-confirm-input")?.value.trim() ?? "";
+                    if (v !== picked.value) { toast("❌ 输入与目标不一致，已取消", 4500); return; }
+                    closeModal();
+                    runAction({ __action: f.key, __action_arg: picked.value, __action_confirm: v });
+                  } },
+                 { label: "取消", cancel: true }], null, { sheet: true });
+              setTimeout(() => document.querySelector(".action-confirm-input")?.focus(), 60);
+            }, { emptyText: "没有可选目标，先点检测刷新列表" });
+            return;
+          }
+          if (f.actionConfirm && !(await confirmSheet(f.actionConfirm))) return;
+          await runAction({ __action: f.key });
         };
         return;
       }
