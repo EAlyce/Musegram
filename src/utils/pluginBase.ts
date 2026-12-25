@@ -107,11 +107,18 @@ export interface PanelSettingField {
    * { field, checked, hit, missing, pending, floodWaitSec } for the toast.
    */
   userListAvatarCheck?: boolean;
+  /** For action: button text (default label). Click PUTs { __action: key };
+   *  provider setValues runs it and getValues reflects the result in
+   *  status fields; values.__action_result is shown as toast. */
+  actionLabel?: string;
+  /** For action: confirm dialog text before running (dangerous ops). */
+  actionConfirm?: string;
 }
 
 /** Supported field types */
 export type PanelFieldType =
   | "status"
+  | "action"
   | "string"
   | "number"
   | "boolean"

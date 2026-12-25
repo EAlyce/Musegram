@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.1
+// @musegram-plugin-version: 1.2.0
 import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import { getPrefixes } from "@utils/pluginManager";
@@ -31,7 +31,12 @@ const help_text = `⚙️ <b>Git 插件（GitHub API）</b>
 <code>${P}gitactions &lt;owner/repo&gt;</code> - Actions 运行状态
 <code>${P}gitstar &lt;owner/repo&gt;</code> - Star 仓库
 <code>${P}gitunstar &lt;owner/repo&gt;</code> - 取消 Star
-<code>${P}gitfork &lt;owner/repo&gt;</code> - Fork 仓库`;
+<code>${P}gitfork &lt;owner/repo&gt;</code> - Fork 仓库
+<code>${P}gitcheck</code> - 检测 Token/API 可用性（账号/权限/限额/延迟）
+<code>${P}gitsearch &lt;关键词&gt;</code> - 搜索仓库
+<code>${P}gitnotif</code> - 未读通知
+<code>${P}gitclose &lt;owner/repo&gt; &lt;编号&gt;</code> - 关闭 Issue/PR
+<code>${P}gitreopen &lt;owner/repo&gt; &lt;编号&gt;</code> - 重开 Issue/PR`;
 
 const CONFIG_KEYS = { EMAIL: "git_email", USERNAME: "git_username", TOKEN: "git_token", API_BASE_URL: "git_api_base_url" };
 const DEFAULT_CONFIG: Record<string, string> = {
@@ -139,10 +144,47 @@ function wrap(fn: (msg: Api.Message, args: string[]) => Promise<void>, ownerOnly
       }
       await fn(msg, argsOf(msg));
     } catch (error: any) {
-      const m = error?.response?.data?.message || error?.message || String(error);
+      const m = apiError(error);
       await msg.edit({ text: `❌ <b>操作失败:</b> ${htmlEscape(m)}`, parseMode: "html" }).catch(() => {});
     }
   };
+}
+function apiError(e: any): string {
+  const st = e?.response?.status;
+  const m = e?.response?.data?.message || e?.message || String(e);
+  if (st === 401) return "Token 无效或已过期，请重新生成后在面板更新";
+  if (st === 403 && /rate limit/i.test(m)) return "API 限额已用完，等重置后再试";
+  if (st === 403) return `权限不足（403）：${m}，检查 Token 权限范围`;
+  if (st === 404) return "未找到（404）：仓库/编号不存在，或 Token 无权访问私有仓库";
+  if (st === 422) return `参数不被接受（422）：${m}`;
+  if (e?.code === "ECONNABORTED" || /timeout/i.test(m)) return "请求超时，检查网络或 API 地址";
+  if (!e?.response) return `网络错误：${m}`;
+  return m;
+}
+interface CheckResult { ok: boolean; account: string; scopes: string; rate: string; latency: string; repos: string; repoList: string; at: string; }
+let lastCheck: CheckResult | null = null;
+let lastQuickResult = "";
+let lastActionResult = "";
+async function checkAvailability(): Promise<CheckResult> {
+  const t0 = Date.now();
+  const api = await getApi();
+  const me = await api.get("/user");
+  const latency = `${Date.now() - t0}ms`;
+  const scopes = String(me.headers?.["x-oauth-scopes"] || "").trim() || "细粒度 Token（无 scope 头）";
+  let rate = "—";
+  try {
+    const r = (await api.get("/rate_limit")).data?.rate;
+    if (r) rate = `剩余 ${r.remaining}/${r.limit}，重置 ${new Date(r.reset * 1000).toLocaleTimeString("zh-CN", { hour12: false })}`;
+  } catch {}
+  let repos = "—", repoList = "";
+  try {
+    const list: any[] = ((await api.get("/user/repos", { params: { per_page: 100, sort: "updated" } })).data || [])
+      .filter((x: any) => x?.permissions?.push || x?.permissions?.admin || x?.permissions?.maintain);
+    repos = `${list.length} 个可写仓库`;
+    repoList = list.slice(0, 15).map((x: any) => `${x.full_name}${x.private ? "（私有）" : ""} ⭐${x.stargazers_count ?? 0}`).join("\n");
+  } catch (e: any) { repos = `读取失败：${apiError(e)}`; }
+  lastCheck = { ok: true, account: `${me.data.login}${me.data.name ? `（${me.data.name}）` : ""}`, scopes, rate, latency, repos, repoList, at: new Date().toLocaleTimeString("zh-CN", { hour12: false }) };
+  return lastCheck;
 }
 const stateArg = (s?: string) => (["open", "closed", "all"].includes((s || "").toLowerCase()) ? s!.toLowerCase() : "open");
 
@@ -301,6 +343,39 @@ class GitPlugin extends Plugin {
       const r = (await api.post(`${repoPath(args[0])}/forks`)).data;
       await reply(msg, `🍴 已 Fork 到 <code>${htmlEscape(r.full_name || "")}</code>\n${htmlEscape(r.html_url || "")}`);
     }, true),
+    gitcheck: wrap(async (msg) => {
+      const c = await checkAvailability();
+      await reply(msg, `✅ <b>GitHub 可用</b>\n账号：${htmlEscape(c.account)}\n权限：${htmlEscape(c.scopes)}\n限额：${htmlEscape(c.rate)}\n延迟：${c.latency}\n仓库：${htmlEscape(c.repos)}`);
+    }),
+    gitsearch: wrap(async (msg, args) => {
+      if (!args.length) throw new Error("用法：gitsearch <关键词>");
+      const api = await getApi();
+      const list: any[] = (await api.get("/search/repositories", { params: { q: args.join(" "), per_page: 15, sort: "stars" } })).data?.items || [];
+      if (!list.length) { await reply(msg, "ℹ️ 没搜到仓库。"); return; }
+      await reply(msg, `🔍 <b>搜索结果:</b>\n\n` + list.map((r: any) =>
+        `• <code>${htmlEscape(r.full_name)}</code> ⭐${r.stargazers_count ?? 0}\n  ${htmlEscape((r.description || "").slice(0, 80))}`).join("\n\n"));
+    }),
+    gitnotif: wrap(async (msg) => {
+      const api = await getApi();
+      const list: any[] = (await api.get("/notifications", { params: { per_page: 20 } })).data || [];
+      if (!list.length) { await reply(msg, "ℹ️ 没有未读通知。"); return; }
+      await reply(msg, `🔔 <b>未读通知（${list.length}）:</b>\n\n` + list.map((n: any) =>
+        `• ${htmlEscape(n.repository?.full_name || "")} · ${htmlEscape(n.subject?.type || "")}\n  ${htmlEscape(n.subject?.title || "")}`).join("\n\n"));
+    }),
+    gitclose: wrap(async (msg, args) => {
+      const n = Number(args[1]);
+      if (!Number.isSafeInteger(n) || n <= 0) throw new Error("编号必须是数字");
+      const api = await getApi();
+      await api.patch(`${repoPath(args[0])}/issues/${n}`, { state: "closed" });
+      await reply(msg, `✅ 已关闭 #${n}`);
+    }, true),
+    gitreopen: wrap(async (msg, args) => {
+      const n = Number(args[1]);
+      if (!Number.isSafeInteger(n) || n <= 0) throw new Error("编号必须是数字");
+      const api = await getApi();
+      await api.patch(`${repoPath(args[0])}/issues/${n}`, { state: "open" });
+      await reply(msg, `✅ 已重开 #${n}`);
+    }, true),
   };
 
   panelAdapter: PanelSettingsAdapter = {
@@ -311,6 +386,19 @@ class GitPlugin extends Plugin {
     icon: "🔀",
     getSchema: (): PanelSettingField[] => [
       { key: "status", label: "配置状态", type: "status" },
+      { key: "check", label: "检测可用性", type: "action", actionLabel: "检测", description: "实测 Token/API：账号、权限、限额、延迟" },
+      { key: "account", label: "账号", type: "status" },
+      { key: "scopes", label: "权限范围", type: "status" },
+      { key: "rate", label: "API 限额", type: "status" },
+      { key: "latency", label: "延迟", type: "status" },
+      { key: "repos", label: "仓库", type: "status" },
+      { key: "repoList", label: "可写仓库列表", type: "textarea", readonly: true, description: "检测后刷新，最近更新在前" },
+      { key: "defaultRepo", label: "默认仓库", type: "string", placeholder: "owner/repo", description: "快捷操作的目标仓库" },
+      { key: "quickPrs", label: "PR 列表", type: "action", actionLabel: "查看" },
+      { key: "quickIssues", label: "Issue 列表", type: "action", actionLabel: "查看" },
+      { key: "quickReleases", label: "Release 列表", type: "action", actionLabel: "查看" },
+      { key: "quickActions", label: "Actions 状态", type: "action", actionLabel: "查看" },
+      { key: "quickResult", label: "快捷结果", type: "textarea", readonly: true },
       { key: "username", label: "用户名", type: "string", description: "GitHub 用户名" },
       { key: "token", label: "Access Token", type: "password", secret: true, description: "GitHub 个人访问令牌" },
       { key: "baseUrl", label: "Git API 地址", type: "string", default: "https://api.github.com", placeholder: "https://api.github.com", description: "GitHub 用 https://api.github.com" },
@@ -319,13 +407,56 @@ class GitPlugin extends Plugin {
       const d = await ConfigManager.all();
       return {
         status: d[CONFIG_KEYS.TOKEN] ? "已配置 Token" : "未配置 Token",
+        account: lastCheck?.account || "未检测",
+        scopes: lastCheck?.scopes || "未检测",
+        rate: lastCheck?.rate || "未检测",
+        latency: lastCheck ? `${lastCheck.latency}（${lastCheck.at}）` : "未检测",
+        repos: lastCheck?.repos || "未检测",
+        repoList: lastCheck?.repoList || "",
+        defaultRepo: d["git_default_repo"] || "",
+        quickResult: lastQuickResult,
+        __action_result: lastActionResult,
         username: d[CONFIG_KEYS.USERNAME] || "",
         token: d[CONFIG_KEYS.TOKEN] ? "********" : "",
         baseUrl: d[CONFIG_KEYS.API_BASE_URL] || "https://api.github.com",
       };
     },
     setValues: async (patch: Record<string, unknown>): Promise<void> => {
+      if (typeof patch.__action === "string") {
+        const act = patch.__action;
+        try {
+          if (act === "check") {
+            const c = await checkAvailability();
+            lastActionResult = `✅ 可用：${c.account}，延迟 ${c.latency}`;
+          } else if (["quickPrs", "quickIssues", "quickReleases", "quickActions"].includes(act)) {
+            const repo = String((await ConfigManager.all())["git_default_repo"] || "");
+            if (!repo) throw new Error("先填默认仓库 owner/repo");
+            const api = await getApi();
+            const base = repoPath(repo);
+            if (act === "quickPrs") {
+              const list: any[] = (await api.get(`${base}/pulls`, { params: { state: "open", per_page: 20 } })).data || [];
+              lastQuickResult = list.length ? list.map((x: any) => `#${x.number} ${x.title}（${x.user?.login || ""}${x.draft ? "，draft" : ""}）`).join("\n") : "没有 open PR";
+            } else if (act === "quickIssues") {
+              const list: any[] = ((await api.get(`${base}/issues`, { params: { state: "open", per_page: 20 } })).data || []).filter((x: any) => !x.pull_request);
+              lastQuickResult = list.length ? list.map((x: any) => `#${x.number} ${x.title}（${x.user?.login || ""}，评论 ${x.comments ?? 0}）`).join("\n") : "没有 open Issue";
+            } else if (act === "quickReleases") {
+              const list: any[] = (await api.get(`${base}/releases`, { params: { per_page: 10 } })).data || [];
+              lastQuickResult = list.length ? list.map((x: any) => `${x.tag_name} ${x.name || ""}（${(x.published_at || "").slice(0, 10)}，附件 ${(x.assets || []).length}）`).join("\n") : "没有 Release";
+            } else {
+              const list: any[] = (await api.get(`${base}/actions/runs`, { params: { per_page: 10 } })).data?.workflow_runs || [];
+              lastQuickResult = list.length ? list.map((x: any) => `${x.name} #${x.run_number} ${x.head_branch || ""} ${x.status}${x.conclusion ? "/" + x.conclusion : ""}`).join("\n") : "没有 Actions 记录";
+            }
+            lastActionResult = "✅ 已刷新，结果在快捷结果";
+          }
+        } catch (e: any) {
+          lastActionResult = `❌ ${apiError(e)}`;
+          if (act === "check") lastCheck = { ok: false, account: "检测失败", scopes: "—", rate: "—", latency: "—", repos: "—", repoList: "", at: new Date().toLocaleTimeString("zh-CN", { hour12: false }) };
+          throw new Error(apiError(e));
+        }
+        return;
+      }
       const out: Record<string, string> = {};
+      if (typeof patch.defaultRepo === "string") { if (patch.defaultRepo) parseRepo(patch.defaultRepo); out["git_default_repo"] = patch.defaultRepo; }
       if (typeof patch.username === "string") out[CONFIG_KEYS.USERNAME] = patch.username;
       if (typeof patch.token === "string" && patch.token && !patch.token.startsWith("*")) out[CONFIG_KEYS.TOKEN] = patch.token;
       if (typeof patch.baseUrl === "string" && patch.baseUrl) {

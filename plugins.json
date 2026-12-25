@@ -196,9 +196,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/gif.ts"
   },
   "git": {
-    "version": "1.1.1",
+    "version": "1.2.0",
     "desc": "通过 GitHub API 管理仓库、PR、Issue、Release、Actions 等",
-    "sha256": "6e8aacbb962903d8adcc6cfa26cdc411f5add2e1126dd4c4a2d504a013cd7d70",
+    "sha256": "4fba553b24a416da93fc74e76785926580d23d2394d30b53ef1e66ad74b520a9",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/git.ts"
   },

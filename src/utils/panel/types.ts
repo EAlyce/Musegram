@@ -48,6 +48,7 @@ export interface PanelConfig {
 
 export type PanelFieldType =
   | "status"
+  | "action"
   | "string"
   | "number"
   | "boolean"
@@ -125,6 +126,8 @@ export interface PanelSettingField {
    * { field, checked, hit, missing, pending, floodWaitSec } for the toast.
    */
   userListAvatarCheck?: boolean;
+  actionLabel?: string;
+  actionConfirm?: string;
 }
 
 export interface PanelSettingsProvider {

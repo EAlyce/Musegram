@@ -2348,6 +2348,9 @@
     if (f.type === "status") {
       return group(`<div class="status-row"><span class="status-label">${escape(f.label)}</span><span class="status-value">${escape(String(val == null || val === "" ? "—" : val))}</span></div>`);
     }
+    if (f.type === "action") {
+      return group(`<div class="status-row"><span class="status-label">${escape(f.label)}</span><button type="button" class="btn sm tonal action-btn" data-action-key="${escape(f.key)}">${escape(f.actionLabel || "运行")}</button></div>`);
+    }
     if (f.type === "boolean") {
       return group(`<div class="switch"><span>${escape(f.label)}</span><input type="checkbox" name="${escape(f.key)}" ${val ? "checked" : ""} /></div>`);
     }
@@ -2377,6 +2380,27 @@
   /* Every control hot-applies: switches/selects instantly, text/number debounced. */
   function wireHotFields(id, schema, form) {
     schema.forEach((f) => {
+      if (f.type === "action") {
+        const btn = form.querySelector(`[data-action-key="${f.key}"]`);
+        if (!btn || btn.dataset.hotWired) return;
+        btn.dataset.hotWired = "1";
+        btn.onclick = async () => {
+          if (f.actionConfirm && !(await confirmSheet(f.actionConfirm))) return;
+          const done = setBtnLoading(btn, "运行中…");
+          try {
+            const data = await put("/settings/" + encodeURIComponent(id), { __action: f.key });
+            const values = data.values || {};
+            schema.forEach((sf) => {
+              if (sf.type !== "status") return;
+              const el = form.querySelector(`.field-group[data-field-key="${sf.key}"] .status-value`);
+              if (el && values[sf.key] != null) el.textContent = String(values[sf.key] === "" ? "—" : values[sf.key]);
+            });
+            toast(values.__action_result ? String(values.__action_result) : "✅ " + f.label + "完成", 4500);
+          } catch (e) { toast("❌ " + e.message, 4500); }
+          finally { done(); }
+        };
+        return;
+      }
       if (f.type === "status" || f.readonly) return;
       const el = form.elements[f.key];
       if (!el || el.dataset.hotWired) return;
