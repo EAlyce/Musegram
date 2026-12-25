@@ -139,40 +139,12 @@
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/copy_sticker_set.ts"
   },
-  "cosplay": {
-    "version": "1.0.1",
-    "desc": "",
-    "sha256": "2ac049634ad72b5df0139d53ded0b2e9e133f8aa9a391c14fd082a95c02df3b1",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/cosplay.ts"
-  },
-  "crazy4": {
-    "version": "1.0.1",
-    "desc": "疯狂星期四文案插件",
-    "sha256": "844ff402c9c54e06539faeae46b42ceb4e6e8f8515c6c6422ae39d6b54492568",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/crazy4.ts"
-  },
-  "cy": {
-    "version": "1.0.3",
-    "desc": "词云",
-    "sha256": "9f98ddf2f7750e3d1ca107d25c867ce48aecdc18559cea08d506f33065998bb2",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/cy.ts"
-  },
   "da": {
     "version": "1.0.1",
     "desc": "群组消息批量删除插件",
     "sha256": "00acc799e050c8d2b76626d4c975a613cc7536d90f95a15b5c01a8a50bdda75b",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/da.ts"
-  },
-  "dbdj": {
-    "version": "1.0.1",
-    "desc": "点兵点将",
-    "sha256": "ca4c26c9c0781bb0d5e0c53da1cb2ccae8bd9b1182313714f6e1aeff8de281d1",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/dbdj.ts"
   },
   "dc": {
     "version": "1.0.1",
@@ -195,13 +167,6 @@
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/dme.ts"
   },
-  "duckduckgo": {
-    "version": "1.0.2",
-    "desc": "DuckDuckGo 搜索（TLS 伪装 + Firecrawl 回退）",
-    "sha256": "b55f2c9e62aaa7b24adbb7978995d625bc3ce6a0d56bff7995538b65782e9c24",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/duckduckgo.ts"
-  },
   "eat": {
     "version": "1.0.2",
     "desc": "表情包插件，智能缓存机制，首次使用自动下载配置",
@@ -222,20 +187,6 @@
     "sha256": "5671924905f39761fc466b58e3bb57db05e47bbaaf710d3b5fdfefa53c57bc11",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/encode.ts"
-  },
-  "epic": {
-    "version": "1.0.1",
-    "desc": "⚙️ Epic 限免游戏",
-    "sha256": "0419c269627e54f1977e219707c6aa7a00c17b93d03ca7204718334ea4afbde8",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/epic.ts"
-  },
-  "fadian": {
-    "version": "1.0.2",
-    "desc": "从远程配置随机生成发电语录",
-    "sha256": "46f72859ed3bffbf2cefe01734c6275e28603f5e801dad85f027e40eebd9eedc",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/fadian.ts"
   },
   "fbi": {
     "version": "1.0.1",

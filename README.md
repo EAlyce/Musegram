@@ -7,13 +7,13 @@ Musegram 来自于 TeleBox，是在其基础上独立维护的 Telegram userbot 
 [musegram-proto](https://github.com/EAlyce/musegram-proto)。官方功能插件
 随仓库一并下载至 `plugins-available/`，默认不启用，由用户通过 `.tpm`
 命令或面板商城按需启用。当前官方功能插件共
-<!-- PLUGIN_COUNT -->107<!-- /PLUGIN_COUNT --> 个，清单见文末「插件清单」，
+<!-- PLUGIN_COUNT -->100<!-- /PLUGIN_COUNT --> 个，清单见文末「插件清单」，
 由脚本自动生成。
 
 ## 功能概览
 
 - **插件体系**：内置插件 25 个（核心 7、系统 15、自用 3），官方功能
-  插件 <!-- PLUGIN_COUNT -->107<!-- /PLUGIN_COUNT --> 个远程可安装、更新与卸载，
+  插件 <!-- PLUGIN_COUNT -->100<!-- /PLUGIN_COUNT --> 个远程可安装、更新与卸载，
   并支持注册多个第三方插件源。
 - **默认关闭原则**：带自动副作用的插件（消息监听、定时任务、启动自动
   执行）禁止默认启用，安装后只落盘不加载，须由用户发送启用指令后生效。
@@ -294,7 +294,7 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - 安装脚本只认 `MUSEGRAM_DIR` 等新环境变量与 `~/musegram` 目录。
 - 主题导出文件只认 `musegramExport` 字段。
 
-## 插件清单（<!-- PLUGIN_COUNT -->107<!-- /PLUGIN_COUNT -->）
+## 插件清单（<!-- PLUGIN_COUNT -->100<!-- /PLUGIN_COUNT -->）
 
 以下清单由 `node scripts/plugin-manifest.mjs generate` 根据
 `plugins-available/` 与 `plugins.json` 自动生成，请勿手工编辑计数与条目。
@@ -320,20 +320,13 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `clear_sticker` v1.0.1 — 🧹 清理群内贴纸消息
 - `convert` v1.0.1
 - `copy_sticker_set` v1.0.1 — 📦 复制贴纸包
-- `cosplay` v1.0.1
-- `crazy4` v1.0.1 — 疯狂星期四文案插件
-- `cy` v1.0.3 — 词云
 - `da` v1.0.1 — 群组消息批量删除插件
-- `dbdj` v1.0.1 — 点兵点将
 - `dc` v1.0.1 — 获取指定用户或当前群组/频道的 DC
 - `diss` v1.0.1 — 🗣️ 儒雅随和版祖安语录
 - `dme` v1.0.2 — 智能防撤回删除插件
-- `duckduckgo` v1.0.2 — DuckDuckGo 搜索（TLS 伪装 + Firecrawl 回退）
 - `eat` v1.0.2 — 表情包插件，智能缓存机制，首次使用自动下载配置
 - `eatgif` v1.0.2 — 生成头像融合动图
 - `encode` v1.0.1 — 编码解码工具插件
-- `epic` v1.0.1 — ⚙️ Epic 限免游戏
-- `fadian` v1.0.2 — 从远程配置随机生成发电语录
 - `fbi` v1.0.1 — FBI 跨群组追踪
 - `getstickers` v1.0.1 — 🧩 贴纸包打包下载
 - `gif` v1.0.1 — GIF 和视频转贴纸插件
