@@ -1315,7 +1315,9 @@
       btn.onclick = async () => {
         const name = btn.dataset.tpmInstall;
         const item = tpmItems.find(
-          (x) => x.name === name && (x.sourceId || "official") === tpmSourceId,
+          (x) => x.name === name && (tpmTab === "thirdparty"
+            ? (x.thirdParty || (x.sourceId && x.sourceId !== "official"))
+            : (x.sourceId || "official") === tpmSourceId),
         );
         if (item && item.thirdParty) {
           const perms = permissionText(item);
@@ -1438,7 +1440,7 @@
     });
   }
 
-  const TPM_TAB_ORDER = { remote: 0, installed: 1, builtin: 2 };
+  const TPM_TAB_ORDER = { remote: 0, installed: 1, thirdparty: 2, builtin: 3 };
   async function loadTpm(tab, isRetry, opts) {
     const prevTab = tpmTab;
     tpmTab = tab || tpmTab;
@@ -1460,6 +1462,30 @@
         renderSourceTabs();
         renderSourceInfo();
         renderTpmRemoteList();
+      } else if (tpmTab === "thirdparty") {
+        renderSourceTabs();
+        renderSourceInfo();
+        const q = $("#tpm-q").value.trim();
+        const data = await get("/tpm/search?q=" + encodeURIComponent(q));
+        tpmSources = data.sources || [];
+        tpmItems = data.items || [];
+        const items = tpmItems.filter((x) => x.thirdParty || (x.sourceId && x.sourceId !== "official"));
+        const installed = items.filter((x) => x.status === "installed" || x.status === "local" || x.status === "disabled").length;
+        stats.innerHTML = `第三方插件共 ${items.length} 个 | ✅ ${installed} 已装 | ❌ ${items.length - installed} 未装 | ⚠️ 非官方源，安装前请确认来源`;
+        if (!items.length) {
+          list.innerHTML = '<div class="empty">暂无第三方插件，可在设置里添加第三方源</div>';
+          return;
+        }
+        renderChunked(list, items, (p) => `<div class="list-item plugin-item">
+            <div class="leading">🧩</div>
+            <div class="body">
+              <div class="title">${escape(p.name)} ${pluginBadges(p)}</div>
+              <div class="desc">${escape(cleanDesc(p.desc))}</div>
+              ${pluginVersionLine(p)}
+              ${pluginMetaLine(p)}
+            </div>
+            <div class="trailing">${pluginActionButtons(p)}</div>
+          </div>`, { first: 20, onChunk: () => wireTpmButtons("remote") });
       } else if (tpmTab === "builtin") {
         renderSourceTabs();
         renderSourceInfo();
