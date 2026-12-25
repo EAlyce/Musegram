@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.3.0
+// @musegram-plugin-version: 1.4.0
 import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import { getPrefixes } from "@utils/pluginManager";
@@ -36,7 +36,7 @@ const help_text = `⚙️ <b>Git 插件（GitHub API）</b>
 <code>${P}gitsearch &lt;关键词&gt;</code> - 搜索仓库
 <code>${P}gitnotif</code> - 未读通知
 <code>${P}gitclose &lt;owner/repo&gt; &lt;编号&gt;</code> - 关闭 Issue/PR
-<code>${P}gitreopen &lt;owner/repo&gt; &lt;编号&gt;</code> - 重开 Issue/PR\n<code>${P}gitdeleterepo &lt;owner/repo&gt; &lt;owner/repo&gt;</code> - 彻底删除仓库（第二参数须重复完整仓库名确认，需 delete_repo 权限）`;
+<code>${P}gitreopen &lt;owner/repo&gt; &lt;编号&gt;</code> - 重开 Issue/PR\n<code>${P}gitgists</code> - Gist 列表\n<code>${P}gitgist &lt;id&gt;</code> - 查看 Gist\n<code>${P}gitgistcreate &lt;public|private&gt; &lt;文件名&gt; &lt;内容&gt;</code> - 创建 Gist\n<code>${P}gitgistedit &lt;id&gt; &lt;文件名&gt; &lt;内容&gt;</code> - 编辑 Gist\n<code>${P}gitgistdelete &lt;id&gt; &lt;id&gt;</code> - 删除 Gist（重复 id 确认）\n<code>${P}gitdeleterepo &lt;owner/repo&gt; &lt;owner/repo&gt;</code> - 彻底删除仓库（第二参数须重复完整仓库名确认，需 delete_repo 权限）`;
 
 const CONFIG_KEYS = { EMAIL: "git_email", USERNAME: "git_username", TOKEN: "git_token", API_BASE_URL: "git_api_base_url" };
 const DEFAULT_CONFIG: Record<string, string> = {
@@ -224,6 +224,23 @@ async function deleteRepo(repo: string, confirm: string): Promise<string> {
   const d = await ConfigManager.all();
   if (d["git_default_repo"] === full) await ConfigManager.setMany({ git_default_repo: "" });
   return full;
+}
+interface GistOption { value: string; label: string; sub?: string; badge?: string }
+let lastGistOptions: GistOption[] = [];
+let gistDraft = { filename: "", description: "", content: "", public: false };
+async function listGists(): Promise<any[]> {
+  const api = await getApi();
+  const list: any[] = (await api.get("/gists", { params: { per_page: 100 } })).data || [];
+  lastGistOptions = list.map((g: any) => {
+    const files = Object.keys(g.files || {});
+    return { value: g.id, label: files[0] || g.id, sub: [g.public ? "公开" : "私有", g.description || "", files.length > 1 ? `${files.length} 个文件` : ""].filter(Boolean).join(" · "), badge: g.public ? "公开" : "私有" };
+  });
+  return list;
+}
+function gistSummary(g: any): string {
+  const files = Object.values(g.files || {}) as any[];
+  return `${g.public ? "公开" : "私有"} · ${g.description || "无描述"}\n${g.html_url || ""}\n` +
+    files.map((f: any) => `— ${f.filename}（${f.size ?? 0}B）\n${(f.content || "").slice(0, 3000)}`).join("\n");
 }
 const stateArg = (s?: string) => (["open", "closed", "all"].includes((s || "").toLowerCase()) ? s!.toLowerCase() : "open");
 
@@ -423,6 +440,44 @@ class GitPlugin extends Plugin {
       const full = await deleteRepo(args[0], args[1]);
       await reply(msg, `🗑️ 已彻底删除仓库 <code>${htmlEscape(full)}</code>`);
     }, true),
+    gitgists: wrap(async (msg) => {
+      const list = await listGists();
+      if (!list.length) { await reply(msg, "ℹ️ 没有 Gist。"); return; }
+      await reply(msg, `📄 <b>Gist（${list.length}）:</b>\n\n` + list.map((g: any) =>
+        `• <code>${htmlEscape(g.id)}</code> ${g.public ? "公开" : "私有"} ${htmlEscape(Object.keys(g.files || {})[0] || "")}\n  ${htmlEscape(g.description || "")}`).join("\n\n"));
+    }),
+    gitgist: wrap(async (msg, args) => {
+      if (!args[0]) throw new Error("用法：gitgist <id>");
+      const api = await getApi();
+      const g = (await api.get(`/gists/${enc(args[0])}`)).data;
+      await reply(msg, `📄 <b>Gist ${htmlEscape(g.id)}</b>\n${htmlEscape(gistSummary(g))}`);
+    }),
+    gitgistcreate: wrap(async (msg, args) => {
+      const pub = (args[0] || "").toLowerCase();
+      if (!["public", "private"].includes(pub) || !args[1] || args.length < 3)
+        throw new Error("用法：gitgistcreate <public|private> <文件名> <内容>");
+      const api = await getApi();
+      const g = (await api.post("/gists", { public: pub === "public", files: { [args[1]]: { content: args.slice(2).join(" ") } } })).data;
+      await listGists().catch(() => {});
+      await reply(msg, `✅ 已创建 Gist <code>${htmlEscape(g.id)}</code>\n${htmlEscape(g.html_url || "")}`);
+    }, true),
+    gitgistedit: wrap(async (msg, args) => {
+      if (!args[0] || !args[1] || args.length < 3) throw new Error("用法：gitgistedit <id> <文件名> <内容>");
+      const api = await getApi();
+      const g = (await api.patch(`/gists/${enc(args[0])}`, { files: { [args[1]]: { content: args.slice(2).join(" ") } } })).data;
+      await listGists().catch(() => {});
+      await reply(msg, `✅ 已编辑 Gist <code>${htmlEscape(g.id)}</code>\n${htmlEscape(g.html_url || "")}`);
+    }, true),
+    gitgistdelete: wrap(async (msg, args) => {
+      if (!args[0] || args[1] !== args[0]) {
+        await reply(msg, `⚠️ 删除 Gist 不可恢复。确认请发送 <code>${P}gitgistdelete &lt;id&gt; &lt;id&gt;</code>（重复 id）`);
+        return;
+      }
+      const api = await getApi();
+      await api.delete(`/gists/${enc(args[0])}`);
+      await listGists().catch(() => {});
+      await reply(msg, `🗑️ 已删除 Gist <code>${htmlEscape(args[0])}</code>`);
+    }, true),
   };
 
   panelAdapter: PanelSettingsAdapter = {
@@ -451,6 +506,19 @@ class GitPlugin extends Plugin {
         actionPickOptions: (lastCheck?.repoOptions || []).filter((o) => o.badge === "管理员"),
         actionConfirmInput: "将彻底删除 {value}，仓库、Issue、PR、Release 全部消失，不可恢复。输入完整仓库名确认：",
         description: "彻底删除自己管理员的仓库，需 Token 有 delete_repo 权限；列表为空先点检测" },
+      { key: "gistList", label: "Gist 列表", type: "action", actionLabel: "查看", description: "刷新 Gist 列表，结果在快捷结果" },
+      { key: "gistPick", label: "选择 Gist", type: "string", placeholder: "点选 Gist（先点 Gist 列表刷新）", pickOptions: lastGistOptions, pickManualLabel: "手动输入 Gist id…", description: "查看/编辑的目标 Gist" },
+      { key: "gistView", label: "查看 Gist", type: "action", actionLabel: "查看", description: "内容载入下方编辑区，结果在快捷结果" },
+      { key: "gistFilename", label: "Gist 文件名", type: "string", placeholder: "note.md" },
+      { key: "gistDesc", label: "Gist 描述", type: "string" },
+      { key: "gistContent", label: "Gist 内容", type: "textarea", maxLength: 100000 },
+      { key: "gistPublic", label: "Gist 公开", type: "boolean", description: "创建时生效；关闭为私有" },
+      { key: "gistCreate", label: "创建 Gist", type: "action", actionLabel: "创建" },
+      { key: "gistEdit", label: "保存编辑", type: "action", actionLabel: "保存", description: "把上方文件名/描述/内容写入所选 Gist" },
+      { key: "gistDelete", label: "删除 Gist", type: "action", actionLabel: "删除", actionDanger: true,
+        actionPickTitle: "选择要删除的 Gist", actionPickOptions: lastGistOptions,
+        actionConfirmInput: "将删除 Gist {value}，不可恢复。输入完整 Gist id 确认：",
+        description: "列表为空先点 Gist 列表刷新" },
       { key: "username", label: "用户名", type: "string", description: "GitHub 用户名" },
       { key: "token", label: "Access Token", type: "password", secret: true, description: "GitHub 个人访问令牌" },
       { key: "baseUrl", label: "Git API 地址", type: "string", default: "https://api.github.com", placeholder: "https://api.github.com", pickOptions: [{ value: "https://api.github.com", label: "GitHub 官方", sub: "api.github.com" }], pickManualLabel: "手动输入企业版地址…", description: "GitHub 用 https://api.github.com" },
@@ -467,6 +535,9 @@ class GitPlugin extends Plugin {
         repoList: lastCheck?.repoList || "",
         defaultRepo: d["git_default_repo"] || "",
         quickResult: lastQuickResult,
+        gistPick: (d["git_gist_pick"] as string) || "",
+        gistFilename: gistDraft.filename, gistDesc: gistDraft.description,
+        gistContent: gistDraft.content, gistPublic: gistDraft.public,
         __action_result: lastActionResult,
         __reload_schema: true,
         username: d[CONFIG_KEYS.USERNAME] || "",
@@ -478,7 +549,43 @@ class GitPlugin extends Plugin {
       if (typeof patch.__action === "string") {
         const act = patch.__action;
         try {
-          if (act === "deleteRepo") {
+          if (act === "gistList") {
+            const list = await listGists();
+            lastQuickResult = list.length ? list.map((g: any) => `${g.id} ${g.public ? "公开" : "私有"} ${Object.keys(g.files || {})[0] || ""} ${g.description || ""}`).join("\n") : "没有 Gist";
+            lastActionResult = `✅ 共 ${list.length} 个 Gist`;
+          } else if (act === "gistView") {
+            const id = String((await ConfigManager.all())["git_gist_pick"] || "");
+            if (!id) throw new Error("先选择 Gist");
+            const api = await getApi();
+            const g = (await api.get(`/gists/${enc(id)}`)).data;
+            const f: any = Object.values(g.files || {})[0] || {};
+            gistDraft = { filename: f.filename || "", description: g.description || "", content: f.content || "", public: !!g.public };
+            lastQuickResult = gistSummary(g);
+            lastActionResult = "✅ 已载入编辑区";
+          } else if (act === "gistCreate") {
+            if (!gistDraft.filename || !gistDraft.content) throw new Error("先填 Gist 文件名和内容");
+            const api = await getApi();
+            const g = (await api.post("/gists", { description: gistDraft.description, public: gistDraft.public, files: { [gistDraft.filename]: { content: gistDraft.content } } })).data;
+            await ConfigManager.setMany({ git_gist_pick: g.id });
+            await listGists().catch(() => {});
+            lastActionResult = `✅ 已创建 Gist ${g.id}`;
+          } else if (act === "gistEdit") {
+            const id = String((await ConfigManager.all())["git_gist_pick"] || "");
+            if (!id) throw new Error("先选择 Gist");
+            if (!gistDraft.filename || !gistDraft.content) throw new Error("先填 Gist 文件名和内容");
+            const api = await getApi();
+            await api.patch(`/gists/${enc(id)}`, { description: gistDraft.description, files: { [gistDraft.filename]: { content: gistDraft.content } } });
+            await listGists().catch(() => {});
+            lastActionResult = `✅ 已保存 Gist ${id}`;
+          } else if (act === "gistDelete") {
+            const id = String(patch.__action_arg || "");
+            if (!id || String(patch.__action_confirm || "") !== id) throw new Error("确认不一致：须输入完整 Gist id");
+            const api = await getApi();
+            await api.delete(`/gists/${enc(id)}`);
+            if ((await ConfigManager.all())["git_gist_pick"] === id) await ConfigManager.setMany({ git_gist_pick: "" });
+            await listGists().catch(() => {});
+            lastActionResult = `🗑️ 已删除 Gist ${id}`;
+          } else if (act === "deleteRepo") {
             const repo = String(patch.__action_arg || "");
             const confirm = String(patch.__action_confirm || "");
             const full = await deleteRepo(repo, confirm);
@@ -515,6 +622,11 @@ class GitPlugin extends Plugin {
         return;
       }
       const out: Record<string, string> = {};
+      if (typeof patch.gistPick === "string") out["git_gist_pick"] = patch.gistPick;
+      if (typeof patch.gistFilename === "string") gistDraft.filename = patch.gistFilename;
+      if (typeof patch.gistDesc === "string") gistDraft.description = patch.gistDesc;
+      if (typeof patch.gistContent === "string") gistDraft.content = patch.gistContent;
+      if (typeof patch.gistPublic === "boolean") gistDraft.public = patch.gistPublic;
       if (typeof patch.defaultRepo === "string") { if (patch.defaultRepo) parseRepo(patch.defaultRepo); out["git_default_repo"] = patch.defaultRepo; }
       if (typeof patch.username === "string") out[CONFIG_KEYS.USERNAME] = patch.username;
       if (typeof patch.token === "string" && patch.token && !patch.token.startsWith("*")) out[CONFIG_KEYS.TOKEN] = patch.token;
