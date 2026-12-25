@@ -33,7 +33,7 @@ const help_text = `🔍 <b>Google 搜索</b>
 <b>用法：</b>
 • <code>${mainPrefix}google &lt;关键词&gt;</code>
 • <code>${mainPrefix}g &lt;关键词&gt;</code>
-• <code>${mainPrefix}google &lt;关键词&gt; -n 5</code> — 条数 1–${MAX_LIMIT}
+• <code>${mainPrefix}google &lt;关键词&gt; -n 5</code> — 条数 1–${MAX_LIMIT}（默认 ${DEFAULT_LIMIT}，-n 也可写 --num）
 • 回复一条消息发 <code>${mainPrefix}google</code> — 用被回复消息的文本搜索（带词则优先用带的词）
 
 <b>链路（自动）：</b>

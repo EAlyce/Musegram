@@ -335,10 +335,15 @@ input[type=checkbox]:checked::after{left:22px}
 .source-manage-row .grow{flex:1;min-width:0;word-break:break-all}
 
 /* ===== Help runnable commands ===== */
-.help-cmd-list{margin-top:10px;display:flex;flex-direction:column;gap:8px}
-.help-cmd-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:12px;background:var(--fill2)}
-.help-cmd-row .grow{flex:1;min-width:0;word-break:break-all}
-.help-cmd-row code{font-size:13px}
+.plugin-detail-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}
+.plugin-detail-title{font-size:13px;font-weight:600;color:var(--text2)}
+.help-cmd-list{display:flex;flex-direction:column}
+.help-cmd-row{display:flex;align-items:baseline;gap:12px;padding:8px 2px;border-bottom:1px solid var(--fill)}
+.help-cmd-row:last-child{border-bottom:0}
+.help-cmd-name{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;font-weight:600;white-space:nowrap;flex-shrink:0}
+.help-cmd-help{flex:1;min-width:0;font-size:13px;line-height:1.5;color:var(--text2);word-break:break-word}
+.help-run{flex-shrink:0;align-self:center}
+.plugin-notes{white-space:pre-wrap;word-break:break-word;font-size:12.5px;line-height:1.6;color:var(--text2);margin-top:10px}
 .plugin-helptext{white-space:pre-wrap;word-break:break-word;font-size:13px;line-height:1.6;color:var(--text2)}
 
 /* Logs: single merged page, level colors (coloredlogs-style) */
@@ -1066,4 +1071,3 @@ body.css-safe-top .modal{
 .plugin-wrap{margin-bottom:10px}
 .plugin-wrap .list-item{margin-bottom:0}
 .plugin-detail{background:var(--card);border-radius:18px;box-shadow:var(--shadow);padding:14px 16px;margin-top:6px}
-.plugin-detail .help-go-settings{margin-top:10px}

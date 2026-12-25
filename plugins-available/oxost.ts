@@ -48,7 +48,7 @@ const mainPrefix = prefixes[0];
 const pluginName = "0x0";
 const commandName = `${mainPrefix}${pluginName}`;
 
-const help_text = `🗂️ <b>0x0.st 文件上传插件</b>\n\n<b>命令格式：</b>\n<code>${commandName} [expires=小时] [secret]</code>\n\n<b>用法：</b>\n• 回复一条带文件/视频/语音的消息，自动上传到 <a href='https://0x0.st/'>0x0.st</a> 并返回下载链接\n• <code>${commandName} expires=72 secret</code> 设置72小时有效期并启用难猜链接\n• <code>${commandName} help</code> 显示帮助\n• ⚠️ 上传后为公开链接，拿到链接的人均可下载，敏感文件慎传\n\n<b>参数说明：</b>\n• <code>expires=xx</code> 设置有效期（小时）\n• <code>secret</code> 生成更难猜的链接\n`;
+const help_text = `🗂️ <b>0x0.st 文件上传</b>\n\n回复一条带媒体（文件/图片/视频/语音等）的消息，把媒体上传到 <a href='https://0x0.st/'>0x0.st</a> 并返回下载链接。\n\n<b>命令格式：</b>\n<code>${commandName} [expires=小时] [secret]</code>（回复媒体消息时发送）\n<code>${commandName} help</code>（或 <code>h</code>）显示本帮助\n\n<b>示例：</b>\n• 回复媒体后：<code>${commandName}</code>\n• 回复媒体后：<code>${commandName} expires=72 secret</code>（72 小时有效期 + 难猜链接）\n\n<b>参数说明：</b>\n• <code>expires=xx</code> 有效期（小时，整数 1~8760；不填则由 0x0.st 按其规则决定）\n• <code>secret</code> 生成更难猜的链接（区分大小写，参数顺序不限，未知参数会报错）\n\n<b>注意事项：</b>\n• 文件上限 100MB\n• ⚠️ 上传后为公开链接，拿到链接的人均可下载，敏感文件慎传\n`;
 
 class Ox0Plugin extends Plugin {
 

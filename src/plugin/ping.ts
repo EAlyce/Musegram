@@ -664,7 +664,7 @@ function parseTarget(input: string): {
 
 class PingPlugin extends Plugin {
 
-  description: string = `🏓 网络延迟测试工具\n\n• ${mainPrefix}ping - Telegram API延迟\n• ${mainPrefix}ping &lt;IP/域名&gt; - 目标延迟测试\n• ${mainPrefix}ping dc1-dc5 - 数据中心延迟\n• ${mainPrefix}ping all - 所有数据中心延迟`;
+  description: string = `🏓 网络延迟测试工具\n\n• ${mainPrefix}ping - Telegram API延迟\n• ${mainPrefix}ping &lt;IP/域名&gt; - 目标延迟测试\n• ${mainPrefix}ping dc1 - 指定数据中心延迟（dc1~dc5 任一）\n• ${mainPrefix}ping dc - 所有数据中心延迟（同 all）\n• ${mainPrefix}ping help - 使用说明\n• ${mainPrefix}ping all - 所有数据中心延迟`;
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     ping: async (msg) => {
       const client = await getGlobalClient();

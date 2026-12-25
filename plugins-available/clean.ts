@@ -42,6 +42,7 @@ const HELP_TEXT = `🧹 <b>清理工具 Pro</b>
 • <code>${mainPrefix}clean blocked member all</code> - 解封所有被封禁的实体
 
 <u>帮助信息:</u>
+• <code>${mainPrefix}clean</code> / <code>${mainPrefix}clean help</code> - 查看本帮助
 
 <b>⚡ 智能清理模式:</b>
 • 跳过机器人、诈骗账户、虚假账户

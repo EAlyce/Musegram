@@ -24,12 +24,12 @@ const HELP_TEXT = `<b>自动复读插件使用说明</b>
 
 <b>指令列表：</b>
 <code>${mainPrefix}autorepeat on/off</code> - 在群组中使用，开启 / 关闭 当前群组
-<code>.autorepeat on / off [群组ID / @群组名 / https://t.me/群组名]</code> - 开启指定群组
-<code>.autorepeat allon</code> - 开启全部群组自动复读
-<code>.autorepeat alloff</code> - 关闭全部群组自动复读
-<code>.autorepeat list [页码]</code> - 查看已开启的群组(每页20个)
-<code>.autorepeat set [时间] [人数]</code> - 自定义触发条件(如: .autorepeat set 300 5)
-<code>.autorepeat</code> - 查看当前群组状态
+<code>${mainPrefix}autorepeat on / off [群组ID / @群组名 / https://t.me/群组名]</code> - 开启指定群组
+<code>${mainPrefix}autorepeat allon</code> - 开启全部群组自动复读
+<code>${mainPrefix}autorepeat alloff</code> - 关闭全部群组自动复读
+<code>${mainPrefix}autorepeat list [页码]</code> - 查看已开启的群组(每页20个)
+<code>${mainPrefix}autorepeat set [时间秒] [人数]</code> - 自定义触发条件（全局生效）(如: ${mainPrefix}autorepeat set 300 5)
+<code>${mainPrefix}autorepeat</code> - 查看当前群组状态
 
 <b>高级用法：</b>
 • 从目标群组转发消息后，回复该消息并使用 <code>${mainPrefix}autorepeat on/off</code> 可切换该群组状态

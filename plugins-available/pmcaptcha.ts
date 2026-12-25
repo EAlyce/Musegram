@@ -2948,7 +2948,7 @@ function helpText(section?: string): string {
 
     overview: `<b>🔒 PMCaptcha v${PLUGIN_VERSION} 帮助</b>
 
-自动拦截陌生人私聊，发送验证题，通过后放行，失败后执行屏蔽/举报等操作 ⛑️
+自动拦截陌生人私聊：静音归档后发送验证题（验证默认关闭，需手动开启；插件本身默认启用），通过后放行，失败后按配置执行屏蔽/举报/删除等操作 ⛑️。命令 <code>${p}pmcaptcha</code> 与 <code>${p}pmc</code> 等价，更多设置也可在面板调整。
 
 <b>📌 快速开始（按顺序执行）：</b>
 1️⃣ <code>${p}pmc on</code> - 启用插件
@@ -2970,7 +2970,7 @@ function helpText(section?: string): string {
 • <code>${p}pmc captcha math</code>
   个位算数验证（默认，两个一位数的加/减/乘）
 • <code>${p}pmc captcha emoji</code>
-  表情验证（任意贴纸或表情 emoji 均可，sticker 为兼容别名）</blockquote>
+  表情验证（任意贴纸或表情 emoji 均可，sticker 为兼容别名；也可写 <code>${p}pmc captcha mode math/emoji</code>）</blockquote>
 
 <b>⚙️ 参数设置：</b>
 <blockquote expandable>• <code>${p}pmc set time <秒></code>
@@ -3001,7 +3001,8 @@ function helpText(section?: string): string {
 • <code>${p}pmc wl del all</code>
   清空白名单
 • <code>${p}pmc wl pass <ID/@user></code>
-  手动标记通过并加入白名单</blockquote>
+  手动标记通过并加入白名单
+  （bot 不能加入白名单/标记通过；wl 列表最多显示最近 100 人，whitelist 为 wl 别名）</blockquote>
 
 <b>📋 验证记录：</b>
 <blockquote expandable>• <code>${p}pmc record</code>
@@ -3032,15 +3033,17 @@ function helpText(section?: string): string {
 • <code>${p}pmc set premium allow/ban/only/none</code> — Premium 策略
 • <code>${p}pmc set noavatar none/allow/verify/ban</code> — 无头像用户策略
 • <code>${p}pmc set nousername none/allow/verify/ban</code> — 无用户名用户策略
+• <code>${p}pmc set reject-bot on/off</code> — 不接受 bot 私聊（默认 on；我方主动启动/发过消息的 bot 仅放行不加白）
+• <code>${p}pmc set history-wl on/off</code> — 历史对话里我方发过消息则自动加白（默认 on）
 • <code>${p}pmc set nogroup on/off</code> — 无共同群拒绝私聊（回复后按验证失败动作处置）
-• <code>${p}pmc zen on/off</code> — 禅模式（最高优先级，拒绝所有私聊含白名单，静音归档并回复；超过 10 条警告，超过 20 条举报骚扰并拉黑）
+• <code>${p}pmc zen on/off</code> — 禅模式（最高优先级，拒绝所有私聊含白名单，静音归档并回复；计数升级默认超过 10 条警告、超过 20 条举报骚扰并拉黑，阈值与开关可在面板调，关闭禅模式清零计数）
 • <code>${p}pmc zen reset</code> — 清零禅模式计数
-• <code>${p}pmc burst on/off</code> — 防爆破开关（独立，不依附禅模式；30 秒内大量用户私聊触发批量归档→举报→拉黑→双方删除）
+• <code>${p}pmc burst on/off</code> — 防爆破开关（独立，不依附禅模式；30 秒内私聊用户数达到触发起点（默认 100）时批量归档→举报→拉黑→双方删除，含白名单；<code>${p}pmc zen burst</code> 为等价写法）
 • <code>${p}pmc burst &lt;数量&gt;</code> — 防爆破触发起点（30 秒内私聊用户数，最低 100）</blockquote>
 
 <b>ℹ️ 使用说明：</b>
-• 验证失败默认执行静音+归档
-• 我方主动发起对话时对方自动通过验证
+• 陌生人私聊先静音+归档；失败/通过的额外动作默认均为空，按 set fail / set pass 配置执行
+• 我方主动发起对话、或历史对话里我方发过消息时，人类账号对方自动加白放行（bot 不加白；主动启动/聊过的 bot 仅放行，不接受 bot 私聊默认开启）
 • 支持中/英文设置（如：屏蔽/block）
 • 自动过白规则按优先级检查，任何规则触发立即处理`,
 
@@ -3064,7 +3067,7 @@ function helpText(section?: string): string {
 • <code>${p}pmc captcha math</code>
   个位算数验证（默认，两个一位数的加/减/乘）
 • <code>${p}pmc captcha emoji</code>
-  表情验证（任意贴纸或表情 emoji 均可，sticker 为兼容别名）</blockquote>`,
+  表情验证（任意贴纸或表情 emoji 均可，sticker 为兼容别名；也可写 <code>${p}pmc captcha mode math/emoji</code>）</blockquote>`,
 
     set: `<b>⚙️ 参数设置</b>
 
@@ -3374,7 +3377,7 @@ const pmcaptcha = async (message: Api.Message) => {
               `当前模式：<b>${htmlEscape(modeLabel(current))}</b>（${codeTag(current)}）\n\n` +
               `可用模式：\n` +
               `<code>math</code>  — 个位算数验证（默认）\n` +
-              `<code>emoji</code> — 表情验证（任意贴纸或表情 emoji 均可，sticker 为兼容别名）\n\n` +
+              `<code>emoji</code> — 表情验证（任意贴纸或表情 emoji 均可，sticker 为兼容别名；也可写 <code>${mainPrefix}pmc captcha mode math/emoji</code>）\n\n` +
               `用法：<code>${mainPrefix}pmc captcha &lt;模式&gt;</code>`
             );
             break;
@@ -4089,49 +4092,7 @@ class PMCaptchaPlugin extends Plugin {
   }
 
   name        = "pmcaptcha";
-  description = (): string => {
-    const p = mainPrefix;
-    return [
-      `<b>🔒 PMCaptcha v${PLUGIN_VERSION}</b> — 陌生人私聊人机验证`,
-      ``,
-      `<b>⚙️ 基础设置:</b>`,
-      `• <code>${p}pmc on/off</code> - 启用/禁用插件`,
-      `• <code>${p}pmc status</code> - 查看当前配置`,
-      ``,
-      `<b>🔐 验证设置:</b>`,
-      `• <code>${p}pmc captcha on/off</code> - 开启/关闭验证`,
-      `• <code>${p}pmc captcha math</code> - 个位算数验证`,
-      `• <code>${p}pmc captcha emoji</code> - 表情验证（任意贴纸或表情 emoji）`,
-      `• <code>${p}pmc zen on/off</code> - 禅模式（最高优先级拒绝所有私聊，超过 10 条警告，超过 20 条举报拉黑）`,
-      `• <code>${p}pmc zen reset</code> - 清零禅模式计数`,
-      `• <code>${p}pmc burst on/off</code> - 防爆破（独立，不依附禅模式；30 秒内大量私聊触发批量归档→举报→拉黑→双方删除）`,
-      `• <code>${p}pmc burst &lt;数量&gt;</code> - 防爆破触发起点（最低 100）`,
-      ``,
-      `<b>⚙️ 参数设置:</b>`,
-      `• <code>${p}pmc set time &lt;秒&gt;</code> - 验证超时（默认30秒）`,
-      `• <code>${p}pmc set tries &lt;次&gt;</code> - 最大尝试次数（默认3次）`,
-      `• <code>${p}pmc set prompt &lt;文本&gt;</code> - 自定义验证提示`,
-      `• <code>${p}pmc set fail 屏蔽/删除/举报/静音/归档</code> - 失败后动作`,
-      `• <code>${p}pmc set pass 取消静音/取消归档/白名单</code> - 通过后动作`,
-      ``,
-      `<b>👥 白名单:</b>`,
-      `• <code>${p}pmc add &lt;ID/@user&gt;</code> - 添加白名单`,
-      `• <code>${p}pmc del &lt;ID/@user&gt;</code> - 移除白名单`,
-      `• <code>${p}pmc wl</code> - 查看白名单`,
-      `• <code>${p}pmc wl pass &lt;ID&gt;</code> - 手动标记通过`,
-      ``,
-      `<b>📋 验证记录:</b>`,
-      `• <code>${p}pmc record</code> - 查看统计`,
-      `• <code>${p}pmc record verified</code> - 查看通过记录`,
-      `• <code>${p}pmc record failed</code> - 查看失败记录`,
-      `• <code>${p}pmc record del verified/failed &lt;ID&gt;/all</code> - 删除记录`,
-      ``,
-      `<b>ℹ️ 使用说明:</b>`,
-      `• 验证失败默认执行静音+归档`,
-      `• 修改参数后进行中的验证消息实时更新`,
-      `• 我方主动发起对话时对方自动通过`,
-    ].join("\n");
-  };
+  description = (): string => helpText();
   cmdHandlers = { pmc, pmcaptcha };
   listenMessageHandler = messageListener;
 

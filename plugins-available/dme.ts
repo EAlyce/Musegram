@@ -1262,7 +1262,7 @@ const help_text = `🗑️ <b>智能防撤回删除插件</b>
 <b>示例：</b>
 • <code>${mainPrefix}dme 10</code> - 快速删除最近10条消息
 • <code>${mainPrefix}dme -f 100</code> - 防撤回删除最近100条消息
-• <code>${mainPrefix}dme 999</code> - 快速删除所有自己的消息`;
+• <code>${mainPrefix}dme 999</code> - 删除自己在当前会话的全部消息（999 为不限量约定值）`;
 
 const dme = async (msg: Api.Message) => {
   const client = await getGlobalClient();

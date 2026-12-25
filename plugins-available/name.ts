@@ -27,6 +27,8 @@ const help_text = `🤖 <b>自动昵称更新插件 v3</b>
 3️⃣ <code>${mainPrefix}name mode</code> - 切换显示模式
 4️⃣ 等待一分钟，昵称会自动更新
 
+命令别名：<code>${mainPrefix}acn</code> 与 <code>${mainPrefix}name</code> 等价，下文子命令均可互换；无子命令或 <code>help</code>/<code>h</code> 显示本帮助。频道身份下不能使用。是否已开启以 status/config 显示为准。
+
 <b>🔧 基础操作：</b>
 <blockquote expandable>• <code>${mainPrefix}name save</code>
   保存/更新「原始昵称」基准（只改姓名，其它配置保留）
@@ -34,7 +36,7 @@ const help_text = `🤖 <b>自动昵称更新插件 v3</b>
   ⚠️ 建议在"干净"昵称下执行；已有 weather/style/order 等设置不会被清空
 • <code>${mainPrefix}name on</code> / <code>off</code>
   开启或关闭自动昵称更新功能
-  开启后每分钟自动更新一次，关闭后昵称保持当前状态不变
+  开启后每分钟自动更新一次；关闭（off/disable）会恢复保存的原始昵称并停止自动更新
 • <code>${mainPrefix}name enable</code> / <code>disable</code>
   同上（别名命令）
 • <code>${mainPrefix}name mode</code>
@@ -91,17 +93,22 @@ const help_text = `🤖 <b>自动昵称更新插件 v3</b>
 • <code>${mainPrefix}name order name,text,time,weather,emoji</code>
   自定义昵称中各组件的排列顺序
   可用组件：name（昵称）、text（文案）、time（时间）、weather（天气）、emoji（时钟表情）、timezone（时区）</blockquote>
+<b>🎛️ 显示组件：</b>
+<blockquote expandable>• <code>${mainPrefix}name show</code> - 查看 time/text/weather/emoji/timezone 各组件开关
+• <code>${mainPrefix}name show time|text|weather on/off</code> - 显示/隐藏该组件
+• <code>${mainPrefix}name show reset</code> - 组件重置为当前模式默认值
+emoji 与 timezone 用各自的 <code>emoji on/off</code>、<code>tz on/off</code> 管理</blockquote>
 <b>📝 文案管理：</b>
 <blockquote expandable>• <code>${mainPrefix}name text add 摸鱼中</code>
-  添加一条随机文案。支持多行批量添加（每行一条）
-  文案最长 50 字符，建议简短有趣
+  添加一条随机文案（只取命令所在行，多行批量请在面板的随机文案里每行一条保存）
+  文案最长 50 字符、最多保留 100 条，重复文案会跳过
   添加的文案会在 text/both 模式下随机循环显示
 • <code>${mainPrefix}name text del 1</code>
   删除指定序号的文案（序号从 1 开始）
 • <code>${mainPrefix}name text list</code>
   查看所有已添加的文案列表及序号
-• <code>${mainPrefix}name text clear</code>
-  清空所有文案</blockquote>
+• <code>${mainPrefix}name text clear confirm</code>
+  清空所有文案（须带 confirm 确认）</blockquote>
 <b>🌤️ 天气显示：</b>
 <blockquote expandable>• <code>${mainPrefix}name weather set 北京</code>
   设置天气地点并自动开启天气显示
@@ -116,7 +123,7 @@ const help_text = `🤖 <b>自动昵称更新插件 v3</b>
 • <code>${mainPrefix}name status</code>
   查看插件运行状态（自动更新是否运行、启用用户数）
 • <code>${mainPrefix}name config</code>
-  查看您的完整配置状态，包括所有设置项的当前值
+  查看主要配置：开关、模式、时区、样式、文案数与原始昵称
 
 <b>💡 使用技巧：</b>
 • 昵称每分钟自动更新一次，天气每半小时自动更新一次
@@ -125,7 +132,7 @@ const help_text = `🤖 <b>自动昵称更新插件 v3</b>
 
 <b>❓ 遇到问题？</b>
 • 使用 <code>${mainPrefix}name status</code> 检查运行状态
-• 使用 <code>${mainPrefix}name reset</code> 重置所有设置
+• 使用 <code>${mainPrefix}name reset</code> 恢复原始昵称并停止自动更新（配置保留，不清空设置）
 • 重新执行 <code>${mainPrefix}name save</code> 保存昵称`;
 
 // === 类型定义 ===
@@ -1019,7 +1026,7 @@ class NamePlugin extends Plugin {
     }
   }
 
-  description: string = "自动昵称更新：时间/文案/天气/样式";
+  description: string = `自动昵称更新：时间/文案/天气/样式\n\n${help_text}`;
 
   cmdHandlers: Record<string, (msg: Api.Message, trigger?: Api.Message) => Promise<void>> = {
     name: async (msg: Api.Message, trigger?: Api.Message) => {

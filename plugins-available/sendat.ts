@@ -434,8 +434,8 @@ class SendAtPlugin extends Plugin {
 <b>使用方法：</b>
 <code>.sendat 时间 | 消息内容</code> - 添加定时任务
 <code>.sendat list</code> - 查看我的任务
-<code>.sendat list all</code> - 查看所有任务（管理员）
-<code>.sendat rm 任务ID</code> - 删除任务
+<code>.sendat list all</code> - 查看所有任务（sudo 用户）
+<code>.sendat rm 任务ID</code> - 删除任务（别名 delete）
 <code>.sendat pause 任务ID</code> - 暂停任务
 <code>.sendat resume 任务ID</code> - 恢复任务
 
@@ -446,7 +446,9 @@ class SendAtPlugin extends Plugin {
 • <code>.sendat 3 times 1 minutes | 此消息将出现三次。</code> - 每分钟发送，共3次
 
 <b>支持的时间单位：</b>
-seconds, minutes, hours, date, times`;
+seconds, minutes, hours, date, times（成对写「数值 单位」，可组合）
+• 间隔任务最小间隔 10 秒；times 次数上限 1000；消息上限 4000 字
+• 示例中的 <code>.</code> 换成你的命令前缀`;
 
   description = this.helpText;
 

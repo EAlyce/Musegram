@@ -417,16 +417,16 @@ class GifStickerPlugin extends Plugin {
 • GIF 动图
 • MP4, AVI, MOV, WEBM 等视频
 
-**限制条件：**
+**限制条件：**（默认，可在面板调整）
 • 文件大小：≤ 50MB
 • 视频时长：≤ 10秒
-• 自动调整至贴纸规格
+• 自动调整至贴纸规格（默认 512×512 以内），输出 WebM 动态贴纸
 
 **自动化功能：**
 • 直接发送为贴纸
 
 **其他命令：**
-• \`.gif clear\` - 清理临时文件
+• \`${mainPrefix}gif help\` - 显示帮助\n• \`${mainPrefix}gif clear\` - 清理临时文件（别名 c）
 
 **依赖要求：**
 需要系统安装 FFmpeg

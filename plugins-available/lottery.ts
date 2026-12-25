@@ -1009,111 +1009,37 @@ async function handleEnhancedLotteryJoin(msg: any): Promise<void> {
 }
 
 // Help text with dynamic prefix
-const help_text = `🎰 <b>智能抽奖插件 - 完整功能指南</b>
+const help_text = `🎰 <b>lottery - 群组抽奖</b>
 
-🎯 <b>抽奖管理:</b>
-• <code>${mainPrefix}lottery create [标题] [关键词] [人数] [中奖数] [仓库名/序号]</code> - 创建抽奖活动
-  <b>参数说明：</b>
-  · <b>标题</b> - 抽奖活动名称（支持中文、英文、表情）
-  · <b>关键词</b> - 用户参与抽奖需要发送的文字（建议简短易记）
-  · <b>人数</b> - 参与人数上限（达到后自动开奖，数字）
-  · <b>中奖数</b> - 中奖名额数量（不能大于参与人数，数字）
-  · <b>仓库名/序号</b> - 奖品仓库名称或序号（需先创建仓库并添加奖品）
-  · <b>通知</b>（可选） - 置顶时是否通知，添加 notify 参数会发送通知
-• <code>${mainPrefix}lottery create list</code> - 查看可用奖品仓库列表
-• <code>${mainPrefix}lottery draw</code> - 手动开奖（创建者或群组管理员）
-• <code>${mainPrefix}lottery status</code> - 查看当前抽奖状态
-• <code>${mainPrefix}lottery list</code> - 查看参与用户列表（超长自动生成文件）
-• <code>${mainPrefix}lottery delete</code> - 强制删除抽奖活动（创建者或群组管理员）
-• <code>${mainPrefix}lottery init</code> - 初始化数据库（修复抽奖失败问题）
+先在私聊/收藏夹建奖品仓库并添加奖品，再到群组创建活动；群成员发送参与关键词（整条消息须与关键词完全一致）即可参与，达到人数上限自动开奖，也可手动开奖。开奖后从仓库按顺序扣库存给每位中奖者，并私聊发送奖品内容。
 
-⚠️ <b>重要提示:</b>
-• 开奖后原抽奖消息会被自动删除
-• 开奖结果消息不会自动置顶，如需置顶请手动操作
-• 创建抽奖前必须先创建奖品仓库并添加奖品
+<b>🎯 抽奖管理（在活动所在群组）：</b>
+• <code>${mainPrefix}lottery create &lt;标题&gt; &lt;关键词&gt; &lt;人数上限&gt; &lt;中奖数&gt; [仓库名/序号] [notify]</code> - 创建活动并置顶公告（收藏夹不能创建）
+  标题、关键词均为单个词（不能含空格，引号不会被当作分组符）；标题 ≤100 字、关键词 ≤50 字、人数 1~10000、中奖数 1~人数；仓库省略时用 <code>default</code>，序号见 <code>create list</code>；<code>notify</code> 须写在仓库之后，表示置顶时通知成员
+• <code>${mainPrefix}lottery create list</code> - 查看可用奖品仓库及序号
+• <code>${mainPrefix}lottery draw</code> - 手动开奖（创建者或群管理员）
+• <code>${mainPrefix}lottery status</code> - 查看进行中活动状态
+• <code>${mainPrefix}lottery list</code> - 查看参与名单（过长时生成 txt 文件）
+• <code>${mainPrefix}lottery delete</code> - 删除进行中活动及相关数据（<code>cancel</code> 为别名；创建者或群管理员）
+• <code>${mainPrefix}lottery help</code>（或 <code>h</code>）- 显示本帮助；无子命令时只提示用法
 
-🎁 <b>奖品仓库管理（仅私聊）:</b>
-• <code>${mainPrefix}lottery prize create [仓库名]</code> - 创建新的奖品仓库
-• <code>${mainPrefix}lottery prize add [仓库名] [奖品内容] [数量]</code> - 添加奖品到仓库
-• <code>${mainPrefix}lottery prize list [仓库名]</code> - 查看指定仓库奖品列表
-• <code>${mainPrefix}lottery prize clear [仓库名]</code> - 清空指定仓库
-• <code>${mainPrefix}lottery prize clear all</code> - 清空所有仓库
+<b>🎁 奖品仓库（仅私聊/收藏夹）：</b>
+• <code>${mainPrefix}lottery prize create [仓库名]</code> - 创建仓库（省略为 <code>default</code>）
+• <code>${mainPrefix}lottery prize add &lt;仓库名&gt; &lt;奖品内容&gt; &lt;数量&gt;</code> - 添加奖品；内容含空格时用英文双引号包住，如 <code>prize add vip "VIP会员 1个月" 10</code>；数量 1~100000
+• <code>${mainPrefix}lottery prize list [仓库名]</code> - 查看仓库奖品与库存（省略为 <code>default</code>）
+• <code>${mainPrefix}lottery prize clear &lt;仓库名&gt;</code> - 清空指定仓库
+• <code>${mainPrefix}lottery prize clear all confirm</code> - 清空全部仓库（须带 <code>confirm</code>）
 
-📊 <b>中奖管理:</b>
-• <code>${mainPrefix}lottery winners</code> - 查看中奖名单和领奖状态
-• <code>${mainPrefix}lottery claim [用户ID/@用户名]</code> - 手动标记用户已领奖
-• <code>${mainPrefix}lottery expire</code> - 处理过期未领取的奖品
+<b>📊 中奖管理（在活动所在群组，按最近一期活动）：</b>
+• <code>${mainPrefix}lottery winners</code> - 查看中奖名单与发放状态
+• <code>${mainPrefix}lottery claim &lt;用户ID/@用户名&gt;</code> - 把待领取中奖者手动标记为已发放
+• <code>${mainPrefix}lottery expire</code> - 把超过 24 小时仍待领取的记录标记为过期
 
-⚙️ <b>参与条件设置:</b>
-• 头像验证 - 要求用户设置头像才能参与
-• 用户名验证 - 要求用户设置用户名才能参与  
-• 频道关注 - 要求关注指定频道才能参与
-• 机器人过滤 - 自动排除机器人账户
-
-🔧 <b>系统特性:</b>
-• 自动奖品分发 - 开奖后自动发送私聊消息通知中奖者
-• 库存管理 - 奖品仓库支持库存追踪和自动消耗
-• 并发安全 - 使用数据库事务确保数据一致性
-• 过期处理 - 24小时领奖时效，过期自动标记
-• 权限控制 - 奖品管理仅限私聊，保护敏感操作
-• 消息管理 - 开奖时自动删除原抽奖消息，保持群组整洁
-
-💡 <b>使用示例:</b>
-
-<b>创建抽奖（完整流程）:</b>
-1️⃣ 首先创建奖品仓库：
-<code>${mainPrefix}lottery prize create myprizes</code>
-
-2️⃣ 添加奖品到仓库：
-<code>${mainPrefix}lottery prize add myprizes "iPhone 15 Pro" 1</code>
-<code>${mainPrefix}lottery prize add myprizes "现金红包100元" 5</code>
-
-3️⃣ 查看可用仓库：
-<code>${mainPrefix}lottery create list</code>
-
-4️⃣ 创建抽奖活动：
-<code>${mainPrefix}lottery create "新年抽奖" 抽奖 100 5 myprizes</code>
-  · 活动名称：新年抽奖
-  · 参与关键词：抽奖
-  · 参与人数上限：100人
-  · 中奖名额：5个
-  · 使用仓库：myprizes
-
-<b>带通知的创建（置顶时会通知所有人）:</b>
-<code>${mainPrefix}lottery create "新年抽奖" 抽奖 100 5 myprizes notify</code>
-
-<b>其他创建示例:</b>
-<code>${mainPrefix}lottery create "iPhone大奖" 888 50 1 1</code> - 使用1号仓库
-<code>${mainPrefix}lottery create "红包雨" 💰 200 20 cash</code> - 关键词可以是表情
-
-<b>奖品管理（必须在私聊中操作）:</b>
-<code>${mainPrefix}lottery prize create [仓库名]</code> - 创建奖品仓库
-<code>${mainPrefix}lottery prize add [仓库名] [奖品描述] [数量]</code> - 添加奖品
-<code>${mainPrefix}lottery prize list [仓库名]</code> - 查看仓库奖品
-<code>${mainPrefix}lottery prize clear [仓库名]</code> - 清空指定仓库
-<code>${mainPrefix}lottery prize clear all</code> - 清空所有仓库
-
-<b>奖品管理示例:</b>
-<code>${mainPrefix}lottery prize create vip</code> - 创建VIP仓库
-<code>${mainPrefix}lottery prize add vip "VIP会员1个月" 10</code> - 添加10个月卡
-<code>${mainPrefix}lottery prize add vip "VIP会员1年" 1</code> - 添加1个年卡
-<code>${mainPrefix}lottery prize list vip</code> - 查看VIP仓库内容
-
-<b>状态查询:</b>
-<code>${mainPrefix}lottery status</code> - 查看进度
-<code>${mainPrefix}lottery winners</code> - 查看中奖情况
-<code>${mainPrefix}lottery claim @username</code> - 标记用户已领奖
-<code>${mainPrefix}lottery delete</code> - 强制删除抽奖活动
-
-🎮 <b>参与方式:</b>
-用户在群组中发送抽奖关键词即可参与，达到人数上限自动开奖，中奖者将收到私聊通知。
-
-📝 <b>注意事项:</b>
-• 每个群组同时只能有一个进行中的抽奖活动
-• 参与关键词区分大小写，请准确发送
-• 每个用户只能参与一次，重复发送无效
-• 达到人数上限会立即自动开奖
-• 管理员可使用 <code>${mainPrefix}lottery draw</code> 提前手动开奖`;
+<b>⚠️ 注意事项：</b>
+• 每群同时只能有一个进行中的活动；每人只能参与一次，bot 不能参与；参与确认与关键词消息约 5 秒后自动删除
+• 当前创建命令不提供头像/用户名/关注频道等参与条件设置
+• 开奖会删除活动公告消息，结果消息不自动置顶；奖品私聊发送失败时记录保持待领取，可用 <code>claim</code> 手动标记
+• <code>${mainPrefix}lottery init confirm</code>（<code>initialize</code> 为别名）会删除全部中奖记录并重建表，仅在修复数据时使用`;
 
 const lottery = async (msg: Api.Message) => {
   const client = await getGlobalClient();

@@ -12,9 +12,7 @@ const mainPrefix = prefixes[0];
 class DissPlugin extends Plugin {
 
   // 插件描述
-  description = `🗣️ 儒雅随和版祖安语录
-
-使用 ${mainPrefix}diss 触发`;
+  description = `🗣️ <b>儒雅随和版祖安语录</b>\n\n• <code>${mainPrefix}diss</code> - 随机获取一条语录（无参数，数据来自第三方接口）`;
 
   // 命令处理器
   cmdHandlers = {

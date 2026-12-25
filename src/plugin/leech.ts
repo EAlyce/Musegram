@@ -97,7 +97,7 @@ const helpText = `<b>Musegram Leech V1</b>
 <code>${mainPrefix}leech login</code> / <code>${mainPrefix}leech session</code>
   检查当前 Telegram session / Check current Telegram session.
 
-<code>${mainPrefix}leech chat here --from 2026-01-01 --to 2026-01-31</code>
+<code>${mainPrefix}leech chat here --from 2026-01-01 --to 2026-01-31</code>（chat 别名 group/messages；--from 与 --to 必填；--limit 默认不限，--batch 每批条数默认 100、上限 100）
   抓取当前聊天日期范围内的消息并保存到 SQLite。
 
 <code>${mainPrefix}leech chat @username --from 2026-01-01 --to 2026-01-31 --limit 500 --batch 100</code>

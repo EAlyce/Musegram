@@ -95,7 +95,7 @@ const help_text = `📢 <b>AtAll</b>
 • 智能消息分割
 
 🔧 <b>使用方法:</b>
-• <code>${getPrefixes()[0]}atall</code> - @群组中的所有成员
+• <code>${getPrefixes()[0]}atall</code> - @群组中的所有成员（无参数；标题、跳过机器人、分条长度与间隔在面板配置）
 
 ⚠️ <b>注意事项:</b>
 • 极大封号风险，后果自负

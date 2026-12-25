@@ -1519,7 +1519,7 @@ const speedtest = async (msg: Api.Message) => {
 
 class SpeednextPlugin extends Plugin {
 
-  description: string = `⚡️ 网络速度测试工具 | SpeedTest by Ookla\n${help_txt}\n\n⚡️ 多服务器测速（原 speedlink 插件，已合并）：\n${SPEEDLINK_HELP}`;
+  description: string = `⚡️ 网络速度测试工具 | SpeedTest by Ookla（别名 ${mainPrefix}st）\n${help_txt}\n\n⚡️ 多服务器测速（原 speedlink 插件，已合并，命令 ${mainPrefix}speedlink / ${mainPrefix}sl）：\n${SPEEDLINK_HELP}`;
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     speedtest,
     st: speedtest,

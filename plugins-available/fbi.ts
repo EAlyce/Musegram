@@ -17,7 +17,7 @@ const HELP = `🕵️ <b>FBI 跨群组追踪</b>
 • <code>${PREFIX}fbi obs（observation） [目标]</code> — 定点监视（蹲守指定群组内目标下一条消息）
 • <code>${PREFIX}fbi loc（locate） [目标]</code> — 窝点锁定（分析目标最活跃群组）
 • <code>${PREFIX}fbi ssv</code> — 终止所有蹲守
-• <code>${PREFIX}fbi cache</code> — 查看/管理消息缓存
+• <code>${PREFIX}fbi cache</code> — 查看缓存状态；<code>cache limit [数量]</code> 设置缓存群组上限，<code>cache rebuild</code> 重建缓存
 • <code>${PREFIX}fbi help</code> — 本帮助
 
 目标可为 @用户名、用户ID，或回复消息自动取被回复者。`;

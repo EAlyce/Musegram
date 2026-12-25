@@ -600,7 +600,7 @@ const HELP_TEXT = `🧠 <b>Memory · 内存守护 & 系统状态</b>
   默认平衡（大多数人用这个）
 • <code>${mainPrefix}memory set aggressive</code>
   更宽松：少打扰（插件很多、内存本来就高时用）
-• <code>${mainPrefix}memory silent on</code> / <code>off</code>
+• <code>${mainPrefix}memory silent on</code> / <code>${mainPrefix}memory silent off</code>
   自动处理时要不要私信通知你（默认会通知「收藏夹/Saved Messages」）
 
 ————————
@@ -614,6 +614,7 @@ const HELP_TEXT = `🧠 <b>Memory · 内存守护 & 系统状态</b>
 • <code>${mainPrefix}memory template show</code> — 查看状态模板
 • <code>${mainPrefix}memory template set</code> — 回复消息设置自定义模板
 • <code>${mainPrefix}memory template reset</code> — 重置默认模板
+• <code>${mainPrefix}memory baseline</code> / <code>${mainPrefix}memory baseline reset</code> — 查看 / 重置对比起点
 • <code>${mainPrefix}memory lifecycle</code> — 查看 generation 生命周期
 • <code>${mainPrefix}memory stress</code> — reload 压测观察项
 

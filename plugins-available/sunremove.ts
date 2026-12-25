@@ -22,7 +22,7 @@ class SunRemovePlugin extends Plugin {
     setValues: async () => {},
   };
 
-  description = `一键解除被自己做掉的用户\n用法: ${mainPrefix}sunremove（在群里发送）`;
+  description = `一键解除被自己做掉的用户\n在超级群/频道里发送 <code>${mainPrefix}sunremove</code>：分页收集全部被自己封禁（kicked）的用户并逐个解除封禁，完成后汇报解除/失败数量并自动删除命令消息。只解除自己封的，别人封的不动；无参数。`;
   cmdHandlers = {
     sunremove: async (msg: Api.Message) => {
       const client = await getGlobalClient();

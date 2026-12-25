@@ -32,7 +32,9 @@ class GreetingPlugin extends Plugin {
                      `<b>指令:</b>\n` +
                      `• <code>${mainPrefix}goodnight on/off</code> - 开启或关闭统计\n` +
                      `• <code>${mainPrefix}goodnight utc+8</code> - 设置时区 (支持 utc+8, utc-5 格式)\n` +
-                     `• <code>${mainPrefix}goodnight</code> - 查看状态`;
+                     `• <code>${mainPrefix}goodnight</code> - 查看状态\n` +
+                     `• <code>${mainPrefix}gn</code> - goodnight 的简写别名（参数同上）\n\n` +
+                     `开启后，群成员发送「晚安/睡觉/睡了」等或「早/早上好/早安/起床」等（整条消息完全匹配）会自动回复并统计当日排名，每人每天各计一次。`;
         return help;
     };
     
@@ -176,7 +178,7 @@ class GreetingPlugin extends Plugin {
                          `<b>指令:</b>\n` +
                          `• <code>${mainPrefix}goodnight on/off</code> - 开启或关闭统计\n` +
                          `• <code>${mainPrefix}goodnight utc+8</code> - 设置时区\n` +
-                         `• <code>${mainPrefix}goodnight</code> - 查看状态`;
+                         `• <code>${mainPrefix}goodnight</code> - 查看状态（别名 <code>${mainPrefix}gn</code>）`;
             await msg.edit({ text: help, parseMode: "html" });
         }
     }

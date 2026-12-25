@@ -226,13 +226,19 @@ const CRYPTO_CURRENCIES: Record<string, { symbol: string, name: string, aliases?
 const codeTag = (text: string): string => `<code>${htmlEscape(text)}</code>`;
 
 const help_text = `🚀 <b>智能汇率查询助手</b>
+加密货币与法币互查、数量换算（示例中的 <code>.</code> 换成你的命令前缀）。
+
+<b>用法：</b><code>.rate [数量] &lt;源货币&gt; [目标货币] [数量]</code>
+• 不带参数默认查 BTC/USD；只给源货币时目标默认 USD
+• 数量可写在任意位置，默认 1；货币代码不分大小写，支持常用别名（如 rm=MYR）
 
 📊 <b>使用示例</b>
-• <code>rate BTC</code> - 比特币美元价
-• <code>rate ETH CNY</code> - 以太坊人民币价
-• <code>rate CNY TRY</code> - 人民币兑土耳其里拉
-• <code>rate BTC CNY 0.5</code> - 0.5个BTC换算
-• <code>rate CNY USDT 7000</code> - 7000元换USDT`;
+• <code>.rate</code> - 比特币美元价（默认）
+• <code>.rate BTC</code> - 比特币美元价
+• <code>.rate ETH CNY</code> - 以太坊人民币价
+• <code>.rate CNY TRY</code> - 人民币兑土耳其里拉
+• <code>.rate BTC CNY 0.5</code> - 0.5个BTC换算
+• <code>.rate CNY USDT 7000</code> - 7000元换USDT`;
 
 class RatePlugin extends Plugin {
 

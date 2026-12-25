@@ -194,7 +194,7 @@ class ExecPlugin extends Plugin {
     throw new Error("Exec plugin lifecycle is not initialized");
   }
 
-  description: string = `运行 shell 命令\n<code>${mainPrefix}exec <命令></code> - 在服务器上执行 shell 命令并返回输出`;
+  description: string = `运行 shell 命令\n<code>${mainPrefix}exec &lt;命令&gt;</code> - 在服务器上执行 shell 命令并返回输出（例：<code>${mainPrefix}exec ls -la</code>；输出过长会截断；无参数显示用法）`;
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     exec: async (msg) => {
       // Strip the matched prefix (any length), then the command token.

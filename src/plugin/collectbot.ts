@@ -44,7 +44,7 @@ const fmt = (n: number) => n >= 1048576 ? `${(n/1048576).toFixed(1)} MB` : `${Ma
 const esc = (s: string) => s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
 
 class CollectBotPlugin extends Plugin {
-  description = "收藏bot接管：所有媒体用MTProto下载归类到OpenList，一条消息编辑进度";
+  description = "收藏bot接管（无命令，自动监听）：转发/发送到收藏 bot 的媒体（文档/图片）用 MTProto 下载、按扩展名归类到 OpenList 目录，一条消息编辑下载进度，完成后给出链接；单文件上限 4GB。需环境变量 COLLECTBOT_BOT_ID 等配置，未配置时不动作。";
   cmdHandlers = {};
   listenMessageHandler = async (msg: Api.Message): Promise<void> => {
     const peer: any = msg.peerId as any;

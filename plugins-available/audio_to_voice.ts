@@ -20,7 +20,7 @@ class AudioToVoicePlugin extends Plugin {
 
   description: string = `🎙️ <b>音频转语音</b><br/><br/>
 <b>命令</b><br/>
-• <code>${mainPrefix}audio_to_voice</code>（回复一条包含音乐的消息）<br/><br/>
+• <code>${mainPrefix}audio_to_voice</code>（回复一条音频/音乐消息；无参数）<br/><br/>
 <b>功能</b><br/>
 • 将音乐文件转换为 Telegram 语音消息（OGG/Opus）<br/><br/>
 <b>用法</b><br/>

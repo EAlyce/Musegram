@@ -86,7 +86,7 @@ const HELP_TEXT = `<b>封禁管理</b>
 <code>${mainPrefix}kick</code> 踢出（可重新入群）
 <code>${mainPrefix}ban</code> 封禁并清理其在当前群的消息（顺便举报骚扰广告）
 <code>${mainPrefix}unban</code> 解封
-<code>${mainPrefix}mute [time]</code> 禁言，如 60s/5m/1h/1d，不填则永久
+<code>${mainPrefix}mute [目标] [时长]</code> 禁言，如 60s/5m/1h/1d（上限 366d），不填时长则永久；目标与时长顺序任意
 <code>${mainPrefix}unmute</code> 解禁言（不会解除封禁）
 <code>${mainPrefix}sb</code> 在全部有封禁权的群批量封禁（顺便举报骚扰广告）
 <code>${mainPrefix}unsb</code> 在全部有封禁权的群批量解封

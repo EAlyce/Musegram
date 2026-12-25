@@ -255,7 +255,7 @@ const dc = async (msg: Api.Message) => {
 
 class DcPlugin extends Plugin {
 
-  description: string = `获取指定用户或当前群组/频道的 DC`;
+  description: string = `📍 <b>DC 查询</b>\n\n• <code>dc</code> - 当前群组/频道的 DC（无参数）\n• <code>dc @用户名</code> / <code>dc 用户ID</code> - 指定用户的 DC（最多一个）\n• 回复一条消息发 <code>dc</code> - 被回复者的 DC\n\n依据头像所在数据中心判断，目标未设置头像时无法获取。`;
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     dc,
   };

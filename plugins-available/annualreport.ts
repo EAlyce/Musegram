@@ -60,7 +60,7 @@ class AnnualReportPlugin extends Plugin {
     });
   }
 
-  description = `📊 年度报告插件\n\n使用 ${getPrefixes()[0]}annualreport 生成您的Telegram年度报告`;
+  description = `📊 <b>年度报告</b>\n\n• <code>${getPrefixes()[0]}annualreport</code> - 生成年度报告（无参数）\n\n统计 Musegram 陪伴天数、已装插件数、频道/群组/私聊/机器人数量与黑名单人数；1 月生成时年份为上一年。`;
 
   cmdHandlers = {
     annualreport: this.handleAnnualReport.bind(this)

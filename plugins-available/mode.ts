@@ -29,44 +29,32 @@ const commandName = `${mainPrefix}${pluginName}`;
 /* ===================== Help Menu ===================== */
 
 const help_text = `
-📌 <b>消息模式插件（支持 per-chat / 白名单 / 黑名单）</b>
+📌 <b>消息模式插件</b>
 
-🧭 查看当前会话模式
+自己发出的纯文本消息会被自动编辑套上格式（命令与 <code>/</code> 开头的消息跳过；原有排版实体会丢失，只保留纯文本）。
+
+🧭 查看当前会话模式、全局模式与黑白名单状态
 <code>${commandName}</code>
 
-🎨 设置当前会话模式
-<code>${commandName} del</code> 删除线  
-<code>${commandName} bold</code> 加粗  
-<code>${commandName} italic</code> 斜体  
-<code>${commandName} underline</code> 下划线  
-<code>${commandName} mask</code> 遮罩  
-<code>${commandName} all</code> 全格式  
-<code>${commandName} off</code> 关闭模式  
+🎨 设置当前会话模式（模式名不区分大小写）
+<code>${commandName} del</code> 删除线
+<code>${commandName} bold</code> 加粗
+<code>${commandName} italic</code> 斜体
+<code>${commandName} underline</code> 下划线
+<code>${commandName} mask</code> 遮罩（剧透）
+<code>${commandName} all</code> 全格式（下划线+加粗+斜体+删除线，不含遮罩）
+<code>${commandName} off</code> 本会话不单独设置（回退到全局模式；全局也为 off 时不处理）
 
-————————————————————
+📍 白名单 / 黑名单（作用于当前会话，不接受会话 ID 参数；各上限 1000）
+<code>${commandName} whitelist add</code> / <code>remove</code> / <code>list</code>
+<code>${commandName} blacklist add</code> / <code>remove</code> / <code>list</code>
+白名单非空时只处理白名单会话；黑名单会话一律不处理。全局模式与黑白名单也可在面板调整（面板填数字会话 ID）。
 
-📍 白名单（仅这些聊天启用）
-<code>${commandName} whitelist add</code>
-<code>${commandName} whitelist remove</code>
-<code>${commandName} whitelist list</code>
+🌐 全局模式（应用于未单独设置模式的会话，模式取值同上）
+<code>${commandName} global</code> 查看
+<code>${commandName} global del</code> / <code>bold</code> / <code>italic</code> / <code>underline</code> / <code>mask</code> / <code>all</code> / <code>off</code> 设置
 
-📍 黑名单（这些聊天禁用）
-<code>${commandName} blacklist add</code>
-<code>${commandName} blacklist remove</code>
-<code>${commandName} blacklist list</code>
-
-⚠ 白名单优先级 > 黑名单 > per-chat 模式 > 全局模式
-
-————————————————————
-
-🌐 全局模式（默认应用于未设置模式的会话）
-查看：
-<code>${commandName} global</code>
-
-设置：
-<code>${commandName} global del</code>
-<code>${commandName} global off</code>
-`;
+未知参数时显示本帮助。`;
 
 /* ===================== 模式枚举 ===================== */
 

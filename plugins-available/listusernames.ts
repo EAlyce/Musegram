@@ -12,17 +12,15 @@ const mainPrefix = prefixes[0];
 // HTML转义函数（必需）
 const codeTag = (text: string | number): string => `<code>${htmlEscape(String(text))}</code>`;
 
-const help_text = `📋 <b>listusernames - 列出公开群组/频道</b>
+const help_text = `📋 <b>listusernames - 列出我管理的公开群组/频道</b>
 
 <b>命令格式：</b>
-<code>${mainPrefix}listusernames</code>
+<code>${mainPrefix}listusernames</code>（无参数；多余参数会被忽略）
 
 <b>功能说明：</b>
-• 列出所有属于自己的公开群组/频道
-• 所有用户均可使用
-
-<b>使用示例：</b>
-<code>${mainPrefix}listusernames</code>`;
+• 列出当前账号担任管理员的公开群组/频道（不等于全部为自己创建）
+• 每项显示标题、类型（频道/群组）、@用户名与 ID，末尾附频道/群组数量统计
+• 没有公开群组/频道时提示为空；列表过长时截断并另发剩余部分`;
 
 class ListUsernamesPlugin extends Plugin {
 

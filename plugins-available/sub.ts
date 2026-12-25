@@ -324,7 +324,7 @@ async function autoupdateStatusText(): Promise<string> {
   return lines.join("\n");
 }
 
-const help = `🧩 <b>Sub-Store 管理</b>
+const help = `🧩 <b>Sub-Store 管理</b>（仅私聊、需 Linux root；无参数或 help 显示本帮助）
 • <code>${mainPrefix}sub up</code> - 安装
 • <code>${mainPrefix}sub update</code> - 更新容器
 • <code>${mainPrefix}sub info</code> - 综合信息查看

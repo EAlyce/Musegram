@@ -3298,7 +3298,7 @@ function buildHelpText(): string {
 
 class ThemePlugin extends Plugin {
   name = "theme";
-  description = "🎨 主题转换 · 四端 + 云端";
+  description = `🎨 主题转换 · 四端 + 云端\n发送主题文件（.attheme/.tdesktop-theme/.tgios-theme/.tgx-theme 等）自动转换全部格式并生成云端 settings；t.me/addtheme 链接自动拉取转换。\n<code>${mainPrefix}theme</code> / <code>${mainPrefix}theme help</code> - 完整帮助\n<code>${mainPrefix}theme &lt;客户端&gt;</code>（回复主题文件）- 转到指定引擎：android/desktop/tgx/macos/ios 及 Nekogram、64Gram 等别名\n<code>${mainPrefix}theme link t.me/addtheme/xxx</code> - 拉取云端主题\n<code>${mainPrefix}theme cloud</code>（回复文件）- 上传为云端主题\n<code>${mainPrefix}theme cloud-settings</code>（回复文件）- 创建云端 accent 主题（Unigram/Web，别名 settings/cloudsettings）\n<code>${mainPrefix}theme clients</code> - 支持的客户端/引擎列表（别名 list）`;
 
   cmdHandlers = {
     theme: this.handleCmd.bind(this),

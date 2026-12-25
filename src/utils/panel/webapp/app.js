@@ -1287,8 +1287,9 @@
     const stats = $("#tpm-stats");
     const src = tpmSources.find((x) => x.id === tpmSourceId);
     const items = tpmItems.filter((x) => (x.sourceId || "official") === tpmSourceId);
-    const installed = items.filter((x) => x.status === "installed" || x.status === "local" || x.status === "disabled").length;
-    stats.innerHTML = `${escape(src ? src.name : "")} · 共 ${items.length} 个插件 | ✅ ${installed} 已装 | ❌ ${items.length - installed} 未装${src && !src.official ? " | ⚠️ 第三方源" : ""}`;
+    const enabledN = items.filter((x) => x.status === "installed" || x.status === "local").length;
+    const disabledN = items.filter((x) => x.status === "disabled").length;
+    stats.innerHTML = `${escape(src ? src.name : "")} · 共 ${items.length} 个 | 已启用 ${enabledN} | 已装未启用 ${disabledN} | 未安装 ${items.length - enabledN - disabledN}${src && !src.official ? " | ⚠️ 第三方源" : ""}`;
     if (!items.length) {
       list.innerHTML = `<div class="empty">${src && src.error ? "❌ 该源拉取失败" : "无结果"}</div>`;
       return;
@@ -1304,18 +1305,14 @@
   let currentSettingsId = "";
 
   function pluginBadges(p) {
-    const statusBadge = p.status === "installed"
-      ? '<span class="badge ok status-badge">已装</span>'
+    // Single state machine: 未安装 -> 已安装·未启用 -> 已启用.
+    const statusBadge = p.status === "installed" || p.status === "local"
+      ? '<span class="badge ok status-badge">已启用</span>'
       : p.status === "disabled"
-        ? '<span class="badge warn status-badge">已装 · 未启用</span>'
-        : p.status === "local"
-          ? '<span class="badge warn status-badge">本地</span>'
-          : '<span class="badge err status-badge">未装</span>';
-    const lazyBadge = (p.status === "installed" || p.status === "local")
-      ? (p.lazy && !p.loaded
-        ? ' <span class="badge warn">已启用 · 未加载</span>'
-        : ' <span class="badge ok">已加载</span>')
-      : "";
+        ? '<span class="badge warn status-badge">已安装 · 未启用</span>'
+        : '<span class="badge status-badge">未安装</span>';
+    const lazyBadge = (p.status === "installed" || p.status === "local") && p.lazy && !p.loaded
+      ? ' <span class="badge">待首次调用</span>' : "";
     const autoBadge = p.auto
       ? ` <span class="badge warn">自动${p.autoKinds && p.autoKinds.length ? " · " + escape(p.autoKinds.join("/")) : ""}</span>`
       : "";
@@ -2030,34 +2027,36 @@
   }
   function pluginDetailHTML(p) {
     const g = helpGroupFor(p.name);
-    const desc = (g && g.description) || p.desc || "";
+    const cmds = g && (g.commands || []).length ? g.commands : null;
+    const notes = g ? (g.notes || "").trim() : "";
     let html = "";
-    if (desc) html += `<div class="plugin-helptext">${escape(cleanDesc(desc) === desc ? desc : desc)}</div>`;
-    if (g && g.hasSettings) {
-      html += `<button class="btn filled help-go-settings" data-go-settings="${escape(g.settingsId || g.name)}">配置</button>`;
-    }
-    if (g && (g.commands || []).length) {
-      html += `<div class="help-cmd-list">` + g.commands.map((c) => g.hasSettings
-        ? `<div class="help-cmd-row"><div class="grow"><code>${escape(c.usage)}</code></div></div>`
-        : `<div class="help-cmd-row"><div class="grow"><code>${escape(c.usage)}</code>${c.dangerous ? ' <span class="badge err">危险</span>' : ""}</div><button class="btn sm filled" data-run-cmd="${escape(c.name)}" data-args-hint="${escape(c.argsHint || "")}" data-needs-args="${c.needsArgs ? "1" : ""}" data-dangerous="${c.dangerous ? "1" : ""}">运行</button></div>`
-      ).join("") + `</div>`;
-      if (g.hasSettings) html += `<div class="help-settings-note">该插件可在「配置」中操作，此处只显示指令文案。</div>`;
+    // Header: command count + 配置 (only place; card trailing no longer repeats it)
+    html += `<div class="plugin-detail-head"><span class="plugin-detail-title">${cmds ? "指令 " + cmds.length : "详情"}</span>` +
+      (g && g.hasSettings
+        ? `<button class="btn sm tonal" data-go-settings="${escape(g.settingsId || g.name)}">配置</button>` : "") +
+      `</div>`;
+    if (cmds) {
+      html += `<div class="help-cmd-list">` + cmds.map((c) => {
+        const run = g.hasSettings ? "" :
+          `<button class="btn sm tonal help-run" data-run-cmd="${escape(c.name)}" data-args-hint="${escape(c.argsHint || "")}" data-needs-args="${c.needsArgs ? "1" : ""}" data-dangerous="${c.dangerous ? "1" : ""}">运行</button>`;
+        return `<div class="help-cmd-row"><code class="help-cmd-name">${escape(c.display || c.usage)}</code>` +
+          `<span class="help-cmd-help">${escape(c.help || "")}${c.dangerous ? ' <span class="badge err">危险</span>' : ""}</span>${run}</div>`;
+      }).join("") + `</div>`;
     } else if (p.commands && p.commands.length) {
       html += `<div class="help-cmd-list">` + p.commands.map((c) =>
-        `<div class="help-cmd-row"><div class="grow"><code>${escape(helpPrefix + (typeof c === "string" ? c : c.name))}</code></div></div>`).join("") + `</div>`;
-    } else {
+        `<div class="help-cmd-row"><code class="help-cmd-name">${escape(helpPrefix + (typeof c === "string" ? c : c.name))}</code><span class="help-cmd-help"></span></div>`).join("") + `</div>`;
+    } else if (!notes && !(p.desc || "").trim()) {
       html += `<div class="muted small">${p.status === "remote" || (!g && p.status !== "installed" && p.status !== "local") ? "安装并启用后可查看指令帮助。" : "暂无指令帮助。"}</div>`;
     }
+    const noteText = notes || (!cmds ? (p.desc || "").trim() : "");
+    if (noteText) html += `<div class="plugin-notes">${escape(noteText)}</div>`;
     return html;
   }
   function pluginCard(p, bodyHTML, trailingHTML) {
-    const g = helpGroupFor(p.name);
-    const cfgBtn = g && g.hasSettings
-      ? `<button class="btn sm tonal" data-go-settings="${escape(g.settingsId || g.name)}">配置</button>` : "";
     return `<div class="plugin-wrap" data-plugin-name="${escape(p.name)}">
       <div class="list-item plugin-item">
         <div class="body" data-toggle-detail style="cursor:pointer">${bodyHTML}</div>
-        <div class="trailing">${cfgBtn}${trailingHTML || ""}<button class="btn sm outlined" data-toggle-detail>详情</button></div>
+        <div class="trailing">${trailingHTML || ""}<button class="btn sm outlined" data-toggle-detail>详情</button></div>
       </div>
       <div class="plugin-detail hidden"></div>
     </div>`;

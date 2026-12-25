@@ -45,36 +45,30 @@ function sanitizeMediaFileName(input: unknown): string {
   return `${stem.slice(0, maxStemLength)}${extension}`;
 }
 
-const helpText = `⚙️ <b>OpenList 管理插件</b>
+const helpText = `⚙️ <b>openlist - OpenList 安装与文件保存</b>
 
-<b>📝 功能描述:</b>
-• 📦 <b>安装/管理</b>：一键安装、更新、卸载、修改端口
-• 💾 <b>配置管理</b>：备份和恢复 OpenList 配置
-• 🔑 <b>账户管理</b>：修改用户名和密码
-• 📁 <b>文件保存</b>：快速保存文件到指定目录
+在服务器上安装/管理 OpenList（Linux + systemd，需 curl、tar 及相应权限），并把 Telegram 文件保存到本机或 OpenList 挂载目录。别名命令 <code>${mainPrefix}op</code> 与 <code>${commandName}</code> 等价。
 
-<b>🔧 使用方法:</b>
-• <code>${commandName} install [目录]</code> - 安装
-• <code>${commandName} update</code> - 更新
-• <code>${commandName} uninstall</code> - 卸载
-• <code>${commandName} status</code> - 查看状态
-• <code>${commandName} setport [端口]</code> - 修改端口
+<b>🔧 服务管理（仅限收藏夹）：</b>
+• <code>${commandName} install [目录]</code> - 下载最新版安装并注册 systemd 服务、随机生成管理员账号；目录须为绝对路径，省略为 <code>/opt/openlist</code>，填 <code>/data</code> 实际装到 <code>/data/openlist</code>
+• <code>${commandName} update</code> - 更新到最新版并重启服务
+• <code>${commandName} uninstall</code> - 停止服务并删除整个安装目录（含 data 配置，无确认，请先 backup）
+• <code>${commandName} status</code> - 查看服务/端口状态与账号信息
+• <code>${commandName} setport &lt;端口&gt;</code> - 修改配置端口并重启（注意 save 上传与 status 检测固定走 5244，改端口后这两项会失效）
+• <code>${commandName} backup</code> - 把 data 目录备份到 <code>/opt/openlist_backups/backup_时间/</code>
+• <code>${commandName} restore [备份目录名]</code> - 停服务后恢复 data 并启动（省略则用最新备份；只填目录名不填路径，会覆盖现有配置）
 
-• <code>${commandName} backup</code> - 备份配置
-• <code>${commandName} restore [备份名]</code> - 恢复配置
+<b>🔑 账户（仅限收藏夹）：</b>
+• <code>${commandName} admin setuser &lt;用户名&gt;</code> - 修改管理员用户名
+• <code>${commandName} admin setpass &lt;密码&gt;</code> - 修改管理员密码
+• <code>${commandName} admin random</code> - 随机重置管理员账号密码
+• <code>${commandName} login &lt;用户名&gt; &lt;密码&gt;</code> - 手动保存上传用的账号信息（不验证是否正确；密码会明文存服务器，请勿在群组发送）
 
-• <code>${commandName} admin setuser [用户名]</code>
-• <code>${commandName} admin setpass [密码]</code>
-• <code>${commandName} admin random</code>
-• <code>${commandName} login [用户] [密码]</code> - 手动配置账号信息
-• <code>${commandName} setdefault [路径]</code> - 设置默认保存路径 (不填则恢复默认)
-
-• <code>${commandName} save [路径]</code> - (回复文件) 保存到 Openlist 目录 (指定路径则上传到挂载盘)
-
-<b>💡 示例:</b>
-• <code>${commandName} install /data/openlist</code>
-• <code>${commandName} setport 5255</code>
-`;
+<b>📁 文件保存（任意聊天，回复文件/图片/视频后发送）：</b>
+• <code>${commandName} save</code> - 无默认路径时存到服务器 <code>/root/Openlist/</code>；设了默认路径则上传到该 OpenList 目录
+• <code>${commandName} save &lt;OpenList目录&gt;</code> - 上传到指定挂载目录（路径不能含空格；经本机 127.0.0.1:5244 接口，需已保存正确账号）
+• <code>${commandName} setdefault &lt;OpenList目录&gt;</code> - 设置 save 的默认上传目录；不填参数则清空、恢复存本机
+• <code>${commandName}</code>（或未知子命令）- 显示本帮助`;
 
 class OpenListPlugin extends Plugin {
 

@@ -47,7 +47,7 @@ class AffPlugin extends Plugin {
 • <code>${mainPrefix}aff &lt;序号&gt;</code> - 发送指定序号的aff
 • <code>${mainPrefix}aff list</code> - 查看所有已保存的aff
 • <code>${mainPrefix}aff save</code> - 回复一条消息以新增aff
-• <code>${mainPrefix}aff remove &lt;序号&gt;</code> - 删除指定aff`;
+• <code>${mainPrefix}aff remove &lt;序号&gt;</code> - 删除指定aff（别名 rm / del）`;
 
   // 命令处理器
   cmdHandlers = {

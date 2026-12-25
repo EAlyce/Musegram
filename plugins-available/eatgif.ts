@@ -77,8 +77,9 @@ const help_text = `🧩 <b>头像动图表情</b>
 
 <b>用法：</b>
 <code>${commandName} [list|ls|clear|名称]</code>
-• <b>空/ list</b>：查看表情列表
-• <b>生成</b>：回复目标并输入名称`;
+• <b>空 / list / ls</b>：查看表情列表
+• <b>clear</b>：清理缓存并刷新配置
+• <b>生成</b>：回复目标消息并输入名称（用自己与对方头像融合）`;
 
 async function ensureConfig(): Promise<void> {
   if (!config) await loadGifListConfig(baseConfigURL);

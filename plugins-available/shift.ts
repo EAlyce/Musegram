@@ -1046,19 +1046,20 @@ async function isCircularForward(
 const HELP_TEXT = `🚀 <b>转发规则管理插件</b>
 
 <b>📝 基础命令</b>
-• <code>${mainPrefix}shift set &lt;源&gt; &lt;目标&gt; [选项]</code> - 设置转发规则
-• <code>${mainPrefix}shift list</code> - 查看所有规则  
-• <code>${mainPrefix}shift del &lt;序号&gt;</code> - 删除规则
+• <code>${mainPrefix}shift set &lt;源&gt; &lt;目标&gt; [选项]</code> - 设置转发规则（别名 s；源/目标为 @用户名、对话ID，目标可带 |TopicID）
+• <code>${mainPrefix}shift set &lt;目标&gt; [选项]</code> - 以当前对话为源设置规则
+• <code>${mainPrefix}shift list</code> - 查看所有规则（别名 ls）
+• <code>${mainPrefix}shift del &lt;序号&gt;</code> - 删除规则（别名 delete/d）
 • <code>${mainPrefix}shift pause &lt;序号&gt;</code> - 暂停规则
 • <code>${mainPrefix}shift resume &lt;序号&gt;</code> - 恢复规则
 • <code>${mainPrefix}shift stats</code> - 查看转发统计
 
-<b>🔍 过滤命令（黑名单模式）</b>
+<b>🔍 过滤命令（黑名单模式，别名 f）</b>
 • <code>${mainPrefix}shift filter &lt;序号&gt; add &lt;关键词&gt;</code> - 添加过滤词
 • <code>${mainPrefix}shift filter &lt;序号&gt; del &lt;关键词&gt;</code> - 删除过滤词  
 • <code>${mainPrefix}shift filter &lt;序号&gt; list</code> - 查看过滤词
 
-<b>✅ 白名单命令（白名单模式）</b>
+<b>✅ 白名单命令（白名单模式，别名 wl）</b>
 • <code>${mainPrefix}shift whitelist &lt;序号&gt; enable</code> - 启用白名单模式
 • <code>${mainPrefix}shift whitelist &lt;序号&gt; disable</code> - 禁用白名单模式
 • <code>${mainPrefix}shift whitelist &lt;序号&gt; add &lt;正则&gt;</code> - 添加白名单正则
@@ -1070,11 +1071,12 @@ const HELP_TEXT = `🚀 <b>转发规则管理插件</b>
 • 链接：仅转发含链接 / 排除含链接（URL、t.me、文本链接都算）
 • 文件后缀仅/排除、文件大小范围（MB）、仅原创/仅转发来的
 • 自定义文件后缀：换后缀或追加后缀（下载重传，只改文件名不转码）
+• 命令行写法（加在 set 选项里）：<code>link:only|exclude</code>、<code>ext:apk,zip</code>、<code>noext:exe</code>、<code>customext:zip</code>（换）/<code>customext+:zip</code>（追加）、<code>sender:human|bot|channel|self</code>、<code>from:@user</code>/<code>nofrom:@user</code>、<code>minmb:1</code>、<code>maxmb:100</code>、<code>origin:original|forwarded</code>
 
 <b>💾 数据管理</b>
 • <code>${mainPrefix}shift migrate</code> - 迁移到lowdb数据库
 • <code>${mainPrefix}shift export</code> - 导出规则配置(Base64编码)
-• <code>${mainPrefix}shift import</code> - 导入规则配置(覆盖模式)
+• <code>${mainPrefix}shift import</code> - 导入规则配置(覆盖模式，Base64 数据写在第二行，上限 1MB)
 • <code>${mainPrefix}shift clean</code> - 清理损坏的规则数据
 
 <b>🔄 备份功能</b>

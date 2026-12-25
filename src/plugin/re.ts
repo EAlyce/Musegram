@@ -8,7 +8,7 @@ const mainPrefix = prefixes[0];
 
 class RePlugin extends Plugin {
 
-  description: string = `复读\n回复一条消息即可复读\n<code>${mainPrefix}re [消息数] [复读次数]</code>`;
+  description: string = `复读：回复一条消息，把它（及后续消息）原样再发一遍\n<code>${mainPrefix}re</code> - 复读被回复的那条（须回复消息使用）\n<code>${mainPrefix}re [消息数] [复读次数]</code> - 从被回复消息起取 N 条，整组重复 M 次（均默认 1）`;
   cmdHandlers: Record<
     string,
     (msg: Api.Message, trigger?: Api.Message) => Promise<void>

@@ -432,42 +432,44 @@ function buildQuoteHelpText(): string {
   // 完整 helptext 单段进 description；标题外露，板块正文用可折叠 blockquote
   // （.help quote 会整段显示在「功能描述」，不再依赖 help 壳的短「使用方法」）
   return [
-    `本地 glass 渲染：语音/文件/音频行、视频/GIF 角标、转发标签、管理员头衔`,
+    `💬 <b>quote - 语录贴纸生成</b>`,
+    `回复一条消息生成语录贴纸/图片，本地渲染：语音/文件/音频行、视频/GIF 角标、转发标签、管理员头衔。参数可任意组合、顺序不限，未知参数忽略。`,
     ``,
     foldSection(
       `- 基础用法`,
       [
-        `使用 <code>${cmd}</code> 或 <code>${cmdFull}</code> 回复一条消息生成语录贴纸`,
-        `使用 <code>${cmd} [消息数]</code> 连续引用多条（最多 ${MAX_QUOTE_MESSAGES}）`,
-        `使用 <code>${cmd} r</code> / <code>${cmd} reply</code> 在气泡内显示被回复内容`,
+        `回复消息后 <code>${cmd}</code> 或 <code>${cmdFull}</code> - 生成该消息的语录贴纸`,
+        `回复消息后 <code>${cmd} [数量]</code> - 从被回复消息起向后连续引用（最多 ${MAX_QUOTE_MESSAGES} 条）；负数如 <code>${cmd} -3</code> 为向前引用含被回复消息在内的 3 条`,
+        `不回复直接 <code>${cmd} [数量]</code> - 引用命令之前的消息；不带数量时引用命令本身`,
+        `使用 <code>${cmd} r</code> / <code>reply</code> - 在气泡内显示被回复内容`,
       ].join("\n"),
     ),
     ``,
     foldSection(
       `- 输出格式（默认 webp 贴纸）`,
       [
-        `使用 <code>${cmd} webp</code> - 静态 WebP 贴纸（默认）`,
-        `使用 <code>${cmd} image</code> / <code>${cmd} png</code> - 背景大图 (PNG)`,
-        `使用 <code>${cmd} stories</code> - 故事模式 (720×1280 PNG)`,
+        `使用 <code>${cmd} webp</code>（或 <code>quote</code>）- 静态 WebP 贴纸（默认）`,
+        `使用 <code>${cmd} image</code> / <code>img</code> / <code>png</code> - 背景大图 (PNG)`,
+        `使用 <code>${cmd} stories</code>（或 <code>story</code>）- 故事模式 (720×1280 PNG)`,
       ].join("\n"),
     ),
     ``,
     foldSection(
       `- 显示选项`,
       [
-        `使用 <code>${cmd} hidden</code> - 隐藏头像与昵称`,
-        `使用 <code>${cmd} media</code> - 强制附带媒体预览`,
-        `使用 <code>${cmd} crop</code> - 媒体按比例裁剪`,
+        `使用 <code>${cmd} hidden</code>（或 <code>hide</code>/<code>anonymous</code>）- 隐藏头像、昵称与表情状态`,
+        `使用 <code>${cmd} media</code>（或 <code>m</code>）- 强制附带媒体预览（媒体上限 20MB）`,
+        `使用 <code>${cmd} crop</code> - 媒体预览按比例裁剪`,
       ].join("\n"),
     ),
     ``,
     foldSection(
       `- 样式`,
       [
-        `使用 <code>${cmd} #1b1429</code> 或 <code>${cmd} #111/#222</code> - 背景色 / 渐变`,
-        `使用 <code>${cmd} bg random</code> - 随机背景色`,
-        `使用 <code>${cmd} scale 2</code> - 缩放 1–5（默认 2）`,
-        `使用 <code>${cmd} apple</code> / <code>google</code> / <code>twitter</code> / <code>joypixels</code> / <code>blob</code> - Emoji 风格`,
+        `使用 <code>${cmd} #1b1429</code> / <code>#111/#222</code> / <code>bg=#1b1429</code> - 背景色 / 渐变（也可写裸十六进制）`,
+        `使用 <code>${cmd} bg random</code>（或 <code>random</code>）- 随机背景色`,
+        `使用 <code>${cmd} scale 2</code>（或 <code>scale=2</code>/<code>s=2</code>）- 缩放 1–5（默认 2，可带小数）`,
+        `使用 <code>${cmd} apple</code> / <code>google</code> / <code>twitter</code> / <code>joypixels</code> / <code>blob</code> - Emoji 风格（也可写 <code>emoji=apple</code>）`,
       ].join("\n"),
     ),
     ``,
@@ -477,7 +479,7 @@ function buildQuoteHelpText(): string {
         `<code>${cmd} r 3</code>`,
         `<code>${cmd} stories #231d2b/#372e44</code>`,
         `<code>${cmd} image r hidden scale 3</code>`,
-        `<code>${cmd} help</code> - 显示本帮助`,
+        `<code>${cmd} help</code>（或 <code>h</code>/<code>?</code>/<code>帮助</code>）- 显示本帮助`,
       ].join("\n"),
     ),
   ].join("\n");

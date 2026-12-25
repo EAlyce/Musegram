@@ -264,7 +264,7 @@ const help_text = toSimplified(`🎬 <b>视频转音频 AI 助手</b>
  • <b>高质量转换:</b> 将视频的音轨转换为高质量的 MP3 文件。
  • <b>元数据嵌入:</b> AI 模式下，会自动将歌曲名、歌手、专辑和封面嵌入文件。
 
-<b>📝 命令用法:</b>
+<b>📝 命令用法:</b>（均需先回复一条视频消息；视频上限 500 MB）
 
  • <b>AI 智能转换 (推荐):</b>
    <code>${mainPrefix}convert u &lt;歌曲名&gt;</code>

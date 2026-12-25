@@ -158,7 +158,7 @@ function isHiddenCommand(cmd: string): boolean {
 
 class HelpPlugin extends Plugin {
 
-  description = "查看帮助信息和可用命令列表";
+  description = `查看帮助信息和可用命令列表\n<code>${mainPrefix}help</code> - 全部命令与模块总览\n<code>${mainPrefix}help &lt;命令/模块名&gt;</code> - 查看该命令的详细说明\n<code>${mainPrefix}h</code> - 同 help（隐藏别名）`;
 
   hiddenCommands = ["h"];
   cmdHandlers = {

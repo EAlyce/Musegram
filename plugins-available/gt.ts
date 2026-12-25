@@ -177,19 +177,7 @@ ${htmlEscape(translated)}`,
 
 class GtPlugin extends Plugin {
 
-  description: string = `
-谷歌翻译插件：
-- gt [文本] - 翻译为中文（默认）
-- gt en [文本] - 翻译为英文
-
-也可回复一段消息后使用：
-- gt 或 gt en
-
-示例：
-1. gt Hello world
-2. gt en 你好，世界
-3. 回复英文消息后 gt
-  `;
+  description: string = `🌐 <b>谷歌翻译</b>\n\n• <code>gt [文本]</code> - 翻译为中文（默认）\n• <code>gt en [文本]</code> - 翻译为英文\n• 回复一条消息发 <code>gt</code> / <code>gt en</code> - 翻译被回复消息\n• <code>gt help</code> - 查看帮助\n\n文本上限 5000 字符。\n\n示例：<code>gt Hello world</code>、<code>gt en 你好，世界</code>`;
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     gt,
   };

@@ -826,11 +826,11 @@ function isGitHubBot(msg: Api.Message): boolean {
 
 class UpdatePlugin extends Plugin {
   description: string =
-    `更新项目：拉取最新代码并安装依赖\n` +
-    `<code>${mainPrefix}update -f/-force</code> 强制更新（package.json 变更时自动启用）\n` +
-    `<code>${mainPrefix}update auto on</code> / <code>off</code> 自动更新开关（默认关闭）\n` +
+    `更新项目：拉取最新代码并安装依赖\n<code>${mainPrefix}update</code> 更新到最新版\n` +
+    `<code>${mainPrefix}update -f</code> / <code>${mainPrefix}update --force</code> 强制更新（package.json 变更时自动启用）\n` +
+    `<code>${mainPrefix}update auto on</code> / <code>${mainPrefix}update auto off</code> 自动更新开关（默认关闭；<code>${mainPrefix}update auto</code> 查看状态）\n` +
     `<code>${mainPrefix}update autofix</code> 一键修复：移除重名插件 → 硬同步远程代码 → 重启 → 更新插件\n` +
-    `<code>${mainPrefix}update ver</code> / <code>version</code> 查看当前版本`;
+    `<code>${mainPrefix}update ver</code> / <code>${mainPrefix}update version</code> 查看当前版本`;
 
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     update: async (msg) => {

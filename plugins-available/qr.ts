@@ -13,6 +13,9 @@ import { CustomFile } from "teleproto/client/uploads";
 import { safeGetReplyMessage } from "@utils/safeGetMessages";
 
 import { htmlEscape } from "@utils/htmlEscape";
+import { getPrefixes } from "@utils/pluginManager";
+
+const mainPrefix = getPrefixes()[0];
 
 const execFileAsync = promisify(execFile);
 
@@ -199,34 +202,18 @@ async function decodeQRCode(imageBuffer: Buffer): Promise<string[]> {
 
 class QRPlugin extends Plugin {
 
-  description: string = `📱 QR 二维码插件
-从 Python 版本转换而来，支持二维码生成和解码功能。
-使用前请先安装依赖。
+  description: string = `📱 <b>qr - 二维码生成与解码</b>
 
-━━━ 核心功能 ━━━
-• <code>qr &lt;文本&gt;</code> - 直接生成二维码
-• 回复文本消息使用 <code>qr</code> - 将消息内容转为二维码
-• 回复图片使用 <code>qr</code> - 解码图中的二维码内容
+<b>命令：</b>
+• <code>${mainPrefix}qr &lt;文本&gt;</code> - 把文本生成二维码图片（上限 2000 字节；带文本时优先编码，即使同时回复了图片也不解码）
+• 回复文本消息后 <code>${mainPrefix}qr</code> - 把该消息内容生成二维码
+• 回复图片/贴纸/图片文件后 <code>${mainPrefix}qr</code> - 解码图中二维码（图片上限 20MB，最多返回 20 条结果）；以图片为载体、说明文字为 <code>${mainPrefix}qr</code> 时同样解码
+• <code>${mainPrefix}qr</code>（无文本也未回复）- 显示用法提示；注意 <code>${mainPrefix}qr help</code> 会把 help 本身编码成二维码
 
-━━━ 功能特性 ━━━
-• 📱 <b>生成二维码</b> - 将文本转换为二维码图片
-• 🔍 <b>解码二维码</b> - 从图片中识别和解码二维码内容
-• 💬 <b>多种使用方式</b> - 支持命令参数、回复消息等多种交互方式
-
-━━━ 系统依赖 ━━━
-<b>macOS:</b>
-<code>brew install qrencode zbar</code>
-
-<b>Ubuntu/Debian:</b>
-<code>sudo apt-get install qrencode zbar-tools</code>
-
-<b>CentOS/RHEL:</b>
-<code>sudo yum install qrencode zbar</code>
-
-━━━ 使用示例 ━━━
-• 生成二维码: <code>qr Hello World</code>
-• 解码二维码: 回复包含二维码的图片并发送 <code>qr</code>
-• 文本转码: 回复文本消息并发送 <code>qr</code>`;
+<b>系统依赖（生成与解码都需两者齐全）：</b>
+• macOS: <code>brew install qrencode zbar</code>
+• Ubuntu/Debian: <code>sudo apt-get install qrencode zbar-tools</code>
+• CentOS/RHEL: <code>sudo yum install qrencode zbar</code>`;
 
   
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {

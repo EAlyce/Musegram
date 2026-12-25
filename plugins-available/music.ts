@@ -1805,40 +1805,29 @@ class MusicPlugin extends Plugin {
 
   constructor() {
     super();
-    this.description = `🎵 <b>音乐下载助手</b>
+    this.description = `🎵 <b>music - 音乐搜索下载</b>
+
+按歌名在 YouTube 搜索并下载音频发回当前聊天，或直接下载 YouTube 链接的音频（单视频，不下播放列表；文件上限 200MB）。服务器需装有 yt-dlp，ffmpeg 缺失时转码/封面嵌入受限。
 
 <b>使用方法：</b>
-<code>${commandName} 周杰伦 晴天</code> - 搜索下载
-<code>${commandName} https://...</code> - 链接下载
+• <code>${commandName} &lt;歌名/歌手 歌名/歌手 - 歌名&gt;</code> - 搜索下载（取第一个结果）
+• <code>${commandName} &lt;YouTube链接&gt;</code> - 下载该视频音频（仅 youtube.com / youtu.be / music.youtube.com 链接直下，其他链接按关键词搜索）
+• <code>${commandName}</code> / <code>${commandName} help</code> - 显示本帮助
 
-<b>配置管理：</b>
-<code>${commandName} config</code> - 查看当前配置
-<code>${commandName} set cookie [值]</code> - 设置YouTube Cookie
-<code>${commandName} set proxy [地址]</code> - 设置代理服务器
-<code>${commandName} set api_key [密钥]</code> - 设置Gemini API Key
-<code>${commandName} set base_url [地址]</code> - 设置Gemini Base URL
-<code>${commandName} set model [模型]</code> - 设置Gemini模型
-<code>${commandName} set quality [音质]</code> - 自定义音频质量 (如: 320k / 192k / 0..10)
-<code>${commandName} clear</code> - 清理临时文件
+<b>配置管理（也可在面板调整）：</b>
+• <code>${commandName} config</code> - 查看当前配置（Cookie/API Key 只显示是否已设置）
+• <code>${commandName} set cookie &lt;值&gt;</code> - 设置 YouTube Cookie（提升受限视频下载成功率）
+• <code>${commandName} set proxy &lt;地址&gt;</code> - 设置代理（<code>socks5://</code>、<code>socks5h://</code>、<code>http://</code>、<code>https://</code> 开头）
+• <code>${commandName} set api_key &lt;密钥&gt;</code> - 设置 Gemini API Key（可选：无「歌手 - 歌名」格式时用 AI 解析歌名/歌手，提升搜索准确率）
+• <code>${commandName} set base_url &lt;地址&gt;</code> - Gemini 接口地址（须 https，本机可用 http）
+• <code>${commandName} set model &lt;模型&gt;</code> - Gemini 模型名
+• <code>${commandName} set quality &lt;音质&gt;</code> - <code>64k/96k/128k/160k/192k/256k/320k</code> 或 VBR <code>0</code>~<code>10</code>（越小越好），<code>auto</code> 为自动最佳
+• <code>${commandName} clear</code> - 清理下载临时文件
+• 任一配置项设为 <code>none</code>/<code>clear</code>/<code>空</code>/<code>取消</code> 即清空该项
 
-<b>配置说明：</b>
-• <code>cookie</code> - 绕过地区限制，提升下载成功率
-• <code>proxy</code> - 网络代理地址 (如: socks5://127.0.0.1:1080)
-• <code>quality</code> - 音质：支持 <code>320k/256k/192k/128k</code> 等比特率，或 <code>0..10</code> (VBR，数字越小越好)
-
-<b>解决YouTube访问问题：</b>
-
-🚀 <b>方案1 - WARP+ (推荐)：</b>
-<pre>wget -N https://gitlab.com/fscarmen/warp/-/raw/main/menu.sh && bash menu.sh e</pre>
-
-🔧 <b>方案2 - WireProxy：</b>
-<pre># 安装 WireProxy
-wget -N https://gitlab.com/fscarmen/warp/-/raw/main/menu.sh && bash menu.sh w
-
-# 配置代理（WireProxy 默认端口 40000）
-${commandName} set proxy socks5://127.0.0.1:40000</pre>
-
-💡 <i>直接输入歌名即可快速搜索下载</i>`;
+<b>注意事项：</b>
+• 歌名以 <code>config</code>/<code>set</code>/<code>clear</code>/<code>help</code> 开头时会被当作子命令
+• Cookie 与 API Key 会保存在服务器配置中，请勿在公开群组发送设置命令`;
 
     this.downloader = new Downloader();
     this.downloader.cleanCache().catch(() => {});

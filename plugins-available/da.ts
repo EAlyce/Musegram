@@ -17,10 +17,12 @@ const mainPrefix = prefixes[0];
 
 // HTML转义工具（每个插件必须实现）
 // 帮助文档常量
-const help_text = `<b>批量删除</b>
+const help_text = `<b>批量删除自己在当前群的全部历史消息</b>（仅群组可用，不可恢复）
 
-<code>${mainPrefix}da true</code> 开始删除
-<code>${mainPrefix}da stop</code> 停止任务`;
+<code>${mainPrefix}da true</code> 开始删除（true 为确认位，必填）
+<code>${mainPrefix}da stop</code> 停止任务
+<code>${mainPrefix}da status</code> 查看进度（进度同步到收藏夹）
+<code>${mainPrefix}da</code> 查看本帮助`;
 
 // 删除任务状态管理
 interface DeleteTask {
@@ -601,7 +603,7 @@ const da = async (msg: Api.Message) => {
 class DaPlugin extends Plugin {
 
   // 必须在 description 中引用 help_text
-  description: string = `群组消息批量删除插件\n\n${help_text}`;
+  description: string = `批量删除自己在当前群的全部历史消息\n\n${help_text}`;
   
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     da,

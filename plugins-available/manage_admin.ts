@@ -15,11 +15,22 @@ const pluginName = "manage_admin";
 
 const commandName = `${mainPrefix}${pluginName}`;
 
-const help_text = `
-使用 <code>${commandName} add [头衔]</code> 回复一条消息, <code>${commandName} add 用户ID/用户名 [头衔]</code> 提升用户为管理员(若之前不是)并设置/更新/清空头衔(可选), 权限默认只有 ban
-使用 <code>${commandName} rm/remove</code> 回复一条消息, <code>${commandName} rm/remove 用户ID/用户名</code> 将用户移除管理员
-<code>${commandName} ls/list</code> 查看当前对话所有管理员
-`;
+const help_text = `👮 <b>manage_admin - 管理当前群组/频道管理员</b>
+
+须在群组/频道内使用，且当前账号需有相应的管理员任免权限。
+
+<b>命令：</b>
+• 回复目标消息后 <code>${commandName} add [头衔]</code> - 设为管理员并设置头衔
+• <code>${commandName} add &lt;用户ID/@用户名&gt; [头衔]</code> - 同上（<code>set</code> 为别名）
+• 回复目标消息后 <code>${commandName} rm</code> - 移除管理员
+• <code>${commandName} rm &lt;用户ID/@用户名&gt;</code> - 同上（<code>remove</code>/<code>del</code> 为别名）
+• <code>${commandName} ls</code> - 查看当前对话管理员及头衔（<code>list</code> 为别名；仅超级群/频道，最多列 200 人）
+• <code>${commandName}</code>（或未知子命令）- 显示本帮助
+
+<b>注意事项：</b>
+• <code>add</code> 无论目标此前是否为管理员，都会把其权限重置为仅「封禁用户」；不填头衔即清空头衔，头衔可含空格、超过 16 字会被截断
+• 普通群组不支持细粒度权限与头衔，<code>add</code>/<code>rm</code> 只切换管理员身份
+• 回复消息时以被回复者为目标，命令里再写的用户参数会被当作头衔的一部分；匿名管理员无法作为目标`;
 
 function codeTag(text: string | number): string {
   return `<code>${htmlEscape(String(text))}</code>`;

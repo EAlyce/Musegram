@@ -319,7 +319,7 @@ const help_text = `<code>${mainPrefix}bf</code> 备份 plugins + assets 目录
 <code>${mainPrefix}bf set 对话ID</code> - 设置备份发送到的目标对话
 <code>${mainPrefix}bf to 对话ID</code> - 仅本次备份发送到目标对话
 <code>${mainPrefix}bf del 对话ID/all</code> - 删除备份发送到的目标对话
-<code>${mainPrefix}hf</code> 恢复备份`;
+<code>${mainPrefix}hf</code> - 回复 .tar.gz 备份文件消息后发送，恢复备份并自动重载插件（<code>${mainPrefix}hf help</code> 看说明）`;
 
 // 插件类
 class BfPlugin extends Plugin {

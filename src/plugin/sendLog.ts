@@ -232,7 +232,7 @@ const fn = async (msg: Api.Message) => {
 
 class SendLogPlugin extends Plugin {
 
-  description: string = `发送日志文件到收藏夹或自定义目标\n<code>${mainPrefix}sendlog</code> 发送日志文件\n<code>${mainPrefix}sendlog set &lt;对话 ID|@用户名|me&gt;</code> 设置发送目标 (默认 me)\n<code>${mainPrefix}sendlog clean</code> 清理日志文件\n日志等级用 <code>${mainPrefix}loglevel</code>`;
+  description: string = `发送日志文件到收藏夹或自定义目标\n<code>${mainPrefix}sendlog</code> 发送日志文件\n<code>${mainPrefix}sendlog set &lt;对话 ID|@用户名|me&gt;</code> 设置发送目标 (默认 me)\n<code>${mainPrefix}sendlog clean</code> 清理日志文件\n<code>${mainPrefix}log</code> - 同 sendlog（别名）\n日志等级用 <code>${mainPrefix}loglevel</code>`;
   hiddenCommands = ["log"];
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     sendlog: fn,

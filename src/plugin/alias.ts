@@ -120,7 +120,7 @@ class AliasPlugin extends Plugin {
   description: string = `插件命名重命名
 <code>${mainPrefix}alias set a b</code> - 使用别名 <code>a</code> 执行 <code>b</code>（同一原命令只保留一个别名，新设置会覆盖旧别名）
 <code>${mainPrefix}alias del a</code> - 删除别名
-<code>${mainPrefix}alias ls</code> - 查看所有别名`;
+<code>${mainPrefix}alias ls</code> - 查看所有别名（别名 list；无参数显示本帮助）`;
 
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     alias: async (msg) => {

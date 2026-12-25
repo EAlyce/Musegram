@@ -212,11 +212,11 @@ function helpText(): string {
 <code>${PREFIX}checkin reset</code> 重置今日状态并重新排期
 
 <b>目标</b>
-<code>${PREFIX}checkin add [ID] [名称] [目标] [data:回调|text:按钮]</code> 然后<b>回复提示消息</b>发送签到命令
-<code>${PREFIX}checkin del [ID]</code>
-<code>${PREFIX}checkin list</code>
-<code>${PREFIX}checkin toggle [ID]</code>
-<code>${PREFIX}checkin test [ID]</code>
+<code>${PREFIX}checkin add [ID] [名称] [目标] [data:回调|text:按钮]</code> 然后<b>回复提示消息</b>发送签到命令（目标为 @机器人/群组；data/text 为可选按钮点击方式）
+<code>${PREFIX}checkin del [ID]</code> 删除目标
+<code>${PREFIX}checkin list</code> 列出目标
+<code>${PREFIX}checkin toggle [ID]</code> 启用/停用目标
+<code>${PREFIX}checkin test [ID]</code> 立即测试单个目标
 
 <b>设置</b>
 <code>${PREFIX}checkin set time [HH:MM]</code> 开始时间

@@ -20,17 +20,24 @@ const pluginName = "netease";
 const commandName = `${mainPrefix}${pluginName}`;
 
 const help_text = `
-依赖 @Music163bot
+🎧 <b>netease - 网易云音乐搜索下载</b>
 
-<code>${commandName} 关键词</code> 按关键词搜索并返回音频
-<code>${commandName} 链接</code> 解析网易云链接并返回音频
-<code>${commandName} ID</code> 通过歌曲ID返回音频
+依赖第三方 bot @Music163bot：把关键词/歌曲 ID 发给它，自动点选第一个结果并把音频发回当前聊天。
 
-示例：
-<code>${commandName} 晴天</code>
-<code>${commandName} https://music.163.com/#/song?id=123456</code>
-<code>${commandName} 123456</code>
-`;
+<b>命令：</b>
+• <code>${commandName} &lt;关键词&gt;</code> - 按关键词搜索（可含空格）
+• <code>${commandName} &lt;歌曲ID&gt;</code> - 纯数字按歌曲 ID 获取（纯数字关键词无法按歌名搜索）
+• <code>${commandName} &lt;网易云链接&gt;</code> - 解析链接中的歌曲 ID（支持 <code>music.163.com/#/song?id=…</code> 与 <code>/song/…</code> 形式；短链无法解析时按关键词搜索）
+• <code>${commandName}</code>（无参数）- 显示本帮助
+
+<b>示例：</b>
+• <code>${commandName} 晴天</code>
+• <code>${commandName} https://music.163.com/#/song?id=123456</code>
+• <code>${commandName} 123456</code>
+
+<b>注意事项：</b>
+• 每次使用都会解除拉黑、永久静音并启动 @Music163bot，关键词会发送给该 bot
+• 只取第一个搜索结果，不提供候选列表选择`;
 
 function getRemarkFromMsg(msg: Api.Message | string, n: number): string {
   return (typeof msg === "string" ? msg : msg?.message || "")
@@ -184,7 +191,7 @@ async function fetchAndSendAudio(
 
 class NeteasePlugin extends Plugin {
 
-  description: string = `\nnetease\n\n${help_text}`;
+  description: string = `网易云音乐搜索下载（依赖 @Music163bot）\n\n${help_text}`;
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     netease: async (msg: Api.Message) => {
       const keyword = getRemarkFromMsg(msg, 0);

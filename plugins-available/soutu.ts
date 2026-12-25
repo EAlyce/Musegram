@@ -18,12 +18,12 @@ const help_text = `🖼️ <b>搜图插件</b>
 <code>${mainPrefix}${pluginName}</code> - 回复一张图片并使用此命令
 
 <b>功能:</b>
-回复一张图片并发送 <code>${mainPrefix}${pluginName}</code> 命令，插件会自动将其上传到临时图床 (0x0.st) 并生成 Google 和 Yandex 的搜图链接。
+回复一张图片并发送 <code>${mainPrefix}${pluginName}</code> 命令，插件会自动将其上传到临时图床 (0x0.st) 并生成 Google Lens 和 Yandex 的搜图链接。仅支持回复普通图片消息（文件形式发送的图片不算）。
 文件默认有效期约为30天。
 
 <b>命令:</b>
 • <code>${mainPrefix}${pluginName}</code> - 搜索图片（需要回复图片）
-• <code>${mainPrefix}${pluginName} help</code> - 显示此帮助消息`;
+• <code>${mainPrefix}${pluginName} help</code> - 显示此帮助消息（别名 h）`;
 
 class SoutuPlugin extends Plugin {
 

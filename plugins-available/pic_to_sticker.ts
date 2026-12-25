@@ -31,39 +31,27 @@ interface PicToStickerConfig {
 
 class PicToStickerPlugin extends Plugin {
 
-  private help_text = `🖼️ <b>图片转贴纸工具</b>
+  private help_text = `🖼️ <b>pic_to_sticker - 图片转贴纸</b>
 
-<b>📝 功能：</b>
-• 将图片转换为高质量贴纸
-• 支持多种图片格式（JPG/PNG/GIF/WEBP）
-• 自动优化贴纸尺寸和质量
-• 支持自定义表情和背景
-• 批量处理多张图片
+把 Telegram 图片消息转成方形贴纸发送（等比缩放后以背景补边）。命令 <code>${mainPrefix}pic_to_sticker</code> 与 <code>${mainPrefix}pts</code> 等价。
 
 <b>🔧 使用：</b>
-• <code>${mainPrefix}pts</code> - 转换回复的图片
-• <code>${mainPrefix}pts [表情]</code> - 使用自定义表情
-• <code>${mainPrefix}pts config</code> - 查看/修改配置
-• <code>${mainPrefix}pts batch</code> - 批量转换（回复多张图片）
+• 回复图片后 <code>${mainPrefix}pts</code> - 用默认表情转换
+• 回复图片后 <code>${mainPrefix}pts [表情]</code> - 指定贴纸关联表情
+• 回复相册（多图）中任意一张后 <code>${mainPrefix}pts batch</code> - 批量转换相册图片（最多 10 张，用默认表情）；回复单图则只转该图
+• <code>${mainPrefix}pts config</code> - 查看当前配置
+• <code>${mainPrefix}pts help</code>（或 <code>h</code>）- 显示本帮助
 
-<b>⚙️ 配置选项：</b>
-• <code>${mainPrefix}pts config emoji [表情]</code> - 设置默认表情
-• <code>${mainPrefix}pts config size [256-512]</code> - 设置贴纸尺寸
-• <code>${mainPrefix}pts config quality [1-100]</code> - 设置质量
-• <code>${mainPrefix}pts config bg [transparent/white/black]</code> - 设置背景
-• <code>${mainPrefix}pts config auto [on/off]</code> - 自动删除原消息
+<b>⚙️ 配置（命令修改，格式/压缩级别在面板改）：</b>
+• <code>${mainPrefix}pts config emoji [表情]</code> - 默认表情（默认 🙂）
+• <code>${mainPrefix}pts config size [256-512]</code> - 贴纸边长像素（默认 512）
+• <code>${mainPrefix}pts config quality [1-100]</code> - WebP 质量（默认 90）
+• <code>${mainPrefix}pts config bg [transparent/white/black]</code> - 补边背景（默认 transparent，<code>background</code> 为别名）
+• <code>${mainPrefix}pts config auto [on/off]</code> - 转换后自动删除命令消息（默认 on；不删除原图）
 
-<b>💡 示例：</b>
-• <code>${mainPrefix}pts</code> - 使用默认设置转换
-• <code>${mainPrefix}pts 😎</code> - 使用太阳镜表情
-• <code>${mainPrefix}pts config emoji 🔥</code> - 设置默认表情为火焰
-• <code>${mainPrefix}pts batch</code> - 批量转换多张图片
-
-<b>📌 提示：</b>
-• 支持回复图片消息或直接发送图片
-• GIF动图将转换为动态贴纸
-• 自动保持图片透明背景
-• 智能压缩确保最佳质量`;
+<b>📌 注意事项：</b>
+• 只处理图片消息（相册/压缩图），以文件形式发送的 JPG/PNG/GIF 不处理；图片上限 20MB
+• 输出默认 WebP，面板可改 PNG 及压缩级别；透明背景在 bg 为 transparent 时保留`;
 
   description = this.help_text;
   private configPath: string;
@@ -656,9 +644,9 @@ class PicToStickerPlugin extends Plugin {
       },
       {
             "key": "autoDelete",
-            "label": "自动删除原图",
+            "label": "自动删除命令消息",
             "type": "boolean",
-            "description": "转换后自动删除原始图片"
+            "description": "转换后自动删除 pts 命令消息（不删除原图）"
       },
       {
             "key": "compressionLevel",
@@ -667,7 +655,7 @@ class PicToStickerPlugin extends Plugin {
             "min": 0,
             "max": 9,
             "default": 6,
-            "description": "PNG 压缩级别，0=无压缩，9=最大压缩"
+            "description": "压缩级别 0~9：PNG 为压缩等级，WebP 为压缩努力程度"
       }
 ],
     // Panel must read/write the live in-memory config: a separate db

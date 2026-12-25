@@ -31,28 +31,25 @@ const pluginName = "parsehub";
 const commandName = `${mainPrefix}${pluginName}`;
 
 const helpText = `
-依赖 @ParseHubot
+🔗 <b>parsehub - 链接解析下载</b>
 
-1) 直接命令：<code>${commandName} 链接</code>
-2) 回复消息后使用：在含链接的消息上回复 <code>${commandName}</code>
+依赖第三方 bot @ParseHubot：把链接发给它解析，再把返回的媒体/文字转发回当前聊天（链接会发送给该 bot）。
 
-目前支持的平台:
-抖音视频|图文
-哔哩哔哩视频|动态
-YouTube
-YouTube Music
-TikTok视频|图文
-小红书视频|图文
-Twitter视频|图文
-百度贴吧视频|图文
-Facebook视频
-微博视频|图文
-Instagram视频|图文
+<b>命令：</b>
+• <code>${commandName} &lt;链接&gt;</code> - 解析链接（支持 http/https 与 www. 开头；一条命令只处理第一个链接）
+• 回复含链接的消息后 <code>${commandName}</code> - 解析被回复消息中的链接（命令与被回复消息都有链接时以命令中的第一个为准）
+• <code>${commandName}</code>（无链接）- 显示本帮助
 
-示例：
-<code>${commandName} https://twitter.com/user/status/123</code>
-<code>${commandName} https://www.instagram.com/p/xxxx/</code>
-`.trim();
+<b>平台（以 @ParseHubot 实际支持为准）：</b>
+抖音视频|图文、哔哩哔哩视频|动态、YouTube、YouTube Music、TikTok视频|图文、小红书视频|图文、Twitter视频|图文、百度贴吧视频|图文、Facebook视频、微博视频|图文、Instagram视频|图文
+
+<b>示例：</b>
+• <code>${commandName} https://twitter.com/user/status/123</code>
+• <code>${commandName} https://www.instagram.com/p/xxxx/</code>
+
+<b>注意事项：</b>
+• 同时只能跑一个解析任务，忙时需等上一个完成；等待结果最长约 10 分钟，bot 持续报告进度时可延长
+• 首次使用会解除拉黑、永久静音并启动 @ParseHubot`.trim();
 
 let hasStartedBot = false;
 let botPrepared = false; // unblock+mute only once per process, not per command
@@ -438,7 +435,7 @@ async function relayParseResult(
 
 class ParseHubPlugin extends Plugin {
 
-  description: string = `\n${pluginName}\n\n${helpText}`;
+  description: string = `链接解析下载（依赖 @ParseHubot）\n\n${helpText}`;
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     parsehub: async (msg: Api.Message) => {
       const rawText = msg.message || "";

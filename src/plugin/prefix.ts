@@ -10,9 +10,9 @@ const mainPrefix = prefixes[0];
 const help_text = `🛠 <b>前缀管理</b>
 
 • <code>${htmlEscape(mainPrefix)}prefix</code> - 查看当前前缀
-• <code>${htmlEscape(mainPrefix)}prefix set [前缀...]</code> - 设置并持久化
-• <code>${htmlEscape(mainPrefix)}prefix add [前缀...]</code> - 追加前缀
-• <code>${htmlEscape(mainPrefix)}prefix del [前缀...]</code> - 删除前缀`;
+• <code>${htmlEscape(mainPrefix)}prefix set &lt;前缀...&gt;</code> - 整体替换为所给前缀并持久化到 .env（空格分隔可多个，第一个为主前缀）
+• <code>${htmlEscape(mainPrefix)}prefix add &lt;前缀...&gt;</code> - 追加前缀
+• <code>${htmlEscape(mainPrefix)}prefix del &lt;前缀...&gt;</code> - 删除前缀（至少保留一个）`;
 
 class PrefixPlugin extends Plugin {
 

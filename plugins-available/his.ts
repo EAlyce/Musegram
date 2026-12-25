@@ -22,22 +22,23 @@ const mainPrefix = prefixes[0];
 // 帮助文本定义（必需）
 const help_text = `📜 <b>消息历史查询</b>
 
+在当前聊天中查询指定发送者最近的消息（每条只显示前 50 字，群组/超级群中附原消息链接）。
+
 <b>使用方法：</b>
-• <code>${mainPrefix}his</code> - 回复消息时查询该用户历史
-• <code>${mainPrefix}his &lt;目标&gt;</code> - 查询目标的消息历史
-• <code>${mainPrefix}his &lt;目标&gt; &lt;数量&gt;</code> - 查询指定数量消息
-• <code>${mainPrefix}his &lt;数量&gt;</code> - 回复消息时查询指定数量
+• 回复某条消息后 <code>${mainPrefix}his</code> - 查询被回复者最近 30 条
+• 回复某条消息后 <code>${mainPrefix}his &lt;数量&gt;</code> - 查询指定数量
+• <code>${mainPrefix}his &lt;目标&gt;</code> - 查询目标最近 30 条
+• <code>${mainPrefix}his &lt;目标&gt; &lt;数量&gt;</code> - 查询目标指定数量
+• <code>${mainPrefix}his help</code>（或 <code>h</code>）- 显示本帮助
 
 <b>示例：</b>
-• 回复消息后：<code>${mainPrefix}his</code>
 • <code>${mainPrefix}his @username</code>
 • <code>${mainPrefix}his 123456789 10</code>
 • 回复消息后：<code>${mainPrefix}his 5</code>
 
 <b>注意事项：</b>
-• 仅限群组使用
-• 默认查询30条消息
-• 目标可以是用户名、用户ID或频道ID`;
+• 数量默认 30，上限 100；目标可填用户名、用户 ID 或频道 ID（以当前账号能解析到的为准）
+• 只查当前聊天内的历史；媒体消息以 [图片]/[视频] 等类型标签加说明文字显示`;
 
 // 媒体类型映射
 const MEDIA_TYPES: Record<string, string> = {

@@ -398,7 +398,7 @@ const help_text = `🔐 <b>SSH管理插件</b>
 • <code>${mainPrefix}ssh keys export</code> - 导出密钥三件套（公钥/私钥/ppk，甲骨文格式）
 
 <b>服务器配置：</b>
-• <code>${mainPrefix}ssh passwd &lt;新密码&gt;</code> - 修改root密码
+• <code>${mainPrefix}ssh passwd &lt;新密码&gt;</code> - 修改root密码（别名 password）
 • <code>${mainPrefix}ssh port &lt;端口号&gt;</code> - 修改SSH端口
 • <code>${mainPrefix}ssh pwauth on</code> - 开启密码登录
 • <code>${mainPrefix}ssh pwauth off</code> - 关闭密码登录
@@ -412,7 +412,7 @@ const help_text = `🔐 <b>SSH管理插件</b>
 • <code>${mainPrefix}ssh restart</code> - 重启SSH服务
 
 <b>管理命令：</b>
-• <code>${mainPrefix}ssh set me</code> - 重置为默认发送到收藏夹
+• <code>${mainPrefix}ssh set me</code> - 密钥包接收目标设为收藏夹（私钥包只发收藏夹，其他会话会被拒绝）
 • <code>${mainPrefix}ssh info</code> - 查看SSH状态和配置
 • <code>${mainPrefix}ssh help</code> - 查看帮助`;
 

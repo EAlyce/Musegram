@@ -468,7 +468,11 @@ async function bootstrapTasks() {
 // 启动时注册历史任务（异步，不阻塞加载）
 bootstrapTasks();
 
-const help_text = `▎定时复制
+const help_text = `▎说明
+
+<code>${mainPrefix}acron</code> 查看本帮助。Cron 为 6 段：秒 分 时 日 月 周，如 <code>0 0 2 * * *</code> 表示每天 2 点；时区与失败重试可在面板配置。
+
+▎定时复制
 
 每天2点复制发送到指定对话(可指定话题或回复消息)
 
@@ -497,9 +501,9 @@ const help_text = `▎定时复制
 
 ▎定时正则删除
 
-每天2点删除指定ID或@name的对话中的最近的 100 条消息中 内容符合正则表达式的消息
+每天2点删除指定ID或@name的对话中、最近若干条消息里内容符合正则表达式的消息（条数自定）
 
-• <code>${mainPrefix}acron del_re 0 0 2 * * * 对话ID/@name 100 /^test/i [备注]</code>
+• <code>${mainPrefix}acron del_re 0 0 2 * * * 对话ID/@name 条数 /^test/i [备注]</code>
 
 ▎定时置顶/取消置顶
 

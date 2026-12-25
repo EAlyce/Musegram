@@ -13,24 +13,23 @@ const codeTag = (text: string | number): string => `<code>${htmlEscape(String(te
 const prefixes = getPrefixes();
 const mainPrefix = prefixes[0];
 
-const help_text = `🆔 <b>用户信息查询插件</b>
+const help_text = `🆔 <b>用户信息查询</b>
+
+查询用户、频道或群组的基本资料。
 
 <b>使用方式：</b>
 • <code>${mainPrefix}ids</code> - 显示自己的信息
-• <code>${mainPrefix}ids @用户名</code> - 查询指定用户信息
-• <code>${mainPrefix}ids 用户ID</code> - 通过ID查询用户信息
-• 回复消息后使用 <code>${mainPrefix}ids</code> - 查询被回复用户信息
+• 回复消息后 <code>${mainPrefix}ids</code> - 查询被回复消息的发送者
+• <code>${mainPrefix}ids &lt;目标&gt;</code> - 查询指定目标
+• <code>${mainPrefix}ids help</code>（或 <code>h</code>）- 显示本帮助
 
-<b>显示信息包括：</b>
-• 用户名和显示名称
-• 用户ID、注册时间、DC
-• <b>入群时间</b>（仅群组有效）
-• 共同群组数量
-• 用户简介
-• 三种跳转链接
+<b>目标格式：</b>
+• <code>@用户名</code>、裸用户名、<code>https://t.me/用户名</code>、<code>tg://user?id=数字ID</code>
+• 用户 ID、频道/群组 ID（负数）
 
-<b>支持格式：</b>
-• @用户名、用户名、t.me 链接、用户ID、频道ID、回复消息`;
+<b>显示信息：</b>
+• 用户：显示名、全部用户名、ID、注册年月（官方字段优先，否则按 ID 估算并标注）、头像 DC、共同群数、在线状态、简介、跳转链接；在群内查询时另显示入群时间（如可获取）；bot/Premium/已验证/诈骗/已注销等状态标签、联系人关系、已被拉黑、电话（如可见）按实际有无显示
+• 频道/群组：类型、用户名、ID、创建时间、头像 DC、成员数、简介与链接（如有）`;
 
 type CacheEntry = { at: number; value: any };
 const CACHE_TTL_MS = 60_000;

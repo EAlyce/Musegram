@@ -191,7 +191,7 @@ function spawnController(source: MusegramVersion, target: MusegramVersion): void
 
 const plugin = new (class extends Plugin {
   name = "switch";
-  description = "版本切换：.switch go 直切另一版本（session 转换，插件配置迁移）";
+  description = `版本切换：在两个 Musegram 版本间互切（session 直转不重新登录，插件配置迁移）\n<code>${mainPrefix}switch go</code> - 切到另一个版本（再切回来同样发 go）\n<code>${mainPrefix}switch status</code> - 查看当前版本与切换状态\n<code>${mainPrefix}switch</code> / <code>${mainPrefix}switch help</code> - 本帮助。无需 login/code/password/revert。`;
 
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     switch: async (msg) => {

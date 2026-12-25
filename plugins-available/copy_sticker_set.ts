@@ -29,7 +29,7 @@ class CopyStickerSetPlugin extends Plugin {
   description: string = `📦 <b>复制贴纸包</b><br/><br/>
 <b>命令格式</b><br/>
 • <code>${mainPrefix}copy_sticker_set ＜贴纸包＞ [自定义名称] [limit=数字]</code><br/>
-• <code>.css ＜贴纸包＞ [自定义名称] [limit=数字]</code><br/><br/>
+• <code>${mainPrefix}css ＜贴纸包＞ [自定义名称] [limit=数字]</code><br/><br/>
 <b>参数说明</b><br/>
 • <code>＜贴纸包＞</code> - 贴纸包链接或短名称（必填）<br/>
 • <code>[自定义名称]</code> - 新贴纸包的标题（可选）<br/>
@@ -71,7 +71,7 @@ class CopyStickerSetPlugin extends Plugin {
            text: "📋 <b>复制贴纸包使用说明</b><br/><br/>" +
                  "<b>命令格式</b><br/>" +
                  `<code>${mainPrefix}copy_sticker_set ＜贴纸包＞ [自定义名称] [limit=数字]</code><br/>` +
-                 "<code>.css ＜贴纸包＞ [自定义名称] [limit=数字]</code><br/><br/>" +
+                 `<code>${mainPrefix}css ＜贴纸包＞ [自定义名称] [limit=数字]</code><br/><br/>` +
                  "<b>参数说明</b><br/>" +
                  "• <code>＜贴纸包＞</code> - 贴纸包链接或短名称（必填）<br/>" +
                  "• <code>[自定义名称]</code> - 新贴纸包的标题（可选）<br/>" +

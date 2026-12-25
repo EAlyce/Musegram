@@ -11,6 +11,8 @@ import { htmlEscape } from "@utils/htmlEscape";
 import { getPrefixes } from "@utils/pluginManager";
 import { banUser } from "@utils/banUtils";
 
+const mainPrefix = getPrefixes()[0];
+
 interface KeywordTaskData {
   task_id?: number;
   cid: number;
@@ -663,6 +665,73 @@ function parseTaskIds(idsStr: string): number[] {
   return result;
 }
 
+const help_text = `🔑 <b>keyword - 关键词自动回复/处置</b>
+
+在当前聊天添加任务后，他人消息（正文或媒体说明）命中关键词即自动回复，并可删除原消息、封禁或限制发送者。自己发出的消息不触发。面板可调总开关与冷却（默认开启、冷却 5 秒：同一任务对同一用户在冷却内只触发一次），任务增删在聊天内用命令。
+
+<b>📋 基础命令：</b>
+• <code>${mainPrefix}keyword</code> / <code>help</code> / <code>h</code> - 显示本帮助
+• <code>${mainPrefix}keyword list</code> - 查看当前聊天的任务（ID · 关键词 · 回复内容）
+• <code>${mainPrefix}keyword list all</code> - 查看所有聊天的任务（另含聊天 ID）
+• <code>${mainPrefix}keyword rm 1,2,3</code> - 按 ID 批量删除任务（英文逗号分隔）
+• <code>${mainPrefix}keyword alias</code> - 查看当前聊天继承了哪个聊天的任务
+• <code>${mainPrefix}keyword alias &lt;聊天ID&gt;</code> - 继承该聊天的任务（与本聊天任务同时检查，只继承一层，不能继承自己）
+• <code>${mainPrefix}keyword alias rm</code> - 删除继承设置
+
+<b>📝 添加任务（在目标聊天内发送，各段以单独一行 +++ 分隔）：</b>
+<code>${mainPrefix}keyword 关键词
++++
+回复内容
++++
+匹配选项
++++
+执行动作
++++
+回复延迟删除秒数
++++
+原消息延迟删除秒数</code>
+后四段可省略；省略时默认包含匹配、回复触发消息、不删除、不封禁/限制。
+
+<b>🎯 匹配选项（第 3 段，空格分隔）：</b>
+• <code>include</code> - 包含匹配（默认）
+• <code>exact</code> - 整条消息精确匹配（与 include 不能同写）
+• <code>regexp</code> - 正则匹配（只查消息前 2000 字；正则上限 200 字，禁止嵌套量词/回溯引用/环视）
+• <code>case</code> - 区分大小写（默认不区分）
+• <code>ignore_forward</code> - 忽略转发消息
+
+<b>⚡ 执行动作（第 4 段，空格分隔）：</b>
+• <code>reply</code> - 以回复形式发送回复内容（此项写不写都会以回复形式发送，无法关闭；回复内容为空时不发送）
+• <code>delete</code> - 删除触发消息
+• <code>ban&lt;秒&gt;</code> - 封禁发送者，如 <code>ban3600</code>（60~31622400 秒，需管理员封禁权限）
+• <code>restrict&lt;秒&gt;</code> - 限制发送者发言等权限，如 <code>restrict600</code>（范围同上；与 ban 同写时只执行 ban）
+• 第 5/6 段为延迟删除秒数（0~86400，0 或省略为不延迟删除；原消息延迟删除只在写了 delete 时生效）
+
+<b>🔤 回复内容变量（每种只替换第一次出现）：</b>
+• <code>$mention</code> - @提及触发用户
+• <code>$code_id</code> - 触发用户 ID
+• <code>$code_name</code> - 触发用户名字
+• <code>$delay_delete</code> - 回复延迟删除秒数
+
+<b>📖 示例：</b>
+<code>${mainPrefix}keyword 你好
++++
+欢迎！$mention</code>
+
+<code>${mainPrefix}keyword \\d{11}
++++
+🚫 请勿发送手机号码
++++
+regexp
++++
+reply delete
++++
+10</code>
+
+<b>⚠️ 注意事项：</b>
+• 关键词上限 500 字、回复上限 4000 字、任务总数上限 500 个；删除最大 ID 的任务后该 ID 可能被新任务复用
+• 正则按 JavaScript 语法书写，如 <code>\\d</code> 表示数字
+• 封禁/限制需要当前账号在该群有相应管理员权限`;
+
 const keyword = async (msg: Api.Message) => {
   try {
     const messageText = msg.message || "";
@@ -672,100 +741,7 @@ const keyword = async (msg: Api.Message) => {
       spaceIndex !== -1 ? messageText.substring(spaceIndex + 1) : "";
 
     if (args.length === 0 || args[0] === "h" || args[0] === "help") {
-      const helpText = `🔧 <b>关键词回复插件 - 完整使用指南</b>
-
-<b>📋 基础命令：</b>
-<code>keyword list</code> - 查看当前群组的关键词任务
-<code>keyword list all</code> - 查看所有群组的关键词任务
-<code>keyword rm 1,2,3</code> - 删除指定ID的任务
-<code>keyword alias</code> - 查看当前群组继承设置
-<code>keyword alias 123456</code> - 设置继承其他群组的关键词
-<code>keyword alias rm</code> - 删除继承设置
-
-<b>📝 添加关键词任务格式：</b>
-<code>keyword 关键词内容
-+++
-回复消息内容
-+++
-匹配选项
-+++
-执行动作
-+++
-延迟删除秒数
-+++
-原消息延迟删除秒数</code>
-
-<b>🎯 匹配选项（第3段，空格分隔）：</b>
-• <code>include</code> - 包含匹配（默认）
-• <code>exact</code> - 精确匹配
-• <code>regexp</code> - 正则表达式匹配
-• <code>case</code> - 区分大小写
-• <code>ignore_forward</code> - 忽略转发消息
-
-<b>⚡ 执行动作（第4段，空格分隔）：</b>
-• <code>reply</code> - 回复消息（默认）
-• <code>delete</code> - 删除触发消息
-• <code>ban300</code> - 封禁用户300秒
-• <code>restrict600</code> - 限制用户600秒
-
-<b>🔤 消息变量：</b>
-• <code>$mention</code> - @提及用户
-• <code>$code_id</code> - 用户ID
-• <code>$code_name</code> - 用户姓名
-• <code>$delay_delete</code> - 延迟删除时间
-
-<b>📖 使用示例：</b>
-
-<b>1. 简单关键词回复：</b>
-<code>keyword 你好
-+++
-欢迎！$mention</code>
-
-<b>2. 精确匹配+删除原消息：</b>
-<code>keyword 违规词汇
-+++
-⚠️ 请注意言辞！
-+++
-exact case
-+++
-reply delete</code>
-
-<b>3. 正则表达式+延迟删除：</b>
-<code>keyword \\d{11}
-+++
-🚫 请勿发送手机号码
-+++
-regexp
-+++
-reply delete
-+++
-10
-+++
-0</code>
-
-<b>4. 封禁用户：</b>
-<code>keyword 广告
-+++
-🚫 检测到广告，用户已被封禁
-+++
-include
-+++
-reply delete ban3600</code>
-
-<b>💡 高级功能：</b>
-• <b>继承机制：</b>可以让当前群组继承其他群组的关键词设置
-• <b>延迟删除：</b>支持定时删除回复消息和原消息
-• <b>批量管理：</b>支持批量删除多个任务
-• <b>灵活匹配：</b>支持包含、精确、正则三种匹配模式
-
-<b>⚠️ 注意事项：</b>
-• 封禁和限制功能需要机器人有管理员权限
-• 正则表达式需要转义特殊字符（如 \\\\d）
-• 继承功能会同时检查当前群组和继承群组的关键词
-• 任务ID在删除后不会重复使用
-
-<b>🔗 更多信息：</b>
-如需更多帮助，请参考 Musegram 官方文档或联系管理员。`;
+      const helpText = help_text;
 
       await msg.edit({
         text: helpText,
@@ -937,7 +913,7 @@ class KeywordPlugin extends Plugin {
     }
   }
 
-  description: string = `关键词回复管理`;
+  description: string = `关键词自动回复/删除/封禁管理\n\n${help_text}`;
 
   panelAdapter: PanelSettingsAdapter = {
     id: "keyword",

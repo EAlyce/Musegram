@@ -452,7 +452,7 @@ const dig = async (msg: Api.Message) => {
 
 class DigPlugin extends Plugin {
 
-  description: string = `调用系统 dig 命令进行查询并显示 IP 归属地及 ASN`;
+  description: string = `DNS 查询：调用系统 dig 并显示 IP 归属地及 ASN（示例中的 <code>.</code> 换成你的命令前缀）\n<code>.dig &lt;域名&gt;</code> - 默认 +short 简洁输出\n<code>.dig &lt;域名&gt; A/AAAA/MX/CNAME/TXT/NS/SOA/PTR/SRV/CAA</code> - 指定记录类型\n<code>.dig @&lt;DNS服务器&gt; &lt;域名&gt; [类型]</code> - 指定解析服务器；也可传 dig 的 +选项（如 +noall +answer，此时显示详细输出）。区域传送 AXFR/IXFR 与读本地文件的选项被拦截。`;
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     dig,
   };

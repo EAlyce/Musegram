@@ -89,8 +89,8 @@ const helpText = `👮 <b>管理员席位管理</b>
 • <code>${htmlEscape(commandName)} tail</code> - 查看未锁定席位的倒数 10 人
 • <code>${htmlEscape(commandName)} tail 20</code> - 查看未锁定席位的倒数 20 人
 • <code>${htmlEscape(commandName)} tail 20 对话id/@username</code>
-• <code>${htmlEscape(commandName)} rm 3</code> - 一键下掉倒数 3 个未锁定席位管理员，人数参数必填
-• <code>${htmlEscape(commandName)} rm 3 对话id/@username</code>
+• <code>${htmlEscape(commandName)} rm 3 [confirm]</code> - 预览下掉倒数 3 个未锁定席位管理员，末尾加 confirm 才执行，人数参数必填
+• <code>${htmlEscape(commandName)} rm 3 对话id/@username [confirm]</code>
 
 <b>席位锁定</b>
 • <code>${htmlEscape(commandName)} lock @用户名/用户id [对话id/@username]</code> - 不传默认当前对话

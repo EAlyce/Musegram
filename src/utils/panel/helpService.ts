@@ -238,6 +238,10 @@ export interface HelpRunnableCommand {
   usage: string;
   /** Argument hint after the command name, empty when none. */
   argsHint: string;
+  /** Command + args only, e.g. ".mute [time]". */
+  display: string;
+  /** Explanation text after the command/args, may be empty. */
+  help: string;
   needsArgs: boolean;
   dangerous: boolean;
 }
@@ -247,6 +251,8 @@ export interface HelpPluginGroup {
   isBuiltin: boolean;
   label?: string;
   description: string;
+  /** Description lines that are not per-command usage (intro/notes). */
+  notes: string;
   commands: HelpRunnableCommand[];
   hasCron: boolean;
   hasSettings: boolean;
@@ -269,18 +275,39 @@ export function parseRunnableCommands(
     });
     let usage = `${prefix}${name}`;
     let argsHint = "";
+    let help = "";
     if (usageLine) {
       const idx = usageLine.toLowerCase().indexOf(`${prefix}${name}`);
-      const tail = usageLine.slice(idx).split(/\s+-\s+/)[0].trim();
+      const tail = usageLine.slice(idx).trim();
       usage = tail;
-      argsHint = tail.slice(prefix.length + name.length).trim();
-      // Optional-only hints like "[参数]" still prompt, prefilled empty.
+      // Split ".mute [time] 禁言…" into display (command + arg tokens)
+      // and help (explanation). Arg tokens are bracketed or non-CJK
+      // tokens (on/off, <id>, key=value…); explanation starts at the
+      // first CJK token or a dash/colon separator.
+      const rest = tail.slice(prefix.length + name.length).trim();
+      const tokens = rest.split(/\s+/).filter(Boolean);
+      const argTokens: string[] = [];
+      for (const tok of tokens) {
+        if (/^[-—–:：]$/.test(tok)) break;
+        if (/[\u4e00-\u9fff]/.test(tok) && !/^[\[<{(]/.test(tok)) break;
+        argTokens.push(tok.replace(/[,，]$/, ""));
+        if (argTokens.length >= 4) break;
+      }
+      argsHint = argTokens.join(" ");
+      help = rest.slice(argsHint.length).replace(/^[\s\-—–:：、，,]+/, "").trim();
+      if (!help && argTokens.length && /[\u4e00-\u9fff]/.test(rest)) {
+        // Explanation was glued into arg tokens; keep it simple.
+        help = "";
+      }
     }
+    const display = `${prefix}${name}${argsHint ? " " + argsHint : ""}`;
     const needsArgs = argsHint.length > 0;
     return {
       name,
       usage,
       argsHint,
+      display,
+      help,
       needsArgs,
       dangerous:
         DANGEROUS_COMMANDS.has(name) ||
@@ -306,6 +333,17 @@ export async function helpAll(): Promise<{
     isBuiltin: p.isSystem,
     label: builtinPluginInfo(p.name)?.label,
     description: p.description,
+    notes: p.description
+      .split("\n")
+      .map((x) => x.trim())
+      .filter(Boolean)
+      .filter(
+        (line) =>
+          !p.commands.some((name) =>
+            new RegExp(`^[^\\w]*\\${prefix}${name}(\\s|$)`).test(line),
+          ),
+      )
+      .join("\n"),
     commands: parseRunnableCommands(p.commands, p.description, prefix),
     hasCron: p.hasCron,
     hasSettings: p.hasSettings,

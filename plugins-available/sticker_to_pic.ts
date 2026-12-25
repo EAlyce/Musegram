@@ -42,7 +42,7 @@ const help_text = `🖼️ <b>贴纸转图片插件</b>
 • <code>${mainPrefix}stp</code> - 快捷命令
 • <code>${mainPrefix}stp png</code> - 转换为PNG格式
 • <code>${mainPrefix}stp transparent</code> - PNG格式保持透明
-• <code>${mainPrefix}stp doc</code> - 以文档形式发送源文件
+• <code>${mainPrefix}stp doc</code> - 以文档形式发送源文件（可组合 <code>doc png transparent</code>；<code>png transparent</code> 同理）
 
 <b>💡 示例:</b>
 • <code>${mainPrefix}stp</code> - 转换为JPG图片
@@ -51,6 +51,8 @@ const help_text = `🖼️ <b>贴纸转图片插件</b>
 • <code>${mainPrefix}stp doc</code> - 文档模式发送
 
 <b>🔄 管理命令:</b>
+• <code>${mainPrefix}stp check</code> - 检查 ImageMagick 是否可用
+• <code>${mainPrefix}stp help</code> - 显示本帮助（别名 h）
 
 <b>📋 支持格式:</b>
 • 输入：WebP贴纸文件

@@ -739,11 +739,11 @@ class AutoDeletePlugin extends Plugin {
 - Saved Messages（收藏夹）中的命令消息
 
 <b>配置管理命令:</b>
-• <code>${mainPrefix}autodelcmd on/off</code> - 启用/禁用自动删除功能
-• <code>${mainPrefix}autodelcmd status</code> - 查看功能状态和规则统计
-• <code>${mainPrefix}autodelcmd list</code> - 查看所有规则
+• <code>${mainPrefix}autodelcmd on/off</code> - 启用/禁用自动删除功能（别名 enable/disable）
+• <code>${mainPrefix}autodelcmd status</code> - 查看功能状态和规则统计（别名 st）
+• <code>${mainPrefix}autodelcmd list</code> - 查看所有规则（别名 ls）
 • <code>${mainPrefix}autodelcmd add [命令] [延迟秒数] [参数1] [参数2] [...] [-r] [-e]</code> - 添加规则
-• <code>${mainPrefix}autodelcmd del [规则ID或命令名]</code> - 删除规则或查看规则
+• <code>${mainPrefix}autodelcmd del [规则ID或命令名]</code> - 按 ID 删除规则、按命令名查看规则（别名 remove）
 • <code>${mainPrefix}autodelcmd reset</code> - 重置为默认配置
 
 <b>特殊选项:</b>

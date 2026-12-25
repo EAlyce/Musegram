@@ -121,8 +121,10 @@ const help_text = `⭐ <b>贴纸收藏插件</b>
 <b>🔧 使用方法:</b>
 • 回复一个贴纸，发送 <code>${mainPrefix}sticker</code> - 保存贴纸到默认或自动创建的包。
 • <code>${mainPrefix}sticker to &lt;包名&gt;</code> - (回复贴纸时) 临时保存到指定包。
+• <code>${mainPrefix}sticker &lt;包名&gt;</code> - (不回复贴纸) 设置默认贴纸包（包须已存在且可访问）。
 • <code>${mainPrefix}sticker cancel</code> - 取消设置的默认贴纸包。
 • <code>${mainPrefix}sticker</code> - (不回复贴纸) 查看当前配置。
+• <code>${mainPrefix}sticker help</code> - 显示本帮助（别名 h）。
 
 <b>💡 使用示例:</b>
 • 回复贴纸, 发送 <code>${mainPrefix}sticker</code>
