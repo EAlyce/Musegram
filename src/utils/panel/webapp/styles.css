@@ -1071,3 +1071,16 @@ body.css-safe-top .modal{
 .plugin-wrap{margin-bottom:10px}
 .plugin-wrap .list-item{margin-bottom:0}
 .plugin-detail{background:var(--card);border-radius:18px;box-shadow:var(--shadow);padding:14px 16px;margin-top:6px}
+
+/* Read-only list summaries (repo list / task list): rows, not a box */
+.readonly-list{display:flex;flex-direction:column;background:var(--fill2);border-radius:14px;padding:4px 14px}
+.readonly-list-row{font-size:14.5px;color:var(--text);padding:9px 0;border-bottom:.5px solid var(--sep);word-break:break-all}
+.readonly-list-row:last-child{border-bottom:0}
+.readonly-list-empty{color:var(--text2)}
+.picker-manual-row{margin-top:6px;background:var(--fill2)}
+.picker-manual-row .picker-label{color:var(--ios-blue);font-weight:600}
+.manual-entry-input{font:inherit;font-size:16px;color:var(--text);background:var(--fill2);
+  border:0;border-radius:14px;padding:13px 14px;outline:none;box-sizing:border-box}
+.manual-entry-input:focus{box-shadow:0 0 0 2px rgba(0,122,255,.45)}
+.tag-list-input-row .pick-tag{flex:none}
+.tag-list-input-row .tag-list-input{flex:1;min-width:0}

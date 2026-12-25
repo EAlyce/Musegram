@@ -1,8 +1,8 @@
 {
   "aban": {
-    "version": "1.1.0",
+    "version": "1.1.1",
     "desc": "群组封禁管理：踢出、封禁、禁言及跨全部管理群批量封禁/解封",
-    "sha256": "4edeca5719e1c9879d2620d2465af7614a4bc40bdb57f0ad45ea7a8b87a2dcfc",
+    "sha256": "0966efc221880bd5c88f999b751fc85987a1ec97bbba62a07ec4befcbd0e8eec",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/aban.ts"
   },
@@ -70,9 +70,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/autodelcmd.ts"
   },
   "autorepeat": {
-    "version": "1.1.0",
+    "version": "1.1.1",
     "desc": "群内多人发送相同内容时自动复读一次",
-    "sha256": "4bf6bcf1eb7e1ffac2a334ce44a93384c1d2dceb1db861350acd6e5af0835b4e",
+    "sha256": "423d55edd9333114d52783d64c758f361befa5f88608fa05c79859cb0ea9b847",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/autorepeat.ts"
   },
@@ -84,9 +84,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/bin.ts"
   },
   "checkin": {
-    "version": "1.0.2",
+    "version": "1.0.3",
     "desc": "定时自动签到：多目标、随机时间、按钮点击与汇总推送",
-    "sha256": "db9f156317fc3d2bf086f172287ea3b7e7bec0faa901310bfa53d160a804a244",
+    "sha256": "5822aabde9e1792e1a64014105505e27167f104b6cb12cd66f2e31761d6fc860",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/checkin.ts"
   },
@@ -196,9 +196,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/gif.ts"
   },
   "git": {
-    "version": "1.2.0",
+    "version": "1.2.1",
     "desc": "通过 GitHub API 管理仓库、PR、Issue、Release、Actions 等",
-    "sha256": "4fba553b24a416da93fc74e76785926580d23d2394d30b53ef1e66ad74b520a9",
+    "sha256": "da1b319e669c571377f17d8ac0c6a622783bf1c0c3999e6c786bb9cb25a78f5f",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/git.ts"
   },
@@ -266,16 +266,16 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/manage_admin.ts"
   },
   "mode": {
-    "version": "1.1.0",
+    "version": "1.1.1",
     "desc": "自己发出的消息自动套用删除线、加粗、遮罩等格式",
-    "sha256": "6022ef791d8a1fd600b982ddf6f077442519bbdeb358b7aaf7c7fa387108e08c",
+    "sha256": "c419aea6f39f7b7119848f5057683f29c2d00e4b54535e30057529b0d9b6ad5a",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/mode.ts"
   },
   "music": {
-    "version": "1.0.2",
+    "version": "1.0.3",
     "desc": "按歌名或 YouTube 链接下载音频",
-    "sha256": "6de690dc565cb08338e7d4813b69f026e71436a1a0447bec7e3c27e7b6cff20e",
+    "sha256": "89ff1215ec247070c93987ba271409586e8f5bf8e58cb1a67ac856d3f4afad3c",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/music.ts"
   },

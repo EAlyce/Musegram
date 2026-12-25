@@ -76,6 +76,16 @@ export interface PanelSettingField {
   tagPlaceholder?: string;
   /** For tag-list: whether tags can be duplicated */
   tagAllowDuplicates?: boolean;
+
+  /** Static choices for a string/tag-list field: renders an iOS bottom
+   *  picker sheet instead of forcing the user to type the value.
+   *  A manual-entry row stays in the sheet as fallback. */
+  pickOptions?: Array<{ value: string; label: string; sub?: string; badge?: string }>;
+  /** Dynamic choices fetched from the account's dialogs when the
+   *  picker opens: chats (all) / groups / channels / users. */
+  pickSource?: "chats" | "groups" | "channels" | "users";
+  /** Label for the manual-entry fallback row in the picker sheet. */
+  pickManualLabel?: string;
   /**
    * Temporarily inactive while another field equals a value: the panel
    * folds the field away (animated, same as collapseWhen) and disables

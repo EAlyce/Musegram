@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.2
+// @musegram-plugin-version: 1.0.3
 /**
  * Music Plugin for Musegram
  * Professional YouTube audio downloader with AI-enhanced search
@@ -2349,8 +2349,13 @@ ${apiKey ? "✅" : "⚪"} <b>AI搜索:</b> ${apiKey ? "已启用" : "未配置"}
       { key: "api_key", label: "Gemini API Key", type: "password", secret: true, description: "留空或保持脱敏值表示不修改" },
       { key: "cookie", label: "YouTube Cookie", type: "password", secret: true, description: "留空或保持脱敏值表示不修改" },
       { key: "proxy", label: "代理地址", type: "string", description: "如 socks5://127.0.0.1:1080，留空直连" },
-      { key: "base_url", label: "Gemini Base URL", type: "string", description: "须为 https（本机可用 http）" },
-      { key: "model", label: "Gemini 模型", type: "string" },
+      { key: "base_url", label: "Gemini Base URL", type: "string", pickOptions: [{ value: "https://generativelanguage.googleapis.com", label: "Google 官方", sub: "generativelanguage.googleapis.com" }, { value: "", label: "默认（留空）" }], pickManualLabel: "手动输入中转地址…", description: "须为 https（本机可用 http）" },
+      { key: "model", label: "Gemini 模型", type: "string", placeholder: "点选模型", pickOptions: [
+        { value: "gemini-2.5-flash", label: "gemini-2.5-flash" },
+        { value: "gemini-2.5-pro", label: "gemini-2.5-pro" },
+        { value: "gemini-2.0-flash", label: "gemini-2.0-flash" },
+        { value: "", label: "默认（留空）" },
+      ], pickManualLabel: "手动输入模型名…" },
       {
         key: "quality", label: "音频质量", type: "select",
         options: [

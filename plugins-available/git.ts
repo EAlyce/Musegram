@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.2.0
+// @musegram-plugin-version: 1.2.1
 import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import { getPrefixes } from "@utils/pluginManager";
@@ -161,7 +161,7 @@ function apiError(e: any): string {
   if (!e?.response) return `网络错误：${m}`;
   return m;
 }
-interface CheckResult { ok: boolean; account: string; scopes: string; rate: string; latency: string; repos: string; repoList: string; at: string; }
+interface CheckResult { ok: boolean; account: string; scopes: string; rate: string; latency: string; repos: string; repoList: string; repoOptions: Array<{ value: string; label: string; sub?: string; badge?: string }>; at: string; }
 let lastCheck: CheckResult | null = null;
 let lastQuickResult = "";
 let lastActionResult = "";
@@ -177,13 +177,17 @@ async function checkAvailability(): Promise<CheckResult> {
     if (r) rate = `剩余 ${r.remaining}/${r.limit}，重置 ${new Date(r.reset * 1000).toLocaleTimeString("zh-CN", { hour12: false })}`;
   } catch {}
   let repos = "—", repoList = "";
+  let repoOptions: CheckResult["repoOptions"] = [];
   try {
     const list: any[] = ((await api.get("/user/repos", { params: { per_page: 100, sort: "updated" } })).data || [])
       .filter((x: any) => x?.permissions?.push || x?.permissions?.admin || x?.permissions?.maintain);
     repos = `${list.length} 个可写仓库`;
     repoList = list.slice(0, 15).map((x: any) => `${x.full_name}${x.private ? "（私有）" : ""} ⭐${x.stargazers_count ?? 0}`).join("\n");
+    repoOptions = list.map((x: any) => ({ value: x.full_name, label: x.full_name,
+      sub: [x.private ? "私有" : "公开", `⭐${x.stargazers_count ?? 0}`, x.description || ""].filter(Boolean).join(" · "),
+      badge: x.permissions?.admin ? "管理员" : undefined }));
   } catch (e: any) { repos = `读取失败：${apiError(e)}`; }
-  lastCheck = { ok: true, account: `${me.data.login}${me.data.name ? `（${me.data.name}）` : ""}`, scopes, rate, latency, repos, repoList, at: new Date().toLocaleTimeString("zh-CN", { hour12: false }) };
+  lastCheck = { ok: true, repoOptions, account: `${me.data.login}${me.data.name ? `（${me.data.name}）` : ""}`, scopes, rate, latency, repos, repoList, at: new Date().toLocaleTimeString("zh-CN", { hour12: false }) };
   return lastCheck;
 }
 const stateArg = (s?: string) => (["open", "closed", "all"].includes((s || "").toLowerCase()) ? s!.toLowerCase() : "open");
@@ -393,7 +397,7 @@ class GitPlugin extends Plugin {
       { key: "latency", label: "延迟", type: "status" },
       { key: "repos", label: "仓库", type: "status" },
       { key: "repoList", label: "可写仓库列表", type: "textarea", readonly: true, description: "检测后刷新，最近更新在前" },
-      { key: "defaultRepo", label: "默认仓库", type: "string", placeholder: "owner/repo", description: "快捷操作的目标仓库" },
+      { key: "defaultRepo", label: "默认仓库", type: "string", placeholder: "点选仓库（先点检测刷新）", pickOptions: lastCheck?.repoOptions || [], pickManualLabel: "手动输入 owner/repo…", description: "快捷操作的目标仓库，点选可写仓库；列表为空先点上方检测" },
       { key: "quickPrs", label: "PR 列表", type: "action", actionLabel: "查看" },
       { key: "quickIssues", label: "Issue 列表", type: "action", actionLabel: "查看" },
       { key: "quickReleases", label: "Release 列表", type: "action", actionLabel: "查看" },
@@ -401,7 +405,7 @@ class GitPlugin extends Plugin {
       { key: "quickResult", label: "快捷结果", type: "textarea", readonly: true },
       { key: "username", label: "用户名", type: "string", description: "GitHub 用户名" },
       { key: "token", label: "Access Token", type: "password", secret: true, description: "GitHub 个人访问令牌" },
-      { key: "baseUrl", label: "Git API 地址", type: "string", default: "https://api.github.com", placeholder: "https://api.github.com", description: "GitHub 用 https://api.github.com" },
+      { key: "baseUrl", label: "Git API 地址", type: "string", default: "https://api.github.com", placeholder: "https://api.github.com", pickOptions: [{ value: "https://api.github.com", label: "GitHub 官方", sub: "api.github.com" }], pickManualLabel: "手动输入企业版地址…", description: "GitHub 用 https://api.github.com" },
     ],
     getValues: async (): Promise<Record<string, unknown>> => {
       const d = await ConfigManager.all();
@@ -416,6 +420,7 @@ class GitPlugin extends Plugin {
         defaultRepo: d["git_default_repo"] || "",
         quickResult: lastQuickResult,
         __action_result: lastActionResult,
+        __reload_schema: true,
         username: d[CONFIG_KEYS.USERNAME] || "",
         token: d[CONFIG_KEYS.TOKEN] ? "********" : "",
         baseUrl: d[CONFIG_KEYS.API_BASE_URL] || "https://api.github.com",
@@ -450,7 +455,7 @@ class GitPlugin extends Plugin {
           }
         } catch (e: any) {
           lastActionResult = `❌ ${apiError(e)}`;
-          if (act === "check") lastCheck = { ok: false, account: "检测失败", scopes: "—", rate: "—", latency: "—", repos: "—", repoList: "", at: new Date().toLocaleTimeString("zh-CN", { hour12: false }) };
+          if (act === "check") lastCheck = { ok: false, account: "检测失败", scopes: "—", rate: "—", latency: "—", repos: "—", repoList: "", repoOptions: lastCheck?.repoOptions || [], at: new Date().toLocaleTimeString("zh-CN", { hour12: false }) };
           throw new Error(apiError(e));
         }
         return;

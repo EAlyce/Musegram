@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.0
+// @musegram-plugin-version: 1.1.1
 import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { getCurrentGenerationContext } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -1583,7 +1583,7 @@ class AbanPlugin extends Plugin {
     category: "插件配置",
     icon: "🚫",
     getSchema: (): PanelSettingField[] => [
-      { key: "managed_groups", label: "有封禁权的群组（缓存）", type: "string", description: "只读状态；用 .refresh 刷新" },
+      { key: "managed_groups", label: "有封禁权的群组（缓存）", type: "status", description: "只读状态；用 .refresh 刷新" },
       { key: "message_auto_delete", label: "结果消息自动删除（秒）", type: "number", min: 0, max: 3600, description: "0=不自动删除" },
       { key: "help_auto_delete", label: "帮助消息自动删除（秒）", type: "number", min: 0, max: 3600, description: "0=不自动删除" },
       { key: "batch_concurrency", label: "批量操作并发", type: "number", min: 1, max: 16, description: "跨群封禁/解封并发，过高易触发 FLOOD" },

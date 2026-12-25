@@ -607,13 +607,43 @@
   /* ===== iOS picker sheet (replaces every native <select>) =====
      Bottom sheet, rounded, search, chunked list, single-check mark;
      backdrop tap / drag down / back gesture close it (modal layer). */
+  /* Manual-entry fallback for pickers: one input, confirm left /
+     cancel right (modal helper orders them). */
+  function manualEntrySheet(title, current, placeholder, onDone) {
+    modal(title, `<input type="text" class="manual-entry-input" maxlength="500"
+      value="${escapeAttr(current || "")}" placeholder="${escapeAttr(placeholder || "")}"
+      style="width:100%" />`,
+      [{ label: "确定", action: () => {
+          const v = document.querySelector(".manual-entry-input")?.value.trim() ?? "";
+          onDone(v);
+        } },
+       { label: "取消", cancel: true }], null, { sheet: true });
+    setTimeout(() => document.querySelector(".manual-entry-input")?.focus(), 60);
+  }
+
+  /* Dynamic picker options from the account's dialogs (pickSource).
+     Cached per kind for the session; refresh by reopening after 60s. */
+  const entityPickCache = {};
+  async function fetchPickOptions(kind) {
+    const hit = entityPickCache[kind];
+    if (hit && Date.now() - hit.at < 60_000) return hit.items;
+    const data = await get("/tools/entities?kind=" + encodeURIComponent(kind));
+    const items = Array.isArray(data.items) ? data.items : [];
+    entityPickCache[kind] = { at: Date.now(), items };
+    return items;
+  }
+
   function openPickerSheet(title, options, current, onPick, opts) {
     const o = opts || {};
     const showSearch = o.search !== false && options.length > 8;
     modal(title, `
       ${showSearch ? `<div class="picker-search"><span class="material-icons-round" aria-hidden="true">search</span><input type="search" class="picker-search-input" placeholder="${escapeAttr(o.searchPlaceholder || "搜索")}" /></div>` : ""}
       ${o.hint ? `<div class="hint picker-hint">${escape(o.hint)}</div>` : ""}
-      <div class="picker-list"></div>`,
+      <div class="picker-list"></div>
+      ${o.manual ? `<button type="button" class="picker-row picker-manual-row">
+          <span class="picker-main"><span class="picker-label">${escape(o.manual.label || "手动输入…")}</span>
+          ${o.manual.hint ? `<span class="picker-sub">${escape(o.manual.hint)}</span>` : ""}</span>
+        </button>` : ""}`,
       [{ label: "取消", cancel: true }], null, { sheet: true });
     const body = $("#modal-body");
     const listEl = body.querySelector(".picker-list");
@@ -650,6 +680,12 @@
       closeModal();
       if (picked) onPick(picked);
     });
+    body.querySelector(".picker-manual-row")?.addEventListener("click", () => {
+      closeModal();
+      manualEntrySheet(title, o.manual.current ?? current, o.manual.placeholder, (v) => {
+        onPick({ value: v, label: v || (o.manual.emptyLabel || "未设置") });
+      });
+    });
     render();
   }
 
@@ -657,19 +693,22 @@
      so existing form collection / hot-save change wiring is unchanged. */
   function pickerFieldHTML(cfg) {
     const options = cfg.options || [];
-    const cur = options.find((it) => String(it.value) === String(cfg.value)) || options[0] || { value: cfg.value ?? "", label: cfg.placeholder || "请选择" };
+    const cur = options.find((it) => String(it.value) === String(cfg.value)) ||
+      { value: cfg.value ?? "", label: cfg.value ? String(cfg.value) : (cfg.placeholder || "请选择") };
     return `<span class="picker-field ${cfg.className || ""}">
       <input type="hidden" ${cfg.inputAttrs || ""} value="${escapeAttr(cur.value)}" />
       <button type="button" class="picker-btn" data-picker-btn
         data-picker-title="${escapeAttr(cfg.title || "请选择")}"
         data-picker-options="${escapeAttr(JSON.stringify(options))}"
+        ${cfg.source ? `data-picker-source="${escapeAttr(cfg.source)}"` : ""}
+        ${cfg.manual ? `data-picker-manual="${escapeAttr(JSON.stringify(cfg.manual))}"` : ""}
         aria-label="${escapeAttr(cfg.title || "请选择")}">
         <span class="picker-btn-label">${escape(cur.label)}</span>
         <span class="material-icons-round picker-btn-chevron">unfold_more</span>
       </button>
     </span>`;
   }
-  document.addEventListener("click", (e) => {
+  document.addEventListener("click", async (e) => {
     const btn = e.target.closest?.("[data-picker-btn]");
     if (!btn || btn.disabled) return;
     const field = btn.closest(".picker-field");
@@ -677,13 +716,22 @@
     if (!input) return;
     let options = [];
     try { options = JSON.parse(btn.dataset.pickerOptions || "[]"); } catch {}
+    let manual = null;
+    try { manual = btn.dataset.pickerManual ? JSON.parse(btn.dataset.pickerManual) : null; } catch {}
+    if (btn.dataset.pickerSource) {
+      const done = setBtnLoading(btn, "加载中…");
+      try { options = await fetchPickOptions(btn.dataset.pickerSource); }
+      catch (err) { toast("❌ " + err.message, 4500); }
+      finally { done(); }
+    }
     openPickerSheet(btn.dataset.pickerTitle || "请选择", options, input.value, (picked) => {
       input.value = picked.value;
       const label = btn.querySelector(".picker-btn-label");
       if (label) label.textContent = picked.label;
       input.dispatchEvent(new Event("input", { bubbles: true }));
       input.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    }, { manual: manual ? { ...manual, current: input.value } : null,
+         emptyText: btn.dataset.pickerSource ? "没有可选对话，可手动输入" : undefined });
   });
 
   /* iOS confirm sheet (replaces native confirm()) */
@@ -2355,8 +2403,16 @@
       return group(`<div class="switch"><span>${escape(f.label)}</span><input type="checkbox" name="${escape(f.key)}" ${val ? "checked" : ""} /></div>`);
     }
     if (f.type === "textarea") {
-      const ro = f.readonly ? " readonly" : "";
-      return group(`<label>${escape(f.label)}</label><textarea name="${escape(f.key)}" maxlength="${f.maxLength || 10000}" placeholder="${escape(f.placeholder || "")}"${ro}>${escape(String(val))}</textarea>`);
+      if (f.readonly) {
+        // Read-only summaries are lists, not editable boxes: one row
+        // per line, no textarea affordance.
+        const lines = String(val || "").split("\n").map((s) => s.trim()).filter(Boolean);
+        const rows = lines.length
+          ? lines.map((l) => `<div class="readonly-list-row">${escape(l)}</div>`).join("")
+          : `<div class="readonly-list-row readonly-list-empty">暂无</div>`;
+        return group(`<label>${escape(f.label)}</label><div class="readonly-list">${rows}</div>`);
+      }
+      return group(`<label>${escape(f.label)}</label><textarea name="${escape(f.key)}" maxlength="${f.maxLength || 10000}" placeholder="${escape(f.placeholder || "")}">${escape(String(val))}</textarea>`);
     }
     // Single-line controls share the status-list row shape: label left,
     // input / picker right — never stacked, never vertical text.
@@ -2367,6 +2423,15 @@
         title: f.label, value: cur,
         inputAttrs: `name="${escapeAttr(f.key)}"`,
         options: f.options.map((o) => ({ value: o.value, label: o.label })),
+      });
+    } else if ((f.pickOptions?.length || f.pickSource) && !f.readonly) {
+      // Choice-like string field: tap to pick from a bottom sheet,
+      // manual entry stays as the fallback row inside the sheet.
+      input = pickerFieldHTML({
+        title: f.label, value: String(val ?? ""), placeholder: f.placeholder || "请选择",
+        inputAttrs: `name="${escapeAttr(f.key)}"`,
+        options: f.pickOptions || [], source: f.pickSource || null,
+        manual: { label: f.pickManualLabel || "手动输入…", placeholder: f.placeholder || "" },
       });
     } else if (f.type === "number") {
       input = `<input ${numberAttrs(f)} name="${escape(f.key)}" value="${escape(String(val))}" placeholder="${escape(f.placeholder || String(fieldBounds(f).def))}" />`;
@@ -2396,6 +2461,9 @@
               if (el && values[sf.key] != null) el.textContent = String(values[sf.key] === "" ? "—" : values[sf.key]);
             });
             toast(values.__action_result ? String(values.__action_result) : "✅ " + f.label + "完成", 4500);
+            // Actions may change the schema itself (e.g. git check
+            // fills the repo picker): re-render the whole page.
+            if (values.__reload_schema) await loadSettingsDetail(id);
           } catch (e) { toast("❌ " + e.message, 4500); }
           finally { done(); }
         };
@@ -2417,7 +2485,7 @@
         if (f.secret) delete el.dataset.hotDirty;
         hotSave(id, { [f.key]: v }, el, f.label + " 已生效");
       };
-      if (f.type === "boolean" || f.type === "select") {
+      if (f.type === "boolean" || f.type === "select" || f.pickOptions?.length || f.pickSource) {
         el.addEventListener("change", apply);
       } else {
         el.addEventListener("input", () => {
@@ -4601,6 +4669,7 @@
     const keys = Object.keys(entries);
     if (!keys.length) {
       return `<div class="alias-editor" id="alias-editor">
+        <div class="hint">目标命令可点选已加载指令 <button type="button" class="btn sm tonal pick-alias-target">选择目标命令</button></div>
         <div class="alias-empty">暂无别名，添加一个</div>
         <div class="alias-entry">
           <input type="text" maxlength="64" placeholder="原命令" class="alias-from" />
@@ -4610,7 +4679,8 @@
         </div>
       </div>`;
     }
-    let html = `<div class="alias-editor" id="alias-editor">`;
+    let html = `<div class="alias-editor" id="alias-editor">
+      <div class="hint">目标命令可点选已加载指令 <button type="button" class="btn sm tonal pick-alias-target">选择目标命令</button></div>`;
     keys.forEach((k) => {
       html += `<div class="alias-entry">
         <input type="text" maxlength="64" value="${escape(k)}" class="alias-from" />
@@ -4660,6 +4730,19 @@
       });
       hotSave(id, { entries: JSON.stringify(entries) }, container, "命令别名已生效");
     };
+    container.addEventListener("click", async (e) => {
+      if (!e.target.closest(".pick-alias-target")) return;
+      try {
+        const data = await get("/plugins");
+        const options = (data.items || []).flatMap((pl) =>
+          (pl.commands || []).map((cmd) => ({ value: cmd, label: cmd, sub: pl.name })));
+        openPickerSheet("选择目标命令", options, "", (picked) => {
+          const rows = [...container.querySelectorAll(".alias-entry")];
+          const row = rows.find((r) => !r.querySelector(".alias-to").value.trim()) || rows[rows.length - 1];
+          if (row) { row.querySelector(".alias-to").value = picked.value; applyAlias(); }
+        }, { emptyText: "暂无已加载指令" });
+      } catch (err) { toast("❌ " + err.message, 4500); }
+    });
     container.addEventListener("input", () => hotSaveDebounced(id + ":alias", applyAlias));
     container.addEventListener("click", (e) => {
       if (e.target.closest(".remove-alias-row")) setTimeout(applyAlias, 0);
@@ -4675,7 +4758,8 @@
     });
     html += `</div>`;
     html += `<div class="prefix-input-row">
-      <input type="text" id="prefix-new-input" placeholder="输入新前缀" maxlength="2" />
+      <button type="button" class="btn sm tonal" id="pick-prefix-btn">选择常用</button>
+      <input type="text" id="prefix-new-input" placeholder="或手动输入" maxlength="2" />
       <button class="btn sm filled" id="add-prefix-btn">添加</button>
     </div>`;
     html += `<div class="hint">至少保留一个前缀，最后一个不能删除；最多 10 个，每个 1~2 个字符</div>`;
@@ -4731,6 +4815,14 @@
       applyPrefixes();
     };
     $("#prefix-new-input").onkeydown = (e) => { if (e.key === "Enter") $("#add-prefix-btn").click(); };
+    $("#pick-prefix-btn").onclick = () => {
+      const options = [".", "!", "/", "#", "~", "。", "！", "、", "-", "_", "+", "="]
+        .map((v) => ({ value: v, label: v }));
+      openPickerSheet("选择常用前缀", options, "", (picked) => {
+        $("#prefix-new-input").value = picked.value;
+        $("#add-prefix-btn").click();
+      });
+    };
 
 
   }
@@ -4741,7 +4833,7 @@
     let html = `<div class="sudo-editor" id="sudo-editor">`;
 
     // Users
-    html += `<div class="sudo-section"><div class="sudo-section-title">👤 Sudo 用户</div>`;
+    html += `<div class="sudo-section"><div class="sudo-section-title">Sudo 用户 <button type="button" class="btn sm tonal pick-sudo-user">选择添加</button></div>`;
     if (!users.length) html += `<div class="sudo-empty">暂无 Sudo 用户</div>`;
     users.forEach((u) => {
       html += `<div class="sudo-entry"><input type="number" value="${u.uid}" class="sudo-uid" min="1" max="99999999999" step="1" placeholder="UID" /><input type="text" value="${escape(u.username || "")}" class="sudo-name" placeholder="用户名" /><button class="btn sm text remove-sudo-user"><span class="material-icons-round">close</span></button></div>`;
@@ -4750,7 +4842,7 @@
     html += `</div>`;
 
     // Chats
-    html += `<div class="sudo-section"><div class="sudo-section-title">💬 对话白名单</div>`;
+    html += `<div class="sudo-section"><div class="sudo-section-title">对话白名单 <button type="button" class="btn sm tonal pick-sudo-chat">选择添加</button></div>`;
     if (!chats.length) html += `<div class="sudo-empty">暂无白名单对话</div>`;
     chats.forEach((c) => {
       html += `<div class="sudo-entry"><input type="number" value="${c.id}" class="sudo-chat-id" min="-9999999999999" max="99999999999" step="1" placeholder="Chat ID" /><input type="text" value="${escape(c.name || "")}" class="sudo-chat-name" placeholder="名称" /><button class="btn sm text remove-sudo-chat"><span class="material-icons-round">close</span></button></div>`;
@@ -4806,6 +4898,35 @@
         const entries = section.querySelectorAll(".sudo-entry");
         if (entries.length > 1) rmChat.closest(".sudo-entry").remove();
         return;
+      }
+    });
+
+    const pickSudo = async (kind, title, onPick) => {
+      try {
+        const options = await fetchPickOptions(kind);
+        openPickerSheet(title, options, "", onPick, { emptyText: "没有可选对话，可手动输入" });
+      } catch (err) { toast("❌ " + err.message, 4500); }
+    };
+    container.addEventListener("click", (e) => {
+      if (e.target.closest(".pick-sudo-user")) {
+        pickSudo("users", "选择 Sudo 用户", (picked) => {
+          const section = container.querySelectorAll(".sudo-section")[0];
+          const row = document.createElement("div");
+          row.className = "sudo-entry";
+          row.innerHTML = `<input type="number" value="${escapeAttr(picked.value)}" class="sudo-uid" /><input type="text" value="${escapeAttr(picked.label)}" class="sudo-name" /><button class="btn sm text remove-sudo-user"><span class="material-icons-round">close</span></button>`;
+          section.appendChild(row);
+          applySudo();
+        });
+      }
+      if (e.target.closest(".pick-sudo-chat")) {
+        pickSudo("chats", "选择白名单对话", (picked) => {
+          const section = container.querySelectorAll(".sudo-section")[1];
+          const row = document.createElement("div");
+          row.className = "sudo-entry";
+          row.innerHTML = `<input type="number" value="${escapeAttr(picked.value)}" class="sudo-chat-id" /><input type="text" value="${escapeAttr(picked.label)}" class="sudo-chat-name" /><button class="btn sm text remove-sudo-chat"><span class="material-icons-round">close</span></button>`;
+          section.appendChild(row);
+          applySudo();
+        });
       }
     });
 
@@ -4982,7 +5103,9 @@
       html += `<span class="tag-item"><span>${escape(t)}</span><span class="material-icons-round remove-tag">close</span></span>`;
     });
     html += `</div>`;
-    html += `<div class="tag-list-input-row"><input type="text" class="tag-list-input" placeholder="${escape(field.tagPlaceholder || "添加标签")}" maxlength="20" /><button class="btn sm filled add-tag">添加</button></div>`;
+    const pickBtn = (field.pickOptions?.length || field.pickSource)
+      ? `<button type="button" class="btn sm tonal pick-tag">选择添加</button>` : "";
+    html += `<div class="tag-list-input-row">${pickBtn}<input type="text" class="tag-list-input" placeholder="${escape(field.tagPlaceholder || "添加标签")}" maxlength="64" /><button class="btn sm filled add-tag">添加</button></div>`;
     html += `</div>`;
     return html;
   }
@@ -5014,6 +5137,26 @@
       }
     });
     input.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); container.querySelector(".add-tag")?.click(); } };
+    container.querySelector(".pick-tag")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      let options = field.pickOptions || [];
+      if (field.pickSource) {
+        const done = setBtnLoading(btn, "加载中…");
+        try { options = await fetchPickOptions(field.pickSource); }
+        catch (err) { toast("❌ " + err.message, 4500); return; }
+        finally { done(); }
+      }
+      const existing = [...tagContainer.querySelectorAll(".tag-item span:first-child")].map((s) => s.textContent);
+      openPickerSheet(field.label, options, "", (picked) => {
+        if (!picked.value) return;
+        if (!field.tagAllowDuplicates && existing.includes(String(picked.value))) { toast("已存在"); return; }
+        const tag = document.createElement("span");
+        tag.className = "tag-item";
+        tag.innerHTML = `<span>${escape(String(picked.value))}</span><span class="material-icons-round remove-tag">close</span>`;
+        tagContainer.appendChild(tag);
+        container.dispatchEvent(new Event("change", { bubbles: true }));
+      }, { emptyText: "没有可选对话，可手动输入添加" });
+    });
   }
 
 
@@ -5231,6 +5374,11 @@
         if (e.target.closest(`[data-field-key="${f.key}"] .remove-tag, [data-field-key="${f.key}"] .add-tag, [data-field-key="${f.key}"] .remove-prompt-map, [data-field-key="${f.key}"] .add-prompt-map`)) {
           setTimeout(() => apply(e.target), 0);
         }
+      });
+      // Picker-sheet tag adds happen outside the form (modal): the
+      // editor re-dispatches change on its container to hot-save.
+      form.addEventListener("change", (e) => {
+        if (e.target.closest?.(`.tag-list-editor[data-field-key="${f.key}"]`)) apply(e.target);
       });
     });
   }

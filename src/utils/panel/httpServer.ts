@@ -920,6 +920,9 @@ async function routeApi(
         }
         return { status: 200, body: await tools.subRestore(Buffer.concat(chunks)) };
       }
+      if (method === "GET" && p === "/api/tools/entities") {
+        return { status: 200, body: await tools.listDialogEntities(url.searchParams.get("kind") || "chats") };
+      }
       if (method === "GET" && p === "/api/tools/sunremove/groups") {
         return { status: 200, body: await tools.sunremoveGroups() };
       }

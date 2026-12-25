@@ -350,6 +350,39 @@ export async function sunremoveRun(chatId: string): Promise<Record<string, unkno
   return { count, failed, total: targets.length };
 }
 
+
+/* ================= dialog entity picker =================
+ * Backs pickSource fields: the panel lists the account's own dialogs
+ * so users tap a group/channel/user instead of typing ids. Cached
+ * 60s; owner-only route in httpServer. */
+let dialogCache: { at: number; items: Array<Record<string, unknown>> } | null = null;
+export async function listDialogEntities(kind: string): Promise<{ items: Array<Record<string, unknown>> }> {
+  if (!dialogCache || Date.now() - dialogCache.at > 60_000) {
+    const client: any = await getGlobalClient();
+    if (!client) throw new Error("Telegram 客户端未连接");
+    const dialogs = await client.getDialogs({ limit: 500 });
+    const items: Array<Record<string, unknown>> = [];
+    for (const d of dialogs || []) {
+      const e: any = d.entity;
+      if (!e) continue;
+      let k = "chats", badge = "对话";
+      if (e.className === "User") { k = "users"; badge = e.bot ? "机器人" : "用户"; }
+      else if (e.className === "Channel" && e.broadcast) { k = "channels"; badge = "频道"; }
+      else if (e.className === "Channel" || e.className === "Chat") { k = "groups"; badge = "群组"; }
+      const title = d.title || e.title || [e.firstName, e.lastName].filter(Boolean).join(" ") || String(d.id);
+      items.push({
+        value: String(d.id), label: title, kind: k, badge,
+        sub: [e.username ? "@" + e.username : "", "ID " + d.id].filter(Boolean).join(" · "),
+      });
+    }
+    dialogCache = { at: Date.now(), items };
+  }
+  const items = kind && kind !== "chats"
+    ? dialogCache.items.filter((i) => i.kind === kind)
+    : dialogCache.items;
+  return { items };
+}
+
 /* ================= panel result files =================
  * Commands run from the panel send their output to Saved Messages;
  * file results (sub backup .tgz, ssh key export, speedtest photo…)

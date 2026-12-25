@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.0
+// @musegram-plugin-version: 1.1.1
 import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { getPrefixes } from "@utils/pluginManager";
 import { getGlobalClient } from "@utils/runtimeManager";
@@ -762,8 +762,8 @@ class AutoRepeatPlugin extends Plugin {
       { key: "time_window", label: "触发时间窗口（秒）", type: "number", min: 1, max: 86400 },
       { key: "min_users", label: "触发最少人数", type: "number", min: 1, max: 1000,
         description: "窗口内不同用户发完全相同内容达到此人数才复读" },
-      { key: "enabled_groups", label: "已开启群组 ID", type: "tag-list", tagPlaceholder: "添加群组ID",
-        description: "只填数字群组 ID；移除即关闭该群，清空即全部关闭" },
+      { key: "enabled_groups", label: "已开启群组", type: "tag-list", tagPlaceholder: "手动添加群组ID", pickSource: "groups",
+        description: "点选择添加群组；移除即关闭该群，清空即全部关闭" },
       { key: "message_auto_delete", label: "结果消息自动删除（秒）", type: "number", min: 0, max: 3600,
         description: "0=不自动删除" },
     ],

@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.0
+// @musegram-plugin-version: 1.1.1
 /**
  * @file messageMode.ts
  * @description 消息格式化插件（支持 per-chat 模式、全局模式、白名单、黑名单、频道身份）
@@ -147,9 +147,9 @@ class MessageModePlugin extends Plugin {
         { value: "mask", label: "遮罩" },
         { value: "all", label: "全格式" },
       ] },
-      { key: "whitelist", label: "白名单会话 ID", type: "tag-list", tagPlaceholder: "添加会话ID",
+      { key: "whitelist", label: "白名单会话", type: "tag-list", tagPlaceholder: "手动添加会话ID", pickSource: "chats",
         description: "只填数字会话 ID；非空时仅这些会话启用" },
-      { key: "blacklist", label: "黑名单会话 ID", type: "tag-list", tagPlaceholder: "添加会话ID",
+      { key: "blacklist", label: "黑名单会话", type: "tag-list", tagPlaceholder: "手动添加会话ID", pickSource: "chats",
         description: "只填数字会话 ID；这些会话禁用" },
     ],
     getValues: async (): Promise<Record<string, unknown>> => {

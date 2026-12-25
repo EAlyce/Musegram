@@ -89,6 +89,11 @@ function registerPanelSelf(): void {
         label: "监听地址",
         type: "string",
         default: "0.0.0.0",
+        pickOptions: [
+          { value: "0.0.0.0", label: "0.0.0.0", sub: "所有网卡" },
+          { value: "127.0.0.1", label: "127.0.0.1", sub: "仅本机" },
+        ],
+        pickManualLabel: "手动输入 IP…",
       },
       {
         key: "bindPort",
