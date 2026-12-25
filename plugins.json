@@ -251,13 +251,6 @@
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/ids.ts"
   },
-  "im": {
-    "version": "1.0.2",
-    "desc": "",
-    "sha256": "4a95c39b1131e171bfd68597fa294f6d2eaa99a7b067f782087b335b98bad883",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/im.ts"
-  },
   "ip": {
     "version": "1.0.1",
     "desc": "",
