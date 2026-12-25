@@ -55,13 +55,6 @@
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/audio_to_voice.ts"
   },
-  "autochangename": {
-    "version": "1.0.2",
-    "desc": "",
-    "sha256": "29ddcba0c5263238aefb19fd721d4b51c1866374ac73b00f8c4edd2dc299fe83",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/autochangename.ts"
-  },
   "autodel": {
     "version": "1.1.0",
     "desc": "🕒 定时自动删除消息",
@@ -89,13 +82,6 @@
     "sha256": "b079c859ca20b3290c3f31350b4edd1958c2b93d0ede4c45519193ac617855a8",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/bin.ts"
-  },
-  "bulk_delete": {
-    "version": "1.1.0",
-    "desc": "回复消息并使用 bd, 删除从被回复的消息到当前指令之间的所有消息。或使用 bd ＜数字＞ 删除您最近的消息",
-    "sha256": "7ad1b711f9b8b7aac60131cbaf0803331ab496b889279cf05945449fc2f32a13",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/bulk_delete.ts"
   },
   "checkin": {
     "version": "1.0.2",
@@ -376,6 +362,13 @@
     "sha256": "40eab7dd06712ebdbe49960c5fcc521e7cb8461ce2fda8898782a7c8d514e16c",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/music_bot.ts"
+  },
+  "name": {
+    "version": "1.1.0",
+    "desc": "",
+    "sha256": "d6796f9abfb144c6549b217d19b6f56064647c7553652ec2140e42baf2731396",
+    "source": "official",
+    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/name.ts"
   },
   "netease": {
     "version": "1.0.1",

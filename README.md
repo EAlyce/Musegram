@@ -7,13 +7,13 @@ Musegram 来自于 TeleBox，是在其基础上独立维护的 Telegram userbot 
 [musegram-proto](https://github.com/EAlyce/musegram-proto)。官方功能插件
 随仓库一并下载至 `plugins-available/`，默认不启用，由用户通过 `.tpm`
 命令或面板商城按需启用。当前官方功能插件共
-<!-- PLUGIN_COUNT -->100<!-- /PLUGIN_COUNT --> 个，清单见文末「插件清单」，
+<!-- PLUGIN_COUNT -->99<!-- /PLUGIN_COUNT --> 个，清单见文末「插件清单」，
 由脚本自动生成。
 
 ## 功能概览
 
 - **插件体系**：内置插件 25 个（核心 7、系统 15、自用 3），官方功能
-  插件 <!-- PLUGIN_COUNT -->100<!-- /PLUGIN_COUNT --> 个远程可安装、更新与卸载，
+  插件 <!-- PLUGIN_COUNT -->99<!-- /PLUGIN_COUNT --> 个远程可安装、更新与卸载，
   并支持注册多个第三方插件源。
 - **默认关闭原则**：带自动副作用的插件（消息监听、定时任务、启动自动
   执行）禁止默认启用，安装后只落盘不加载，须由用户发送启用指令后生效。
@@ -294,7 +294,7 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - 安装脚本只认 `MUSEGRAM_DIR` 等新环境变量与 `~/musegram` 目录。
 - 主题导出文件只认 `musegramExport` 字段。
 
-## 插件清单（<!-- PLUGIN_COUNT -->100<!-- /PLUGIN_COUNT -->）
+## 插件清单（<!-- PLUGIN_COUNT -->99<!-- /PLUGIN_COUNT -->）
 
 以下清单由 `node scripts/plugin-manifest.mjs generate` 根据
 `plugins-available/` 与 `plugins.json` 自动生成，请勿手工编辑计数与条目。
@@ -308,12 +308,10 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `atadmins` v1.1.0 — 👮 一键 AT 管理员
 - `atall` v1.1.0 — 📢 AtAll
 - `audio_to_voice` v1.0.1 — 🎙️ 音频转语音
-- `autochangename` v1.0.2
 - `autodel` v1.1.0 — 🕒 定时自动删除消息
 - `autodelcmd` v1.0.1 — 🗑️ 自动删除命令消息插件
 - `autorepeat` v1.1.0
 - `bin` v1.0.1 — BIN 查询插件
-- `bulk_delete` v1.1.0 — 回复消息并使用 bd, 删除从被回复的消息到当前指令之间的所有消息。或使用 bd ＜数字＞ 删除您最近的消息
 - `checkin` v1.0.2
 - `clean` v1.0.1
 - `clean_member` v1.1.0
@@ -354,6 +352,7 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `moyu` v1.0.1 — 摸鱼日报
 - `music` v1.0.2 — 🎵 音乐下载助手
 - `music_bot` v1.0.1 — 多音源音乐搜索
+- `name` v1.1.0
 - `netease` v1.0.1 — netease
 - `news` v1.0.2 — 🔧 NEWS
 - `nezha` v1.0.1
