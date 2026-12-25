@@ -1380,15 +1380,6 @@ Musegram内置19个系统插件，位于 `src/plugin/` 目录。
 
 ### 下载与媒体类
 
-#### yt-dlp - 视频下载
-
-**文件**: `plugins/yt-dlp.ts`
-
-**功能**：
-- YouTube视频下载
-- 多平台支持
-- 格式选择
-- 批量下载
 
 #### getstickers - 贴纸获取
 
@@ -1587,25 +1578,7 @@ Musegram内置19个系统插件，位于 `src/plugin/` 目录。
 - 延迟检测
 - 可用性检查
 
-#### ip - IP查询
 
-**文件**: `plugins/ip.ts`
-
-**功能**：
-- IP地址查询
-- 地理位置信息
-- ISP信息
-- 代理检测
-
-#### whois - 域名查询
-
-**文件**: `plugins/whois.ts`
-
-**功能**：
-- 域名WHOIS查询
-- 注册信息查询
-- DNS记录查询
-- 域名状态检查
 
 #### dig - DNS查询
 

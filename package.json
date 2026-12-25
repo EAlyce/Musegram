@@ -1,6 +1,6 @@
 {
   "name": "musegram",
-  "version": "0.12.1",
+  "version": "0.13.0",
   "description": "Musegram - Telegram userbot framework (personal fork)",
   "scripts": {
     "start": "node scripts/run-tsx.cjs ./src/index.ts",
@@ -40,7 +40,6 @@
     "esbuild": "^0.28.2",
     "https-proxy-agent": "^5.0.1",
     "jimp": "^2.3.0",
-    "js-yaml": "^5.5.1",
     "lodash": "^4.17.21",
     "lowdb": "^8.0.2",
     "lru-cache": "^11.5.4",
@@ -59,7 +58,6 @@
     "@types/archiver": "^8.0.0",
     "@types/better-sqlite3": "^9.6.0",
     "@types/cron": "^2.4.3",
-    "@types/js-yaml": "^4.0.9",
     "@types/lodash": "^4.17.28",
     "@types/node": "^26.6.11",
     "@types/opencc-js": "^1.4.2",

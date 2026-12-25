@@ -7,13 +7,13 @@ Musegram 来自于 TeleBox，是在其基础上独立维护的 Telegram userbot 
 [musegram-proto](https://github.com/EAlyce/musegram-proto)。官方功能插件
 随仓库一并下载至 `plugins-available/`，默认不启用，由用户通过 `.tpm`
 命令或面板商城按需启用。当前官方功能插件共
-<!-- PLUGIN_COUNT -->98<!-- /PLUGIN_COUNT --> 个，清单见文末「插件清单」，
+<!-- PLUGIN_COUNT -->63<!-- /PLUGIN_COUNT --> 个，清单见文末「插件清单」，
 由脚本自动生成。
 
 ## 功能概览
 
 - **插件体系**：内置插件 25 个（核心 7、系统 15、自用 3），官方功能
-  插件 <!-- PLUGIN_COUNT -->98<!-- /PLUGIN_COUNT --> 个远程可安装、更新与卸载，
+  插件 <!-- PLUGIN_COUNT -->63<!-- /PLUGIN_COUNT --> 个远程可安装、更新与卸载，
   并支持注册多个第三方插件源。
 - **默认关闭原则**：带自动副作用的插件（消息监听、定时任务、启动自动
   执行）禁止默认启用，安装后只落盘不加载，须由用户发送启用指令后生效。
@@ -294,7 +294,7 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - 安装脚本只认 `MUSEGRAM_DIR` 等新环境变量与 `~/musegram` 目录。
 - 主题导出文件只认 `musegramExport` 字段。
 
-## 插件清单（<!-- PLUGIN_COUNT -->98<!-- /PLUGIN_COUNT -->）
+## 插件清单（<!-- PLUGIN_COUNT -->63<!-- /PLUGIN_COUNT -->）
 
 以下清单由 `node scripts/plugin-manifest.mjs generate` 根据
 `plugins-available/` 与 `plugins.json` 自动生成，请勿手工编辑计数与条目。
@@ -333,48 +333,25 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `google` v1.0.1 — Google 搜索（直抓 + Firecrawl 回退）
 - `gt` v1.0.1
 - `his` v1.0.2 — 消息历史查询插件
-- `hitokoto` v1.0.1
-- `httpcat` v1.0.1 — HTTP猫猫图片
 - `ids` v1.0.3 — 用户信息查询插件
-- `ip` v1.0.1
-- `isalive` v1.0.1 — isalive
-- `javdb` v1.0.3 — JavDB 番号查询
-- `jupai` v1.0.1 — 举牌小人
 - `keyword` v1.1.0 — 关键词回复管理
-- `kkp` v1.0.1 — 🎲 随机色色视频获取
-- `komari` v1.0.1
 - `listusernames` v1.0.1 — 📋 listusernames - 列出公开群组/频道
 - `lottery` v1.0.1
-- `lu_bs` v1.0.1 — 鲁小迅整点报时
 - `manage_admin` v1.0.1 — 管理管理员
 - `mode` v1.1.0 — 📌 消息模式插件
-- `moyu` v1.0.1 — 摸鱼日报
 - `music` v1.0.2 — 🎵 音乐下载助手
 - `music_bot` v1.0.1 — 多音源音乐搜索
 - `name` v1.1.1 — 自动昵称更新：时间/文案/天气/样式
 - `netease` v1.0.1 — netease
-- `news` v1.0.2 — 🔧 NEWS
-- `nezha` v1.0.1
-- `nodeseek` v1.0.2 — NodeSeek 论坛每日签到，领取鸡腿
-- `ntp` v1.0.1 — NTP 对时
 - `openlist` v1.0.1 — OpenList 管理
 - `oxost` v1.0.1 — 文件上传到 0x0.st
-- `pangu` v1.0.1 — 📝 Pangu 消息格式化插件
 - `parsehub` v1.0.1 — 链接解析插件状态：初始化状态、忽略消息 ID
 - `pic_to_sticker` v1.0.1 — 图片转贴纸配置
 - `pmcaptcha` v1.2.0
-- `portball` v1.0.1 — 🔇 临时禁言工具 - 回复消息实现XX秒禁言
-- `premium` v1.0.1 — 🎁 群组大会员统计插件
 - `qr` v1.0.1 — 📱 QR 二维码插件
 - `quote` v1.0.2
 - `rate` v1.0.1 — 加密货币汇率查询 & 数量换算
-- `restore_pin` v1.0.1 — 📌 恢复置顶插件
-- `rev` v1.0.1 — 🔄 反转插件
-- `save` v1.0.1
-- `say` v1.0.2
-- `search` v1.0.1 — 强大的多频道资源搜索插件，具备高级功能：
 - `sendat` v1.0.1
-- `service` v1.0.1
 - `shift` v1.4.0 — 智能转发助手 - 自动转发消息到指定目标
 - `soutu` v1.0.1 — 回复图片进行搜图
 - `speedtest` v1.3.0 — ⚡️ 网络速度测试工具 | SpeedTest by Ookla
@@ -382,22 +359,10 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `sticker` v1.0.1
 - `sticker_to_pic` v1.0.1
 - `sub` v1.1.0 — Sub-Store 管理
-- `subinfo` v1.0.1 — 📈 订阅链接多维度查询工具
 - `sunremove` v1.1.0 — 一键解除被自己做掉的用户
-- `t` v1.0.1 — 🚀 文字转语音/音乐插件
-- `teletype` v1.0.1
-- `tmp_admin` v1.0.1 — 临时管理员
 - `trace` v1.0.1 — 自动回应消息。
-- `tts` v1.0.2 — 微软 Azure TTS 配置：Key、Region、语音、风格、语速
 - `warp` v1.0.2 — Cloudflare WARP 管理
 - `weather` v1.0.1 — 🌡️ 温度: °C
-- `whois` v1.0.2
-- `xmsl` v1.0.1 — 🤢 羡慕死了插件 - 快速赛博乞讨
-- `yinglish` v1.0.1 — 💋 淫语翻译
-- `yt-dlp` v1.0.1
-- `yvlu` v1.0.2 — 生成文字语录贴纸
-- `zhijiao` v1.0.1 — 掷筊
-- `zpr` v1.0.1 — 随机纸片人插件
 <!-- /PLUGIN_LIST -->
 
 ## 安全说明

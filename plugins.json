@@ -230,20 +230,6 @@
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/his.ts"
   },
-  "hitokoto": {
-    "version": "1.0.1",
-    "desc": "",
-    "sha256": "5214ec00051ada8b55542f7720e3c8e1b0275e54811db3352623a4c89365b90e",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/hitokoto.ts"
-  },
-  "httpcat": {
-    "version": "1.0.1",
-    "desc": "HTTP猫猫图片",
-    "sha256": "27b503d4fa1355e9bc11d8fccab8c01983cc12c381b271a3f014a33080349c31",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/httpcat.ts"
-  },
   "ids": {
     "version": "1.0.3",
     "desc": "用户信息查询插件",
@@ -251,54 +237,12 @@
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/ids.ts"
   },
-  "ip": {
-    "version": "1.0.1",
-    "desc": "",
-    "sha256": "6fa6824e480098217e04e64407ff2f07790691f8dbc3cad6b6033b4876052c0f",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/ip.ts"
-  },
-  "isalive": {
-    "version": "1.0.1",
-    "desc": "isalive",
-    "sha256": "9e8eea5ffab1f83e6b7e9a50756359df66d776953b3798a0e9184aa50edeea65",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/isalive.ts"
-  },
-  "javdb": {
-    "version": "1.0.3",
-    "desc": "JavDB 番号查询",
-    "sha256": "8331ec96a763e8428ec7ed8e51887090290ad18209d1e90d624292c985df0f8b",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/javdb.ts"
-  },
-  "jupai": {
-    "version": "1.0.1",
-    "desc": "举牌小人",
-    "sha256": "e4feb8ab77ba559108feb59b80084c694e4cb70eb74ba53177af4e0469a01895",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/jupai.ts"
-  },
   "keyword": {
     "version": "1.1.0",
     "desc": "关键词回复管理",
     "sha256": "3cc1135551084602e13e4e88b539d8e7d88ef7e687e85a8695977f9a7966b1ee",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/keyword.ts"
-  },
-  "kkp": {
-    "version": "1.0.1",
-    "desc": "🎲 随机色色视频获取",
-    "sha256": "3636f1f9edb9c3c9610386378ff54600ed9245faa7222198ee2756e7c1f3809b",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/kkp.ts"
-  },
-  "komari": {
-    "version": "1.0.1",
-    "desc": "",
-    "sha256": "af2c4dcfbb2fc63398ae1f7ce40b086624bd219897efc4cc3ec6fc3e9b9f04ba",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/komari.ts"
   },
   "listusernames": {
     "version": "1.0.1",
@@ -314,13 +258,6 @@
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/lottery.ts"
   },
-  "lu_bs": {
-    "version": "1.0.1",
-    "desc": "鲁小迅整点报时",
-    "sha256": "c3ed7dd0fddb186f34ee29745efe8a6c7afc261d060dc16ff4b4546dd1322a31",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/lu_bs.ts"
-  },
   "manage_admin": {
     "version": "1.0.1",
     "desc": "管理管理员",
@@ -334,13 +271,6 @@
     "sha256": "76de02527922c996f42df875e28628cd45f2ebf5a7de806a06e0ad93486901c2",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/mode.ts"
-  },
-  "moyu": {
-    "version": "1.0.1",
-    "desc": "摸鱼日报",
-    "sha256": "ca445c3e0710b3953fb141b4209cb81923036e704306cab8931f4ee6f9c443a6",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/moyu.ts"
   },
   "music": {
     "version": "1.0.2",
@@ -370,34 +300,6 @@
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/netease.ts"
   },
-  "news": {
-    "version": "1.0.2",
-    "desc": "🔧 NEWS",
-    "sha256": "04600f04d8dc6cda283b81bd490a4b302098fe3a0ccd99270009631937ee5323",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/news.ts"
-  },
-  "nezha": {
-    "version": "1.0.1",
-    "desc": "",
-    "sha256": "69177089fd0802d970f8eb5969152925f8f9b320ddcc7d9322cbff03f66549ae",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/nezha.ts"
-  },
-  "nodeseek": {
-    "version": "1.0.2",
-    "desc": "NodeSeek 论坛每日签到，领取鸡腿",
-    "sha256": "a7dcb991264483d145e479683254a7cbcefaf569312bde22b10a0bbc298ac3b2",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/nodeseek.ts"
-  },
-  "ntp": {
-    "version": "1.0.1",
-    "desc": "NTP 对时",
-    "sha256": "08a0d8e33d6938baa2a218e458e304c9a7f78f3a8784a8189c40dc644c177f3d",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/ntp.ts"
-  },
   "openlist": {
     "version": "1.0.1",
     "desc": "OpenList 管理",
@@ -411,13 +313,6 @@
     "sha256": "45478de7adf35e6a24d6de3aa8bb326c14a9c8488d51c15000617115212f300d",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/oxost.ts"
-  },
-  "pangu": {
-    "version": "1.0.1",
-    "desc": "📝 Pangu 消息格式化插件",
-    "sha256": "ac8acb0d9120028dffd5fe3be563170d300fc965e832ed85c769384d9e408ddb",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/pangu.ts"
   },
   "parsehub": {
     "version": "1.0.1",
@@ -440,20 +335,6 @@
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/pmcaptcha.ts"
   },
-  "portball": {
-    "version": "1.0.1",
-    "desc": "🔇 临时禁言工具 - 回复消息实现XX秒禁言",
-    "sha256": "9cef36b5467fa6fd2f928eed84b479c097a5b510a56c09426e1da18a651f4096",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/portball.ts"
-  },
-  "premium": {
-    "version": "1.0.1",
-    "desc": "🎁 群组大会员统计插件",
-    "sha256": "993732662bad501b9a95184a82247bd01bd56dfe7f43f919f7412588110563b2",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/premium.ts"
-  },
   "qr": {
     "version": "1.0.1",
     "desc": "📱 QR 二维码插件",
@@ -475,54 +356,12 @@
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/rate.ts"
   },
-  "restore_pin": {
-    "version": "1.0.1",
-    "desc": "📌 恢复置顶插件",
-    "sha256": "54db3d3c9e5a7f7abe3e8c14806149b10cda04d7d860148612d9b11ced461b1c",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/restore_pin.ts"
-  },
-  "rev": {
-    "version": "1.0.1",
-    "desc": "🔄 反转插件",
-    "sha256": "579dfdb0441dbe00b333075cabc68cd3c9a61fef3e03408b63e576f04fa79260",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/rev.ts"
-  },
-  "save": {
-    "version": "1.0.1",
-    "desc": "",
-    "sha256": "ecdd70307f0e85e0955ee2c4688a7fbd48c7c47ab8cee54044967e4becb808ff",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/save.ts"
-  },
-  "say": {
-    "version": "1.0.2",
-    "desc": "",
-    "sha256": "cb8f26740ca81f1473ff38c10ccc204bf9cd2f0b0a9eb5d53f4fcc6430719124",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/say.ts"
-  },
-  "search": {
-    "version": "1.0.1",
-    "desc": "强大的多频道资源搜索插件，具备高级功能：",
-    "sha256": "56232dc5146886069d7e75b64048bc9d85a142866975690a8f41be2da2dfdf98",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/search.ts"
-  },
   "sendat": {
     "version": "1.0.1",
     "desc": "",
     "sha256": "2f580fb80ea9758b18ed00777f7a7c6867bf37b7132f7786a8f63a601ecd1efc",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/sendat.ts"
-  },
-  "service": {
-    "version": "1.0.1",
-    "desc": "",
-    "sha256": "a77b685de334020d45ac0187cd70cc5af6ae21b55933dd4dc9f71e6a7efbe8db",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/service.ts"
   },
   "shift": {
     "version": "1.4.0",
@@ -573,13 +412,6 @@
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/sub.ts"
   },
-  "subinfo": {
-    "version": "1.0.1",
-    "desc": "📈 订阅链接多维度查询工具",
-    "sha256": "b754a8acccf5f7b65a3f867daaff35c0baa538928132f8b34c2dda258c8d174c",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/subinfo.ts"
-  },
   "sunremove": {
     "version": "1.1.0",
     "desc": "一键解除被自己做掉的用户",
@@ -587,40 +419,12 @@
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/sunremove.ts"
   },
-  "t": {
-    "version": "1.0.1",
-    "desc": "🚀 文字转语音/音乐插件",
-    "sha256": "10786250293d59e5e1562c5410bb00212d97eac696261ce42eb55e46f2aeb3ec",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/t.ts"
-  },
-  "teletype": {
-    "version": "1.0.1",
-    "desc": "",
-    "sha256": "91ffc582e7e9b5237d8740e73f8f9bdae8739d2c9b369a12fc07b657d2d0e74e",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/teletype.ts"
-  },
-  "tmp_admin": {
-    "version": "1.0.1",
-    "desc": "临时管理员",
-    "sha256": "335f3a57be9d3b723b03ddadca8336431feae24769ea5ce7ae830f19e4709c3a",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/tmp_admin.ts"
-  },
   "trace": {
     "version": "1.0.1",
     "desc": "自动回应消息。",
     "sha256": "e5007283e65fb8b9634333f650324885fa92140e98c5b6ca1e9114e393f1b1b4",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/trace.ts"
-  },
-  "tts": {
-    "version": "1.0.2",
-    "desc": "微软 Azure TTS 配置：Key、Region、语音、风格、语速",
-    "sha256": "07f9e75473a32b2dcaf468f3331a243cf2674c013594392e5628ee26e176a26d",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/tts.ts"
   },
   "warp": {
     "version": "1.0.2",
@@ -635,54 +439,5 @@
     "sha256": "677b7ff605fe5d95d409cd3ee49906be212eadef55053ffacf765a42fcf29be5",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/weather.ts"
-  },
-  "whois": {
-    "version": "1.0.2",
-    "desc": "",
-    "sha256": "070d3371e02abd4d5b94cec1226a788b7c1e58f8472275333e28625801d0d128",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/whois.ts"
-  },
-  "xmsl": {
-    "version": "1.0.1",
-    "desc": "🤢 羡慕死了插件 - 快速赛博乞讨",
-    "sha256": "3e7d10ead08114be7c884cef828033bcd9ce5aadf341ffe2cc095c572f137f3b",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/xmsl.ts"
-  },
-  "yinglish": {
-    "version": "1.0.1",
-    "desc": "💋 淫语翻译",
-    "sha256": "71865cfe9600e94e4dc5a614261f7a909b58be45011b29d5376cddf319a62a38",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/yinglish.ts"
-  },
-  "yt-dlp": {
-    "version": "1.0.1",
-    "desc": "",
-    "sha256": "314437acf085f2bf9540af969901658f53e1cdef3331dc00ed27ade5e4a98411",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/yt-dlp.ts"
-  },
-  "yvlu": {
-    "version": "1.0.2",
-    "desc": "生成文字语录贴纸",
-    "sha256": "944c90f343cc28ff719902841a59726d288ad4dad84e2feddb3098edbdcc45aa",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/yvlu.ts"
-  },
-  "zhijiao": {
-    "version": "1.0.1",
-    "desc": "掷筊",
-    "sha256": "67ab93e5786397aead4ad2799de010438e8d16d8e7c552d9bd6a0d4240d28cc1",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/zhijiao.ts"
-  },
-  "zpr": {
-    "version": "1.0.1",
-    "desc": "随机纸片人插件",
-    "sha256": "8456d2d58a6e44a07e1105c38aa6f02fc32753b5804c29911c75fb1ac5f0f5e4",
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/zpr.ts"
   }
 }

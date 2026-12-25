@@ -224,8 +224,8 @@ export async function listLoadedPlugins(): Promise<LoadedPluginInfo[]> {
 /** Commands that mutate state or are hard to undo: confirm before running. */
 const DANGEROUS_COMMANDS = new Set([
   "exec", "reload", "update", "switch", "tpm", "ban", "sb", "kick", "mute",
-  "clean", "clean_member", "bulk_delete", "sunremove", "autodel",
-  "restore_pin", "tmp_admin", "sudo", "sure", "panel", "prefix", "alias",
+  "clean", "clean_member", "sunremove", "autodel",
+  "sudo", "sure", "panel", "prefix", "alias",
   "sendlog", "bf", "debug", "loglevel", "watchdog",
 ]);
 const DANGEROUS_WORDS =
