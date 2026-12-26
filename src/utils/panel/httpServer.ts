@@ -1152,6 +1152,41 @@ function acceptsGzip(req?: http.IncomingMessage): boolean {
   return false;
 }
 
+/* Shell cache-busting: index.html is rendered per request with the
+ * current version + content hash injected into app.js/styles.css
+ * references, and served no-store so no client (browser, Telegram
+ * webview, APK optimistic cache) can stick to a stale shell. sw.js
+ * is likewise no-store so a new service worker is always picked up.
+ * Other shell assets carry a strong content-hash ETag and must
+ * revalidate (no-cache); a changed file can never answer 304. */
+function shellAssetTag(name: string): string {
+  try {
+    const { sha } = fileSha256(path.join(WEBAPP_DIR, name));
+    return `${readDisplayVersion()}-${sha.slice(0, 12)}`;
+  } catch {
+    return readDisplayVersion();
+  }
+}
+
+function renderIndexHtml(): Buffer {
+  const raw = fs.readFileSync(path.join(WEBAPP_DIR, "index.html"), "utf8");
+  const appTag = shellAssetTag("app.js");
+  const cssTag = shellAssetTag("styles.css");
+  const shellSig = [
+    readDisplayVersion(),
+    fileSha256(path.join(WEBAPP_DIR, "app.js")).sha,
+    fileSha256(path.join(WEBAPP_DIR, "styles.css")).sha,
+  ].join("|");
+  const html = raw
+    .replace(/app\.js\?v=[^"']*/g, `app.js?v=${appTag}`)
+    .replace(/styles\.css\?v=[^"']*/g, `styles.css?v=${cssTag}`)
+    .replace(
+      "</head>",
+      `<meta name="mg-shell" content="${shellSig}" />\n</head>`
+    );
+  return Buffer.from(html, "utf8");
+}
+
 function sendStaticFile(
   res: http.ServerResponse,
   req: http.IncomingMessage | undefined,
@@ -1160,16 +1195,21 @@ function sendStaticFile(
 ): void {
   const stat = fs.statSync(filePath);
   const type = MIME[ext] || "application/octet-stream";
+  const base = path.basename(filePath);
+  const noStore = base === "index.html" || base === "sw.js";
   const headers: Record<string, string> = {
     "Content-Type": type,
-    "Cache-Control": "no-cache",
+    "Cache-Control": noStore
+      ? "no-store, no-cache, must-revalidate"
+      : "no-cache, must-revalidate",
   };
-  // ETag revalidation for every static file (index.html included):
-  // clients may cache, but must revalidate; unchanged files answer
-  // 304 with no body instead of re-sending the payload every open.
-  // The Android app additionally serves these from its local
-  // optimistic cache and revalidates via /app-manifest.json.
-  const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
+  const body: Buffer | null =
+    base === "index.html" ? renderIndexHtml() : null;
+  const etag = `"${
+    body
+      ? crypto.createHash("sha256").update(body).digest("hex").slice(0, 32)
+      : fileSha256(filePath).sha.slice(0, 32)
+  }"`;
   headers.ETag = etag;
   const inm = req?.headers["if-none-match"];
   if (inm && inm.split(",").some((t) => t.trim() === etag || t.trim() === "*")) {
@@ -1178,26 +1218,27 @@ function sendStaticFile(
     return;
   }
   if (!GZIP_EXTS.has(ext)) {
-    const buf = fs.readFileSync(filePath);
+    const buf = body ?? fs.readFileSync(filePath);
     res.writeHead(200, { ...headers, "Content-Length": String(buf.length) });
     res.end(buf);
     return;
   }
   headers.Vary = "Accept-Encoding";
-  if (!acceptsGzip(req) || stat.size <= 1024) {
-    const buf = fs.readFileSync(filePath);
+  if (!acceptsGzip(req) || (body ? body.length : stat.size) <= 1024) {
+    const buf = body ?? fs.readFileSync(filePath);
     res.writeHead(200, { ...headers, "Content-Length": String(buf.length) });
     res.end(buf);
     return;
   }
-  let cached = gzipCache.get(filePath);
-  if (!cached || cached.mtimeMs !== stat.mtimeMs || cached.size !== stat.size) {
+  const gzKey = body ? `${filePath}#${etag}` : filePath;
+  let cached = gzipCache.get(gzKey);
+  if (!cached || cached.mtimeMs !== stat.mtimeMs || cached.size !== (body ? body.length : stat.size)) {
     cached = {
       mtimeMs: stat.mtimeMs,
-      size: stat.size,
-      buf: zlib.gzipSync(fs.readFileSync(filePath)),
+      size: body ? body.length : stat.size,
+      buf: zlib.gzipSync(body ?? fs.readFileSync(filePath)),
     };
-    gzipCache.set(filePath, cached);
+    gzipCache.set(gzKey, cached);
   }
   res.writeHead(200, {
     ...headers,
@@ -1238,6 +1279,17 @@ function serveAppManifest(
   for (const name of APP_MANIFEST_FILES) {
     const fp = path.join(WEBAPP_DIR, name);
     if (!fs.existsSync(fp)) continue;
+    if (name === "index.html") {
+      // APK downloads the rendered index; manifest sha must match
+      // the served bytes or revalidation would loop forever.
+      const rendered = renderIndexHtml();
+      files.push({
+        path: `/${name}`,
+        size: rendered.length,
+        sha256: crypto.createHash("sha256").update(rendered).digest("hex"),
+      });
+      continue;
+    }
     const { size, sha } = fileSha256(fp);
     files.push({ path: `/${name}`, size, sha256: sha });
   }
@@ -1257,7 +1309,7 @@ function serveAppManifest(
     .slice(0, 32)}"`;
   const headers: Record<string, string> = {
     "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": "no-cache",
+    "Cache-Control": "no-store, no-cache, must-revalidate",
     ETag: etag,
   };
   const inm = req?.headers["if-none-match"];

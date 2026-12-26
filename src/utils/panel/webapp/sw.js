@@ -4,7 +4,7 @@
  * and notifies the page to reload once when an update lands.
  * API requests are never cached here (home data cache lives in app.js).
  */
-const CACHE = "musegram-shell-v19";
+const CACHE = "musegram-shell-v20";
 const SHELL = ["/", "/index.html", "/app.js", "/styles.css", "/logo-circle.png"];
 
 self.addEventListener("install", (e) => {
@@ -33,7 +33,7 @@ async function notifyUpdated() {
 async function staleWhileRevalidate(req, cacheKey) {
   const cache = await caches.open(CACHE);
   const cached = await cache.match(cacheKey);
-  const network = fetch(req, { cache: "no-cache" })
+  const network = fetch(req, { cache: "no-store" })
     .then(async (res) => {
       if (res && (res.ok || res.type === "opaque")) {
         const oldEtag = cached && cached.headers.get("etag");
@@ -46,12 +46,11 @@ async function staleWhileRevalidate(req, cacheKey) {
       return res;
     })
     .catch(() => null);
-  if (cached) {
-    // Serve cache now; network refresh continues in background.
-    network.catch(() => {});
-    return cached;
-  }
+  // Network-first for the shell: a deployed update is visible on the
+  // next open, never stuck behind a stale cached index/app.js.
+  // Cache is only the offline fallback.
   const res = await network;
+  if (!res && cached) return cached;
   if (res) return res;
   // Offline with no cache for this file: fall back to cached index for
   // navigations so the shell still opens.

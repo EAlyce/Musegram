@@ -229,7 +229,7 @@
         toast("面板已更新，正在刷新…");
         setTimeout(() => location.reload(), 600);
       });
-      navigator.serviceWorker.register("/sw.js")
+      navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" })
         .then((reg) => reg.update().catch(() => {}))
         .catch(() => {});
     } catch { /* SW unsupported (some mini-app webviews): HTTP ETag still applies */ }
@@ -247,6 +247,29 @@
       if (!res.ok) return;
       const m = await res.json();
       const sig = m.version + "|" + (m.files || []).map((f) => f.sha256).join(",");
+      // Embedded shell signature (server-injected into index.html):
+      // if the running shell already differs from the server, refresh
+      // immediately instead of adopting the new sig as baseline and
+      // staying on the old shell forever.
+      const embedded = document.querySelector('meta[name="mg-shell"]')?.content || "";
+      if (embedded) {
+        const byPath = Object.fromEntries((m.files || []).map((f) => [f.path, f.sha256]));
+        const serverSig = [m.version, byPath["/app.js"] || "", byPath["/styles.css"] || ""].join("|");
+        if (serverSig !== embedded) {
+          const key = "shell_reloaded_for";
+          if (sessionStorage.getItem(key) === sig) return;
+          sessionStorage.setItem(key, sig);
+          toast("面板已更新，正在刷新…");
+          if (window.MusegramNative && window.MusegramNative.forceShellUpdate) {
+            window.MusegramNative.forceShellUpdate();
+          } else {
+            setTimeout(() => location.reload(), 600);
+          }
+          return;
+        }
+        shellBaseline = sig;
+        return;
+      }
       if (!shellBaseline) { shellBaseline = sig; return; }
       if (sig === shellBaseline) return;
       const key = "shell_reloaded_for";
@@ -1095,9 +1118,10 @@
     const el = $("#home-workbench");
     if (!el) return;
     const tasks = Array.isArray(status.workbench) ? status.workbench : [];
-    if (!tasks.length && !status.workbenchFloodWait) { el.innerHTML = ""; return; }
+    // 常驻可见入口：无任务时内容区留空，但标题行保留「空闲」，
+    // 让用户能确认工作台功能存在；有任务显示分组与 NextRun。
     el.innerHTML = `<div class="card info-card home-card">
-      <div class="info-section-title">工作台队列${status.workbenchFloodWait ? ` · 限流等待 ${status.workbenchFloodWait} 秒` : ""}</div>
+      <div class="info-section-title">工作台队列${status.workbenchFloodWait ? ` · 限流等待 ${status.workbenchFloodWait} 秒` : tasks.length ? "" : " · 空闲"}</div>
       ${workbenchBucketHTML(tasks)}
     </div>`;
   }
