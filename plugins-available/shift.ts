@@ -574,6 +574,7 @@ function parseIndices(
 }
 
 function getMediaType(message: any): string {
+  if (message.media?.className === "MessageMediaWebPage") return "text";
   if (message.photo) return "photo";
   if (message.document) return "document";
   if (message.video) return "video";
@@ -1199,6 +1200,9 @@ export function parseDirectedLimit(raw: unknown): number | "all" {
 /** 定向备份消息分类：贴纸/动图/语音/音频/视频优先于泛化 document。 */
 export function classifyDirectedMessage(message: any): string {
   if (!message) return "text";
+  // 网页预览的 photo/video getter 是预览图/视频，不是真媒体消息；
+  // 不先排除会被误分类为 photo/video（172 条里 72 条网页预览实证）
+  if (message.media?.className === "MessageMediaWebPage") return "text";
   if (message.sticker) return "sticker";
   if (message.animation) return "animation";
   if (message.voice) return "voice";

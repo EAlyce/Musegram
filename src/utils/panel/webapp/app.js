@@ -1110,7 +1110,7 @@
       if (!items.length) return "";
       return `<div class="wb-group"><div class="wb-group-title">${g}（${items.length}）</div>` +
         items.map((t) => `<div class="wb-row">
-          <span class="wb-main">${escape(t.label)}<span class="wb-sub">${t.lane === "long" ? "长任务道" : "交互道"} · 优先级 ${t.priority}${t.nextRunAt ? " · NextRun " + escape(new Date(t.nextRunAt).toLocaleString("zh-CN", { hour12: false })) : ""}${t.needsHuman ? " · 需人工处理" : ""}</span></span>
+          <span class="wb-main">${escape(t.label)}<span class="wb-sub">${t.lane === "long" ? "长任务道" : t.lane === "inbox" ? "收件箱道" : "交互道"} · 优先级 ${t.priority}${t.nextRunAt ? " · NextRun " + escape(new Date(t.nextRunAt).toLocaleString("zh-CN", { hour12: false })) : ""}${t.needsHuman ? " · 需人工处理" : ""}</span></span>
         </div>`).join("") + `</div>`;
     }).join("");
   }
@@ -4362,7 +4362,7 @@
       return `<div class="shift-backup-task">
         <div class="shift-backup-main">
           <div class="shift-backup-title">[${escape(t.bucket)}] ${escape(t.label)}</div>
-          <div class="shift-backup-sub">${t.lane === "long" ? "长任务道" : "交互道"} · 状态 ${escape(t.status)} · 优先级 ${t.effectivePriority}${t.nextRunAt ? " · NextRun " + escape(new Date(t.nextRunAt).toLocaleString("zh-CN", { hour12: false })) : ""}${t.needsHuman ? " · 连续失败熔断，需人工处理" : ""}</div>
+          <div class="shift-backup-sub">${t.lane === "long" ? "长任务道" : t.lane === "inbox" ? "收件箱道" : "交互道"} · 状态 ${escape(t.status)} · 优先级 ${t.effectivePriority}${t.nextRunAt ? " · NextRun " + escape(new Date(t.nextRunAt).toLocaleString("zh-CN", { hour12: false })) : ""}${t.needsHuman ? " · 连续失败熔断，需人工处理" : ""}</div>
           <div class="shift-backup-sub">${escape(t.id)}${t.error ? " · " + escape(t.error) : ""}${t.result ? " · " + escape(t.result) : ""}</div>
         </div>
         <div class="shift-backup-btns">${btns.join("")}</div>

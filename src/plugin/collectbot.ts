@@ -4,6 +4,7 @@ import { getGlobalClient } from "@utils/runtimeManager";
 import * as fs from "fs/promises";
 import * as path from "path";
 import { randomBytes } from "crypto";
+import { enqueueWorkbench, registerWorkbenchHandler, listWorkbenchTasks, type WorkbenchTask } from "@utils/workbench";
 
 const BOT_ID = process.env.COLLECTBOT_BOT_ID || "";
 const BASE = process.env.COLLECTBOT_BASE_DIR || "/root/Openlist";
@@ -73,6 +74,40 @@ function markSeen(key: string): boolean {
   return false;
 }
 
+// 已收录登记表：同 session 转发（如 shift 定向备份）不会给本 session
+// 回送 UpdateNewMessage，监听收不到，只能靠历史扫描补收；登记表防重复保存。
+const STATE_DIR = process.env.COLLECTBOT_STATE_DIR || path.join(process.cwd(), "assets", "collectbot");
+const REGISTRY_FILE = path.join(STATE_DIR, "processed.json");
+type Registry = Record<string, { dest: string; size: number; kind: string; at: string }>;
+let registryCache: Registry | null = null;
+let registryWrite: Promise<void> = Promise.resolve();
+async function loadRegistry(): Promise<Registry> {
+  if (registryCache) return registryCache;
+  try {
+    registryCache = JSON.parse(await fs.readFile(REGISTRY_FILE, "utf8")) as Registry;
+  } catch { registryCache = {}; }
+  return registryCache;
+}
+async function markProcessed(msgId: number, dest: string, size: number, kind: string): Promise<void> {
+  const reg = await loadRegistry();
+  reg[String(msgId)] = { dest, size, kind, at: new Date().toISOString() };
+  registryWrite = registryWrite.then(async () => {
+    await fs.mkdir(STATE_DIR, { recursive: true });
+    const tmp = `${REGISTRY_FILE}.tmp`;
+    await fs.writeFile(tmp, JSON.stringify(reg), "utf8");
+    await fs.rename(tmp, REGISTRY_FILE);
+  }).catch((e) => console.error("[collectbot] 登记表落盘失败:", e));
+  await registryWrite;
+}
+export function classifyMedia(msg: any): "photo" | "video" | "document" | null {
+  const media = msg?.media;
+  if (!media) return null;
+  if (media.photo) return "photo";
+  const doc = media.document;
+  if (!doc) return null;
+  return String(doc.mimeType || "").startsWith("video/") ? "video" : "document";
+}
+
 /**
  * 原子预留目标路径：用 open(wx) 占位，同名不同文件自动加后缀，
  * 并发下绝不共用同一 dest（旧实现 access 检查后下载，竞态覆盖）。
@@ -99,27 +134,60 @@ export async function reserveDest(dir: string, fileName: string, msgId: number):
   return path.join(dir, `${base}_${msgId}_${randomBytes(6).toString("hex")}${ext}`);
 }
 
+let botPeerCache: any = null;
+async function resolveBotPeer(client: any): Promise<any> {
+  if (botPeerCache) return botPeerCache;
+  try { botPeerCache = await client.getEntity(BOT_ID); return botPeerCache; } catch {}
+  const dialogs = await client.getDialogs({ limit: 500 });
+  for (const d of dialogs || []) {
+    if (String(d.id) === BOT_ID || String(d.entity?.id) === BOT_ID) {
+      botPeerCache = d.entity;
+      return botPeerCache;
+    }
+  }
+  throw new Error(`无法解析收藏 bot 实体 ${BOT_ID}`);
+}
+
 class CollectBotPlugin extends Plugin {
-  description = "收藏bot接管（无命令，自动监听）：转发/发送到收藏 bot 的媒体（文档/图片）用 MTProto 下载、按扩展名归类到 OpenList 目录，一条消息编辑下载进度，完成后给出链接；单文件上限 4GB。需环境变量 COLLECTBOT_BOT_ID 等配置，未配置时不动作。";
-  cmdHandlers = {};
+  description = "收藏bot接管（自动监听+收件箱队列，.collectscan [分钟] 手动补扫）：转发/发送到收藏 bot 的媒体（文档/图片）用 MTProto 下载、按扩展名归类到 OpenList 目录，一条消息编辑下载进度，完成后给出链接；单文件上限 4GB。需环境变量 COLLECTBOT_BOT_ID 等配置，未配置时不动作。";
   listenMessageHandler = async (msg: Api.Message): Promise<void> => {
     const peer: any = msg.peerId as any;
     const peerId = String(peer?.userId ?? peer?.channelId ?? peer?.chatId ?? "");
     if (!BOT_ID || peerId !== BOT_ID || !msg.out || !msg.media) return;
-    if (!(msg.media as any).document && !(msg.media as any).photo) return;
-    if (markSeen(`${peerId}:${msg.id}`)) {
-      console.log(`[collectbot] 跳过重复消息 msg=${msg.id}`);
-      return;
-    }
-    await acquireSlot();
-    try {
-      await this.saveMedia(msg, peerId);
-    } finally {
-      releaseSlot();
-    }
+    const kind = classifyMedia(msg);
+    if (!kind) return;
+    // durable inbox：先落盘入队再处理，成功才 ack；崩溃重启重放未 ack
+    await enqueueWorkbench({
+      lane: "inbox",
+      kind: "collectbot-inbox",
+      label: `收藏收录 ${kind} msg=${msg.id}`,
+      payload: { msgId: Number(msg.id), peerId, mediaKind: kind, source: "listener", date: Number(msg.date || 0) },
+      idempotencyKey: `collectbot:${peerId}:${msg.id}`,
+      maxAttempts: 3,
+    });
   };
 
-  private saveMedia = async (msg: Api.Message, peerId: string): Promise<void> => {
+  /** 收件箱处理：按消息 ID 重新取回消息下载保存，成功返回即 ack。 */
+  handleInbox = async (task: WorkbenchTask): Promise<string> => {
+    const msgId = Number(task.payload?.msgId || 0);
+    const kind = String(task.payload?.mediaKind || "document");
+    const reg = await loadRegistry();
+    if (reg[String(msgId)]) return `已收录跳过 msg=${msgId}`;
+    const client: any = await getGlobalClient();
+    const peer = await resolveBotPeer(client);
+    const fresh = await client.getMessages(peer, { ids: [msgId] });
+    const msg = Array.isArray(fresh) ? fresh[0] : fresh;
+    if (!msg?.media) throw new Error(`消息不存在或无媒体 msg=${msgId}`);
+    await acquireSlot();
+    try {
+      const r = await this.saveMedia(msg, BOT_ID, { quiet: task.payload?.source !== "listener" });
+      if (!r.ok) throw new Error(r.error || `保存失败 msg=${msgId}`);
+      await markProcessed(msgId, r.dest, r.size, kind);
+      return `已收录 ${r.dest} (${r.size}B)`;
+    } finally { releaseSlot(); }
+  };
+
+  private saveMedia = async (msg: Api.Message, peerId: string, opts?: { quiet?: boolean }): Promise<{ ok: boolean; dest: string; size: number; kind: string; error?: string }> => {
     const doc: any = (msg.media as any).document;
     let fileName = "";
     for (const attr of doc?.attributes || [])
@@ -143,7 +211,7 @@ class CollectBotPlugin extends Plugin {
     const total = Number(doc?.size ?? 0);
     const short = fileName.length > 40 ? fileName.slice(0, 40) + "…" : fileName;
     let noteId = 0;
-    try {
+    if (!opts?.quiet) try {
       const r = await botApi("sendMessage", {
         chat_id: OWNER, parse_mode: "HTML",
         text: `⏳ 下载中 0% · ${esc(short)}${total ? ` (${fmt(total)})` : ""}`,
@@ -217,14 +285,135 @@ class CollectBotPlugin extends Plugin {
       const edited = noteId ? await botApi("editMessageText", { chat_id: OWNER, message_id: noteId, parse_mode: "HTML", text }) : {};
       if (!edited?.ok) await botApi("sendMessage", { chat_id: OWNER, parse_mode: "HTML", text });
       console.log(`[collectbot] saved ${dest} ${savedSize} msg=${msg.id}`);
+      return { ok: true, dest, size: savedSize, kind: classifyMedia(msg) || "document" };
     } catch (e: any) {
       await fs.unlink(partDest).catch(() => {});
       await fs.unlink(dest).catch(() => {}); // 清掉预留占位，不留空文件
       console.error(`[collectbot] 保存失败 msg=${msg.id} file=${fileName} media=${mediaKind}:`, e);
       const errText = `❌ 保存失败: ${esc(short)} · ${esc(String(e?.message || e))}`;
       const errEdited = noteId ? await botApi("editMessageText", { chat_id: OWNER, message_id: noteId, parse_mode: "HTML", text: errText }) : {};
-      if (!errEdited?.ok) await botApi("sendMessage", { chat_id: OWNER, parse_mode: "HTML", text: errText });
+      if (!errEdited?.ok && !opts?.quiet) await botApi("sendMessage", { chat_id: OWNER, parse_mode: "HTML", text: errText });
+      return { ok: false, dest, size: 0, kind: classifyMedia(msg) || "document", error: String(e?.message || e) };
     }
   };
+
+  private scanning = false;
+  /** 扫描收藏 bot 会话历史，补收监听漏掉的媒体（同 session 转发不回送事件）。 */
+  scanHistory = async (sinceMs: number, label: string) => {
+    const stats = { scanned: 0, media: 0, photo: 0, video: 0, document: 0, skipped: 0, saved: 0, savedPhoto: 0, savedVideo: 0, savedDocument: 0, failed: [] as Array<{ id: number; kind: string; error: string }> };
+    if (!BOT_ID || this.scanning) return stats;
+    this.scanning = true;
+    try {
+      const client: any = await getGlobalClient();
+      const reg = await loadRegistry();
+      const found: any[] = [];
+      const peer = await resolveBotPeer(client);
+      // 单次大 limit 由库内部分页；手动 offsetId 分页实测只扫到 400 条会漏
+      const batch: any[] = await client.getMessages(peer, { limit: 3000 });
+      for (const m of batch || []) {
+        const dateMs = Number(m.date || 0) * 1000;
+        if (dateMs < sinceMs) continue;
+        stats.scanned++;
+        if (!m.out) continue;
+        (stats as any).outTotal = ((stats as any).outTotal || 0) + 1;
+        if (m.fwdFrom) (stats as any).outFwd = ((stats as any).outFwd || 0) + 1;
+        const kind = classifyMedia(m);
+        if (!kind) { (stats as any).outNonMedia = ((stats as any).outNonMedia || 0) + 1; const mc = String(m.media?.className || "none"); (stats as any).nonMediaKinds = (stats as any).nonMediaKinds || {}; (stats as any).nonMediaKinds[mc] = ((stats as any).nonMediaKinds[mc] || 0) + 1; }
+        if (!kind) continue;
+        stats.media++; (stats as any)[kind]++;
+        found.push(m);
+      }
+      found.sort((a, b) => Number(a.id) - Number(b.id));
+      const todo = found.filter((m) => !reg[String(m.id)]);
+      stats.skipped = found.length - todo.length;
+      console.log(`[collectbot] 历史扫描(${label}): 扫 ${stats.scanned} 条，媒体 ${stats.media}（photo ${stats.photo}/video ${stats.video}/document ${stats.document}，out总 ${(stats as any).outTotal || 0}/转发 ${(stats as any).outFwd || 0}/非媒体 ${(stats as any).outNonMedia || 0} ${JSON.stringify((stats as any).nonMediaKinds || {})}），已收录跳过 ${stats.skipped}，待补收 ${todo.length}`);
+      for (const m of todo) {
+        const kind = classifyMedia(m) || "document";
+        await enqueueWorkbench({
+          lane: "inbox",
+          kind: "collectbot-inbox",
+          label: `收藏补收 ${kind} msg=${m.id}`,
+          payload: { msgId: Number(m.id), peerId: BOT_ID, mediaKind: kind, source: label, date: Number(m.date || 0) },
+          idempotencyKey: `collectbot:${BOT_ID}:${m.id}`,
+          maxAttempts: 3,
+        });
+        stats.saved++; // 此处计入队数，实际保存结果以工作台任务状态为准
+        if (kind === "photo") stats.savedPhoto++;
+        else if (kind === "video") stats.savedVideo++;
+        else stats.savedDocument++;
+      }
+      console.log(`[collectbot] 历史扫描完成(${label}): 补收入队 ${stats.saved}（photo ${stats.savedPhoto}/video ${stats.savedVideo}/document ${stats.savedDocument}），跳过已收录 ${stats.skipped}，失败 ${stats.failed.length}`);
+      return stats;
+    } catch (e: any) {
+      console.error(`[collectbot] 历史扫描失败(${label}):`, e);
+      return stats;
+    } finally {
+      this.scanning = false;
+    }
+  };
+
+  setup = async (): Promise<void> => {
+    // 启动后补扫近 3 小时：覆盖停机/重启期间同 session 转发漏收的媒体
+    setTimeout(() => { void this.scanHistory(Date.now() - 180 * 60 * 1000, "启动"); }, 10000);
+    const cmp = process.env.COLLECTBOT_COMPARE;
+    if (cmp) setTimeout(() => {
+      void this.cmdHandlers.collectscan({ text: `.collectscan compare ${cmp}`, edit: async () => undefined } as any)
+        .catch((e) => console.error("[collectbot] 对比诊断失败:", e));
+    }, 15000);
+  };
+
+  cronTasks = {
+    collectbot_scan: {
+      cron: "0 */5 * * * *",
+      description: "每 5 分钟扫描收藏 bot 最近 20 分钟历史，补收同 session 转发漏掉的媒体",
+      handler: async () => { await this.scanHistory(Date.now() - 20 * 60 * 1000, "定时"); },
+    },
+  };
+
+  cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
+    collectscan: async (msg) => {
+      const parts = (msg.text || "").trim().split(/\s+/);
+      if (parts[1] === "compare" && parts[2]) {
+        const client: any = await getGlobalClient();
+        const mediaKey = (m: any) => {
+          const d = m.media?.document; const ph = m.media?.photo;
+          return d ? `doc:${d.id}` : ph ? `photo:${ph.id}` : null;
+        };
+        const botPeer = await resolveBotPeer(client);
+        const botMsgs: any[] = await client.getMessages(botPeer, { limit: 3000 });
+        const botKeys = new Set(botMsgs.map(mediaKey).filter(Boolean));
+        const srcPeer = await client.getEntity(parts[2]);
+        let srcMsgs: any[] = await client.getMessages(srcPeer, { limit: 3000 });
+        try {
+          const shiftData = JSON.parse(await fs.readFile(path.join(process.cwd(), "assets", "shift", "shift_v2.jsonl"), "utf8"));
+          const tasks = Object.values(shiftData.backups || {}) as any[];
+          const task = tasks.filter((t) => t.sourceLabel === parts[2]).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
+          if (task?.pendingIds?.length) {
+            srcMsgs = await client.getMessages(srcPeer, { ids: task.pendingIds });
+            console.log(`[collectbot] 对比按 shift 任务 ${task.id} pendingIds ${task.pendingIds.length} 条取源消息，实际取回 ${srcMsgs.length} 条`);
+          }
+        } catch (e) { console.error("[collectbot] 对比读取 shift 任务失败:", e); }
+        const srcMedia = srcMsgs.filter((m: any) => classifyMedia(m));
+        const missing = srcMedia.filter((m: any) => !botKeys.has(mediaKey(m)));
+        const classCounts: Record<string, number> = {};
+        for (const m of srcMsgs) { const c = String(m.media?.className || "none"); classCounts[c] = (classCounts[c] || 0) + 1; }
+        console.log(`[collectbot] 对比源消息 media 类型分布: ${JSON.stringify(classCounts)}，classifyMedia 计数 photo=${srcMedia.filter((m: any) => classifyMedia(m) === "photo").length} video=${srcMedia.filter((m: any) => classifyMedia(m) === "video").length} document=${srcMedia.filter((m: any) => classifyMedia(m) === "document").length}`);
+        console.log(`[collectbot] 对比 ${parts[2]}: 源媒体 ${srcMedia.length}，bot 已有 ${srcMedia.length - missing.length}，缺 ${missing.length}: ` +
+          missing.map((m: any) => `${m.id}:${classifyMedia(m)}:${m.media?.document?.mimeType || m.media?.className}`).join(", "));
+        await msg.edit({ text: `对比 ${parts[2]}：源媒体 ${srcMedia.length}，缺 ${missing.length} 条，明细见日志`, parseMode: "html" }).catch(() => undefined);
+        return;
+      }
+      const arg = Number(parts[1] || 180);
+      const minutes = Number.isFinite(arg) && arg > 0 ? Math.min(arg, 60 * 24 * 30) : 180;
+      await msg.edit({ text: `⏳ 扫描收藏 bot 最近 ${minutes} 分钟历史补收媒体…`, parseMode: "html" }).catch(() => undefined);
+      const stats = await this.scanHistory(Date.now() - minutes * 60 * 1000, "手动");
+      await msg.edit({
+        text: `✅ 补收入队 ${stats.saved} 条（媒体 ${stats.media}：photo ${stats.photo}/video ${stats.video}，已收录跳过 ${stats.skipped}），收件箱队列处理中，面板工作台可看进度/死信`,
+        parseMode: "html",
+      }).catch(() => undefined);
+    },
+  };
 }
-export default new CollectBotPlugin();
+const collectBotPlugin = new CollectBotPlugin();
+registerWorkbenchHandler("collectbot-inbox", (task) => collectBotPlugin.handleInbox(task));
+export default collectBotPlugin;

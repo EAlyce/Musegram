@@ -14,15 +14,18 @@
  * queued 由已注册 handler 重新执行；交互指令靠 payload 里的
  * chatId/msgId 重新取回原消息执行）。
  *
- * 监听类自动副作用（pmcaptcha 验证、shift 实时转发、collectbot
- * 下载等）不走队列、直通事件处理：它们是实时事件，排队会被长任务
- * 堵死且事件本身不可重放；其错误由 pluginManager 统一 ERROR 记录。
+ * 收件箱道（inbox，并发 3）：监听类消息先落盘入队再处理
+ * （durable inbox/WAL 模式），处理成功才 ack 完成；崩溃重启重放
+ * 未 ack 任务，幂等键防重复，失败退避重试、超限进死信
+ * （failed/needsHuman）面板可手动重试。collectbot 收录已接入；
+ * pmcaptcha/shift 实时转发仍直通（实时验证/转发不可延迟重放，
+ * 且其状态各自落盘），评估结论见 collectbot 报告。
  */
 import path from "path";
 import { openStore, type Store } from "@utils/lowdbStore";
 import { createDirectoryInAssets } from "@utils/pathHelpers";
 
-export type WorkbenchLane = "interactive" | "long";
+export type WorkbenchLane = "interactive" | "long" | "inbox";
 export type WorkbenchStatus =
   | "queued" | "running" | "paused" | "completed" | "failed" | "cancelled";
 
@@ -62,17 +65,19 @@ export type WorkbenchHandler = (
 
 const handlers = new Map<string, WorkbenchHandler>();
 const waiters = new Map<string, Array<{ resolve: (t: WorkbenchTask) => void; reject: (e: unknown) => void }>>();
-const laneRunning: Record<WorkbenchLane, boolean> = { interactive: false, long: false };
+const laneRunning: Record<WorkbenchLane, number> = { interactive: 0, long: 0, inbox: 0 };
+const LANE_CONCURRENCY: Record<WorkbenchLane, number> = { interactive: 1, long: 1, inbox: 3 };
 let store: Store<WorkbenchData> | null = null;
 let storeReady: Promise<Store<WorkbenchData>> | null = null;
 let floodWaitUntil = 0;
-const MAX_RETAINED = 300;
+const MAX_RETAINED = 2000;
 
 export function registerWorkbenchHandler(kind: string, handler: WorkbenchHandler): void {
   handlers.set(kind, handler);
   void ensureStore().then(() => {
     pump("interactive");
     pump("long");
+    pump("inbox");
   }).catch((e) => console.error("[WORKBENCH] handler 注册后启动队列失败:", e));
 }
 
@@ -193,7 +198,7 @@ export async function enqueueWorkbench(opts: {
     attempts: 0,
     maxAttempts: Math.max(1, opts.maxAttempts ?? 1),
     enabled: true,
-    priority: opts.priority ?? (opts.lane === "interactive" ? 100 : 50),
+    priority: opts.priority ?? (opts.lane === "interactive" ? 100 : opts.lane === "inbox" ? 60 : 50),
     consecutiveFailures: 0,
     repeat: opts.repeat,
     nextRunAt: opts.nextRunAt,
@@ -229,6 +234,7 @@ function settleWaiters(task: WorkbenchTask): void {
 const laneWaiters: Record<WorkbenchLane, Array<() => void>> = {
   interactive: [],
   long: [],
+  inbox: [],
 };
 function notifyLane(lane: WorkbenchLane): void {
   for (const wake of laneWaiters[lane].splice(0)) wake();
@@ -260,9 +266,14 @@ export function effectivePriority(task: WorkbenchTask, now = Date.now()): number
  *  队列空时空档等待，可被新任务/配置变更（enqueue/action）打断重排。 */
 function pump(lane: WorkbenchLane): void {
   notifyLane(lane);
-  if (laneRunning[lane]) return;
-  laneRunning[lane] = true;
-  void (async () => {
+  while (laneRunning[lane] < LANE_CONCURRENCY[lane]) {
+    laneRunning[lane]++;
+    void laneLoop(lane);
+  }
+}
+
+async function laneLoop(lane: WorkbenchLane): Promise<void> {
+  {
     for (;;) {
       try {
         const s = await ensureStore();
@@ -294,7 +305,7 @@ function pump(lane: WorkbenchLane): void {
         await waitLane(lane, 1000);
       }
     }
-  })();
+  }
 }
 
 async function runTask(task: WorkbenchTask): Promise<void> {
@@ -466,4 +477,5 @@ export async function initWorkbench(): Promise<void> {
   await ensureStore();
   pump("interactive");
   pump("long");
+  pump("inbox");
 }
