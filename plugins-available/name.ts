@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.1
+// @musegram-plugin-version: 1.2.0
 /*自动昵称更新插件 v3*/
 
 import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
@@ -27,6 +27,7 @@ const help_text = `🤖 <b>自动昵称更新插件 v3</b>
 3️⃣ <code>${mainPrefix}name mode</code> - 切换显示模式
 4️⃣ 等待一分钟，昵称会自动更新
 
+面板「name 自动昵称」配置页顶部有实时预览，模式/样式/顺序/时区/天气地点均可点选，改动热生效。
 命令别名：<code>${mainPrefix}acn</code> 与 <code>${mainPrefix}name</code> 等价，下文子命令均可互换；无子命令或 <code>help</code>/<code>h</code> 显示本帮助。频道身份下不能使用。是否已开启以 status/config 显示为准。
 
 <b>🔧 基础操作：</b>
@@ -488,7 +489,7 @@ class NameManager {
     return this.offsetAbbreviationFallbacks[offsetKey] || `GMT${offsetKey}`;
   }
 
-  async getCurrentProfile(): Promise<{ firstName: string; lastName: string } | null> {
+  async getCurrentProfile(): Promise<{ id: number; firstName: string; lastName: string } | null> {
     if (this.profileCache && Date.now() - this.profileCache.timestamp < this.CACHE_TTL) {
       return this.profileCache.data;
     }
@@ -498,7 +499,7 @@ class NameManager {
       if (!client) return null;
 
       const me = await client.getMe();
-      const profile = { firstName: me.firstName || "", lastName: me.lastName || "" };
+      const profile = { id: Number((me as any).id?.toString?.() ?? 0), firstName: me.firstName || "", lastName: me.lastName || "" };
       
       this.profileCache = { data: profile, timestamp: Date.now() };
       return profile;
@@ -994,6 +995,222 @@ class NameManager {
 }
 
 const nameManager = NameManager.getInstance();
+
+// === 面板配置（可视化） ===
+// 与命令语义对齐：开关决定组件是否显示，display_order 只决定顺序
+// （generateNewName 会把已开启但不在顺序中的组件追加到末尾）；
+// 关闭自动更新恢复原始昵称，开启立即更新一次，设置天气地点自动开启天气。
+const NAME_PANEL_TIMEZONES = [
+  "Asia/Shanghai", "Asia/Hong_Kong", "Asia/Taipei", "Asia/Tokyo",
+  "Asia/Seoul", "Asia/Singapore", "Asia/Bangkok", "Europe/London",
+  "Europe/Paris", "Europe/Berlin", "America/New_York", "America/Chicago",
+  "America/Denver", "America/Los_Angeles", "Australia/Sydney", "UTC",
+];
+const NAME_PANEL_CITIES = [
+  "柳州", "南宁", "北京", "上海", "广州", "深圳", "成都", "杭州",
+  "武汉", "西安", "重庆", "南京", "天津", "苏州", "香港", "台北",
+  "东京", "首尔", "曼谷", "新加坡", "伦敦", "巴黎", "纽约", "悉尼",
+];
+const NAME_PANEL_ORDERS: Array<{ value: string; label: string; sub: string }> = [
+  { value: "name,time", label: "昵称 · 时间", sub: "name,time" },
+  { value: "name,text,time", label: "昵称 · 文案 · 时间", sub: "name,text,time" },
+  { value: "name,time,text", label: "昵称 · 时间 · 文案", sub: "name,time,text" },
+  { value: "name,text", label: "昵称 · 文案", sub: "name,text" },
+  { value: "name,emoji,time", label: "昵称 · 时钟 · 时间", sub: "name,emoji,time" },
+  { value: "name,time,timezone", label: "昵称 · 时间 · 时区", sub: "name,time,timezone" },
+  { value: "name,weather,time", label: "昵称 · 天气 · 时间", sub: "name,weather,time" },
+  { value: "name,text,weather,time", label: "昵称 · 文案 · 天气 · 时间", sub: "name,text,weather,time" },
+  { value: "name,weather,text,time,emoji,timezone", label: "全部组件", sub: "name,weather,text,time,emoji,timezone" },
+  { value: "time,name", label: "时间 · 昵称", sub: "time,name" },
+  { value: "emoji,name,time", label: "时钟 · 昵称 · 时间", sub: "emoji,name,time" },
+];
+let lastNameActionResult = "";
+let nameActionReloadSchema = false;
+
+function namePanelDefaults(userId: number, first: string, last: string | null): UserSettings {
+  return {
+    user_id: userId,
+    timezone: "Asia/Shanghai",
+    original_first_name: first,
+    original_last_name: last,
+    is_enabled: false,
+    mode: "time",
+    last_update: null,
+    text_index: 0,
+    show_clock_emoji: false,
+    show_time: true,
+    show_timezone: false,
+    timezone_format: "GMT",
+    display_order: "name,time",
+    weather_enabled: false,
+    weather_location: "",
+    weather_compact: "",
+    weather_cache_ts: 0,
+    text_style: "normal",
+  };
+}
+
+function syncNameOrder(settings: UserSettings, comp: string, on: boolean): void {
+  const parts = (settings.display_order || "name,time").split(",").map((s) => s.trim()).filter(Boolean);
+  if (on && !parts.includes(comp)) parts.push(comp);
+  if (!on) {
+    const i = parts.indexOf(comp);
+    if (i >= 0) parts.splice(i, 1);
+  }
+  settings.display_order = parts.join(",") || "name";
+}
+
+interface NamePanelEffects {
+  enable: boolean;
+  disable: boolean;
+  weatherFetch: boolean;
+  nameAffecting: boolean;
+}
+
+/** 纯函数：把面板 patch 应用到 settings（校验失败抛错），副作用由调用方执行。 */
+function applyNamePanelPatch(
+  input: UserSettings,
+  patch: Record<string, unknown>,
+): { settings: UserSettings; effects: NamePanelEffects } {
+  const settings: UserSettings = { ...input };
+  const effects: NamePanelEffects = { enable: false, disable: false, weatherFetch: false, nameAffecting: false };
+  const touch = () => { effects.nameAffecting = true; };
+
+  if (typeof patch.mode === "string") {
+    if (!["time", "text", "both"].includes(patch.mode)) throw new Error("无效的显示模式");
+    settings.mode = patch.mode as UserSettings["mode"];
+    // 模式与时间开关在面板里直接决定 time/text，清除 show 命令留下的
+    // displayComponents 门控，避免预览与实际生成不一致。
+    delete settings.displayComponents;
+    touch();
+  }
+  if (typeof patch.show_time === "boolean") {
+    settings.show_time = patch.show_time;
+    delete settings.displayComponents;
+    syncNameOrder(settings, "time", patch.show_time);
+    touch();
+  }
+  if (typeof patch.show_clock_emoji === "boolean") {
+    settings.show_clock_emoji = patch.show_clock_emoji;
+    syncNameOrder(settings, "emoji", patch.show_clock_emoji);
+    touch();
+  }
+  if (typeof patch.show_timezone === "boolean") {
+    settings.show_timezone = patch.show_timezone;
+    syncNameOrder(settings, "timezone", patch.show_timezone);
+    touch();
+  }
+  if (typeof patch.timezone === "string" && patch.timezone.trim()) {
+    const tz = patch.timezone.trim().slice(0, 64);
+    try { new Intl.DateTimeFormat("en", { timeZone: tz }); }
+    catch { throw new Error(`无效的时区标识符：${tz}`); }
+    settings.timezone = tz;
+    touch();
+  }
+  const customText = typeof patch.timezone_custom === "string"
+    ? patch.timezone_custom.trim().slice(0, 32) : null;
+  if (typeof patch.timezone_format === "string") {
+    const fmt = patch.timezone_format;
+    if (!["GMT", "UTC", "SIMP", "offset", "custom"].includes(fmt)) throw new Error("无效的时区格式");
+    if (fmt === "custom") {
+      const cur = (settings.timezone_format || "").startsWith("custom:")
+        ? settings.timezone_format!.slice(7) : "";
+      settings.timezone_format = `custom:${customText || cur || "北京时间"}`;
+    } else {
+      settings.timezone_format = fmt;
+    }
+    touch();
+  } else if (customText !== null && (settings.timezone_format || "").startsWith("custom:")) {
+    settings.timezone_format = `custom:${customText || "北京时间"}`;
+    touch();
+  }
+  if (typeof patch.text_style === "string") {
+    const styles = ["normal", "italic", "double", "sans", "mono", "outline"];
+    if (!styles.includes(patch.text_style)) throw new Error("无效的文字样式");
+    settings.text_style = patch.text_style as TextStyleMode;
+    touch();
+  }
+  if (typeof patch.display_order === "string" && patch.display_order.trim()) {
+    const valid = ["name", "text", "time", "weather", "emoji", "timezone"];
+    const parts = patch.display_order.toLowerCase().split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+    const invalid = parts.filter((c) => !valid.includes(c));
+    if (invalid.length) throw new Error(`无效组件：${invalid.join(", ")}（可用 name/text/time/weather/emoji/timezone）`);
+    if (!parts.length) throw new Error("显示顺序不能为空");
+    settings.display_order = [...new Set(parts)].join(",");
+    touch();
+  }
+  if (typeof patch.weather_location === "string") {
+    const loc = patch.weather_location.trim().slice(0, 50);
+    if (loc !== (settings.weather_location || "")) {
+      settings.weather_location = loc;
+      settings.weather_compact = "";
+      settings.weather_cache_ts = 0;
+      if (loc) {
+        // 与 weather set 命令一致：设置地点即开启天气显示
+        settings.weather_enabled = true;
+        syncNameOrder(settings, "weather", true);
+        effects.weatherFetch = true;
+      } else {
+        settings.weather_enabled = false;
+        syncNameOrder(settings, "weather", false);
+      }
+      touch();
+    }
+  }
+  if (typeof patch.weather_enabled === "boolean") {
+    if (patch.weather_enabled && !settings.weather_location?.trim()) {
+      throw new Error("请先选择天气地点，再开启天气显示");
+    }
+    settings.weather_enabled = patch.weather_enabled;
+    syncNameOrder(settings, "weather", patch.weather_enabled);
+    if (patch.weather_enabled) effects.weatherFetch = true;
+    touch();
+  }
+  if (typeof patch.original_first_name === "string") {
+    const v = patch.original_first_name.trim().slice(0, 64);
+    if (!v) throw new Error("原始昵称（名）不能为空");
+    settings.original_first_name = v;
+    touch();
+  }
+  if (typeof patch.original_last_name === "string") {
+    settings.original_last_name = patch.original_last_name.trim().slice(0, 64) || null;
+    touch();
+  }
+  if (typeof patch.is_enabled === "boolean" && patch.is_enabled !== !!settings.is_enabled) {
+    if (patch.is_enabled && !settings.original_first_name) {
+      throw new Error("未保存原始昵称，请先保存当前昵称");
+    }
+    settings.is_enabled = patch.is_enabled;
+    if (patch.is_enabled) effects.enable = true;
+    else effects.disable = true;
+  }
+  return { settings, effects };
+}
+
+async function namePanelOwner(): Promise<{ userId: number; first: string; last: string }> {
+  const profile = await nameManager.getCurrentProfile();
+  if (!profile || !profile.id) throw new Error("无法读取当前账号，请稍后重试");
+  return { userId: profile.id, first: profile.firstName, last: profile.lastName };
+}
+
+async function namePanelSettings(create: boolean): Promise<{
+  owner: { userId: number; first: string; last: string };
+  settings: UserSettings | null;
+}> {
+  const owner = await namePanelOwner();
+  let settings = await DataManager.getUserSettings(owner.userId);
+  if (!settings && create) {
+    // 首次在面板改配置：以当前昵称（去掉时间/时钟表情）为原始基准建档，
+    // 等同先执行 save；自动更新保持关闭，不会改名。
+    settings = namePanelDefaults(
+      owner.userId,
+      nameManager.cleanTimeFromName(owner.first),
+      nameManager.cleanTimeFromName(owner.last) || null,
+    );
+    await DataManager.saveUserSettings(settings);
+  }
+  return { owner, settings };
+}
 
 async function requireSettings(userId: number, msg: Api.Message): Promise<UserSettings | null> {
   const settings = await DataManager.getUserSettings(userId);
@@ -1686,26 +1903,179 @@ America/New_York
   panelAdapter: PanelSettingsAdapter = {
     id: "name",
     title: "name 自动昵称",
-    description: "自动昵称更新：时间/文案/天气/样式",
+    description: "自动昵称更新：时间/文案/天气/样式，顶部实时预览改名效果",
     category: "插件配置",
-    icon: "🤖",
     getSchema: (): PanelSettingField[] => [
       { key: "status", label: "运行状态", type: "status" },
       { key: "enabled_users", label: "启用用户", type: "status" },
-      { key: "texts", label: "随机文案（每行一条）", type: "textarea", maxLength: 5000, description: "保存后在 text/both 模式下循环显示，最多 100 条、每条 50 字" },
+      { key: "is_enabled", label: "自动更新（每分钟）", type: "boolean", description: "开启立即按预览更新一次；关闭恢复原始昵称并停止" },
+      { key: "mode", label: "显示模式", type: "select", default: "time", options: [
+        { value: "time", label: "昵称 + 时间" },
+        { value: "text", label: "昵称 + 文案" },
+        { value: "both", label: "昵称 + 文案 + 时间" },
+      ], description: "文案在下方随机文案中维护并按顺序循环；只显示文案时请同时关掉下方显示时间" },
+      { key: "show_time", label: "显示时间", type: "boolean", description: "关掉后 time/both 模式也不显示时间" },
+      { key: "show_clock_emoji", label: "时钟表情", type: "boolean", description: "按当前小时显示对应钟面" },
+      { key: "show_timezone", label: "显示时区", type: "boolean" },
+      { key: "timezone", label: "时区", type: "string", placeholder: "Asia/Shanghai",
+        pickOptions: NAME_PANEL_TIMEZONES.map((tz) => ({ value: tz, label: tz })),
+        pickManualLabel: "手动输入 IANA 时区…", description: "时间与时区显示按此时区计算" },
+      { key: "timezone_format", label: "时区格式", type: "select", default: "GMT", options: [
+        { value: "GMT", label: "GMT+8" },
+        { value: "UTC", label: "UTC+8" },
+        { value: "SIMP", label: "缩写（如 CST）" },
+        { value: "offset", label: "纯偏移 +08:00" },
+        { value: "custom", label: "自定义文字" },
+      ] },
+      { key: "timezone_custom", label: "时区自定义文字", type: "string", maxLength: 32,
+        placeholder: "北京时间", description: "时区格式选「自定义文字」时显示" },
+      { key: "text_style", label: "文字样式", type: "select", default: "normal", options: [
+        { value: "normal", label: "普通 123abc" },
+        { value: "italic", label: "斜体 𝟏𝟐𝟑𝐚𝐛𝐜" },
+        { value: "double", label: "双线 𝟙𝟚𝟛𝕒𝕓𝕔" },
+        { value: "sans", label: "无衬线 𝟭𝟮𝟯𝗮𝗯𝗰" },
+        { value: "mono", label: "等宽 𝟷𝟸𝟹𝚊𝚋𝚌" },
+        { value: "outline", label: "空心 𝟣𝟤𝟥𝖺𝖻𝖼" },
+      ], description: "作用于时间/文案等动态内容，不改变昵称本身" },
+      { key: "display_order", label: "显示顺序", type: "string", placeholder: "name,time",
+        pickOptions: NAME_PANEL_ORDERS, pickManualLabel: "手动输入顺序…",
+        description: "点选常用顺序；顺序只排先后，显示与否由上方模式与开关决定" },
+      { key: "weather_enabled", label: "显示天气", type: "boolean", description: "需先选择天气地点，天气每 30 分钟刷新" },
+      { key: "weather_location", label: "天气地点", type: "string", placeholder: "点选城市",
+        pickOptions: NAME_PANEL_CITIES.map((c) => ({ value: c, label: c })),
+        pickManualLabel: "手动输入城市…", description: "选好地点自动开启天气显示；清空则关闭" },
+      { key: "original_first_name", label: "原始昵称（名）", type: "string", maxLength: 64,
+        placeholder: "当前账号名", description: "动态内容的拼接基准，关闭自动更新时恢复为此名" },
+      { key: "original_last_name", label: "原始昵称（姓）", type: "string", maxLength: 64,
+        placeholder: "可留空", description: "姓氏不参与动态拼接，保持不变" },
+      { key: "texts", label: "随机文案（每行一条）", type: "textarea", maxLength: 5000,
+        description: "点下方常用文案可快速添加；在 text/both 模式下按顺序循环，最多 100 条、每条 50 字" },
+      { key: "save_current", label: "保存当前昵称为原始昵称", type: "action", actionLabel: "保存",
+        actionConfirm: "以当前账号昵称覆盖原始昵称基准？其它配置保留，自动更新开关不变。" },
+      { key: "update_now", label: "立即更新一次昵称", type: "action", actionLabel: "立即更新",
+        actionConfirm: "按顶部实时预览立即修改昵称？" },
+      { key: "reset_name", label: "恢复原始昵称并停止", type: "action", actionLabel: "恢复",
+        actionConfirm: "恢复原始昵称并停止自动更新？配置保留。" },
     ],
     getValues: async (): Promise<Record<string, unknown>> => {
       const enabled = await DataManager.getAllEnabledUsers();
       const texts = await DataManager.getRandomTexts();
+      let settings: UserSettings | null = null;
+      let baseFirst = "";
+      let baseLast = "";
+      try {
+        const got = await namePanelSettings(false);
+        settings = got.settings;
+        baseFirst = nameManager.cleanTimeFromName(got.owner.first);
+        baseLast = nameManager.cleanTimeFromName(got.owner.last);
+      } catch { /* 账号暂不可读时以已存配置为准 */ }
+      const s = settings ?? namePanelDefaults(0, baseFirst, baseLast || null);
+      const tzFormat = s.timezone_format || "GMT";
+      const simpMap: Record<string, string> = {};
+      for (const tz of [...NAME_PANEL_TIMEZONES, s.timezone]) {
+        try { simpMap[tz] = nameManager.getTimezoneDisplay(tz, "SIMP"); } catch { /* ignore */ }
+      }
+      const reload = nameActionReloadSchema;
+      nameActionReloadSchema = false;
       return {
         status: nameManager.isSchedulerRunning() ? "自动更新运行中" : "未运行",
         enabled_users: `${enabled.length} 人`,
+        is_enabled: !!s.is_enabled,
+        mode: s.mode,
+        show_time: s.show_time !== false,
+        show_clock_emoji: !!s.show_clock_emoji,
+        show_timezone: !!s.show_timezone,
+        timezone: s.timezone,
+        timezone_format: tzFormat.startsWith("custom:") ? "custom" : tzFormat,
+        timezone_custom: tzFormat.startsWith("custom:") ? tzFormat.slice(7) : "",
+        text_style: s.text_style || "normal",
+        display_order: s.display_order || "name,time",
+        weather_enabled: !!s.weather_enabled,
+        weather_location: s.weather_location || "",
+        original_first_name: s.original_first_name || baseFirst,
+        original_last_name: s.original_last_name || "",
         texts: texts.join("\n"),
+        // 实时预览的只读基底（前端模拟渲染，不写回）
+        __preview_base_first: s.original_first_name || baseFirst,
+        __preview_base_last: s.original_last_name || "",
+        __preview_weather: s.weather_compact || "",
+        __preview_text_index: s.text_index || 0,
+        __preview_display_components: s.displayComponents || null,
+        __preview_tz_simp: simpMap,
+        __preview_saved: !!settings,
+        __action_result: lastNameActionResult,
+        __reload_schema: reload,
       };
     },
     setValues: async (patch: Record<string, unknown>): Promise<void> => {
+      if (typeof patch.__action === "string") {
+        lastNameActionResult = "";
+        nameActionReloadSchema = true;
+        const { owner, settings } = await namePanelSettings(true);
+        if (!settings) throw new Error("配置初始化失败");
+        if (patch.__action === "save_current") {
+          if (!(await nameManager.saveCurrentNickname(owner.userId))) {
+            throw new Error("保存失败，请稍后重试");
+          }
+          lastNameActionResult = "✅ 已保存当前昵称为原始昵称";
+        } else if (patch.__action === "update_now") {
+          if (!settings.original_first_name) throw new Error("未保存原始昵称，请先保存当前昵称");
+          if (!(await nameManager.updateUserProfile(owner.userId, true))) {
+            throw new Error("更新失败（可能被限流），稍后再试");
+          }
+          lastNameActionResult = "✅ 昵称已按预览更新";
+        } else if (patch.__action === "reset_name") {
+          const client = await getGlobalClient();
+          if (client) {
+            await client.invoke(new Api.account.UpdateProfile({
+              firstName: settings.original_first_name || "",
+              lastName: settings.original_last_name || undefined,
+            }));
+          }
+          settings.is_enabled = false;
+          await DataManager.saveUserSettings(settings);
+          if ((await DataManager.getAllEnabledUsers()).length === 0) nameManager.stopAutoUpdate();
+          lastNameActionResult = "✅ 已恢复原始昵称并停止自动更新";
+        } else {
+          throw new Error("未知操作");
+        }
+        return;
+      }
+
+      const hasUserPatch = Object.keys(patch).some((k) => k !== "texts");
       if (typeof patch.texts === "string") {
         await DataManager.saveRandomTexts(patch.texts.split(/\r?\n/g));
+      }
+      if (!hasUserPatch) {
+        // 仅改文案：自动更新开着时立即刷新昵称（热生效）
+        try {
+          const { owner, settings } = await namePanelSettings(false);
+          if (settings?.is_enabled) await nameManager.updateUserProfile(owner.userId, true);
+        } catch { /* 文案已保存，刷新失败等下一分钟 */ }
+        return;
+      }
+      const { owner, settings } = await namePanelSettings(true);
+      if (!settings) throw new Error("配置初始化失败");
+      const { settings: next, effects } = applyNamePanelPatch(settings, patch);
+      if (!(await DataManager.saveUserSettings(next))) throw new Error("设置保存失败");
+      if (effects.weatherFetch && next.weather_enabled && next.weather_location) {
+        // 预取天气填充缓存，面板预览随即显示真实天气
+        try { await nameManager.getWeatherCompact(next); } catch { /* 预览占位 */ }
+      }
+      if (effects.enable) {
+        if (!nameManager.isSchedulerRunning()) nameManager.startAutoUpdate();
+        await nameManager.updateUserProfile(owner.userId, true);
+      } else if (effects.disable) {
+        if ((await DataManager.getAllEnabledUsers()).length === 0) nameManager.stopAutoUpdate();
+        const client = await getGlobalClient();
+        if (client) {
+          await client.invoke(new Api.account.UpdateProfile({
+            firstName: next.original_first_name || "",
+            lastName: next.original_last_name || undefined,
+          }));
+        }
+      } else if (effects.nameAffecting && next.is_enabled) {
+        await nameManager.updateUserProfile(owner.userId, true);
       }
     },
   };
@@ -1724,7 +2094,9 @@ export const __test__ = {
   getClockEmoji: nameManager.getClockEmoji.bind(nameManager),
   getTimezoneDisplay: nameManager.getTimezoneDisplay.bind(nameManager),
   applyTextStyle: nameManager.applyTextStyle.bind(nameManager),
-  generateNewName: nameManager.generateNewName.bind(nameManager)
+  generateNewName: nameManager.generateNewName.bind(nameManager),
+  applyNamePanelPatch,
+  namePanelDefaults,
 };
 
 export default plugin;

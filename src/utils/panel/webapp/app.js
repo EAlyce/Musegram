@@ -3634,6 +3634,244 @@
     loadDir(currentPath);
   }
 
+  /* ===== name 自动昵称：实时预览（与插件 generateNewName 同规则模拟） ===== */
+  /* name-preview:start */
+  function namePreviewStylize(text, style) {
+    if (!text || !style || style === "normal") return text || "";
+    const dblUpper = { A:"𝔸",B:"𝔹",C:"ℂ",D:"𝔻",E:"𝔼",F:"𝔽",G:"𝔾",H:"ℍ",I:"𝕀",J:"𝕁",K:"𝕂",L:"𝕃",M:"𝕄",N:"ℕ",O:"𝕆",P:"ℙ",Q:"ℚ",R:"ℝ",S:"𝕊",T:"𝕋",U:"𝕌",V:"𝕍",W:"𝕎",X:"𝕏",Y:"𝕐",Z:"ℤ" };
+    const bases = {
+      italic: [0x1D7CE, 0x1D400, 0x1D41A],
+      double: [0x1D7D8, null, 0x1D552],
+      sans: [0x1D7EC, 0x1D5D4, 0x1D5EE],
+      mono: [0x1D7F6, 0x1D670, 0x1D68A],
+      outline: [0x1D7E2, 0x1D5A0, 0x1D5BA],
+    };
+    const b = bases[style];
+    if (!b) return text;
+    return Array.from(text).map((ch) => {
+      if (ch >= "0" && ch <= "9") return String.fromCodePoint(b[0] + ch.charCodeAt(0) - 0x30);
+      if (ch >= "A" && ch <= "Z") return b[1] == null ? (dblUpper[ch] || ch) : String.fromCodePoint(b[1] + ch.charCodeAt(0) - 0x41);
+      if (ch >= "a" && ch <= "z") return String.fromCodePoint(b[2] + ch.charCodeAt(0) - 0x61);
+      return ch;
+    }).join("");
+  }
+  function namePreviewCompute(st, nowMs) {
+    const now = new Date(nowMs || Date.now());
+    const notes = [];
+    let tz = st.timezone || "Asia/Shanghai";
+    try { new Intl.DateTimeFormat("en", { timeZone: tz }); }
+    catch { notes.push("时区标识符无效，预览按 Asia/Shanghai 计算，保存会被拒绝"); tz = "Asia/Shanghai"; }
+    let timeStr = "";
+    let hour = 0;
+    try {
+      timeStr = now.toLocaleTimeString("zh-CN", { timeZone: tz, hour12: false, hour: "2-digit", minute: "2-digit" });
+      if (timeStr.startsWith("24:")) timeStr = "00:" + timeStr.slice(3);
+      hour = parseInt(now.toLocaleTimeString("zh-CN", { timeZone: tz, hour12: false, hour: "2-digit" }).split(":")[0], 10) || 0;
+    } catch { timeStr = ""; }
+    const clocks = ["🕛","🕐","🕑","🕒","🕓","🕔","🕕","🕖","🕗","🕘","🕙","🕚"];
+    let tzDisplay = "";
+    const fmt = st.timezone_format || "GMT";
+    if (fmt === "custom") {
+      tzDisplay = (st.timezone_custom || "").trim() || "北京时间";
+    } else if (fmt === "SIMP") {
+      tzDisplay = (st.tzSimp && st.tzSimp[tz]) || "";
+      if (!tzDisplay) {
+        try {
+          const parts = new Intl.DateTimeFormat("en", { timeZone: tz, timeZoneName: "short" }).formatToParts(now);
+          tzDisplay = (parts.find((p) => p.type === "timeZoneName") || {}).value || "GMT+8";
+        } catch { tzDisplay = "GMT+8"; }
+      }
+    } else {
+      let sign = "+", hh = 8, mm = 0;
+      try {
+        const parts = new Intl.DateTimeFormat("en", { timeZone: tz, timeZoneName: "longOffset" }).formatToParts(now);
+        const v = (parts.find((p) => p.type === "timeZoneName") || {}).value || "";
+        const m = v.match(/GMT([+-])(\d{2}):(\d{2})/);
+        if (m) { sign = m[1]; hh = parseInt(m[2], 10); mm = parseInt(m[3], 10); }
+      } catch { /* 默认 +8 */ }
+      const pad = (n) => String(n).padStart(2, "0");
+      if (fmt === "offset") tzDisplay = `${sign}${pad(hh)}:${pad(mm)}`;
+      else tzDisplay = mm > 0 ? `${fmt}${sign}${pad(hh)}:${pad(mm)}` : `${fmt}${sign}${hh}`;
+    }
+    const lines = String(st.texts || "").split(/\r?\n/).map((t) => t.trim()).filter((t) => t && t.length <= 50).slice(0, 100);
+    const idx = lines.length ? ((st.textIndex || 0) % lines.length + lines.length) % lines.length : 0;
+    // 面板改模式/时间开关后后端清除 displayComponents 门控，预览同步忽略
+    const comps = (st.lastChanged === "mode" || st.lastChanged === "show_time")
+      ? null : st.displayComponents;
+    const hasComp = Array.isArray(comps) && comps.length > 0;
+    const inComp = (c) => !hasComp || comps.includes(c);
+    const wantTime = !!st.show_time && inComp("time");
+    const wantText = hasComp ? comps.includes("text") : (st.mode === "text" || st.mode === "both");
+    // 选天气地点后端自动开启天气；单独拨开关以开关为准
+    const weatherOn = st.lastChanged === "weather_location"
+      ? !!String(st.weather_location || "").trim()
+      : !!st.weather_enabled;
+    const wantWeather = weatherOn && !!String(st.weather_location || "").trim();
+    let weatherVal = "";
+    if (wantWeather) {
+      if (st.weatherCached && !st.weatherStale) weatherVal = st.weatherCached;
+      else { weatherVal = "🌤️ --°C"; notes.push("天气保存后按所选地点刷新，预览先占位"); }
+    } else if (weatherOn && !String(st.weather_location || "").trim()) {
+      notes.push("天气已开启但未选地点，实际昵称不显示天气");
+    }
+    if (wantText && !lines.length) notes.push("随机文案为空，实际昵称不显示文案");
+    const components = {
+      name: st.baseFirst || "",
+      time: wantTime ? timeStr : "",
+      text: wantText && lines.length ? lines[idx] : "",
+      emoji: st.show_clock_emoji ? clocks[hour % 12] : "",
+      timezone: st.show_timezone ? tzDisplay : "",
+      weather: weatherVal,
+    };
+    const enabled = ["name"];
+    if (wantText) enabled.push("text");
+    if (wantTime) enabled.push("time");
+    if (wantWeather) enabled.push("weather");
+    if (st.show_clock_emoji) enabled.push("emoji");
+    if (st.show_timezone) enabled.push("timezone");
+    let order;
+    const rawOrder = String(st.display_order || "").trim();
+    if (rawOrder) {
+      const seen = new Set();
+      order = rawOrder.split(",").map((s) => s.trim().toLowerCase()).filter((c) => {
+        if (!c || seen.has(c)) return false;
+        seen.add(c);
+        return true;
+      }).filter((c) => enabled.includes(c));
+      for (const c of enabled) if (!seen.has(c)) { order.push(c); seen.add(c); }
+    } else {
+      order = enabled.slice();
+    }
+    const parts = order.map((c) => {
+      const v = components[c];
+      if (!v) return "";
+      return c === "name" ? v : namePreviewStylize(v, st.text_style || "normal");
+    }).filter(Boolean);
+    let firstName = parts.join(" ") || (st.baseFirst || "");
+    if (firstName.length > 64) {
+      notes.push(`名超过 64 字，实际将截断（当前 ${firstName.length} 字）`);
+      firstName = firstName.substring(0, 64);
+    }
+    const lastName = st.baseLast || "";
+    if (!st.is_enabled) notes.push("自动更新未开启，预览仅模拟，不会改名");
+    return {
+      firstName,
+      lastName,
+      display: lastName ? `${firstName} ${lastName}` : firstName,
+      notes,
+    };
+  }
+  /* name-preview:end */
+
+  const NAME_TEXT_TEMPLATES = ["摸鱼中", "忙碌中", "在线", "学习中", "干饭中", "睡觉中", "打游戏中", "勿扰"];
+  function renderNamePreviewCard() {
+    return `<div class="field-group name-preview" data-name-preview>
+      <div class="status-row"><span class="status-label">实时预览</span><span class="status-value name-preview-state">模拟</span></div>
+      <div class="name-preview-name">—</div>
+      <div class="hint name-preview-note"></div>
+    </div>`;
+  }
+  function wireNamePreview(form, values) {
+    const card = form.querySelector("[data-name-preview]");
+    if (!card) return;
+    const meta = { ...values };
+    const initialWeatherLocation = String(values.weather_location || "");
+    let lastChanged = "";
+    const el = (k) => form.elements[k];
+    const readState = () => ({
+      baseFirst: (el("original_first_name")?.value || "").trim() || meta.__preview_base_first || "",
+      baseLast: (el("original_last_name")?.value || "").trim(),
+      is_enabled: !!el("is_enabled")?.checked,
+      mode: el("mode")?.value || "time",
+      show_time: !!el("show_time")?.checked,
+      show_clock_emoji: !!el("show_clock_emoji")?.checked,
+      show_timezone: !!el("show_timezone")?.checked,
+      timezone: el("timezone")?.value || "Asia/Shanghai",
+      timezone_format: el("timezone_format")?.value || "GMT",
+      timezone_custom: el("timezone_custom")?.value || "",
+      text_style: el("text_style")?.value || "normal",
+      display_order: el("display_order")?.value || "name,time",
+      weather_enabled: !!el("weather_enabled")?.checked,
+      weather_location: el("weather_location")?.value || "",
+      texts: el("texts")?.value || "",
+      textIndex: meta.__preview_text_index || 0,
+      displayComponents: meta.__preview_display_components || null,
+      tzSimp: meta.__preview_tz_simp || {},
+      weatherCached: meta.__preview_weather || "",
+      weatherStale: String(el("weather_location")?.value || "") !== initialWeatherLocation
+        && !meta.__preview_weather_fresh,
+      lastChanged,
+    });
+    const update = () => {
+      const r = namePreviewCompute(readState());
+      card.querySelector(".name-preview-name").textContent = r.display || "—";
+      card.querySelector(".name-preview-state").textContent =
+        el("is_enabled")?.checked ? "自动更新开" : "模拟";
+      card.querySelector(".name-preview-note").textContent = r.notes.join("；");
+    };
+    // 保存后回读真实天气/状态并刷新预览（不覆盖正在编辑的字段）
+    let syncTimer = null;
+    const scheduleSync = () => {
+      clearTimeout(syncTimer);
+      syncTimer = setTimeout(async () => {
+        try {
+          const data = await get("/settings/name");
+          const v = data.values || {};
+          meta.__preview_weather = v.__preview_weather || "";
+          meta.__preview_weather_fresh = true;
+          meta.__preview_text_index = v.__preview_text_index || 0;
+          meta.__preview_display_components = v.__preview_display_components || null;
+          meta.__preview_base_first = v.__preview_base_first || meta.__preview_base_first;
+          ["status", "enabled_users"].forEach((k) => {
+            const node = form.querySelector(`.field-group[data-field-key="${k}"] .status-value`);
+            if (node && v[k] != null) node.textContent = String(v[k] === "" ? "—" : v[k]);
+          });
+          update();
+        } catch { /* 预览保留本地模拟 */ }
+      }, 1500);
+    };
+    const onChange = (e) => {
+      if (e.target?.name) lastChanged = e.target.name;
+      update();
+      scheduleSync();
+    };
+    form.addEventListener("input", onChange);
+    form.addEventListener("change", onChange);
+    // 常用文案点选：追加到随机文案并触发热保存
+    const textsGroup = form.querySelector('.field-group[data-field-key="texts"]');
+    if (textsGroup && !textsGroup.querySelector(".name-text-chips")) {
+      const chips = document.createElement("div");
+      chips.className = "name-text-chips";
+      chips.innerHTML = `<span class="hint">常用文案点选添加：</span>` +
+        NAME_TEXT_TEMPLATES.map((t) =>
+          `<button type="button" class="btn sm tonal name-text-chip" data-name-chip="${escapeAttr(t)}">${escape(t)}</button>`).join("");
+      const hint = textsGroup.querySelector(".hint");
+      if (hint) textsGroup.insertBefore(chips, hint); else textsGroup.appendChild(chips);
+      chips.addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-name-chip]");
+        if (!btn) return;
+        const ta = el("texts");
+        if (!ta) return;
+        const lines = ta.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        if (lines.includes(btn.dataset.nameChip)) { toast("该文案已在列表中", 1600); return; }
+        lines.push(btn.dataset.nameChip);
+        ta.value = lines.join("\n");
+        lastChanged = "texts";
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+    update();
+    if (form._namePreviewTimer) clearInterval(form._namePreviewTimer);
+    form._namePreviewTimer = setInterval(() => {
+      if (!document.body.contains(form) || !form.querySelector("[data-name-preview]")) {
+        clearInterval(form._namePreviewTimer);
+        form._namePreviewTimer = null;
+        return;
+      }
+      update();
+    }, 15000);
+  }
+
   async function loadSettingsDetail(id, opts) {
     currentSettingsId = id;
     page("settings-detail");
@@ -3723,9 +3961,11 @@
         return;
       }
       
-      form.innerHTML = schema.map((f) => renderGenericField(f, values)).join("") +
+      form.innerHTML = (id === "name" ? renderNamePreviewCard() : "") +
+        schema.map((f) => renderGenericField(f, values)).join("") +
         (id === "openlist" ? renderOpenListUploadSection(values) + renderOpenListBrowserSection(values) : "");
       wireHotFields(id, schema, form);
+      if (id === "name") wireNamePreview(form, values);
       wireDisabledState(schema, form);
       if (id === "openlist") { wireOpenListUploadSection(form); wireOpenListBrowserSection(form, values); }
     } catch (e) {

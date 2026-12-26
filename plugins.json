@@ -287,9 +287,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/music_bot.ts"
   },
   "name": {
-    "version": "1.1.1",
+    "version": "1.2.0",
     "desc": "自动更新昵称，显示时间、文案与天气",
-    "sha256": "559c0aa234038c2374b4c2c3bacc1a4b56de603d6c5a594cc7e3cf51cb33cd62",
+    "sha256": "b5bc3ebec1fa699cf887fe4ee6e384793de1b8027b1239fc3552ee95910297bb",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/name.ts"
   },
@@ -366,7 +366,7 @@
   "shift": {
     "version": "1.5.0",
     "desc": "消息自动转发规则、过滤筛选与定向备份（队列/断点续传）",
-    "sha256": "53c5cf522a3057bfe497c354719e803462152395eb087c83e806273541e9c7bc",
+    "sha256": "957c4991ad0c0d5274c884f13c3b959d9b0427bc54e5664da2615a04af96f19b",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/shift.ts"
   },
