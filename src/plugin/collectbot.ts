@@ -3,6 +3,7 @@ import { Api } from "teleproto";
 import { getGlobalClient } from "@utils/runtimeManager";
 import * as fs from "fs/promises";
 import * as path from "path";
+import { randomBytes } from "crypto";
 
 const BOT_ID = process.env.COLLECTBOT_BOT_ID || "";
 const BASE = process.env.COLLECTBOT_BASE_DIR || "/root/Openlist";
@@ -16,7 +17,7 @@ const CAT: Record<string, string> = {
 };
 
 const OWNER = Number(process.env.COLLECTBOT_OWNER_ID || 0);
-let _token = process.env.COLLECTBOT_BOT_TOKEN || "";
+let _token = "";
 async function botApi(method: string, body: any): Promise<any> {
   if (!_token) {
     const src = await fs.readFile(process.env.COLLECTBOT_TOKEN_SOURCE || "/opt/tg-collect/bot.py", "utf8");
@@ -42,6 +43,61 @@ async function botApi(method: string, body: any): Promise<any> {
 }
 const fmt = (n: number) => n >= 1048576 ? `${(n/1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n/1024))} KB`;
 const esc = (s: string) => s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
+
+// 并发下载上限：相册/批量转发会同时涌入几十条，无上限并发会互相抢
+// 连接与 file reference，且同名文件（同毫秒生成的 file_<ts>.jpg）
+// 共用同一 dest/.part 互相截断覆盖，是「下载为空」的主因。
+const MAX_CONCURRENT = 3;
+let activeDownloads = 0;
+const downloadWaiters: Array<() => void> = [];
+async function acquireSlot(): Promise<void> {
+  if (activeDownloads < MAX_CONCURRENT) { activeDownloads++; return; }
+  await new Promise<void>((res) => downloadWaiters.push(res));
+  activeDownloads++;
+}
+function releaseSlot(): void {
+  activeDownloads = Math.max(0, activeDownloads - 1);
+  const next = downloadWaiters.shift();
+  if (next) next();
+}
+
+// 同一消息去重（新消息+编辑事件可能重复触发）
+const seenMessageIds = new Set<string>();
+function markSeen(key: string): boolean {
+  if (seenMessageIds.has(key)) return true;
+  seenMessageIds.add(key);
+  if (seenMessageIds.size > 2000) {
+    for (const k of seenMessageIds) { seenMessageIds.delete(k); if (seenMessageIds.size <= 1000) break; }
+  }
+  return false;
+}
+
+/**
+ * 原子预留目标路径：用 open(wx) 占位，同名不同文件自动加后缀，
+ * 并发下绝不共用同一 dest（旧实现 access 检查后下载，竞态覆盖）。
+ */
+export async function reserveDest(dir: string, fileName: string, msgId: number): Promise<string> {
+  const ext = path.posix.extname(fileName);
+  const base = path.posix.basename(fileName, ext);
+  const candidates = [
+    fileName,
+    `${base}_${msgId}${ext}`,
+    `${base}_${msgId}_${Date.now()}${ext}`,
+    `${base}_${msgId}_${randomBytes(3).toString("hex")}${ext}`,
+  ];
+  for (const name of candidates) {
+    const dest = path.join(dir, name);
+    try {
+      const handle = await fs.open(dest, "wx");
+      await handle.close();
+      return dest;
+    } catch (e: any) {
+      if (e?.code !== "EEXIST") throw e;
+    }
+  }
+  return path.join(dir, `${base}_${msgId}_${randomBytes(6).toString("hex")}${ext}`);
+}
 
 class CollectBotPlugin extends Plugin {
   description = "收藏bot接管（无命令，自动监听）：转发/发送到收藏 bot 的媒体（文档/图片）用 MTProto 下载、按扩展名归类到 OpenList 目录，一条消息编辑下载进度，完成后给出链接；单文件上限 4GB。需环境变量 COLLECTBOT_BOT_ID 等配置，未配置时不动作。";
@@ -50,24 +106,37 @@ class CollectBotPlugin extends Plugin {
     const peer: any = msg.peerId as any;
     const peerId = String(peer?.userId ?? peer?.channelId ?? peer?.chatId ?? "");
     if (!BOT_ID || peerId !== BOT_ID || !msg.out || !msg.media) return;
+    if (!(msg.media as any).document && !(msg.media as any).photo) return;
+    if (markSeen(`${peerId}:${msg.id}`)) {
+      console.log(`[collectbot] 跳过重复消息 msg=${msg.id}`);
+      return;
+    }
+    await acquireSlot();
+    try {
+      await this.saveMedia(msg, peerId);
+    } finally {
+      releaseSlot();
+    }
+  };
+
+  private saveMedia = async (msg: Api.Message, peerId: string): Promise<void> => {
     const doc: any = (msg.media as any).document;
-    if (!doc && !(msg.media as any).photo) return;
     let fileName = "";
     for (const attr of doc?.attributes || [])
       if (attr.className === "DocumentAttributeFilename") fileName = attr.fileName;
     if (!fileName) {
       const mime = String(doc?.mimeType || ((msg.media as any).photo ? "image/jpeg" : ""));
       const ext0 = mime.startsWith("video/") ? ".mp4" : mime.startsWith("audio/") ? ".mp3" : mime.startsWith("image/") ? ".jpg" : "";
-      fileName = `file_${Date.now()}${ext0}`;
+      // 带 msgId：同毫秒多张图片不再同名
+      fileName = `file_${Date.now()}_${msg.id}${ext0}`;
     }
     fileName = path.posix.basename(fileName.replace(/\\/g, "/"));
-    if (!fileName || fileName === "." || fileName === "..") fileName = `file_${Date.now()}`;
+    if (!fileName || fileName === "." || fileName === "..") fileName = `file_${Date.now()}_${msg.id}`;
     const ext = path.posix.extname(fileName).toLowerCase();
     const cat = CAT[ext] || "其他";
     const dir = path.join(BASE, cat);
     await fs.mkdir(dir, { recursive: true });
-    let dest = path.join(dir, fileName);
-    try { await fs.access(dest); dest = path.join(dir, `${path.posix.basename(fileName, ext)}_${Date.now()}${ext}`); } catch {}
+    const dest = await reserveDest(dir, fileName, Number(msg.id));
     const rel = path.relative(BASE, dest);
     const link = (process.env.COLLECTBOT_PUBLIC_BASE_URL || "https://example.com/") + rel.split(path.sep).map(encodeURIComponent).join("/");
     const client = await getGlobalClient();
@@ -98,22 +167,60 @@ class CollectBotPlugin extends Plugin {
       } catch {}
     };
     const MAX_BYTES = 4 * 1024 * 1024 * 1024;
-    const partDest = dest + ".part";
+    // .part 唯一化：并发下载绝不共用临时文件
+    const partDest = `${dest}.${msg.id}.${randomBytes(3).toString("hex")}.part`;
+    const mediaKind = (msg.media as any).photo ? "photo" : String(doc?.mimeType || "document");
     try {
       if (total > MAX_BYTES) throw new Error(`文件过大 (${fmt(total)})，超过上限 4 GB，已跳过`);
-      // 流式落盘，避免大文件整包进内存
-      await (client as any).downloadMedia(msg.media, { outputFile: partDest, progressCallback: onProgress });
-      const st = await fs.stat(partDest).catch(() => null);
-      if (!st || st.size === 0) throw new Error("下载为空");
-      if (st.size > MAX_BYTES) { await fs.unlink(partDest).catch(() => {}); throw new Error(`文件过大 (${fmt(st.size)})，超过上限 4 GB，已删除`); }
+      let media: any = msg.media;
+      let lastError: any = null;
+      let savedSize = 0;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          await fs.unlink(partDest).catch(() => {});
+          await (client as any).downloadMedia(media, { outputFile: partDest, progressCallback: onProgress });
+          const st = await fs.stat(partDest).catch(() => null);
+          if (!st || st.size === 0) {
+            throw new Error(`下载为空（attempt ${attempt}/3, media=${mediaKind}, expected=${total || "?"}, got=${st?.size ?? "无文件"}）`);
+          }
+          if (st.size > MAX_BYTES) {
+            await fs.unlink(partDest).catch(() => {});
+            throw new Error(`文件过大 (${fmt(st.size)})，超过上限 4 GB，已删除`);
+          }
+          savedSize = st.size;
+          lastError = null;
+          break;
+        } catch (e: any) {
+          lastError = e;
+          console.error(
+            `[collectbot] 下载失败 msg=${msg.id} file=${fileName} media=${mediaKind} attempt=${attempt}/3:`,
+            e
+          );
+          if (attempt >= 3 || /文件过大/.test(String(e?.message || ""))) break;
+          // 刷新消息拿新的 file reference 后退避重试
+          await sleep(attempt * 2000);
+          try {
+            const fresh = await (client as any).getMessages(peerId, { ids: [msg.id] });
+            const freshMsg = Array.isArray(fresh) ? fresh[0] : fresh;
+            if (freshMsg?.media) {
+              media = freshMsg.media;
+              console.log(`[collectbot] 已刷新消息引用 msg=${msg.id}，重试下载`);
+            }
+          } catch (refreshError: any) {
+            console.error(`[collectbot] 刷新消息引用失败 msg=${msg.id}:`, refreshError);
+          }
+        }
+      }
+      if (lastError) throw lastError;
       await fs.rename(partDest, dest);
-      const text = `✅ <a href="${link}">${esc(cat + "/" + path.basename(dest))}</a> (${fmt(st.size)})`;
+      const text = `✅ <a href="${link}">${esc(cat + "/" + path.basename(dest))}</a> (${fmt(savedSize)})`;
       const edited = noteId ? await botApi("editMessageText", { chat_id: OWNER, message_id: noteId, parse_mode: "HTML", text }) : {};
       if (!edited?.ok) await botApi("sendMessage", { chat_id: OWNER, parse_mode: "HTML", text });
-      console.log(`[collectbot] saved ${dest} ${st.size}`);
+      console.log(`[collectbot] saved ${dest} ${savedSize} msg=${msg.id}`);
     } catch (e: any) {
       await fs.unlink(partDest).catch(() => {});
-      console.error("[collectbot] error", e);
+      await fs.unlink(dest).catch(() => {}); // 清掉预留占位，不留空文件
+      console.error(`[collectbot] 保存失败 msg=${msg.id} file=${fileName} media=${mediaKind}:`, e);
       const errText = `❌ 保存失败: ${esc(short)} · ${esc(String(e?.message || e))}`;
       const errEdited = noteId ? await botApi("editMessageText", { chat_id: OWNER, message_id: noteId, parse_mode: "HTML", text: errText }) : {};
       if (!errEdited?.ok) await botApi("sendMessage", { chat_id: OWNER, parse_mode: "HTML", text: errText });
