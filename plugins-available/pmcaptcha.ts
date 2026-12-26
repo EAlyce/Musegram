@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.2.0
+// @musegram-plugin-version: 1.3.0
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -407,7 +407,7 @@ const cfg = {
   wlAdded:         () => get<WlAddedRecord[]>(D.WL_ADDED, []),
   pmLog:           () => get<PmLogRecord[]>(D.PM_LOG, []),
   userCache:       () => get<UserInfoCacheRecord[]>(D.USER_CACHE, []),
-  initiatedBots:   () => get<number[]>(D.INITIATED_BOTS, []),
+  initiatedBots:   () => get<any[]>(D.INITIATED_BOTS, []), // 条目 {id,expiresAt}；旧版纯 ID 数组兼容解析
   premium:         (): PremiumStrategy => {
     const v = get<string>(K.PREMIUM, "none");
     return PREMIUM_STRATEGIES.includes(v as PremiumStrategy) ? v as PremiumStrategy : "none";
@@ -618,17 +618,81 @@ function purgeBotRecords(): number {
 // 名单独立于白名单/已验证（验证只针对人类账号），仅表示「我主动找过它」。
 const initiatedPeers = new Map<number, number>(); // 本进程内我方主动发过私聊的对象（含未确认 bot 者）
 
+// 主动豁免统一 24 小时过期（点启动/发消息/解除黑名单/外部解除屏蔽同口径），
+// 不无限期豁免：我方再次主动发消息或再次解除时刷新 24 小时，bot 自己
+// 发消息不刷新。旧版纯 ID 数组条目按迁移时刻起 24 小时处理。
+export const INITIATED_BOT_TTL_MS = 24 * 60 * 60 * 1000;
+export interface InitiatedBotEntry { id: number; expiresAt: number }
+
+export function parseInitiatedBotEntries(raw: unknown, now: number): InitiatedBotEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const byId = new Map<number, number>();
+  for (const item of raw) {
+    let id = 0; let expiresAt = 0;
+    if (typeof item === "number") { id = item; expiresAt = now + INITIATED_BOT_TTL_MS; }
+    else if (item && typeof item === "object") {
+      id = Number((item as any).id);
+      expiresAt = Number((item as any).expiresAt) || 0;
+    }
+    if (!(id > 0) || expiresAt <= now) continue;
+    byId.set(id, Math.max(byId.get(id) || 0, expiresAt));
+  }
+  return [...byId.entries()].map(([id, expiresAt]) => ({ id, expiresAt }))
+    .sort((a, b) => a.expiresAt - b.expiresAt);
+}
+
+export function upsertInitiatedBotEntry(
+  entries: InitiatedBotEntry[], id: number, now: number, ttlMs = INITIATED_BOT_TTL_MS,
+): InitiatedBotEntry[] {
+  const next = entries.filter(e => e.id !== id && e.expiresAt > now);
+  next.push({ id, expiresAt: now + ttlMs });
+  return next.slice(-5000);
+}
+
 function markInitiatedBot(id: number): void {
   if (!(id > 0)) return;
-  const list = cfg.initiatedBots().map(Number).filter(x => x > 0);
-  if (list.includes(id)) return;
-  list.push(id);
-  set(D.INITIATED_BOTS, list.slice(-5000));
-  log(LogLevel.INFO, `Marked initiated bot ${id} (we started the chat, never reject)`);
+  const now = Date.now();
+  const entries = upsertInitiatedBotEntry(parseInitiatedBotEntries(cfg.initiatedBots(), now), id, now);
+  set(D.INITIATED_BOTS, entries);
+  log(LogLevel.INFO, `Marked initiated bot ${id} (exemption until ${new Date(now + INITIATED_BOT_TTL_MS).toISOString()})`);
 }
 
 function isInitiatedBot(id: number): boolean {
-  return initiatedPeers.has(id) || cfg.initiatedBots().map(Number).includes(id);
+  const now = Date.now();
+  const peerAt = initiatedPeers.get(id);
+  if (peerAt && now - peerAt < INITIATED_BOT_TTL_MS) return true;
+  return parseInitiatedBotEntries(cfg.initiatedBots(), now).some(e => e.id === id);
+}
+
+/**
+ * 解除黑名单的 bot 豁免+静音+归档（批量逐个执行，单个失败记录并继续，
+ * 不中断整批）；人类账号不豁免，仍按原验证逻辑。依赖注入便于虚拟化自测。
+ */
+export async function exemptUnblockedBots(
+  ids: number[],
+  deps: {
+    isBot: (id: number) => Promise<boolean>;
+    mark: (id: number) => void;
+    mute: (id: number) => Promise<boolean>;
+    archive: (id: number) => Promise<boolean>;
+    log: (msg: string, err?: unknown) => void;
+  },
+): Promise<{ exempted: number[]; humans: number[]; failures: Array<{ id: number; step: string }> }> {
+  const exempted: number[] = []; const humans: number[] = [];
+  const failures: Array<{ id: number; step: string }> = [];
+  for (const id of ids) {
+    let bot = false;
+    try { bot = await deps.isBot(id); }
+    catch (e) { failures.push({ id, step: "isBot" }); deps.log(`exemptUnblockedBots isBot check failed ${id}`, e); continue; }
+    if (!bot) { humans.push(id); continue; }
+    try { deps.mark(id); exempted.push(id); }
+    catch (e) { failures.push({ id, step: "mark" }); deps.log(`exemptUnblockedBots mark failed ${id}`, e); continue; }
+    try { if (!(await deps.mute(id))) { failures.push({ id, step: "mute" }); deps.log(`exemptUnblockedBots mute failed ${id}`); } }
+    catch (e) { failures.push({ id, step: "mute" }); deps.log(`exemptUnblockedBots mute failed ${id}`, e); }
+    try { if (!(await deps.archive(id))) { failures.push({ id, step: "archive" }); deps.log(`exemptUnblockedBots archive failed ${id}`); } }
+    catch (e) { failures.push({ id, step: "archive" }); deps.log(`exemptUnblockedBots archive failed ${id}`, e); }
+  }
+  return { exempted, humans, failures };
 }
 
 /** 主动启动的 bot 若曾被误杀进黑名单：解除拉黑并清失败/已举报记录 */
@@ -651,8 +715,8 @@ async function seedAndHealInitiatedBots(client: TelegramClient): Promise<void> {
     const id = Number(r?.id);
     if (id > 0 && typeof r?.result === "string" && r.result.startsWith("bot 放行")) seeded.add(id);
   }
-  for (const id of seeded) markInitiatedBot(id);
-  for (const id of cfg.initiatedBots().map(Number).filter(x => x > 0)) {
+  for (const id of seeded) if (!isInitiatedBot(id)) markInitiatedBot(id); // 已豁免不刷新，重启不延长 24 小时
+  for (const { id } of parseInitiatedBotEntries(cfg.initiatedBots(), Date.now())) {
     await healInitiatedBot(client, id);
   }
   if (seeded.size) log(LogLevel.INFO, `Seeded ${seeded.size} initiated bot(s) from pm log`);
@@ -935,6 +999,22 @@ async function probeRealtimeStatus(
     }
     stats.blocked = blIds.filter(id => blockedIds.has(id)).length;
     stats.notBlocked = blIds.filter(id => !blockedIds.has(id)).length;
+    // 外部解除屏蔽：本地有黑名单记录但 Telegram 已屏蔽列表中消失。
+    // 其中 bot 视为用户主动解除意愿：24 小时豁免+静音+归档，避免 bot
+    // 回复后又被当陌生私聊拦截屏蔽形成循环；人类仍按原验证逻辑。
+    // 已在豁免期内不重复刷新（刷新检测本身不延长豁免）。
+    const externallyUnblocked = blIds.filter(id => !blockedIds.has(id) && !deletedIds.has(id) && !isInitiatedBot(id));
+    if (externallyUnblocked.length) {
+      const r = await exemptUnblockedBots(externallyUnblocked, {
+        isBot: async (id) => knownBot(id) || await isBot(client, id),
+        mark: markInitiatedBot,
+        mute: (id) => muteChat(client, id),
+        archive: (id) => archiveChat(client, id),
+        log: (msg, err) => log(LogLevel.WARN, msg, err),
+      });
+      if (r.exempted.length) log(LogLevel.INFO,
+        `External unblock: exempted ${r.exempted.length} bot(s) for 24h + mute/archive (${r.exempted.join(",")}), failures ${r.failures.length}`);
+    }
     const localSet = new Set(blIds);
     const externalIds = [...blockedIds].filter(id => !localSet.has(id));
     stats.externalBlocked = externalIds.length;
@@ -1228,23 +1308,25 @@ async function isBot(client: TelegramClient, userId: number): Promise<boolean> {
 
 // ─── 会话操作 ─────────────────────────────────────────────────────────────────
 
-async function archiveChat(client: TelegramClient, userId: number) {
+async function archiveChat(client: TelegramClient, userId: number): Promise<boolean> {
   try {
     const peer = await resolveInputPeer(client, userId);
     await client.invoke(new Api.folders.EditPeerFolders({
       folderPeers: [new Api.InputFolderPeer({ peer, folderId: 1 })]
     }));
-  } catch (e) { log(LogLevel.ERROR, `archive failed ${userId}`, e); }
+    return true;
+  } catch (e) { log(LogLevel.ERROR, `archive failed ${userId}`, e); return false; }
 }
 
-async function muteChat(client: TelegramClient, userId: number) {
+async function muteChat(client: TelegramClient, userId: number): Promise<boolean> {
   try {
     const peer = await resolveInputPeer(client, userId);
     await client.invoke(new Api.account.UpdateNotifySettings({
       peer: new Api.InputNotifyPeer({ peer }),
       settings: new Api.InputPeerNotifySettings({ muteUntil: 2147483647, showPreviews: false, silent: true })
     }));
-  } catch (e) { log(LogLevel.ERROR, `mute failed ${userId}`, e); }
+    return true;
+  } catch (e) { log(LogLevel.ERROR, `mute failed ${userId}`, e); return false; }
 }
 
 function floodWaitSeconds(e: any): number {
@@ -1776,6 +1858,18 @@ async function hasOutgoingHistory(client: TelegramClient, userId: number, curren
     return messages.some((m: any) => m.id !== currentMsgId && m.out);
   } catch (e) {
     log(LogLevel.WARN, `hasOutgoingHistory failed for ${userId}`, e);
+    return false;
+  }
+}
+
+/** bot 放行用：24 小时内有我方发出的消息才算主动启动（与豁免过期同口径） */
+async function hasRecentOutgoingHistory(client: TelegramClient, userId: number, currentMsgId: number): Promise<boolean> {
+  try {
+    const messages = await client.getMessages(peerTarget(userId), { limit: 50 });
+    const cutoffSec = (Date.now() - INITIATED_BOT_TTL_MS) / 1000;
+    return messages.some((m: any) => m.id !== currentMsgId && m.out && Number(m.date || 0) >= cutoffSec);
+  } catch (e) {
+    log(LogLevel.WARN, `hasRecentOutgoingHistory failed for ${userId}`, e);
     return false;
   }
 }
@@ -2843,13 +2937,13 @@ async function messageListener(message: Api.Message) {
       if (cfg.zen() || !cfg.rejectBot()) { addPmLog(userId, "bot 私聊（未拦截）"); return; }
       // 我方主动点击启动/发过消息的 bot 一律不拦截（持久名单优先于历史窗口）
       if (isInitiatedBot(userId)) {
-        markInitiatedBot(userId);
+        // bot 自己发消息不刷新豁免期限，24 小时到期后恢复拦截判定
         await healInitiatedBot(client, userId);
         log(LogLevel.INFO, `Bot pass by user-initiated chat (not whitelisted) ${userId}`);
         addPmLog(userId, "bot 放行（我方主动启动，未加白）");
         return;
       }
-      if (cfg.historyWhitelist() && await hasOutgoingHistory(client, userId, message.id)) {
+      if (cfg.historyWhitelist() && await hasRecentOutgoingHistory(client, userId, message.id)) {
         markInitiatedBot(userId); // 历史命中补登名单，之后不再依赖 50 条窗口
         await healInitiatedBot(client, userId);
         log(LogLevel.INFO, `Bot pass by outgoing history (not whitelisted) ${userId}`);
@@ -3014,7 +3108,7 @@ function helpText(section?: string): string {
 • <code>${p}pmc record del verified <ID>/all</code>
   删除通过记录
 • <code>${p}pmc record del failed <ID>/all</code>
-  删除失败记录</blockquote>
+  删除失败记录（其中 bot 登记 24 小时主动豁免，人类仍按原验证）</blockquote>
 
 <b>🤖 自动过白规则：</b>
 <blockquote expandable>优先级顺序依次检查（有规则触发即停止）：
@@ -3969,8 +4063,20 @@ const pmcaptcha = async (message: Api.Message) => {
           const isV = target === "verified";
           if (!sub3 || sub3 === "all") {
             if (sub3 === "all") {
+              // 清空失败记录（黑名单）时其中 bot 登记 24 小时主动豁免，
+              // 解除屏蔽后回复不被再次拦截；人类仍按原验证逻辑
+              let exemptedBots = 0;
+              if (!isV) {
+                for (const r of cfg.failed()) {
+                  const fid = Number(r.id);
+                  if (fid > 0 && (knownBot(fid) || await isBot(client, fid).catch(() => false))) {
+                    markInitiatedBot(fid); exemptedBots++;
+                  }
+                }
+              }
               isV ? rec.clearVerified() : rec.clearFailed();
-              await edit(`✅ 所有${isV ? "通过" : "失败"}记录已清空`);
+              await edit(`✅ 所有${isV ? "通过" : "失败"}记录已清空` +
+                (exemptedBots ? `\n其中 ${exemptedBots} 个 bot 已登记 24 小时主动豁免（解除屏蔽后回复不拦截；面板解除时另静音归档），人类账号仍按原验证逻辑` : ""));
             } else {
               await edit(`❌ 用法：<code>${mainPrefix}pmc record del ${htmlEscape(target)} &lt;ID&gt;/all</code>`);
             }
@@ -3981,8 +4087,13 @@ const pmcaptcha = async (message: Api.Message) => {
             await edit(`❌ 无效 ID：${codeTag(sub3)}`);
             break;
           }
+          let exemptNote = "";
+          if (!isV && (knownBot(delId) || await isBot(client, delId).catch(() => false))) {
+            markInitiatedBot(delId);
+            exemptNote = `\n该 bot 已登记 24 小时主动豁免（解除屏蔽后回复不拦截；面板解除时另静音归档）`;
+          }
           isV ? rec.delVerified(delId) : rec.delFailed(delId);
-          await edit(`✅ 用户 <a href="tg://user?id=${attrEscape(delId)}">${htmlEscape(delId)}</a> 的${isV ? "通过" : "失败"}记录已删除`);
+          await edit(`✅ 用户 <a href="tg://user?id=${attrEscape(delId)}">${htmlEscape(delId)}</a> 的${isV ? "通过" : "失败"}记录已删除${exemptNote}`);
           break;
         }
 
@@ -4115,7 +4226,7 @@ class PMCaptchaPlugin extends Plugin {
       { disabledWhen: { key: K.ZEN_ANTIBURST, equals: false, hint: "防爆破未开启，此功能临时失效" }, collapseWhen: { key: K.ZEN_ANTIBURST, equals: false }, key: K.ZEN_ANTIBURST_AT, label: "防爆破触发起点（30 秒内用户数）", type: "number", min: 100, max: 10000, default: 100, description: "30 秒内同时私聊的不同用户数达到该值触发防爆破；最低 100" },
       { key: "pm_log_users", label: "最近私聊日志", type: "user-list", userListReadonly: true, userListAvatarCheck: true, userListCountUnit: "条", description: "最近私聊记录：头像 / 昵称 / 用户名 / ID / 时间 / 处置结果；无头像显示 Musegram 图标；点刷新实时拉取并强制检测无头像成员头像（绕过失败缓存重试，回报检测/命中/仍缺失数）" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_ENABLED, label: "启用验证", type: "boolean", description: "陌生人私聊时发送验证题" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.REJECT_BOT, label: "不接受bot私聊", type: "boolean", description: "bot 类型用户私聊回复拒绝后举报并拉黑；验证只针对人类账号，bot 不进白名单/已验证，有我方历史消息的常用 bot 仅放行不加白" },
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.REJECT_BOT, label: "不接受bot私聊", type: "boolean", description: "bot 类型用户私聊回复拒绝后举报并拉黑；验证只针对人类账号，bot 不进白名单/已验证；我方主动启动或解除黑名单的 bot 获 24 小时主动豁免（到期恢复判定，我方再发消息刷新），仅放行不加白" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.NO_GROUP_REJECT, label: "无共同群直接拒绝", type: "boolean", description: "无共同群的陌生人回复拒绝说明后等同验证失败，按失败动作开关处置（屏蔽/举报/双方删除/静音/归档），不走验证；查不到共同群数时不误伤" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_MODE, label: "验证方式", type: "select", description: "只保留表情与个位算数两种", options: [
         { value: CaptchaMode.EMOJI, label: "表情验证（任意贴纸或表情 emoji）" },
@@ -4135,7 +4246,7 @@ class PMCaptchaPlugin extends Plugin {
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.INITIATIVE, label: "主动发出的消息加白", type: "boolean", description: "我方主动发出消息时，人类账号对方自动加入白名单放行（bot 不加白）" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.HISTORY_WL, label: "有历史对话加白", type: "boolean", description: "历史对话中存在我方发出的消息（主动发过/聊过）时，人类账号自动加入白名单放行（bot 仅放行不加白）" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "whitelist_users", label: "白名单列表", type: "user-list", userListClearable: true, userListAvatarCheck: true, userListClearHint: "白名单与已验证记录将全部删除，这些用户下次私聊需重新走验证。", description: "白名单与已验证用户合并显示（标注来源，仅人类账号，bot 记录自动清理）：头像 / 昵称 / 用户名 / ID / 时间 / 来源；无头像显示 Musegram 图标；点刷新实时探测账号状态（是否已被屏蔽/已注销/用户名变更）并强制检测无头像成员头像，回报检测/变化数，点 × 移除同时删白名单与已验证记录，一键清空同口径批量删除，下次私聊重新走验证" },
-      { key: "blacklist_users", label: "黑名单列表", type: "user-list", userListClearable: true, userListAvatarCheck: true, userListClearHint: "黑名单记录将全部删除，并逐个解除拉黑（限流时排队等待，不丢）；解除后这些用户可再次私聊。", description: "被拦截/拉黑用户（bot 账号标注 bot 并保留拉黑）：头像 / 昵称 / 用户名 / ID / 时间 / 原因；无头像显示 Musegram 图标；点刷新实时拉取 Telegram 被屏蔽用户列表与本地合并核对（标注已屏蔽/实际未屏蔽/已注销，Telegram 已屏蔽但本地无记录的合并显示）并强制检测头像，点 × 移除并解除拉黑，一键清空同口径批量执行" },
+      { key: "blacklist_users", label: "黑名单列表", type: "user-list", userListClearable: true, userListAvatarCheck: true, userListClearHint: "黑名单记录将全部删除，并逐个解除拉黑（限流时排队等待，不丢）；其中 bot 自动获 24 小时主动豁免并静音归档，回复不被再次拦截；人类账号解除后再次私聊仍按原验证逻辑。", description: "被拦截/拉黑用户（bot 账号标注 bot 并保留拉黑）：头像 / 昵称 / 用户名 / ID / 时间 / 原因；无头像显示 Musegram 图标；点刷新实时拉取 Telegram 被屏蔽用户列表与本地合并核对（标注已屏蔽/实际未屏蔽/已注销，Telegram 已屏蔽但本地无记录的合并显示）并强制检测头像，点 × 移除并解除拉黑，一键清空同口径批量执行；解除黑名单的 bot 自动获 24 小时主动豁免并静音归档（回复不被再次拦截形成循环），人类账号仍按原验证逻辑；刷新发现外部已解除屏蔽的 bot 同样豁免静音归档" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.HISTORY_COUNT, label: "聊天记录过白阈值", type: "number", min: -1, max: 1000, default: -1, description: "历史消息数达到该值自动通过；-1 = 禁用" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.GROUPS_IN_COMMON, label: "共同群过白阈值", type: "number", min: -1, max: 10000, default: -1, description: "共同群达到该值自动通过；-1 = 禁用" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.WL_WORDS, label: "白名单关键词", type: "tag-list", tagPlaceholder: "添加关键词", description: "首条消息包含任一关键词自动通过" },
@@ -4465,6 +4576,12 @@ class PMCaptchaPlugin extends Plugin {
             try {
               const client = await getGlobalClient();
               for (const id of removed) {
+                // 解除黑名单的 bot 先登记 24 小时主动豁免再解除拉黑，防止
+                // bot 随即回复被当陌生私聊再次拦截屏蔽形成循环；人类不豁免
+                let removedIsBot = false;
+                try { removedIsBot = knownBot(id) || await isBot(client, id); }
+                catch (e) { log(LogLevel.WARN, `blacklist removal bot check failed ${id}`, e); }
+                if (removedIsBot) markInitiatedBot(id);
                 let done = false;
                 for (let attempt = 1; attempt <= 5 && !done; attempt++) {
                   try {
@@ -4482,6 +4599,12 @@ class PMCaptchaPlugin extends Plugin {
                   }
                 }
                 if (!done) failedIds.push(id);
+                if (removedIsBot) {
+                  // 解除黑名单的 bot 全部静音并归档，失败记日志不中断整批
+                  const muteOk = await muteChat(client, id);
+                  const archiveOk = await archiveChat(client, id);
+                  log(LogLevel.INFO, `Unblocked bot ${id}: 24h exemption, mute ${muteOk ? "ok" : "failed"}, archive ${archiveOk ? "ok" : "failed"}`);
+                }
                 if (removed.length > 1) await new Promise(r => setTimeout(r, 300));
               }
             } catch (e) { log(LogLevel.WARN, "blacklist unblock failed", e); }
