@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.4.0
+// @musegram-plugin-version: 1.5.0
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import path from "path";
 import Database from "better-sqlite3";
@@ -18,6 +18,11 @@ import {
   getEntityWithHash,
 } from "@utils/entityHelpers";
 import { getPrefixes } from "@utils/pluginManager";
+import {
+  enqueueWorkbench,
+  noteFloodWait,
+  registerWorkbenchHandler,
+} from "@utils/workbench";
 import { openStore as JSONFilePreset } from "@utils/lowdbStore";
 import * as fs from "fs";
 import { CustomFile } from "teleproto/client/uploads.js";
@@ -111,15 +116,30 @@ interface ShiftDatabaseV2 {
 }
 
 interface BackupTask {
+  id?: string;
   sourceId: number;
   targetId: number;
+  sourceLabel?: string;
+  targetLabel?: string;
+  types?: string[];
+  limit?: number | "all";
+  createdAt?: string;
   startedAt: string;
+  updatedAt?: string;
   completedAt?: string;
-  status: "pending" | "running" | "completed" | "failed";
+  status: "queued" | "pending" | "running" | "paused" | "completed" | "failed" | "cancelled";
+  phase?: "collecting" | "forwarding" | "done";
   totalMessages: number;
   processedMessages: number;
   failedMessages: number;
+  failedIds?: number[];
+  failures?: Array<{ id: number; error: string; at: string }>;
+  pendingIds?: number[];
+  cursorIndex?: number;
   lastMessageId?: number;
+  floodWaitUntil?: number;
+  floodWaitSeconds?: number;
+  error?: string;
   reverse?: boolean;
 }
 
@@ -1079,11 +1099,16 @@ const HELP_TEXT = `🚀 <b>转发规则管理插件</b>
 • <code>${mainPrefix}shift import</code> - 导入规则配置(覆盖模式，Base64 数据写在第二行，上限 1MB)
 • <code>${mainPrefix}shift clean</code> - 清理损坏的规则数据
 
-<b>🔄 备份功能</b>
-• <code>${mainPrefix}shift backup &lt;源&gt; &lt;目标&gt;</code> - 创建备份任务（默认倒序：新→旧）
-• <code>${mainPrefix}shift backup &lt;源&gt; &lt;目标&gt; --asc</code> - 正序备份（旧→新，保持原始顺序）
-• <code>${mainPrefix}shift backup status &lt;任务ID&gt;</code> - 查看备份进度
-• <code>${mainPrefix}shift backup resume &lt;任务ID&gt;</code> - 恢复中断的备份
+<b>🔄 定向备份（队列串行、断点续传、旧→新）</b>
+• <code>${mainPrefix}shiftbackup &lt;源&gt; &lt;目标&gt; [类型…] [数量|all]</code> - 创建定向备份（源/目标为 @用户名、对话ID，目标可用 me/收藏夹；类型 text/photo/video/document/audio/voice/sticker/animation/all 可多选，数量为最近 N 条符合类型的，all 为全部历史，省略为全部类型全部历史）
+• <code>${mainPrefix}shiftbackup list</code> - 任务列表（进度、状态、失败数）
+• <code>${mainPrefix}shiftbackup status &lt;任务ID&gt;</code> - 查看单个任务详情
+• <code>${mainPrefix}shiftbackup pause &lt;任务ID&gt;</code> - 暂停任务
+• <code>${mainPrefix}shiftbackup resume &lt;任务ID&gt;</code> - 继续任务（从游标续，不重复不漏）
+• <code>${mainPrefix}shiftbackup cancel &lt;任务ID&gt;</code> - 取消任务
+• <code>${mainPrefix}shiftbackup retry &lt;任务ID&gt;</code> - 重试失败项
+• <code>${mainPrefix}shiftbackup del &lt;任务ID&gt;</code> - 删除任务记录
+• <code>${mainPrefix}shift backup &lt;源&gt; &lt;目标&gt;</code> - 同定向备份（全部类型、全部历史、旧→新，进入同一队列）
 
 <b>🎯 支持的消息类型</b>
 
@@ -1104,7 +1129,7 @@ const HELP_TEXT = `🚀 <b>转发规则管理插件</b>
 • <code>${mainPrefix}shift del 1</code>
 • <code>${mainPrefix}shift filter 1 add 广告</code>
 • <code>${mainPrefix}shift backup @oldchat @newchat</code>
-• <code>${mainPrefix}shift backup @oldchat @newchat --asc</code>
+• <code>${mainPrefix}shiftbackup @oldchat me photo video 100</code> - 最近 100 条图片/视频备份到收藏夹
 • <code>${mainPrefix}shift set @a @b link:only</code> - 仅转发含链接
 • <code>${mainPrefix}shift set @a @b ext:apk customext:zip</code> - 仅 apk 且改后缀为 zip
 • <code>${mainPrefix}shift set @a @b sender:human from:@user minmb:1 maxmb:100</code>`;
@@ -1137,10 +1162,82 @@ class AdaptiveRateLimiter {
   }
 }
 
+// ==================== 定向备份（队列 / 断点续传） ====================
+// 任务落盘到 lowdb backups（SQLite 旧库落 shift_backups 表），单任务串行、
+// 多任务按创建时间排队；进程重启后 recover() 自动恢复排队/运行中任务。
+// 收集阶段按新→旧扫描取最近 N 条符合类型的消息，再反转为旧→新转发；
+// 每转一条更新游标（lastMessageId + cursorIndex）并落盘，中断后从游标续。
+export const DIRECTED_TYPES = [
+  "all", "text", "photo", "video", "document", "audio", "voice", "sticker", "animation",
+] as const;
+export const DIRECTED_TYPE_LABELS: Record<string, string> = {
+  all: "全部", text: "文本", photo: "图片", video: "视频", document: "文件",
+  audio: "音频", voice: "语音", sticker: "贴纸", animation: "动图",
+};
+
+export function normalizeDirectedTypes(raw: unknown): string[] {
+  const arr = Array.isArray(raw) ? raw : String(raw ?? "").split(/[\s,，;；]+/);
+  const picked = [...new Set(arr.map((x) => String(x).trim().toLowerCase()).filter(Boolean))];
+  const valid = picked.filter((t) => (DIRECTED_TYPES as readonly string[]).includes(t));
+  const invalid = picked.filter((t) => !(DIRECTED_TYPES as readonly string[]).includes(t));
+  if (invalid.length) {
+    throw new Error(`无效的消息类型: ${invalid.join(" ")}（可选 ${DIRECTED_TYPES.join("/")}）`);
+  }
+  if (!valid.length || valid.includes("all")) return ["all"];
+  return valid;
+}
+
+export function parseDirectedLimit(raw: unknown): number | "all" {
+  const s = String(raw ?? "all").trim().toLowerCase();
+  if (s === "all" || s === "全部" || s === "") return "all";
+  if (!/^\d+$/.test(s)) throw new Error("数量必须是正整数或 all（全部历史）");
+  const n = Number(s);
+  if (!Number.isSafeInteger(n) || n <= 0) throw new Error("数量必须是正整数或 all（全部历史）");
+  return n;
+}
+
+/** 定向备份消息分类：贴纸/动图/语音/音频/视频优先于泛化 document。 */
+export function classifyDirectedMessage(message: any): string {
+  if (!message) return "text";
+  if (message.sticker) return "sticker";
+  if (message.animation) return "animation";
+  if (message.voice) return "voice";
+  if (message.audio) return "audio";
+  if (message.video) return "video";
+  if (message.photo) return "photo";
+  const doc = getDocument(message);
+  if (doc) {
+    const attrs: any[] = doc.attributes || [];
+    const has = (cn: string) => attrs.some((a) => a?.className === cn);
+    if (has("DocumentAttributeSticker")) return "sticker";
+    if (has("DocumentAttributeAnimated")) return "animation";
+    const audioAttr = attrs.find((a) => a?.className === "DocumentAttributeAudio");
+    if (audioAttr) return audioAttr.voice ? "voice" : "audio";
+    if (has("DocumentAttributeVideo")) return "video";
+    return "document";
+  }
+  if (message.document) return "document";
+  return "text";
+}
+
+export function directedTypeMatches(message: any, types: string[]): boolean {
+  if (!types.length || types.includes("all")) return true;
+  return types.includes(classifyDirectedMessage(message));
+}
+
+export function floodWaitSecondsOf(error: unknown): number | null {
+  const msg = error instanceof Error ? error.message : String(error ?? "");
+  const m = msg.match(/FLOOD_WAIT_(\d+)/i) || msg.match(/FLOOD_WAIT[^\d]*(\d+)/i);
+  if (m) return Math.max(1, Number(m[1]) || 1);
+  const sec = Number((error as any)?.seconds);
+  if (/FLOOD/i.test(msg) && Number.isFinite(sec) && sec > 0) return Math.ceil(sec);
+  return null;
+}
+
 type BackupCallbacks = {
   batchSize?: number;
   delayMs?: number;
-  reverse?: boolean; // true = 正序（旧→新），false/undefined = 倒序（新→旧，默认）
+  reverse?: boolean;
   onProgress?: (current: number, total: number) => void | Promise<void>;
   onComplete?: (stats: {
     totalMessages: number;
@@ -1151,342 +1248,548 @@ type BackupCallbacks = {
 
 interface OwnedBackupTask {
   task: BackupTask;
+  callbacks?: BackupCallbacks;
 }
 
-// ==================== Backup 管理器 ====================
-class BackupManager {
-  private static tasks = new Map<string, OwnedBackupTask>();
-  private static completedTaskIds: string[] = [];
-  private static rateLimiter = new AdaptiveRateLimiter();
-  private static readonly maxRetainedCompletedTasks = 25;
+function ensureBackupTable(): void {
+  if (!sqliteDb) return;
+  sqliteDb.exec(
+    "CREATE TABLE IF NOT EXISTS shift_backups (task_id TEXT PRIMARY KEY, data TEXT NOT NULL)"
+  );
+}
 
+async function persistBackupTask(taskId: string, task: BackupTask): Promise<void> {
+  task.updatedAt = new Date().toISOString();
+  try {
+    if (useLowdb && lowdb) {
+      if (!lowdb.data.backups) lowdb.data.backups = {};
+      lowdb.data.backups[taskId] = JSON.parse(JSON.stringify(task));
+      await lowdb.write();
+    } else if (sqliteDb) {
+      ensureBackupTable();
+      sqliteDb
+        .prepare("INSERT OR REPLACE INTO shift_backups (task_id, data) VALUES (?, ?)")
+        .run(taskId, JSON.stringify(task));
+    }
+  } catch (error) {
+    console.error(`[SHIFT-BACKUP] 任务 ${taskId} 落盘失败:`, error);
+    throw error;
+  }
+}
+
+/** 每条消息后的轻量游标落盘：只写标量字段，避免整任务（含 pendingIds）反复序列化。 */
+async function persistBackupProgress(taskId: string, task: BackupTask): Promise<void> {
+  task.updatedAt = new Date().toISOString();
+  try {
+    if (useLowdb && lowdb?.data?.backups?.[taskId]) {
+      const saved = lowdb.data.backups[taskId];
+      saved.processedMessages = task.processedMessages;
+      saved.failedMessages = task.failedMessages;
+      saved.totalMessages = task.totalMessages;
+      saved.lastMessageId = task.lastMessageId ?? null;
+      saved.cursorIndex = task.cursorIndex;
+      saved.status = task.status;
+      saved.phase = task.phase;
+      saved.floodWaitUntil = task.floodWaitUntil ?? null;
+      saved.updatedAt = task.updatedAt;
+      await lowdb.write();
+    } else if (sqliteDb) {
+      await persistBackupTask(taskId, task);
+    }
+  } catch (error) {
+    console.error(`[SHIFT-BACKUP] 任务 ${taskId} 游标落盘失败:`, error);
+  }
+}
+
+function loadPersistedBackups(): Record<string, BackupTask> {
+  try {
+    if (useLowdb && lowdb?.data?.backups) {
+      return JSON.parse(JSON.stringify(lowdb.data.backups));
+    }
+    if (sqliteDb) {
+      ensureBackupTable();
+      const rows = sqliteDb.prepare("SELECT task_id, data FROM shift_backups").all() as any[];
+      const out: Record<string, BackupTask> = {};
+      for (const row of rows) {
+        try { out[row.task_id] = JSON.parse(row.data); } catch {}
+      }
+      return out;
+    }
+  } catch (error) {
+    console.error("[SHIFT-BACKUP] 读取落盘任务失败:", error);
+  }
+  return {};
+}
+
+async function deletePersistedBackup(taskId: string): Promise<void> {
+  if (useLowdb && lowdb?.data?.backups) {
+    delete lowdb.data.backups[taskId];
+    await lowdb.write();
+  } else if (sqliteDb) {
+    ensureBackupTable();
+    sqliteDb.prepare("DELETE FROM shift_backups WHERE task_id = ?").run(taskId);
+  }
+}
+
+export class BackupManager {
+  private static tasks = new Map<string, OwnedBackupTask>();
+  private static runningId: string | null = null;
+  private static rateLimiter = new AdaptiveRateLimiter();
+  /** 测试注入假客户端（生产不设置，走 getGlobalClient）。 */
+  static clientOverride: any = null;
+  private static async client(): Promise<any> {
+    return this.clientOverride || getGlobalClient();
+  }
+
+  static async createDirected(opts: {
+    sourceId: number;
+    targetId: number;
+    sourceLabel?: string;
+    targetLabel?: string;
+    types?: string[];
+    limit?: number | "all";
+    callbacks?: BackupCallbacks;
+  }): Promise<string> {
+    await dbReady;
+    if (opts.sourceId === opts.targetId) {
+      throw new Error("来源和目标不能是同一个对话（定向备份拒绝自己转自己）");
+    }
+    const types = normalizeDirectedTypes(opts.types || ["all"]);
+    const limit = parseDirectedLimit(opts.limit ?? "all");
+    const taskId = `backup_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
+    const now = new Date().toISOString();
+    const task: BackupTask = {
+      id: taskId,
+      sourceId: opts.sourceId,
+      targetId: opts.targetId,
+      sourceLabel: opts.sourceLabel || String(opts.sourceId),
+      targetLabel: opts.targetLabel || String(opts.targetId),
+      types,
+      limit,
+      createdAt: now,
+      startedAt: now,
+      updatedAt: now,
+      status: "queued",
+      phase: "collecting",
+      totalMessages: 0,
+      processedMessages: 0,
+      failedMessages: 0,
+      failedIds: [],
+      failures: [],
+      pendingIds: undefined,
+      cursorIndex: 0,
+      reverse: true,
+    };
+    this.tasks.set(taskId, { task, callbacks: opts.callbacks });
+    await persistBackupTask(taskId, task);
+    console.log(
+      `[SHIFT-BACKUP] 任务创建 ${taskId}: ${task.sourceLabel}(${task.sourceId}) -> ${task.targetLabel}(${task.targetId}) types=${types.join(",")} limit=${limit} 状态=排队`
+    );
+    this.ensureRunner();
+    return taskId;
+  }
+
+  /** 兼容旧 shift backup：全部类型、全部历史、正序旧→新，进入同一队列。 */
   static async startBackup(
     sourceId: number,
     targetId: number,
     options: BackupCallbacks = {}
   ): Promise<string> {
-    if (sourceId === targetId) {
-      throw new Error("备份源和目标不能是同一个对话");
-    }
-    for (const owned of this.tasks.values()) {
-      if (owned.task.status === "running" || owned.task.status === "pending") {
-        throw new Error("已有备份任务正在运行，请等它完成后再启动新备份");
-      }
-    }
-    const context = tryGetCurrentGenerationContext();
-    const taskId = `backup_${Date.now()}_${Math.random()
-      .toString(36)
-      .slice(2, 11)}`;
-    const task: BackupTask = {
+    return this.createDirected({
       sourceId,
       targetId,
-      startedAt: new Date().toISOString(),
-      status: "running",
-      totalMessages: 0,
-      processedMessages: 0,
-      failedMessages: 0,
-      reverse: options.reverse || false,
-    };
+      types: ["all"],
+      limit: "all",
+      callbacks: options,
+    });
+  }
 
-    this.tasks.set(taskId, { task });
-    // 立即落盘，中断/重启后 status/resume 才能找到任务
-    if (useLowdb && lowdb) {
-      lowdb.data.backups[taskId] = { ...task };
-      await lowdb.write().catch(() => undefined);
-    }
-
-    const execute = async (signal?: AbortSignal) => {
-      try {
-        await this.executeBackup(taskId, options, signal);
-      } catch (error) {
-        if (!isAbortError(error)) {
-          console.error(`[SHIFT] 备份任务 ${taskId} 失败:`, error);
-          task.status = "failed";
-        }
-      } finally {
-        this.pruneTask(taskId);
-      }
-    };
-
-    if (context) {
-      const backupPromise = context.runTask(
-        (signal) => execute(signal),
-        { label: `shift-backup:${taskId}` }
+  static listTasks(): Array<{ id: string; task: BackupTask }> {
+    const merged = new Map<string, BackupTask>();
+    for (const [id, task] of Object.entries(loadPersistedBackups())) merged.set(id, task);
+    for (const [id, owned] of this.tasks) merged.set(id, owned.task);
+    return [...merged.entries()]
+      .map(([id, task]) => ({ id, task }))
+      .sort((a, b) =>
+        String(b.task.createdAt || b.task.startedAt).localeCompare(
+          String(a.task.createdAt || a.task.startedAt)
+        )
       );
-      backupPromise.catch(() => undefined);
-    } else {
-      await execute();
-    }
-
-    return taskId;
-  }
-
-  private static async executeBackup(
-    taskId: string,
-    options: BackupCallbacks,
-    signal?: AbortSignal
-  ): Promise<void> {
-    const ownedTask = this.tasks.get(taskId);
-    const task = ownedTask?.task;
-    if (!task) return;
-
-    const client = await getGlobalClient();
-    const batchSize = options.batchSize || 50;
-
-    try {
-      throwIfAborted(signal);
-      // 获取消息总数
-      const messages = await safeGetMessages(client, task.sourceId, { limit: 1 });
-      const totalCount = (messages as any).total || 0;
-      task.totalMessages = totalCount;
-
-      if (task.reverse) {
-        // ===== 正序模式：两阶段 =====
-        // Phase 1: 收集所有消息 ID（API 返回顺序：新→旧）
-        const allIds: number[] = [];
-        let collectOffset = 0;
-        let collecting = true;
-
-        while (collecting) {
-          throwIfAborted(signal);
-          if (task.status !== "running") return;
-          if (allIds.length > 20000) throw new Error("源对话消息超过 20000 条，备份已中止以避免无限占用");
-          const batch = await safeGetMessages(client, task.sourceId, {
-            limit: batchSize,
-            offsetId: collectOffset,
-          });
-
-          if (batch.length === 0) {
-            collecting = false;
-            break;
-          }
-
-          for (const msg of batch) {
-            allIds.push(msg.id);
-          }
-          collectOffset = batch[batch.length - 1].id;
-
-          // 收集阶段进度（每 200 条报告一次）
-          if (options.onProgress && allIds.length % 200 === 0) {
-            await options.onProgress(0, totalCount);
-          }
-        }
-
-        // 反转：旧→新（正序）
-        allIds.reverse();
-        task.totalMessages = allIds.length;
-
-        // Phase 2: 按正序逐条转发
-        const startIndex = task.lastMessageId
-          ? allIds.indexOf(task.lastMessageId) + 1
-          : 0;
-
-        for (let i = startIndex; i < allIds.length; i++) {
-          if (task.status !== "running") break;
-
-          try {
-            throwIfAborted(signal);
-            await this.rateLimiter.throttle(signal);
-            throwIfAborted(signal);
-
-            await client.forwardMessages(task.targetId, {
-              messages: [allIds[i]],
-              fromPeer: task.sourceId,
-            });
-
-            task.processedMessages++;
-            task.lastMessageId = allIds[i];
-
-            if (options.onProgress && task.processedMessages % 10 === 0) {
-              await options.onProgress(task.processedMessages, task.totalMessages);
-            }
-
-            this.rateLimiter.onSuccess();
-          } catch (error: unknown) {
-            if (isAbortError(error)) {
-              task.status = "failed";
-              return;
-            }
-            task.failedMessages++;
-            const errorMessage = error instanceof Error ? error.message : String(error);
-            if (errorMessage.includes("FLOOD_WAIT")) {
-              const waitTime = parseInt(errorMessage.match(/\d+/)?.[0] || "60");
-              this.rateLimiter.onFloodWait(waitTime);
-              await abortableSleep(waitTime * 1000, signal);
-            }
-          }
-        }
-      } else {
-        // ===== 倒序模式（默认）：流式处理 =====
-        let hasMore = true;
-        let offsetId = task.lastMessageId || 0;
-
-        while (hasMore && task.status === "running") {
-          throwIfAborted(signal);
-          const batch = await safeGetMessages(client, task.sourceId, {
-            limit: batchSize,
-            offsetId,
-          });
-
-          if (batch.length === 0) {
-            hasMore = false;
-            break;
-          }
-
-          for (const message of batch) {
-            if (task.status !== "running") {
-              break;
-            }
-
-            try {
-              throwIfAborted(signal);
-              // 限流控制
-              await this.rateLimiter.throttle(signal);
-              throwIfAborted(signal);
-
-              // 转发消息
-              await client.forwardMessages(task.targetId, {
-                messages: [message.id],
-                fromPeer: task.sourceId,
-              });
-
-              task.processedMessages++;
-              task.lastMessageId = message.id;
-              offsetId = message.id;
-
-              // 进度回调
-              if (options.onProgress && task.processedMessages % 10 === 0) {
-                await options.onProgress(task.processedMessages, task.totalMessages);
-              }
-
-              // 成功后调整限流
-              this.rateLimiter.onSuccess();
-            } catch (error: unknown) {
-              if (isAbortError(error)) {
-                task.status = "failed";
-                return;
-              }
-
-              task.failedMessages++;
-
-              const errorMessage = error instanceof Error ? error.message : String(error);
-              // 处理限流错误
-              if (errorMessage.includes("FLOOD_WAIT")) {
-                const waitTime = parseInt(
-                  errorMessage.match(/\d+/)?.[0] || "60"
-                );
-                this.rateLimiter.onFloodWait(waitTime);
-                await abortableSleep(waitTime * 1000, signal);
-              }
-            }
-          }
-
-          if (task.status !== "running") {
-            break;
-          }
-        }
-      }
-
-      if (task.status !== "running") {
-        return;
-      }
-
-      // 完成备份
-      task.status = "completed";
-      task.completedAt = new Date().toISOString();
-
-      // 保存任务状态到 lowdb
-      if (useLowdb && lowdb) {
-        lowdb.data.backups[taskId] = task;
-        await lowdb.write();
-      }
-
-      // 完成回调
-      if (options.onComplete) {
-        await options.onComplete({
-          totalMessages: task.totalMessages,
-          processedMessages: task.processedMessages,
-          failedMessages: task.failedMessages,
-        });
-      }
-    } catch (error) {
-      if (isAbortError(error)) {
-        task.status = "failed";
-        return;
-      }
-      task.status = "failed";
-      throw error;
-    }
-  }
-
-  static async resumeBackup(taskId: string): Promise<void> {
-    // 从 lowdb 恢复任务
-    if (useLowdb && lowdb) {
-      const savedTask = lowdb.data.backups[taskId];
-      if (savedTask && savedTask.status !== "completed" && this.tasks.get(taskId)?.task.status !== "running") {
-        const context = tryGetCurrentGenerationContext();
-        this.tasks.set(taskId, { task: savedTask });
-        savedTask.status = "running";
-        const execute = async (signal?: AbortSignal) => {
-          try {
-            await this.executeBackup(taskId, {}, signal);
-          } finally {
-            this.pruneTask(taskId);
-          }
-        };
-        if (context) {
-          const resumePromise = context.runTask(
-            (signal) => execute(signal),
-            { label: `shift-backup-resume:${taskId}` }
-          );
-          resumePromise.catch(() => undefined);
-        } else {
-          await execute();
-        }
-      }
-    }
   }
 
   static getBackupStatus(taskId: string): BackupTask | null {
-    return (
-      this.tasks.get(taskId)?.task ||
-      (useLowdb && lowdb ? lowdb.data.backups[taskId] || null : null)
+    return this.tasks.get(taskId)?.task || loadPersistedBackups()[taskId] || null;
+  }
+
+  private static async ensureLoaded(taskId: string): Promise<OwnedBackupTask | null> {
+    await dbReady;
+    const owned = this.tasks.get(taskId);
+    if (owned) return owned;
+    const saved = loadPersistedBackups()[taskId];
+    if (!saved) return null;
+    const entry: OwnedBackupTask = { task: saved };
+    this.tasks.set(taskId, entry);
+    return entry;
+  }
+
+  static async pauseTask(taskId: string): Promise<BackupTask> {
+    const owned = await this.ensureLoaded(taskId);
+    if (!owned) throw new Error(`未找到备份任务: ${taskId}`);
+    if (owned.task.status === "queued" || owned.task.status === "running") {
+      owned.task.status = "paused";
+      await persistBackupTask(taskId, owned.task);
+      console.log(`[SHIFT-BACKUP] 任务暂停 ${taskId}: 已转 ${owned.task.processedMessages}/${owned.task.totalMessages} 游标=${owned.task.lastMessageId ?? "-"}`);
+    }
+    return owned.task;
+  }
+
+  static async resumeTask(taskId: string): Promise<BackupTask> {
+    const owned = await this.ensureLoaded(taskId);
+    if (!owned) throw new Error(`未找到备份任务: ${taskId}`);
+    if (owned.task.status === "paused" || owned.task.status === "failed") {
+      owned.task.status = "queued";
+      owned.task.error = undefined;
+      await persistBackupTask(taskId, owned.task);
+      console.log(`[SHIFT-BACKUP] 任务恢复排队 ${taskId}: 已转 ${owned.task.processedMessages}/${owned.task.totalMessages} 游标=${owned.task.lastMessageId ?? "-"}`);
+      this.ensureRunner();
+    } else if (owned.task.status === "queued") {
+      this.ensureRunner();
+    }
+    return owned.task;
+  }
+
+  static async resumeBackup(taskId: string): Promise<void> {
+    await this.resumeTask(taskId);
+  }
+
+  static async cancelTask(taskId: string): Promise<BackupTask> {
+    const owned = await this.ensureLoaded(taskId);
+    if (!owned) throw new Error(`未找到备份任务: ${taskId}`);
+    if (["queued", "running", "paused"].includes(owned.task.status)) {
+      owned.task.status = "cancelled";
+      owned.task.completedAt = new Date().toISOString();
+      await persistBackupTask(taskId, owned.task);
+      console.log(`[SHIFT-BACKUP] 任务取消 ${taskId}: 已转 ${owned.task.processedMessages}/${owned.task.totalMessages}`);
+    }
+    return owned.task;
+  }
+
+  static async deleteTask(taskId: string): Promise<void> {
+    const owned = await this.ensureLoaded(taskId);
+    if (owned && (owned.task.status === "running" || this.runningId === taskId)) {
+      throw new Error("任务运行中，请先暂停或取消再删除");
+    }
+    this.tasks.delete(taskId);
+    await deletePersistedBackup(taskId);
+    console.log(`[SHIFT-BACKUP] 任务删除 ${taskId}`);
+  }
+
+  /** 手动重试失败项：失败消息重新排入队列尾部（保持原相对顺序）。 */
+  static async retryFailed(taskId: string): Promise<BackupTask> {
+    const owned = await this.ensureLoaded(taskId);
+    if (!owned) throw new Error(`未找到备份任务: ${taskId}`);
+    const task = owned.task;
+    const failed = [...(task.failedIds || [])];
+    if (!failed.length) throw new Error("该任务没有失败项可重试");
+    if (task.status === "running" || this.runningId === taskId) {
+      throw new Error("任务运行中，等当前轮次结束后再重试失败项");
+    }
+    task.pendingIds = [...(task.pendingIds || []), ...failed];
+    task.totalMessages = task.pendingIds.length;
+    task.failedIds = [];
+    task.failures = [];
+    task.failedMessages = 0;
+    task.phase = "forwarding";
+    task.status = "queued";
+    task.completedAt = undefined;
+    await persistBackupTask(taskId, task);
+    console.log(`[SHIFT-BACKUP] 任务重试失败项 ${taskId}: ${failed.length} 条重新排队`);
+    this.ensureRunner();
+    return task;
+  }
+
+  /** 进程启动/插件加载后恢复未完成任务：running 视为中断，改回排队从游标续。 */
+  static async recover(): Promise<void> {
+    await dbReady;
+    const saved = loadPersistedBackups();
+    let recovered = 0;
+    for (const [taskId, task] of Object.entries(saved)) {
+      if (this.tasks.has(taskId)) continue;
+      if (task.status === "running" || task.status === "pending" as any) {
+        task.status = "queued";
+        recovered++;
+        console.log(
+          `[SHIFT-BACKUP] 恢复中断任务 ${taskId}: 已转 ${task.processedMessages}/${task.totalMessages} 游标=${task.lastMessageId ?? "-"}，从游标续传`
+        );
+        this.tasks.set(taskId, { task });
+        await persistBackupTask(taskId, task).catch(() => undefined);
+      } else if (task.status === "queued") {
+        this.tasks.set(taskId, { task });
+        recovered++;
+      }
+    }
+    if (recovered) {
+      console.log(`[SHIFT-BACKUP] 恢复未完成任务 ${recovered} 个，进入队列`);
+      this.ensureRunner();
+    }
+  }
+
+  /**
+   * 长任务道接入：每个定向备份任务入工作台 long 道串行执行，
+   * 与交互指令道共用 FLOOD_WAIT 全局闸门，不再自带一套队列。
+   */
+  private static ensureRunner(): void {
+    for (const [taskId, owned] of this.tasks) {
+      if (owned.task.status !== "queued") continue;
+      void enqueueWorkbench({
+        lane: "long",
+        kind: "shift-backup",
+        label: `定向备份 ${owned.task.sourceLabel || owned.task.sourceId} → ${owned.task.targetLabel || owned.task.targetId}`,
+        payload: { shiftTaskId: taskId },
+        maxAttempts: 1,
+      }).catch((e) => console.error(`[SHIFT-BACKUP] 入工作台队列失败 ${taskId}:`, e));
+    }
+  }
+
+  /** 工作台 long 道 handler：执行单个定向备份任务。 */
+  static async runFromWorkbench(wbTask: any): Promise<string> {
+    const taskId = String(wbTask.payload?.shiftTaskId || "");
+    const owned = await this.ensureLoaded(taskId);
+    if (!owned) throw new Error(`定向备份任务不存在: ${taskId}`);
+    const task = owned.task;
+    if (task.status === "paused") { wbTask.status = "paused"; return "已暂停"; }
+    if (task.status === "cancelled") { wbTask.status = "cancelled"; return "已取消"; }
+    if (task.status === "completed") return "已完成";
+    if (this.runningId === taskId) return "已在运行";
+    task.status = "running";
+    this.runningId = taskId;
+    await persistBackupTask(taskId, task);
+    console.log(`[SHIFT-BACKUP] 任务开始 ${taskId}: ${task.sourceLabel || task.sourceId} -> ${task.targetLabel || task.targetId}`);
+    try {
+      await this.executeTask(taskId, owned);
+    } catch (error) {
+      if (isAbortError(error)) {
+        if (task.status === "running") {
+          task.status = "queued";
+          await persistBackupTask(taskId, task).catch(() => undefined);
+          console.warn(`[SHIFT-BACKUP] 任务被中断改回排队 ${taskId}: 游标=${task.lastMessageId ?? "-"}`);
+        }
+        wbTask.status = "paused";
+        return "中断待恢复";
+      }
+      task.status = "failed";
+      task.error = error instanceof Error ? error.message : String(error);
+      await persistBackupTask(taskId, task).catch(() => undefined);
+      console.error(`[SHIFT-BACKUP] 任务失败 ${taskId}:`, error);
+      throw error;
+    } finally {
+      if (this.runningId === taskId) this.runningId = null;
+    }
+    if (task.status === "paused") { wbTask.status = "paused"; return "已暂停"; }
+    if (task.status === "cancelled") { wbTask.status = "cancelled"; return "已取消"; }
+    return `已转 ${task.processedMessages}/${task.totalMessages}，失败 ${task.failedMessages}`;
+  }
+
+  private static async collectIds(
+    taskId: string,
+    task: BackupTask,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const client = await this.client();
+    if (!client) throw new Error("Telegram 客户端未初始化");
+    const types = task.types?.length ? task.types : ["all"];
+    const limit = task.limit ?? "all";
+    const collectedNewestFirst: number[] = [];
+    let offsetId = 0;
+    for (;;) {
+      throwIfAborted(signal);
+      if (task.status !== "running") return;
+      let batch: any[];
+      try {
+        batch = await safeGetMessages(client, task.sourceId, { limit: 100, offsetId });
+      } catch (error) {
+        const flood = floodWaitSecondsOf(error);
+        if (flood !== null) {
+          await this.waitFlood(taskId, task, flood, signal);
+          continue;
+        }
+        throw error;
+      }
+      if (!batch.length) break;
+      for (const msg of batch) {
+        if (msg?.id === undefined || msg?.id === null) continue;
+        if (directedTypeMatches(msg, types)) {
+          collectedNewestFirst.push(Number(msg.id));
+          if (limit !== "all" && collectedNewestFirst.length >= limit) break;
+        }
+      }
+      offsetId = Number(batch[batch.length - 1].id);
+      task.totalMessages = collectedNewestFirst.length;
+      await persistBackupProgress(taskId, task);
+      if (limit !== "all" && collectedNewestFirst.length >= limit) break;
+      if (batch.length < 100) break;
+    }
+    if (task.status !== "running") return;
+    task.pendingIds = collectedNewestFirst.reverse(); // 旧→新
+    task.totalMessages = task.pendingIds.length;
+    task.cursorIndex = 0;
+    task.phase = "forwarding";
+    await persistBackupTask(taskId, task);
+    console.log(
+      `[SHIFT-BACKUP] 任务收集完成 ${taskId}: 符合类型 ${task.totalMessages} 条（types=${types.join(",")} limit=${limit}），按旧→新转发`
     );
   }
 
-  private static pruneTask(taskId: string): void {
-    const ownedTask = this.tasks.get(taskId);
-    if (!ownedTask) return;
-
-    if (ownedTask.task.status === "completed" || ownedTask.task.status === "failed") {
-      this.completedTaskIds.push(taskId);
+  private static async waitFlood(
+    taskId: string,
+    task: BackupTask,
+    seconds: number,
+    signal?: AbortSignal
+  ): Promise<void> {
+    task.floodWaitSeconds = seconds;
+    task.floodWaitUntil = Date.now() + seconds * 1000;
+    await persistBackupProgress(taskId, task);
+    console.warn(`[SHIFT-BACKUP] FLOOD_WAIT ${taskId}: 等待 ${seconds} 秒后自动继续（任务不丢，游标=${task.lastMessageId ?? "-"}）`);
+    void noteFloodWait(seconds, taskId).catch(() => undefined);
+    this.rateLimiter.onFloodWait(seconds);
+    try {
+      // 分段等待，暂停/取消能及时生效
+      let remaining = seconds * 1000;
+      while (remaining > 0) {
+        throwIfAborted(signal);
+        if (task.status !== "running") return;
+        const step = Math.min(remaining, 1000);
+        await abortableSleep(step, signal);
+        remaining -= step;
+      }
+    } finally {
+      task.floodWaitUntil = undefined;
+      task.floodWaitSeconds = undefined;
+      await persistBackupProgress(taskId, task).catch(() => undefined);
     }
+  }
 
-    while (this.completedTaskIds.length > this.maxRetainedCompletedTasks) {
-      const removeTaskId = this.completedTaskIds.shift();
-      if (removeTaskId) {
-        const removable = this.tasks.get(removeTaskId);
-        if (
-          removable?.task.status === "completed" ||
-          removable?.task.status === "failed"
-        ) {
-          this.tasks.delete(removeTaskId);
+  private static async executeTask(
+    taskId: string,
+    owned: OwnedBackupTask,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const task = owned.task;
+    if (!task.pendingIds) {
+      task.phase = "collecting";
+      await this.collectIds(taskId, task, signal);
+      if (task.status !== "running") return;
+    }
+    const client = await this.client();
+    if (!client) throw new Error("Telegram 客户端未初始化");
+    const ids = task.pendingIds || [];
+    task.phase = "forwarding";
+    let index = Math.min(Math.max(task.cursorIndex || 0, 0), ids.length);
+    // 游标校准：cursorIndex 与 lastMessageId 不一致时以 lastMessageId 为准
+    if (task.lastMessageId !== undefined && index > 0 && ids[index - 1] !== task.lastMessageId) {
+      const pos = ids.indexOf(task.lastMessageId);
+      if (pos >= 0) index = pos + 1;
+    }
+    for (; index < ids.length; index++) {
+      throwIfAborted(signal);
+      if (task.status !== "running") {
+        task.cursorIndex = index;
+        await persistBackupTask(taskId, task);
+        console.log(`[SHIFT-BACKUP] 任务停在游标 ${taskId}: 状态=${task.status} 已转 ${task.processedMessages}/${task.totalMessages} 游标=${task.lastMessageId ?? "-"}`);
+        return;
+      }
+      const messageId = ids[index];
+      let attempts = 0;
+      for (;;) {
+        throwIfAborted(signal);
+        if (task.status !== "running") break;
+        try {
+          await this.rateLimiter.throttle(signal);
+          if (task.status !== "running") break;
+          await safeForwardMessage(client, task.sourceId, task.targetId, messageId, {
+            maxRetries: 1,
+            signal,
+          });
+          task.processedMessages++;
+          task.lastMessageId = messageId;
+          task.cursorIndex = index + 1;
+          this.rateLimiter.onSuccess();
+          await persistBackupProgress(taskId, task);
+          if (owned.callbacks?.onProgress && task.processedMessages % 10 === 0) {
+            await owned.callbacks.onProgress(task.processedMessages, task.totalMessages).catch(() => undefined);
+          }
+          break;
+        } catch (error) {
+          if (isAbortError(error)) throw error;
+          const flood = floodWaitSecondsOf(error);
+          if (flood !== null) {
+            await this.waitFlood(taskId, task, flood, signal);
+            continue; // 同一条重试，不计失败、不推进游标
+          }
+          attempts++;
+          if (attempts < 3) {
+            console.warn(`[SHIFT-BACKUP] 转发重试 ${taskId} msg=${messageId} 第 ${attempts}/3 次失败: ${error instanceof Error ? error.message : String(error)}`);
+            await abortableSleep(1000 * attempts, signal);
+            continue;
+          }
+          task.failedMessages++;
+          task.failedIds = [...(task.failedIds || []), messageId];
+          task.failures = [
+            ...(task.failures || []),
+            {
+              id: messageId,
+              error: error instanceof Error ? error.message : String(error),
+              at: new Date().toISOString(),
+            },
+          ].slice(-200);
+          task.lastMessageId = messageId;
+          task.cursorIndex = index + 1;
+          await persistBackupTask(taskId, task);
+          console.error(`[SHIFT-BACKUP] 转发失败已记录 ${taskId} msg=${messageId}（重试 3 次后跳过，可手动重试失败项）:`, error);
+          break;
         }
       }
+      if (task.status !== "running") {
+        // 暂停/取消发生在等待或重试中：当前条未推进游标，下次从该条续
+        if ((task.cursorIndex || 0) <= index) task.cursorIndex = index;
+        await persistBackupTask(taskId, task);
+        return;
+      }
+    }
+    if (task.status !== "running") return;
+    task.status = "completed";
+    task.phase = "done";
+    task.completedAt = new Date().toISOString();
+    await persistBackupTask(taskId, task);
+    console.log(
+      `[SHIFT-BACKUP] 任务完成 ${taskId}: 已转 ${task.processedMessages}/${task.totalMessages} 失败 ${task.failedMessages} 条`
+    );
+    if (owned.callbacks?.onComplete) {
+      await owned.callbacks.onComplete({
+        totalMessages: task.totalMessages,
+        processedMessages: task.processedMessages,
+        failedMessages: task.failedMessages,
+      }).catch((e) => console.error(`[SHIFT-BACKUP] 完成回调失败 ${taskId}:`, e));
     }
   }
 
   static cleanup(): void {
-    for (const ownedTask of this.tasks.values()) {
-      if (ownedTask.task.status === "running" || ownedTask.task.status === "pending") {
-        ownedTask.task.status = "failed";
+    for (const [taskId, owned] of this.tasks) {
+      if (owned.task.status === "running") {
+        owned.task.status = "queued";
+        void persistBackupTask(taskId, owned.task).catch(() => undefined);
+        console.warn(`[SHIFT-BACKUP] 插件卸载，任务改回排队 ${taskId}: 游标=${owned.task.lastMessageId ?? "-"}`);
       }
     }
-    this.tasks.clear();
-    this.completedTaskIds = [];
+    this.runningId = null;
     this.rateLimiter.reset();
   }
 }
+
+
+registerWorkbenchHandler("shift-backup", (wbTask) =>
+  BackupManager.runFromWorkbench(wbTask)
+);
 
 // ==================== 导入导出功能 ====================
 async function exportRules(): Promise<string> {
@@ -1703,6 +2006,8 @@ const panelPending = {
   importData: "",
   backupSource: "",
   backupTarget: "",
+  backupTypes: ["all"] as string[],
+  backupCount: "all",
   backupAsc: false,
   backupResumeId: "",
 };
@@ -1811,31 +2116,55 @@ function buildStatsOverview(): string {
   return lines.join("\n");
 }
 
+export function backupStatusLabel(status: string): string {
+  return {
+    queued: "排队中", pending: "排队中", running: "运行中", paused: "已暂停",
+    completed: "已完成", failed: "失败", cancelled: "已取消",
+  }[status] || status;
+}
+
+export function directedTaskSummary(id: string, t: BackupTask): Record<string, unknown> {
+  const floodLeft = t.floodWaitUntil ? Math.max(0, Math.ceil((t.floodWaitUntil - Date.now()) / 1000)) : 0;
+  return {
+    id,
+    sourceId: t.sourceId,
+    targetId: t.targetId,
+    sourceLabel: t.sourceLabel || String(t.sourceId),
+    targetLabel: t.targetLabel || String(t.targetId),
+    types: t.types?.length ? t.types : ["all"],
+    typesLabel: (t.types?.length ? t.types : ["all"]).map((x) => DIRECTED_TYPE_LABELS[x] || x).join("/"),
+    limit: t.limit ?? "all",
+    status: t.status,
+    statusLabel: floodLeft > 0 ? `限流等待 ${floodLeft} 秒` : backupStatusLabel(t.status),
+    phase: t.phase || (t.pendingIds ? "forwarding" : "collecting"),
+    total: t.totalMessages,
+    processed: t.processedMessages,
+    failed: t.failedMessages,
+    failedIds: t.failedIds || [],
+    cursor: t.lastMessageId ?? null,
+    floodWaitSeconds: floodLeft,
+    error: t.error || "",
+    createdAt: t.createdAt || t.startedAt,
+    completedAt: t.completedAt || "",
+  };
+}
+
 function buildBackupsOverview(): string {
-  const tasks = new Map<string, BackupTask>();
-  try {
-    if (useLowdb && lowdb?.data?.backups) {
-      for (const [id, task] of Object.entries(lowdb.data.backups)) {
-        tasks.set(id, task as BackupTask);
-      }
-    }
-    const live = (BackupManager as any).tasks as Map<string, OwnedBackupTask> | undefined;
-    if (live) for (const [id, owned] of live) tasks.set(id, owned.task);
-  } catch {}
-  if (!tasks.size) return "暂无备份任务";
-  return [...tasks.entries()]
-    .sort((a, b) => String(b[1].startedAt).localeCompare(String(a[1].startedAt)))
+  const tasks = BackupManager.listTasks();
+  if (!tasks.length) return "暂无备份任务";
+  return tasks
     .slice(0, 20)
-    .map(([id, t]) => {
+    .map(({ id, task: t }) => {
+      const sum = directedTaskSummary(id, t) as any;
       const progress =
         t.totalMessages > 0
           ? `${Math.round((t.processedMessages / t.totalMessages) * 100)}% (${t.processedMessages}/${t.totalMessages})`
           : `${t.processedMessages}/?`;
       return [
         `${id}`,
-        `状态: ${t.status} · 进度: ${progress} · 失败: ${t.failedMessages} 条`,
-        `${t.sourceId} → ${t.targetId} · ${t.reverse ? "正序（旧→新）" : "倒序（新→旧）"}`,
-        `开始: ${t.startedAt}${t.completedAt ? ` · 完成: ${t.completedAt}` : ""}`,
+        `状态: ${sum.statusLabel} · 进度: ${progress} · 失败: ${t.failedMessages} 条`,
+        `${sum.sourceLabel} → ${sum.targetLabel} · 类型: ${sum.typesLabel} · 数量: ${sum.limit}`,
+        `游标: ${t.lastMessageId ?? "-"} · 开始: ${t.createdAt || t.startedAt}${t.completedAt ? ` · 完成: ${t.completedAt}` : ""}`,
       ].join("\n");
     })
     .join("\n\n");
@@ -1961,29 +2290,66 @@ function panelCleanBrokenRules(): void {
   ruleCache.clear();
 }
 
-async function panelStartBackup(): Promise<void> {
-  const sourceInput = normalizePanelChatInput(panelPending.backupSource);
-  const targetInput = normalizePanelChatInput(panelPending.backupTarget);
-  if (!sourceInput || !targetInput) {
-    throw new Error("请先填写备份的源和目标，再打开启动开关");
-  }
-  const client = await getGlobalClient();
-  let source: any;
-  let target: any;
+async function resolveDirectedEntity(
+  client: any,
+  input: string,
+  role: string
+): Promise<{ entity: any; id: number; label: string }> {
+  const raw = normalizePanelChatInput(input);
+  if (!raw) throw new Error(`请先填写定向备份的${role}`);
+  let entity: any;
   try {
-    source = await resolveTarget(client, sourceInput, 0);
-    target = await resolveTarget(client, targetInput, 0);
-  } catch {
-    throw new Error("解析备份源/目标对话失败，请检查 ID 或用户名格式");
+    if (/^(me|收藏夹|saved)$/i.test(raw)) {
+      entity = await client.getMe();
+    } else {
+      entity = await resolveTarget(client, raw, 0);
+    }
+  } catch (e: any) {
+    throw new Error(
+      e?.message?.includes("尚未加入")
+        ? e.message
+        : `${role}无效: ${raw}（请从列表选择，或填 @用户名 / 对话 ID${role === "目标" ? " / me（收藏夹）" : ""}）`
+    );
   }
-  const taskId = await BackupManager.startBackup(
-    normalizeChatId(source),
-    normalizeChatId(target),
-    { batchSize: 50, delayMs: 500, reverse: panelPending.backupAsc }
-  );
-  panelPending.backupResumeId = taskId;
+  const id = normalizeChatId(entity);
+  const label = entity?.self ? "收藏夹（自己）" : stripHtmlText(getDisplayName(entity)) || String(id);
+  return { entity, id, label };
 }
 
+async function panelStartBackup(): Promise<string> {
+  const client = await getGlobalClient();
+  if (!client) throw new Error("Telegram 客户端未初始化");
+  const source = await resolveDirectedEntity(client, panelPending.backupSource, "来源");
+  const target = await resolveDirectedEntity(client, panelPending.backupTarget, "目标");
+  if (source.id === target.id) {
+    throw new Error("来源和目标不能是同一个对话（定向备份拒绝自己转自己）");
+  }
+  const types = normalizeDirectedTypes(panelPending.backupTypes);
+  const limit = parseDirectedLimit(panelPending.backupCount);
+  const taskId = await BackupManager.createDirected({
+    sourceId: source.id,
+    targetId: target.id,
+    sourceLabel: source.label,
+    targetLabel: target.label,
+    types,
+    limit,
+  });
+  panelPending.backupResumeId = taskId;
+  return taskId;
+}
+
+async function panelBackupAction(action: string, taskId: string): Promise<void> {
+  const id = String(taskId || "").trim();
+  if (!id) throw new Error("缺少任务 ID");
+  switch (action) {
+    case "pause": await BackupManager.pauseTask(id); return;
+    case "resume": await BackupManager.resumeTask(id); return;
+    case "cancel": await BackupManager.cancelTask(id); return;
+    case "delete": await BackupManager.deleteTask(id); return;
+    case "retry": await BackupManager.retryFailed(id); return;
+    default: throw new Error(`未知备份操作: ${action}`);
+  }
+}
 
 // ==================== 面板可选实体（对话列表 + 发送权限检测） ====================
 // 「选择」按钮的数据源：自动检测对话列表（主列表 + 归档）中的实体，
@@ -2162,7 +2528,7 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
   id: "shift",
   title: "shift 转发规则",
   description:
-    "智能转发方案：源和目标可点「选择」从对话列表挑（目标只列有发送权限的），选转发类型与处理方案后点「添加方案」保存；方案列表点开可查看详情并修改设置。所有方案禁止循环转发，修改热生效",
+    "智能转发方案与定向备份：源和目标可点「选择」从对话列表挑（目标只列有发送权限的，含收藏夹），方案选转发类型与处理方案后点「添加方案」保存；定向备份选来源/目标/类型/数量后创建任务，队列串行、断点续传。所有方案禁止循环转发，修改热生效",
   category: "插件配置",
   icon: "🚀",
   getSchema: async (): Promise<PanelSettingField[]> => {
@@ -2341,47 +2707,58 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
       },
       {
         key: "backups_overview",
-        label: "备份任务状态（只读展示）",
+        label: "定向备份任务状态（只读展示）",
         type: "textarea",
         maxLength: 20000,
-        description: "最近 20 个备份任务的状态/进度/失败数；编辑不保存，重新打开本页刷新",
+        description: "最近 20 个定向备份任务的状态/进度/失败数/游标；编辑不保存，重新打开本页刷新",
       },
       {
         key: "backup_source",
-        label: "备份 · 源",
+        label: "定向备份 · 来源",
         type: "string",
-        placeholder: "@频道用户名 / -100… ID",
-        description: "历史消息备份的源对话，与命令 shift backup 一致",
+        placeholder: "@频道用户名 / -100… ID，或点选择从已加入对话挑",
+        pickSource: "chats",
+        description: "来源实体：可点选择从已加入的频道/群/用户中搜索点选，或手动输入实体 ID / @用户名",
       },
       {
         key: "backup_target",
-        label: "备份 · 目标",
+        label: "定向备份 · 目标",
         type: "string",
-        placeholder: "@群组用户名 / -100… ID",
+        placeholder: "@群组用户名 / -100… ID / me（收藏夹），或点选择",
+        pickSource: "chats",
+        description: "目标实体：可点选择（收藏夹也在列表中），或手动输入实体 ID / @用户名 / me",
       },
       {
-        key: "backup_asc",
-        label: "备份 · 正序（旧→新）",
-        type: "boolean",
-        description: "关闭为默认倒序（新→旧）；等同命令的 --asc",
+        key: "backup_types",
+        label: "定向备份 · 消息类型",
+        type: "tag-list",
+        tagPlaceholder: "all / text / photo / video…",
+        description: "多选：all 全部、text 文本、photo 图片、video 视频、document 文件、audio 音频、voice 语音、sticker 贴纸、animation 动图",
+      },
+      {
+        key: "backup_count",
+        label: "定向备份 · 数量",
+        type: "string",
+        placeholder: "all（全部历史）或数字（最近 N 条符合类型的）",
+        description: "数字为最近 N 条符合类型的消息，all 为全部历史；一律按旧→新转发",
       },
       {
         key: "backup_start",
-        label: "备份 · 启动",
+        label: "定向备份 · 创建任务",
         type: "boolean",
-        description: "打开即启动备份并自动复位，任务 ID 自动填入下方恢复框；同时只允许一个备份运行",
+        description: "打开即创建并自动复位；多任务排队串行执行，断点续传，限流自动等待",
       },
       {
         key: "backup_resume_id",
-        label: "备份 · 恢复任务 ID",
+        label: "定向备份 · 任务 ID",
         type: "string",
         placeholder: "backup_…",
       },
       {
         key: "backup_resume",
-        label: "备份 · 恢复中断任务",
+        label: "定向备份 · 继续任务",
         type: "boolean",
-        description: "打开即恢复上方任务 ID 的中断备份并自动复位",
+        description: "打开即继续上方任务 ID 的暂停/失败任务并自动复位，从游标续",
       },
       {
         key: "export_data",
@@ -2477,6 +2854,9 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
       backups_overview: buildBackupsOverview(),
       backup_source: panelPending.backupSource,
       backup_target: panelPending.backupTarget,
+      backup_types: panelPending.backupTypes.join(" "),
+      backup_count: panelPending.backupCount,
+      backup_tasks: BackupManager.listTasks().slice(0, 50).map(({ id, task }) => directedTaskSummary(id, task)),
       backup_asc: panelPending.backupAsc,
       backup_start: false,
       backup_resume_id: panelPending.backupResumeId,
@@ -2515,6 +2895,7 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
         key === "rules_overview" ||
         key === "stats_overview" ||
         key === "backups_overview" ||
+        key === "backup_tasks" ||
         key === "export_data" ||
         key === "rules_detail" ||
         key === "dialog_entities" ||
@@ -2563,6 +2944,18 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
         case "backup_target":
           panelPending.backupTarget = String(value ?? "");
           continue;
+        case "backup_types":
+          panelPending.backupTypes = splitPanelTags(value);
+          continue;
+        case "backup_count":
+          panelPending.backupCount = String(value ?? "all");
+          continue;
+        case "backup_action": {
+          const raw = String(value ?? "");
+          const sep = raw.indexOf(":");
+          if (sep > 0) triggers.push(`backup_action:${raw}`);
+          continue;
+        }
         case "backup_asc":
           panelPending.backupAsc = value === true;
           continue;
@@ -2681,19 +3074,146 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
       else if (trigger === "migrate_lowdb") {
         if (!(await migrateToLowdb())) throw new Error("迁移失败或无需迁移（已是 lowdb）");
       } else if (trigger === "backup_start") await panelStartBackup();
-      else if (trigger === "backup_resume") {
+      else if (trigger.startsWith("backup_action:")) {
+        const rest = trigger.slice("backup_action:".length);
+        const sep = rest.indexOf(":");
+        await panelBackupAction(rest.slice(0, sep), rest.slice(sep + 1));
+      } else if (trigger === "backup_resume") {
         const taskId = panelPending.backupResumeId.trim();
-        if (!taskId) throw new Error("请先填写要恢复的备份任务 ID");
-        if (!BackupManager.getBackupStatus(taskId)) {
-          throw new Error(`未找到备份任务: ${taskId}`);
-        }
-        await BackupManager.resumeBackup(taskId);
+        if (!taskId) throw new Error("请先填写要继续的备份任务 ID");
+        await BackupManager.resumeTask(taskId);
       }
     }
   },
 };
 
+
+// ==================== 定向备份命令（.shiftbackup / .shift backup 共用） ====================
+function formatDirectedTaskLine(id: string, t: BackupTask): string {
+  const sum = directedTaskSummary(id, t) as any;
+  const pct = t.totalMessages > 0 ? `${Math.round((t.processedMessages / t.totalMessages) * 100)}%` : "-";
+  return (
+    `<code>${htmlEscape(id)}</code> ${htmlEscape(sum.statusLabel)} ${pct} ` +
+    `(${t.processedMessages}/${t.totalMessages || "?"}) 失败 ${t.failedMessages}\n` +
+    `  ${htmlEscape(sum.sourceLabel)} → ${htmlEscape(sum.targetLabel)} · ${htmlEscape(sum.typesLabel)} · 数量 ${htmlEscape(String(sum.limit))} · 游标 ${t.lastMessageId ?? "-"}`
+  );
+}
+
+async function directedBackupCommand(msg: Api.Message, args: string[]): Promise<void> {
+  await dbReady;
+  const client = await getGlobalClient();
+  if (!client) {
+    await msg.edit({ text: "❌ <b>客户端未初始化</b>", parseMode: "html" });
+    return;
+  }
+  const sub = (args[0] || "").toLowerCase();
+  const usage =
+    `❌ <b>用法</b>\n` +
+    `<code>${mainPrefix}shiftbackup &lt;源&gt; &lt;目标&gt; [类型…] [数量|all]</code>\n` +
+    `<code>${mainPrefix}shiftbackup list|status|pause|resume|cancel|retry|del [任务ID]</code>\n` +
+    `类型：text/photo/video/document/audio/voice/sticker/animation/all（可多选）；数量为最近 N 条符合类型的，all 为全部历史；目标可用 me 表示收藏夹`;
+  try {
+    if (!sub || sub === "help" || sub === "h") {
+      await msg.edit({ text: usage.replace("❌ <b>用法</b>", "🔄 <b>定向备份</b>"), parseMode: "html" });
+      return;
+    }
+    if (sub === "list" || sub === "ls") {
+      const tasks = BackupManager.listTasks().slice(0, 20);
+      await msg.edit({
+        text: tasks.length
+          ? `🔄 <b>定向备份任务（最近 ${tasks.length} 个）</b>\n\n` +
+            tasks.map(({ id, task }) => formatDirectedTaskLine(id, task)).join("\n\n")
+          : "🔄 <b>暂无定向备份任务</b>",
+        parseMode: "html",
+      });
+      return;
+    }
+    if (["status", "pause", "resume", "cancel", "retry", "del", "delete"].includes(sub)) {
+      const taskId = args[1];
+      if (!taskId) {
+        await msg.edit({ text: `❌ <b>请提供任务ID</b>\n<code>${mainPrefix}shiftbackup ${sub} &lt;任务ID&gt;</code>`, parseMode: "html" });
+        return;
+      }
+      if (sub === "status") {
+        const task = BackupManager.getBackupStatus(taskId);
+        if (!task) throw new Error(`未找到任务: ${taskId}`);
+        await msg.edit({
+          text: `📊 <b>定向备份任务</b>\n\n${formatDirectedTaskLine(taskId, task)}` +
+            (task.failedIds?.length ? `\n失败消息ID: <code>${task.failedIds.slice(0, 50).join(", ")}</code>` : "") +
+            (task.error ? `\n错误: ${htmlEscape(task.error)}` : ""),
+          parseMode: "html",
+        });
+        return;
+      }
+      if (sub === "pause") await BackupManager.pauseTask(taskId);
+      else if (sub === "resume") await BackupManager.resumeTask(taskId);
+      else if (sub === "cancel") await BackupManager.cancelTask(taskId);
+      else if (sub === "retry") await BackupManager.retryFailed(taskId);
+      else await BackupManager.deleteTask(taskId);
+      const label = { pause: "已暂停", resume: "已继续（排队）", cancel: "已取消", retry: "失败项已重新排队", del: "已删除", delete: "已删除" }[sub];
+      await msg.edit({ text: `✅ <b>${label}</b> <code>${htmlEscape(taskId)}</code>`, parseMode: "html" });
+      return;
+    }
+    // 创建：shiftbackup <源> <目标> [类型…] [数量|all]
+    if (args.length < 2) {
+      await msg.edit({ text: usage, parseMode: "html" });
+      return;
+    }
+    const [sourceInput, targetInput, ...rest] = args;
+    const typeTokens: string[] = [];
+    let limit: number | "all" = "all";
+    for (const token of rest) {
+      const t = token.toLowerCase();
+      if (t === "--asc") continue; // 旧参数兼容：定向备份一律旧→新
+      if ((DIRECTED_TYPES as readonly string[]).includes(t)) typeTokens.push(t);
+      else limit = parseDirectedLimit(t);
+    }
+    const chatId = msg.chatId ? Number(msg.chatId.toString()) : 0;
+    const resolveOne = async (input: string, role: string) => {
+      if (/^(me|收藏夹|saved)$/i.test(input)) {
+        const me: any = await client.getMe();
+        return { id: normalizeChatId(me), label: "收藏夹（自己）" };
+      }
+      if (/^here$/i.test(input) && chatId) {
+        const here: any = await resolveTarget(client, input, chatId);
+        return { id: normalizeChatId(here), label: stripHtmlText(getDisplayName(here)) };
+      }
+      const entity: any = await resolveTarget(client, normalizePanelChatInput(input), chatId);
+      return { id: normalizeChatId(entity), label: stripHtmlText(getDisplayName(entity)) || String(normalizeChatId(entity)) };
+    };
+    const source = await resolveOne(sourceInput, "来源");
+    const target = await resolveOne(targetInput, "目标");
+    const taskId = await BackupManager.createDirected({
+      sourceId: source.id,
+      targetId: target.id,
+      sourceLabel: source.label,
+      targetLabel: target.label,
+      types: typeTokens.length ? typeTokens : ["all"],
+      limit,
+    });
+    await msg.edit({
+      text:
+        `✅ <b>定向备份任务已创建（排队串行、旧→新、断点续传）</b>\n\n` +
+        `任务ID: <code>${taskId}</code>\n` +
+        `${htmlEscape(source.label)} → ${htmlEscape(target.label)} · 类型 ${(typeTokens.length ? typeTokens : ["all"]).join("/")} · 数量 ${limit}\n` +
+        `查看: <code>${mainPrefix}shiftbackup status ${taskId}</code>`,
+      parseMode: "html",
+    });
+  } catch (error: any) {
+    console.error("[SHIFT-BACKUP] 命令执行失败:", error);
+    await msg.edit({
+      text: `❌ <b>定向备份失败</b>\n${htmlEscape(String(error?.message || error))}`,
+      parseMode: "html",
+    });
+  }
+}
+
 class ShiftPlugin extends Plugin {
+  async setup(): Promise<void> {
+    await dbReady;
+    await BackupManager.recover();
+  }
+
   cleanup(): void {
     cleanupGroupBuffers();
     BackupManager.cleanup();
@@ -3403,152 +3923,9 @@ class ShiftPlugin extends Plugin {
           return;
         }
 
-        // Backup command - 增强版备份功能
+        // Backup command - 定向备份（与 .shiftbackup 同一队列）
         if (sub === "backup") {
-          const action = args[1];
-
-          // 查看备份状态
-          if (action === "status") {
-            const taskId = args[2];
-            if (!taskId) {
-              await msg.edit({
-                text: `❌ <b>请提供任务ID</b>`,
-                parseMode: "html",
-              });
-              return;
-            }
-
-            const task = BackupManager.getBackupStatus(taskId);
-            if (!task) {
-              await msg.edit({
-                text: `❌ <b>未找到任务: ${htmlEscape(taskId)}</b>`,
-                parseMode: "html",
-              });
-              return;
-            }
-
-            const progress =
-              task.totalMessages > 0
-                ? Math.round(
-                    (task.processedMessages / task.totalMessages) * 100
-                  )
-                : 0;
-
-            await msg.edit({
-              text:
-                `📊 <b>备份任务状态</b>\n\n` +
-                `任务ID: <code>${taskId}</code>\n` +
-                `状态: ${task.status}\n` +
-                `进度: ${progress}% (${task.processedMessages}/${task.totalMessages})\n` +
-                `失败: ${task.failedMessages} 条\n` +
-                `开始时间: ${task.startedAt}`,
-              parseMode: "html",
-            });
-            return;
-          }
-
-          // 恢复备份任务
-          if (action === "resume") {
-            const taskId = args[2];
-            if (!taskId) {
-              await msg.edit({
-                text: `❌ <b>请提供任务ID</b>`,
-                parseMode: "html",
-              });
-              return;
-            }
-
-            await BackupManager.resumeBackup(taskId);
-            await msg.edit({
-              text: `✅ <b>已恢复备份任务: ${htmlEscape(taskId)}</b>`,
-              parseMode: "html",
-            });
-            return;
-          }
-
-          // 开始新备份
-          // 解析 --asc 参数（正序：旧→新）
-          const hasAsc = args.some((a: string) => a === "--asc");
-          const filteredArgs = args.filter((a: string) => a !== "--asc");
-
-          if (filteredArgs.length < 3) {
-            await msg.edit({
-              text: `❌ <b>参数不足</b>\n\n<b>用法：</b> <code>${mainPrefix}shift backup [源] [目标] [--asc]</code>\n\n<b>--asc</b>：正序备份（旧→新），默认为倒序（新→旧）`,
-              parseMode: "html",
-            });
-            return;
-          }
-
-          const sourceInput = filteredArgs[1];
-          const targetInput = filteredArgs[2];
-
-          let source: any;
-          let target: any;
-
-          try {
-            if (!msg.client) {
-              await msg.edit({ text: "客户端未初始化" });
-              return;
-            }
-            const chatId = msg.chatId ? Number(msg.chatId.toString()) : 0;
-            source = await resolveTarget(msg.client, sourceInput, chatId);
-            target = await resolveTarget(msg.client, targetInput, chatId);
-          } catch (error: any) {
-            await msg.edit({
-              text: `❌ <b>解析对话失败</b>\n\n请检查频道/群组ID格式是否正确`,
-              parseMode: "html",
-            });
-            return;
-          }
-
-          // 使用新的 BackupManager
-          const orderLabel = hasAsc ? "正序（旧→新）" : "倒序（新→旧）";
-          const progressMsg = await msg.edit({
-            text: `🔄 <b>开始备份</b>（${orderLabel}）\n\n从 ${htmlEscape(
-              getDisplayName(source)
-            )} 到 ${htmlEscape(getDisplayName(target))} 的历史消息...`,
-            parseMode: "html",
-          });
-
-          const sourceId = normalizeChatId(source);
-          const targetId = normalizeChatId(target);
-
-          // 启动备份任务
-          const taskId = await BackupManager.startBackup(sourceId, targetId, {
-            batchSize: 50,
-            delayMs: 500,
-            reverse: hasAsc,
-            onProgress: async (current, total) => {
-              if (current % 50 === 0 && progressMsg) {
-                await progressMsg.edit({
-                  text:
-                    `🔄 <b>备份进行中...</b>\n\n` +
-                    `进度: ${Math.round(
-                      (current / total) * 100
-                    )}% (${current}/${total})`,
-                  parseMode: "html",
-                });
-              }
-            },
-            onComplete: async (stats) => {
-              if (progressMsg) {
-                await progressMsg.edit({
-                  text:
-                    `✅ <b>备份完成！</b>\n\n` +
-                    `共处理 ${stats.processedMessages} 条消息，失败 ${stats.failedMessages} 条\n` +
-                    `任务ID: <code>${taskId}</code>`,
-                  parseMode: "html",
-                });
-              }
-            },
-          });
-
-          if (progressMsg) {
-            await progressMsg.edit({
-              text: `✅ <b>备份任务已启动</b>\n\n任务ID: <code>${taskId}</code>\n使用 <code>${mainPrefix}shift backup status ${taskId}</code> 查看进度`,
-              parseMode: "html",
-            });
-          }
+          await directedBackupCommand(msg, args.slice(1));
           return;
         }
       } catch (error: any) {
@@ -3558,6 +3935,11 @@ class ShiftPlugin extends Plugin {
           parseMode: "html",
         });
       }
+    },
+    shiftbackup: async (msg) => {
+      const lines = msg.message?.trim()?.split(/\r?\n/g) || [];
+      const parts = lines?.[0]?.split(/\s+/) || [];
+      await directedBackupCommand(msg, parts.slice(1));
     },
   };
   listenMessageHandlerIgnoreEdited: boolean = false;

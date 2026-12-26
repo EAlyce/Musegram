@@ -18,6 +18,11 @@ import {
 } from "./runtimeAccess";
 import type { GenerationContext } from "./generationContext";
 import { getDisabledBuiltins, isBuiltinPlugin } from "./builtinPlugins";
+import {
+  enqueueAndWait,
+  registerWorkbenchHandler,
+  type WorkbenchTask,
+} from "./workbench";
 
 type ClientEventBuilder = NonNullable<Parameters<MusegramRuntime["client"]["removeEventHandler"]>[1]>;
 
@@ -626,20 +631,93 @@ function getCommandFromMessage(
   return null;
 }
 
+const pendingCommandMsgs = new Map<
+  string,
+  { msg: Api.Message; trigger?: Api.Message; isEdited?: boolean }
+>();
+let pluginsReadyResolve: (() => void) | null = null;
+const pluginsReady = new Promise<void>((resolve) => {
+  pluginsReadyResolve = resolve;
+});
+
+/** 工作台交互指令道 handler：同进程用内存消息，重启恢复靠 payload 取回原消息。 */
+registerWorkbenchHandler("command", async (task: WorkbenchTask) => {
+  await Promise.race([
+    pluginsReady,
+    new Promise((r) => setTimeout(r, 120_000)),
+  ]);
+  const payload = (task.payload || {}) as any;
+  const key = `${payload.chatId}:${payload.msgId}:${payload.cmd}`;
+  const pending = pendingCommandMsgs.get(key);
+  pendingCommandMsgs.delete(key);
+  let msg: Api.Message | undefined = pending?.msg;
+  if (!msg) {
+    const client: any = await getGlobalClient();
+    const msgs = await client.getMessages(payload.chatId, { ids: [payload.msgId] });
+    msg = Array.isArray(msgs) ? msgs[0] : msgs;
+    if (!msg) throw new Error(`原指令消息已不存在（chat=${payload.chatId} msg=${payload.msgId}）`);
+    console.log(`[WORKBENCH] 恢复指令任务 ${task.id} .${payload.cmd}，已取回原消息执行`);
+  }
+  const ok = await dispatchCommandPlugin({
+    cmd: String(payload.cmd),
+    msg,
+    trigger: pending?.trigger,
+    isEdited: pending?.isEdited,
+  });
+  if (!ok) throw new Error(`指令 .${payload.cmd} 执行失败（见上方 [CMD] 日志）`);
+  return `指令 .${payload.cmd} 执行完成`;
+});
+
+/**
+ * 所有指令先入工作台交互道队列再串行执行（防并发竞态/超时丢任务），
+ * 调用方等任务完成，命令原语义不变。监听类事件不走此道、直通处理。
+ */
 async function dealCommandPluginWithMessage(param: {
   cmd: string;
   isEdited?: boolean;
   msg: Api.Message;
   trigger?: Api.Message;
-}) {
+}): Promise<boolean> {
+  const { cmd, msg } = param;
+  if (!getPluginEntry(cmd)) return false;
+  const chatId = msg.chatId ? msg.chatId.toString() : "";
+  // 编辑后重发的指令是新一次执行意图：幂等键带 editDate，避免命中已完成任务被吞
+  const key = `${chatId}:${msg.id}:${cmd}` +
+    (param.isEdited ? `:e${(msg as any).editDate || Date.now()}` : "");
+  pendingCommandMsgs.set(key, {
+    msg,
+    trigger: param.trigger,
+    isEdited: param.isEdited,
+  });
+  try {
+    const task = await enqueueAndWait({
+      lane: "interactive",
+      kind: "command",
+      label: `.${cmd}`,
+      payload: { cmd, chatId, msgId: msg.id },
+      idempotencyKey: `command:${key}`,
+      maxAttempts: 1,
+    });
+    return task.status === "completed";
+  } finally {
+    pendingCommandMsgs.delete(key);
+  }
+}
+
+async function dispatchCommandPlugin(param: {
+  cmd: string;
+  isEdited?: boolean;
+  msg: Api.Message;
+  trigger?: Api.Message;
+}): Promise<boolean> {
   const { cmd, msg, isEdited, trigger } = param;
   const pluginEntry = getPluginEntry(cmd);
 
   try {
-    if (!pluginEntry) return;
+    if (!pluginEntry) return false;
 
     if (isEdited && pluginEntry.plugin.ignoreEdited) {
-      return;
+      return true;
     }
 
     const original = pluginEntry.original;
@@ -685,16 +763,22 @@ async function dealCommandPluginWithMessage(param: {
 
     const handler = pluginEntry.plugin.cmdHandlers[targetCmd];
     if (handler) {
+      const t0 = Date.now();
       await handler(targetMsg, trigger);
+      console.log(
+        `[CMD] .${targetCmd} 执行完成 (${Date.now() - t0}ms) plugin=${pluginEntry.plugin.name || "unknown"}`
+      );
     }
+    return true;
   } catch (error) {
-    console.error("Command handler error:", error);
+    console.error(`[CMD] .${cmd} 执行失败 plugin=${pluginEntry?.plugin?.name || "unknown"}:`, error);
     const errorMsg = `处理命令时出错：${error instanceof Error ? error.message : String(error)}`;
     try {
       await msg.edit({ text: errorMsg });
     } catch (editError) {
       console.error("Failed to show command error message (client may be destroyed):", editError);
     }
+    return false;
   }
 }
 
@@ -800,7 +884,7 @@ function dealListenMessagePlugin(runtime: MusegramRuntime, only?: PluginRecord):
           try {
             await messageHandler(event.message);
           } catch (error) {
-            console.log("listenMessageHandler NewMessage error:", error);
+            console.error(`[LISTENER] ${plugin.name || "unknown"} NewMessage 处理失败:`, error);
           }
         },
         new NewMessage(),
@@ -817,7 +901,7 @@ function dealListenMessagePlugin(runtime: MusegramRuntime, only?: PluginRecord):
             try {
               await messageHandler(event.message, { isEdited: true });
             } catch (error) {
-              console.log("listenMessageHandler EditedMessage error:", error);
+              console.error(`[LISTENER] ${plugin.name || "unknown"} EditedMessage 处理失败:`, error);
             }
           },
           new EditedMessage({}),
@@ -835,7 +919,7 @@ function dealListenMessagePlugin(runtime: MusegramRuntime, only?: PluginRecord):
             try {
               await handler(ev);
             } catch (error) {
-              console.log("eventHandler error:", error);
+              console.error(`[LISTENER] ${plugin.name || "unknown"} eventHandler 处理失败:`, error);
             }
           },
           event || new NewMessage(),
@@ -985,6 +1069,7 @@ async function loadPluginsForRuntime(runtime: MusegramRuntime) {
   );
   dealListenMessagePlugin(runtime);
   dealCronPlugin(runtime);
+  pluginsReadyResolve?.();
   console.log(`[RELOAD] Event handlers registered after reload`);
   scheduleWarmPlugins();
 }

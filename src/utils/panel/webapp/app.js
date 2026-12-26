@@ -1070,11 +1070,36 @@
       setRes("proc-mem", r.process.memoryPercent, fmtBytes(r.process.rss),
         `占系统内存 ${pct1(r.process.memoryPercent)} · 堆 ${fmtBytes(r.process.heapUsed)} / ${fmtBytes(r.process.heapTotal)} · PID ${r.process.pid}`);
     }
+    renderHomeWorkbench(status);
     if (r.sampledAt) {
       setText("dyn-sampled", "更新于 " + new Date(r.sampledAt).toLocaleTimeString("zh-CN", { hour12: false }) + " · 每 10 秒自动刷新");
     }
     $("#app-title").textContent = status.displayName || "Musegram Panel";
     $("#app-sub").textContent = `v${status.version}`;
+  }
+
+  /* 主页工作台队列窗口（ALAS 风格 Pending/Running/Waiting + NextRun）：
+     无任务留空，不堆占位文案；随主页 10 秒轮询实时刷新。 */
+  function workbenchBucketHTML(tasks) {
+    const groups = ["Running", "Pending", "Waiting", "Paused"];
+    return groups.map((g) => {
+      const items = tasks.filter((t) => t.bucket === g);
+      if (!items.length) return "";
+      return `<div class="wb-group"><div class="wb-group-title">${g}（${items.length}）</div>` +
+        items.map((t) => `<div class="wb-row">
+          <span class="wb-main">${escape(t.label)}<span class="wb-sub">${t.lane === "long" ? "长任务道" : "交互道"} · 优先级 ${t.priority}${t.nextRunAt ? " · NextRun " + escape(new Date(t.nextRunAt).toLocaleString("zh-CN", { hour12: false })) : ""}${t.needsHuman ? " · 需人工处理" : ""}</span></span>
+        </div>`).join("") + `</div>`;
+    }).join("");
+  }
+  function renderHomeWorkbench(status) {
+    const el = $("#home-workbench");
+    if (!el) return;
+    const tasks = Array.isArray(status.workbench) ? status.workbench : [];
+    if (!tasks.length && !status.workbenchFloodWait) { el.innerHTML = ""; return; }
+    el.innerHTML = `<div class="card info-card home-card">
+      <div class="info-section-title">工作台队列${status.workbenchFloodWait ? ` · 限流等待 ${status.workbenchFloodWait} 秒` : ""}</div>
+      ${workbenchBucketHTML(tasks)}
+    </div>`;
   }
 
   async function wireAppTokenCard() {
@@ -1176,6 +1201,8 @@
           </div>` : ""}
         </div>
       </div>
+
+      <div id="home-workbench"></div>
 
       <div class="card info-card home-card">
         <div class="info-section-title">资源占用</div>
@@ -3639,6 +3666,12 @@
         hideSettingsSave();
         return;
       }
+      if (id === "workbench") {
+        form.innerHTML = renderWorkbenchEditor(values);
+        wireWorkbenchEditor(id, form);
+        hideSettingsSave();
+        return;
+      }
       if (id === "shift") {
         form.innerHTML = renderShiftEditor(values);
         wireShiftEditor(id, form);
@@ -4287,6 +4320,64 @@
     };
   }
 
+  /* ===== 工作台队列页 ===== */
+  function renderWorkbenchEditor(values) {
+    const tasks = Array.isArray(values.workbench_tasks) ? values.workbench_tasks : [];
+    const active = tasks.filter((t) => ["queued", "running", "paused"].includes(t.status));
+    const done = tasks.filter((t) => !["queued", "running", "paused"].includes(t.status)).slice(0, 20);
+    const row = (t) => {
+      const btns = [];
+      if (t.status === "queued" || t.status === "running")
+        btns.push(`<button type="button" class="btn tonal sm" data-wb-action="pause" data-wb-id="${escape(t.id)}">暂停</button>`);
+      if (t.status === "paused" || t.status === "failed")
+        btns.push(`<button type="button" class="btn tonal sm" data-wb-action="retry" data-wb-id="${escape(t.id)}">重试</button>`);
+      if (["queued", "running", "paused"].includes(t.status))
+        btns.push(`<button type="button" class="btn tonal sm" data-wb-action="cancel" data-wb-id="${escape(t.id)}">取消</button>`);
+      if (t.status !== "running")
+        btns.push(`<button type="button" class="btn text sm btn-danger-text" data-wb-action="delete" data-wb-id="${escape(t.id)}">删除</button>`);
+      return `<div class="shift-backup-task">
+        <div class="shift-backup-main">
+          <div class="shift-backup-title">[${escape(t.bucket)}] ${escape(t.label)}</div>
+          <div class="shift-backup-sub">${t.lane === "long" ? "长任务道" : "交互道"} · 状态 ${escape(t.status)} · 优先级 ${t.effectivePriority}${t.nextRunAt ? " · NextRun " + escape(new Date(t.nextRunAt).toLocaleString("zh-CN", { hour12: false })) : ""}${t.needsHuman ? " · 连续失败熔断，需人工处理" : ""}</div>
+          <div class="shift-backup-sub">${escape(t.id)}${t.error ? " · " + escape(t.error) : ""}${t.result ? " · " + escape(t.result) : ""}</div>
+        </div>
+        <div class="shift-backup-btns">${btns.join("")}</div>
+      </div>`;
+    };
+    return `<div class="shift-editor" id="workbench-editor">
+      <div class="card shift-card">
+        <div class="card-title">工作台队列${values.workbench_flood_wait ? ` · 限流等待 ${values.workbench_flood_wait} 秒` : ""}</div>
+        <div class="shift-backup-tasks">${active.length ? active.map(row).join("") : ""}</div>
+        <button type="button" class="btn tonal shift-wide" id="wb-refresh">刷新队列</button>
+        <div class="hint">交互指令与长任务（shift 定向备份）双道串行；Pending 按优先级+aging 排序，Waiting 按 NextRun 到点执行，连续失败 3 次熔断暂停</div>
+      </div>
+      ${done.length ? `<div class="card shift-card"><div class="card-title">最近结果</div>
+        <div class="shift-backup-tasks">${done.map(row).join("")}</div></div>` : ""}
+    </div>`;
+  }
+  function wireWorkbenchEditor(id, form) {
+    const root = form.querySelector("#workbench-editor");
+    if (!root) return;
+    root.addEventListener("click", async (e) => {
+      if (e.target.closest("#wb-refresh")) {
+        const btn = e.target.closest("#wb-refresh");
+        const done = setBtnLoading(btn, "刷新中…");
+        try { await loadSettingsDetail(id); } finally { done(); }
+        return;
+      }
+      const btn = e.target.closest("[data-wb-action]");
+      if (!btn) return;
+      const labels = { pause: "已暂停", retry: "已重新排队", cancel: "已取消", delete: "已删除" };
+      const done = setBtnLoading(btn, "处理中…");
+      try {
+        const ok = await hotSave(id, {
+          workbench_action: btn.dataset.wbAction + ":" + btn.dataset.wbId,
+        }, btn, labels[btn.dataset.wbAction] || "已处理");
+        if (ok) await loadSettingsDetail(id);
+      } finally { done(); }
+    });
+  }
+
   /* ===== shift 转发方案编辑器 =====
      添加方案：源 + 目标 + 转发类型 + 处理方案，点「添加方案」一次提交保存。
      方案列表：点卡片展开详情，在展开区修改设置后点「保存修改」。 */
@@ -4483,6 +4574,33 @@
       renderList();
     }
   }
+  function shiftBackupTasksHTML(tasks) {
+    const list = Array.isArray(tasks) ? tasks : [];
+    if (!list.length) return `<div class="empty">暂无定向备份任务</div>`;
+    return list.map((t) => {
+      const pct = t.total > 0 ? Math.round((t.processed / t.total) * 100) : 0;
+      const btns = [];
+      if (t.status === "running" || t.status === "queued")
+        btns.push(`<button type="button" class="btn tonal sm" data-backup-action="pause" data-backup-id="${escape(t.id)}">暂停</button>`);
+      if (t.status === "paused" || t.status === "failed")
+        btns.push(`<button type="button" class="btn tonal sm" data-backup-action="resume" data-backup-id="${escape(t.id)}">继续</button>`);
+      if (["queued", "running", "paused"].includes(t.status))
+        btns.push(`<button type="button" class="btn tonal sm" data-backup-action="cancel" data-backup-id="${escape(t.id)}">取消</button>`);
+      if ((t.failedIds || []).length && t.status !== "running")
+        btns.push(`<button type="button" class="btn tonal sm" data-backup-action="retry" data-backup-id="${escape(t.id)}">重试失败项</button>`);
+      if (t.status !== "running")
+        btns.push(`<button type="button" class="btn text sm btn-danger-text" data-backup-action="delete" data-backup-id="${escape(t.id)}">删除</button>`);
+      return `<div class="shift-backup-task">
+        <div class="shift-backup-main">
+          <div class="shift-backup-title">${escape(t.sourceLabel)} → ${escape(t.targetLabel)}</div>
+          <div class="shift-backup-sub">${escape(t.statusLabel)} · ${pct}%（${t.processed}/${t.total || "?"}）· 失败 ${t.failed} · ${escape(t.typesLabel)} · 数量 ${escape(String(t.limit))}</div>
+          <div class="shift-backup-sub">${escape(t.id)} · 游标 ${t.cursor ?? "-"}${t.error ? " · " + escape(t.error) : ""}</div>
+          <div class="shift-backup-bar"><span style="width:${pct}%"></span></div>
+        </div>
+        <div class="shift-backup-btns">${btns.join("")}</div>
+      </div>`;
+    }).join("");
+  }
   function renderShiftEditor(values) {
     shiftSeedEntities(values);
     const plans = Array.isArray(values.rules_detail) ? values.rules_detail : [];
@@ -4531,17 +4649,24 @@
         <div class="field-group"><label>备份任务状态（只读）</label>
           <textarea readonly maxlength="20000">${escape(String(values.backups_overview || ""))}</textarea></div>
       </details>
-      <details class="card shift-card">
-        <summary class="card-title">历史备份</summary>
-        <div class="field-group"><label>备份源</label>
-          <div class="shift-pick-row"><input type="text" data-shift-field="backup_source" maxlength="500" placeholder="@频道用户名 / -100… ID / t.me 链接" /><button type="button" class="btn tonal sm shift-pick-btn" data-shift-pick="source">选择</button></div></div>
-        <div class="field-group"><label>备份目标</label>
-          <div class="shift-pick-row"><input type="text" data-shift-field="backup_target" maxlength="500" placeholder="@群组用户名 / -100… ID / t.me 链接" /><button type="button" class="btn tonal sm shift-pick-btn" data-shift-pick="target">选择</button></div></div>
-        ${shiftSwitch("backup_asc", "正序（旧→新）", values.backup_asc)}
-        <button type="button" class="btn filled shift-wide" id="shift-backup-start">启动备份</button>
-        <div class="field-group"><label>恢复任务 ID</label>
-          <input type="text" data-shift-field="backup_resume_id" maxlength="200" value="${escape(String(values.backup_resume_id || ""))}" placeholder="backup_…" /></div>
-        <button type="button" class="btn tonal shift-wide" id="shift-backup-resume">恢复中断任务</button>
+      <details class="card shift-card" open>
+        <summary class="card-title">定向备份</summary>
+        <div class="field-group"><label>来源</label>
+          <div class="shift-pick-row"><input type="text" data-shift-field="backup_source" maxlength="500" value="${escape(String(values.backup_source || ""))}" placeholder="@频道用户名 / -100… ID / t.me 链接，或点选择" /><button type="button" class="btn tonal sm shift-pick-btn" data-shift-pick="source">选择</button></div>
+          <div class="hint">可从已加入的频道/群/用户中搜索点选，也可手动输入实体 ID / @用户名</div></div>
+        <div class="field-group"><label>目标</label>
+          <div class="shift-pick-row"><input type="text" data-shift-field="backup_target" maxlength="500" value="${escape(String(values.backup_target || ""))}" placeholder="@群组用户名 / -100… ID / me（收藏夹），或点选择" /><button type="button" class="btn tonal sm shift-pick-btn" data-shift-pick="target">选择</button></div>
+          <div class="hint">收藏夹在选择列表中，也可直接填 me；来源与目标不能相同</div></div>
+        <div class="field-group"><label>消息类型（多选）</label>
+          ${shiftTypeChips(String(values.backup_types || "all").split(/\s+/).filter(Boolean))}
+          <div class="hint">全部/文本/图片/视频/文件/音频/语音/贴纸/动图，点选切换</div></div>
+        <div class="field-group"><label>数量</label>
+          <input type="text" data-shift-field="backup_count" maxlength="20" inputmode="numeric" value="${escape(String(values.backup_count || "all"))}" placeholder="all（全部历史）或数字（最近 N 条符合类型的）" />
+          <div class="hint">数字为最近 N 条符合类型的消息，all 为全部历史；一律按旧→新转发，队列串行、断点续传、限流自动等待</div></div>
+        <button type="button" class="btn filled shift-wide" id="shift-backup-start">创建定向备份任务</button>
+        <div class="field-group"><label>任务列表</label>
+          <div class="shift-backup-tasks">${shiftBackupTasksHTML(values.backup_tasks)}</div>
+          <button type="button" class="btn tonal shift-wide" id="shift-backup-refresh">刷新任务状态</button></div>
       </details>
       <details class="card shift-card">
         <summary class="card-title">导入 / 导出 / 清理</summary>
@@ -4648,17 +4773,32 @@
         ]);
         return;
       }
+      const backupBtn = e.target.closest("[data-backup-action]");
+      if (backupBtn) {
+        const labels = { pause: "已暂停", resume: "已继续", cancel: "已取消", retry: "失败项已重新排队", delete: "已删除" };
+        await busy(backupBtn, "处理中…", {
+          backup_action: backupBtn.dataset.backupAction + ":" + backupBtn.dataset.backupId,
+        }, labels[backupBtn.dataset.backupAction] || "已处理");
+        return;
+      }
+      if (e.target.closest("#shift-backup-refresh")) {
+        const btn = e.target.closest("#shift-backup-refresh");
+        const done = setBtnLoading(btn, "刷新中…");
+        try { await loadSettingsDetail(id); } finally { done(); }
+        return;
+      }
       const simple = [
-        ["#shift-backup-start", "启动中…", () => ({
-          backup_source: root.querySelector('[data-shift-field="backup_source"]').value.trim(),
-          backup_target: root.querySelector('[data-shift-field="backup_target"]').value.trim(),
-          backup_asc: root.querySelector('[data-shift-field="backup_asc"]').checked,
-          backup_start: true,
-        }), "备份已启动"],
-        ["#shift-backup-resume", "恢复中…", () => ({
-          backup_resume_id: root.querySelector('[data-shift-field="backup_resume_id"]').value.trim(),
-          backup_resume: true,
-        }), "备份恢复已启动"],
+        ["#shift-backup-start", "创建中…", () => {
+          const card = root.querySelector("#shift-backup-start").closest(".shift-card");
+          const types = [...card.querySelectorAll("[data-shift-type].on")].map((b) => b.dataset.shiftType);
+          return {
+            backup_source: root.querySelector('[data-shift-field="backup_source"]').value.trim(),
+            backup_target: root.querySelector('[data-shift-field="backup_target"]').value.trim(),
+            backup_types: (types.length ? types : ["all"]).join(" "),
+            backup_count: root.querySelector('[data-shift-field="backup_count"]').value.trim() || "all",
+            backup_start: true,
+          };
+        }, "定向备份任务已创建"],
         ["#shift-clean", "清理中…", () => ({ clean_broken: true }), "损坏规则已清理"],
         ["#shift-migrate", "迁移中…", () => ({ migrate_lowdb: true }), "已迁移到 lowdb"],
       ];

@@ -23,6 +23,12 @@ import {
   maskToken,
 } from "./configStore";
 import type { PanelSettingField } from "./types";
+import {
+  listWorkbenchTasks,
+  workbenchAction,
+  workbenchFloodWaitLeft,
+  effectivePriority,
+} from "@utils/workbench";
 
 const BUILTIN_IDS = [
   "builtin-plugins",
@@ -34,6 +40,7 @@ const BUILTIN_IDS = [
   "env",
   "tpm",
   "openlist",
+  "workbench",
 ] as const;
 
 function writeEnvKey(key: string, value: string): boolean {
@@ -597,7 +604,69 @@ function registerOpenList(): void {
   });
 }
 
+function registerWorkbench(): void {
+  registerPanelSettings({
+    id: "workbench",
+    title: "工作台队列",
+    description:
+      "统一调度队列：交互指令道与长任务道（shift 定向备份）串行执行，Pending 按优先级+aging 排序，Waiting 按 NextRun 到点执行，连续失败 3 次熔断暂停待人工处理",
+    category: "系统",
+    getSchema: (): PanelSettingField[] => [
+      {
+        key: "workbench_overview",
+        label: "队列状态（只读）",
+        type: "textarea",
+        maxLength: 20000,
+        description: "Pending/Running/Waiting 与 NextRun；重新打开本页或点刷新更新",
+      },
+      {
+        key: "workbench_action",
+        label: "任务操作",
+        type: "string",
+        placeholder: "pause:任务ID / resume:任务ID / cancel:任务ID / retry:任务ID / delete:任务ID",
+        description: "面板工作台页按钮自动填写；也可手动输入",
+      },
+    ],
+    getValues: async () => {
+      const tasks = await listWorkbenchTasks(100);
+      const now = Date.now();
+      const summarize = (t: any) => ({
+        ...t,
+        effectivePriority: effectivePriority(t, now),
+        bucket:
+          t.status === "running"
+            ? "Running"
+            : t.status === "queued" && t.nextRunAt && t.nextRunAt > now
+              ? "Waiting"
+              : t.status === "queued"
+                ? "Pending"
+                : t.status,
+      });
+      const list = tasks.map(summarize);
+      const lines = list.slice(0, 50).map((t: any) =>
+        `[${t.bucket}] [${t.lane}] ${t.label} 状态=${t.status} 优先级=${t.effectivePriority}` +
+        `${t.nextRunAt ? ` NextRun=${new Date(t.nextRunAt).toISOString()}` : ""}` +
+        `${t.needsHuman ? " 需人工处理" : ""}${t.error ? ` 错误=${t.error}` : ""} (${t.id})`
+      );
+      return {
+        workbench_tasks: list,
+        workbench_flood_wait: workbenchFloodWaitLeft(),
+        workbench_overview: lines.length ? lines.join("\n") : "",
+        workbench_action: "",
+      };
+    },
+    setValues: async (patch: Record<string, unknown>) => {
+      const raw = String(patch.workbench_action || "");
+      const sep = raw.indexOf(":");
+      if (sep > 0) {
+        await workbenchAction(raw.slice(0, sep), raw.slice(sep + 1));
+      }
+    },
+  });
+}
+
 export function registerBuiltinPanelProviders(): void {
+  registerWorkbench();
   registerBuiltinPlugins();
   registerPanelSelf();
   registerPrefix();

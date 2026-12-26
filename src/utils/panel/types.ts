@@ -198,6 +198,9 @@ export interface PanelStatusSnapshot {
   mtproto: { connected: boolean | null; label: string };
   /** 系统资源 + Musegram 进程占用（每次请求现场采样） */
   resources: import("./systemResources").SystemResources;
+  /** 工作台队列窗口（主页）：Running/Pending/Waiting 任务，无任务为空数组 */
+  workbench?: Array<Record<string, unknown>>;
+  workbenchFloodWait?: number;
 }
 
 export interface TpmRemotePlugin {

@@ -1,6 +1,7 @@
 import "dotenv/config";
 import axios from "axios";
 import { logger } from "@utils/logger"; // 引入 logger 以便尽早初始化
+import { initWorkbench } from "@utils/workbench";
 import { startRuntime, shutdownRuntime } from "@utils/runtimeManager";
 import { initPluginBaseConfig } from "@utils/pluginBase";
 import { cleanCoreDumps } from "@utils/coreDumpCleaner";
@@ -57,12 +58,16 @@ startMemoryMonitor();
 // where a single missing .catch() would crash the entire process. PM2's own
 // restart strategy handles actual fatal crashes.
 process.on("unhandledRejection", (reason: unknown) => {
-  const message = reason instanceof Error ? reason.stack || reason.message : String(reason);
-  console.error(`[WARN] Unhandled promise rejection: ${message}`);
+  // 异步异常绝不吞：ERROR 级别 + 完整堆栈（Error 对象交给 logger 格式化）
+  console.error("[FATAL] Unhandled promise rejection（未捕获的异步异常）:", reason);
 });
 
 process.on("uncaughtException", (error: Error) => {
-  console.error(`[ERROR] Uncaught exception: ${error.stack || error.message}`);
+  console.error("[FATAL] Uncaught exception（未捕获的同步异常）:", error);
+});
+
+process.on("warning", (warning: Error) => {
+  console.warn("[PROCESS] Node warning:", warning);
 });
 
 // Graceful shutdown: when PM2 sends SIGTERM (or systemd, docker stop, etc.),
@@ -97,6 +102,7 @@ process.on("SIGINT", () => {
 
 async function run() {
   try {
+    await initWorkbench();
     await startRuntime();
   } catch (error) {
     const message = error instanceof Error ? error.stack || error.message : String(error);

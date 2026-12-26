@@ -329,9 +329,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/pic_to_sticker.ts"
   },
   "pmcaptcha": {
-    "version": "1.2.0",
+    "version": "1.3.0",
     "desc": "陌生人私聊验证，含禅模式与防爆破",
-    "sha256": "7dc7ffcbb038e715b89ef49caf2219df4abc357e45aaa07261c8d17378a6ddf1",
+    "sha256": "ae949c95e32a9b78345197193b65a05d654c16ec6ab779cc7704b7171a4a01f5",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/pmcaptcha.ts"
   },
@@ -364,9 +364,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/sendat.ts"
   },
   "shift": {
-    "version": "1.4.0",
-    "desc": "消息自动转发规则、过滤筛选与历史消息备份",
-    "sha256": "4eceb8fa169c400206e5469ac4dcbaeecbdfef27fe8ce7b10918c704f7b98839",
+    "version": "1.5.0",
+    "desc": "消息自动转发规则、过滤筛选与定向备份（队列/断点续传）",
+    "sha256": "53c5cf522a3057bfe497c354719e803462152395eb087c83e806273541e9c7bc",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/shift.ts"
   },
