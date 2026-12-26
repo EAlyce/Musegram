@@ -60,6 +60,41 @@ class Logger {
     }
   }
 
+  // DEBUG 心跳刷屏聚合：PingDelayDisconnect/MsgsAck 等每几秒一条，
+  // 逐条落盘会把 1MB 轮转日志几小时填满、挤掉关键日志。聚合计数，
+  // 每 5 分钟汇总一条 INFO，关键 INFO/WARN/ERROR 不受影响。
+  private static heartbeatCount = 0;
+  private static heartbeatSince = 0;
+  private static readonly HEARTBEAT_RE =
+    /PingDelayDisconnect|MsgsAck|updates\.GetChannelDifference|Sending Ping|received pong|keepAlive/i;
+  private static isHeartbeat(args: any[]): boolean {
+    const msg = args.map((a) => (typeof a === "string" ? a : "")).join(" ");
+    return Logger.HEARTBEAT_RE.test(msg);
+  }
+  private noteHeartbeat(): void {
+    const now = Date.now();
+    if (!Logger.heartbeatSince) Logger.heartbeatSince = now;
+    Logger.heartbeatCount++;
+    if (now - Logger.heartbeatSince >= 5 * 60 * 1000) {
+      const count = Logger.heartbeatCount;
+      Logger.heartbeatCount = 0;
+      Logger.heartbeatSince = now;
+      if (this.level <= LogLevel.INFO) {
+        Logger.originalLog(
+          this.formatLog("INFO ", [`[HEARTBEAT] 近 5 分钟聚合抑制 DEBUG 心跳 ${count} 条（Ping/MsgsAck/GetChannelDifference）`])
+        );
+      }
+    }
+  }
+  private levelValue(name: string): LogLevel {
+    switch (name.trim()) {
+      case "DEBUG": return LogLevel.DEBUG;
+      case "WARN": return LogLevel.WARNING;
+      case "ERROR": return LogLevel.ERROR;
+      default: return LogLevel.INFO;
+    }
+  }
+
   private static originalDebug = console.debug;
   private static originalLog = console.log;
   private static originalInfo = console.info;
@@ -217,7 +252,8 @@ class Logger {
       .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, "[已遮罩]")
       .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, "[已遮罩]")
       .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, "$1[已遮罩]")
-      .replace(/((?:token|api[_-]?key|secret|password)\s*[:=]\s*)\S+/gi, "$1[已遮罩]");
+      .replace(/((?:token|api[_-]?key|secret|password|session|auth[_-]?key)\s*[:=]\s*)\S+/gi, "$1[已遮罩]")
+      .replace(/(\b[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:)[^\s/@]+(@)/gi, "$1[已遮罩]$2");
   }
 
   // 从原始 console 参数中尝试推断 GramJS 的日志等级（若存在）
@@ -244,8 +280,11 @@ class Logger {
     if (Logger.isOverridden) return;
 
     console.debug = (...args: any[]) => {
-      if (this.level <= LogLevel.DEBUG) {
-        Logger.originalDebug(this.formatLog("DEBUG", args));
+      if (Logger.isHeartbeat(args)) { this.noteHeartbeat(); return; }
+      const derived = this.detectGramJsLevel(args);
+      const lvl = derived ?? "DEBUG";
+      if (this.level <= this.levelValue(lvl)) {
+        Logger.originalDebug(this.formatLog(lvl, args));
       }
     };
 
@@ -272,17 +311,19 @@ class Logger {
         }
         return;
       }
-      if (this.level <= LogLevel.INFO) {
-        const derived = this.detectGramJsLevel(args);
-        const lvl = derived ?? "INFO ";
+      const derived = this.detectGramJsLevel(args);
+      const lvl = derived ?? "INFO ";
+      if (lvl.trim() === "DEBUG" && Logger.isHeartbeat(args)) { this.noteHeartbeat(); return; }
+      if (this.level <= this.levelValue(lvl)) {
         Logger.originalLog(this.formatLog(lvl, args));
       }
     };
-    
+
     console.info = (...args: any[]) => {
-      if (this.level <= LogLevel.INFO) {
-        const derived = this.detectGramJsLevel(args);
-        const lvl = derived ?? "INFO ";
+      const derived = this.detectGramJsLevel(args);
+      const lvl = derived ?? "INFO ";
+      if (lvl.trim() === "DEBUG" && Logger.isHeartbeat(args)) { this.noteHeartbeat(); return; }
+      if (this.level <= this.levelValue(lvl)) {
         Logger.originalInfo(this.formatLog(lvl, args));
       }
     };

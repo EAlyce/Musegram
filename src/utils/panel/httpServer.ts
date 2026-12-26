@@ -43,6 +43,7 @@ import * as tools from "./pluginToolsService";
 import type { PanelSession, PanelStatusSnapshot } from "./types";
 import { getMenuButtonState } from "./menuButton";
 import { readMergedLog } from "@utils/logFile";
+import { listWorkbenchTasks, workbenchFloodWaitLeft, effectivePriority } from "@utils/workbench";
 import { sampleSystemResources } from "./systemResources";
 
 const WEBAPP_DIR = path.join(__dirname, "webapp");
@@ -344,6 +345,27 @@ async function buildStatus(manual = false): Promise<PanelStatusSnapshot> {
   ]);
   const pluginCount = loaded.length;
   const builtinCount = loaded.filter((x) => x.isSystem).length;
+  const wbNow = Date.now();
+  const workbench = (await listWorkbenchTasks(50).catch(() => []))
+    .filter((t) => ["queued", "running", "paused"].includes(t.status))
+    .map((t) => ({
+      id: t.id,
+      lane: t.lane,
+      label: t.label,
+      status: t.status,
+      bucket:
+        t.status === "running"
+          ? "Running"
+          : t.status === "queued" && t.nextRunAt && t.nextRunAt > wbNow
+            ? "Waiting"
+            : t.status === "queued"
+              ? "Pending"
+              : "Paused",
+      nextRunAt: t.nextRunAt || null,
+      priority: effectivePriority(t, wbNow),
+      needsHuman: !!t.needsHuman,
+      error: t.error || "",
+    }));
   return {
     enabled: cfg.enabled,
     botConfigured: !!cfg.botToken,
@@ -366,6 +388,8 @@ async function buildStatus(manual = false): Promise<PanelStatusSnapshot> {
     botUsername: cfg.botUsername || "",
     mtproto,
     resources,
+    workbench,
+    workbenchFloodWait: workbenchFloodWaitLeft(),
   };
 }
 
@@ -1393,12 +1417,25 @@ async function handler(
         await handleResultFileDownload(req, res, url);
         return;
       }
+      const apiT0 = Date.now();
       try {
         const result = await routeApi(req, url, method);
+        // 面板操作留痕：写操作与失败必记（方法/路径/状态/耗时，不记请求体与密钥）；
+        // GET 轮询不记，避免刷屏挤掉关键日志。
+        if (method !== "GET" || result.status >= 400) {
+          const line = `[PANEL] ${method} ${url.pathname} -> ${result.status} (${Date.now() - apiT0}ms)`;
+          if (result.status >= 500) logger.error(line);
+          else if (result.status >= 400) logger.warn(line);
+          else logger.info(line);
+        }
         sendJson(res, result.status, result.body);
       } catch (e: unknown) {
         const err = e as Error & { status?: number };
         const status = err.status || 500;
+        logger.error(
+          `[PANEL] ${method} ${url.pathname} -> ${status} (${Date.now() - apiT0}ms) 失败:`,
+          e
+        );
         sendJson(res, status, {
           error: err.message || "internal error",
         });
