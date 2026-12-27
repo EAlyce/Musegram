@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Plugin } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { Api } from "teleproto";
@@ -13,6 +13,7 @@ import { CustomFile } from "teleproto/client/uploads";
 import { execFile } from "child_process";
 import { getPrefixes } from "@utils/pluginManager";
 import { safeGetMessages } from "@utils/safeGetMessages";
+import { createDirectoryInAssets } from "@utils/pathHelpers";
 const prefixes = getPrefixes();
 const mainPrefix = prefixes[0];
 
@@ -41,7 +42,7 @@ class GetStickersPlugin extends Plugin {
 • <b>lottie</b>（tgs转换需要）:<br/>
   - <code>pip install lottie[all]</code><br/><br/>
 <b>注意</b><br/>
-• 若贴纸包很大，处理时间较长，请耐心等待`;
+• 若贴纸包很大，处理时间较长，请耐心等待；最多下载 250 张，单张超过 10MB 跳过；依赖只检测不自动安装`;
   
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     "getstickers": this.handleGetStickers.bind(this),
@@ -67,7 +68,7 @@ class GetStickersPlugin extends Plugin {
         text: "⚙️ 检查工具依赖..."
       });
       
-      const tools = await this.checkAndInstallTools();
+      const tools = await this.checkTools();
       
       if (!tools.ffmpeg) {
         await msg.edit({
@@ -80,10 +81,8 @@ class GetStickersPlugin extends Plugin {
         console.log('lottie 未安装，tgs格式将无法转换');
       }
 
-      const dataDir = path.join(process.cwd(), 'data', 'sticker');
-      if (!fs.existsSync(dataDir)) {
-        fs.mkdirSync(dataDir, { recursive: true });
-      }
+      // 规范路径 assets/getstickers；旧 data/sticker 仅为临时残留，不迁移
+      const dataDir = createDirectoryInAssets("getstickers");
       
       let sticker: Api.Document | null = null;
       
@@ -262,7 +261,7 @@ class GetStickersPlugin extends Plugin {
       const safeName = String(setInfo.shortName || "").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64);
       if (!safeName) { await msg.edit({ text: "❌ 贴纸包名称无效" }); return; }
       setInfo.shortName = safeName;
-      packDir = path.join(process.cwd(), 'data', 'sticker', safeName);
+      packDir = path.join(dataDir, safeName);
       
       // 创建贴纸包目录
       if (fs.existsSync(packDir)) {
@@ -271,7 +270,7 @@ class GetStickersPlugin extends Plugin {
       fs.mkdirSync(packDir, { recursive: true });
       
       await msg.edit({
-        text: `正在下载 ${setInfo.shortName} 中的 ${setInfo.count} 张贴纸...\n进度：0/${setInfo.count}`
+        text: `正在下载 ${setInfo.shortName} 中的 ${documents.length} 张贴纸${setInfo.count > documents.length ? `（包内共 ${setInfo.count} 张，上限 250）` : ""}...\n进度：0/${documents.length}`
       });
       
       // 构建表情映射
@@ -328,46 +327,15 @@ class GetStickersPlugin extends Plugin {
             }
           );
           
-          let finalFileName = fileName;
-          if (fileExt === 'webp') {
-            try {
-              const gifFileName = `${index.toString().padStart(3, '0')}.gif`;
-              const gifPath = path.join(packDir, gifFileName);
-              await this.convertWebpToGif(filePath, gifPath);
-              fs.unlinkSync(filePath);
-              finalFileName = gifFileName;
-            } catch (convertError) {
-              console.error(`转换webp失败，保留原格式:`, convertError);
-            }
-          } else if (fileExt === 'tgs') {
-            try {
-              const gifFileName = `${index.toString().padStart(3, '0')}.gif`;
-              const gifPath = path.join(packDir, gifFileName);
-              await this.convertTgsToGif(filePath, gifPath);
-              fs.unlinkSync(filePath);
-              finalFileName = gifFileName;
-            } catch (convertError) {
-              console.error(`转换tgs失败，保留原格式:`, convertError);
-            }
-          } else if (fileExt === 'mp4') {
-            try {
-              const gifFileName = `${index.toString().padStart(3, '0')}.gif`;
-              const gifPath = path.join(packDir, gifFileName);
-              await this.convertMp4ToGif(filePath, gifPath);
-              fs.unlinkSync(filePath);
-              finalFileName = gifFileName;
-            } catch (convertError) {
-              console.error(`转换mp4失败，保留原格式:`, convertError);
-            }
-          }
-          
+          const finalFileName = await this.convertOne(fileExt, filePath, packDir, index);
+
           const emoji = emojis[document.id.toString()] || '';
           const packEntry = `{'image_file': '${finalFileName}','emojis':${emoji}},\n`;
           fs.appendFileSync(packFile, packEntry);
 
           downloaded++;
           if (downloaded === 1 || downloaded % 10 === 0 || downloaded === total) {
-            await msg.edit({ text: `正在下载 ${setInfo.shortName} 中的 ${setInfo.count} 张贴纸...\n进度：${downloaded}/${total}` });
+            await msg.edit({ text: `正在下载 ${setInfo.shortName} 中的 ${total} 张贴纸...\n进度：${downloaded}/${total}` });
           }
           
         } catch (error) {
@@ -523,7 +491,24 @@ class GetStickersPlugin extends Plugin {
     }
   }
   
-  private async checkAndInstallTools(): Promise<{ ffmpeg: boolean; lottie: boolean }> {
+  private async convertOne(fileExt: string, filePath: string, packDir: string, index: number): Promise<string> {
+    const fileName = path.basename(filePath);
+    if (!["webp", "tgs", "mp4"].includes(fileExt)) return fileName;
+    const gifFileName = `${index.toString().padStart(3, '0')}.gif`;
+    const gifPath = path.join(packDir, gifFileName);
+    try {
+      if (fileExt === 'webp') await this.convertWebpToGif(filePath, gifPath);
+      else if (fileExt === 'tgs') await this.convertTgsToGif(filePath, gifPath);
+      else await this.convertMp4ToGif(filePath, gifPath);
+      fs.unlinkSync(filePath);
+      return gifFileName;
+    } catch (convertError) {
+      console.error(`转换${fileExt}失败，保留原格式:`, convertError);
+      return fileName;
+    }
+  }
+
+  private async checkTools(): Promise<{ ffmpeg: boolean; lottie: boolean }> {
     const result = { ffmpeg: false, lottie: false };
     
     try {

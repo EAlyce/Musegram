@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.2
+// @musegram-plugin-version: 1.0.3
 /**
  * 消息历史查询插件 - 查询指定用户或频道在群内的发言历史
  * 
@@ -128,6 +128,10 @@ class HisPlugin extends Plugin {
           
           // 否则作为目标参数
           const target = this.parseEntity(arg);
+          if (target === null) {
+            await msg.edit({ text: `❌ 目标解析失败：<code>${htmlEscape(arg)}</code> 不是有效的用户名或数字 ID（回复消息时单数字参数按数量解释）`, parseMode: "html" });
+            return;
+          }
           await this.queryHistory(msg, target, DEFAULT_COUNT, client);
           return;
         }
@@ -135,11 +139,15 @@ class HisPlugin extends Plugin {
         // 两个参数的情况：目标 + 数量
         if (args.length === 2) {
           const target = this.parseEntity(args[0]);
+          if (target === null) {
+            await msg.edit({ text: `❌ 目标解析失败：<code>${htmlEscape(args[0])}</code> 不是有效的用户名或数字 ID`, parseMode: "html" });
+            return;
+          }
           const num = parseInt(args[1]);
-          
+
           if (isNaN(num) || num <= 0) {
             await msg.edit({
-              text: "❌ 无效的数量参数",
+              text: "❌ 无效的数量参数（须为正整数，上限 100）",
               parseMode: "html"
             });
             return;
@@ -152,7 +160,7 @@ class HisPlugin extends Plugin {
 
         // 参数过多
         await msg.edit({
-          text: "❌ 参数过多，请使用 .his help 查看帮助",
+          text: `❌ 参数过多，请使用 ${mainPrefix}his help 查看帮助`,
           parseMode: "html"
         });
         return;
@@ -280,7 +288,7 @@ class HisPlugin extends Plugin {
 
       if (messages.length === 0) {
         await msg.edit({
-          text: `❌ 未找到 <b>${htmlEscape(targetDisplay)}</b> 的消息记录`,
+          text: `❌ 当前聊天内没有 <b>${htmlEscape(targetDisplay)}</b> 的消息记录（只查当前聊天）`,
           parseMode: "html"
         });
         return;
@@ -289,7 +297,7 @@ class HisPlugin extends Plugin {
       // 构建结果消息
       const header = `📜 <b>消息历史查询</b>\n\n` +
                     `👤 <b>目标:</b> ${htmlEscape(targetDisplay)}\n` +
-                    `💬 <b>消息数:</b> ${messages.length}\n` +
+                    `💬 <b>消息数:</b> 实际返回 ${messages.length} 条（请求 ${num} 条）\n` +
                     `━━━━━━━━━━━━━━━━\n\n`;
       
       const results = header + messages.join("\n");
@@ -390,14 +398,10 @@ class HisPlugin extends Plugin {
   }
   
   // 解析实体参数
-  private parseEntity(argStr: string): string | number {
-    // 尝试解析为数字ID
-    const num = parseInt(argStr);
-    if (!isNaN(num)) {
-      return num;
-    }
-    // 否则作为用户名返回
-    return argStr;
+  private parseEntity(argStr: string): string | number | null {
+    if (/^-?\d+$/.test(argStr)) return Number(argStr);
+    if (/^@?[A-Za-z][A-Za-z0-9_]{3,31}$/.test(argStr)) return argStr;
+    return null;
   }
 }
 

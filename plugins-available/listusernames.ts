@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Plugin } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import { getGlobalClient } from "@utils/runtimeManager";
@@ -20,7 +20,7 @@ const help_text = `📋 <b>listusernames - 列出我管理的公开群组/频道
 <b>功能说明：</b>
 • 列出当前账号担任管理员的公开群组/频道（不等于全部为自己创建）
 • 每项显示标题、类型（频道/群组）、@用户名与 ID，末尾附频道/群组数量统计
-• 没有公开群组/频道时提示为空；列表过长时截断并另发剩余部分`;
+• 没有公开群组/频道时提示为空；按频道/群组分组显示，列表过长时分段发送`;
 
 class ListUsernamesPlugin extends Plugin {
 
@@ -54,47 +54,33 @@ class ListUsernamesPlugin extends Plugin {
           return;
         }
 
-        // 构建输出消息
-        let output = `📋 <b>属于我的公开群组/频道</b>\n\n`;
-        output += `共找到 <b>${result.chats.length}</b> 个公开群组/频道：\n\n`;
-
-        result.chats.forEach((chat: any, index: number) => {
+        // 按频道/群组分组构建，逐项分段发送不硬切 HTML
+        const channels = result.chats.filter((chat: any) => chat.broadcast);
+        const groups = result.chats.filter((chat: any) => !chat.broadcast);
+        const entry = (chat: any, index: number) => {
           const title = chat.title ? htmlEscape(chat.title) : "未知标题";
           const username = chat.username ? `@${chat.username}` : "无用户名";
-          const chatType = chat.broadcast ? "📢 频道" : "👥 群组";
           const chatId = chat.id ? chat.id.toString() : "未知ID";
-          
-          output += `<b>${index + 1}.</b> ${title} (${htmlEscape(chatType)})\n`;
-          output += `   👤 用户名: ${codeTag(username)}\n`;
-          output += `   🆔 ID: ${codeTag(chatId)}\n\n`;
-        });
-
-        // 添加统计信息
-        const channelCount = result.chats.filter((chat: any) => chat.broadcast).length;
-        const groupCount = result.chats.length - channelCount;
-        
-        output += `📊 <b>统计信息：</b>\n`;
-        output += `• 频道数量: ${channelCount}\n`;
-        output += `• 群组数量: ${groupCount}\n`;
-        output += `• 总计: ${result.chats.length}`;
-
-        // 检查消息长度（Telegram限制4096字符）
-        if (output.length > 4096) {
-          // 如果消息过长，分割发送第一部分
-          const part1 = output.substring(0, 4000) + "\n\n... (消息过长，已截断)";
-          await msg.edit({ text: part1, parseMode: "html" });
-          
-          // 发送剩余部分作为新消息
-          const part2 = output.substring(4000);
-          if (part2.length > 0) {
-            await client.sendMessage(msg.peerId, {
-              message: part2,
-              parseMode: "html",
-              replyTo: msg.id
-            });
+          return `<b>${index + 1}.</b> ${title}\n   👤 用户名: ${codeTag(username)}\n   🆔 ID: ${codeTag(chatId)}`;
+        };
+        const sections: string[] = [
+          `📋 <b>我管理的公开群组/频道</b>\n\n共找到 <b>${result.chats.length}</b> 个（频道 ${channels.length} · 群组 ${groups.length}）：`,
+        ];
+        if (channels.length) sections.push(`📢 <b>频道（${channels.length}）</b>\n\n` + channels.map(entry).join("\n\n"));
+        if (groups.length) sections.push(`👥 <b>群组（${groups.length}）</b>\n\n` + groups.map(entry).join("\n\n"));
+        sections.push(`📊 <b>统计信息：</b>频道 ${channels.length} · 群组 ${groups.length} · 总计 ${result.chats.length}`);
+        const chunks: string[] = [];
+        let cur = "";
+        for (const sec of sections) {
+          for (const block of sec.split("\n\n")) {
+            if (cur && (cur + "\n\n" + block).length > 4000) { chunks.push(cur); cur = block; }
+            else cur += (cur ? "\n\n" : "") + block;
           }
-        } else {
-          await msg.edit({ text: output, parseMode: "html" });
+        }
+        if (cur) chunks.push(cur);
+        await msg.edit({ text: chunks[0], parseMode: "html" });
+        for (let i = 1; i < chunks.length; i++) {
+          await client.sendMessage(msg.peerId, { message: chunks[i], parseMode: "html", replyTo: msg.id });
         }
 
       } catch (error: any) {

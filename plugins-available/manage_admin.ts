@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { getPrefixes } from "@utils/pluginManager";
 import { Plugin } from "@utils/pluginBase";
 import { Api } from "teleproto";
@@ -21,10 +21,10 @@ const help_text = `👮 <b>manage_admin - 管理当前群组/频道管理员</b>
 
 <b>命令：</b>
 • 回复目标消息后 <code>${commandName} add [头衔]</code> - 设为管理员并设置头衔
-• <code>${commandName} add &lt;用户ID/@用户名&gt; [头衔]</code> - 同上（<code>set</code> 为别名）
+• <code>${commandName} add &lt;用户ID/@用户名&gt; [头衔]</code> - 同上
 • 回复目标消息后 <code>${commandName} rm</code> - 移除管理员
-• <code>${commandName} rm &lt;用户ID/@用户名&gt;</code> - 同上（<code>remove</code>/<code>del</code> 为别名）
-• <code>${commandName} ls</code> - 查看当前对话管理员及头衔（<code>list</code> 为别名；仅超级群/频道，最多列 200 人）
+• <code>${commandName} rm &lt;用户ID/@用户名&gt;</code> - 同上
+• <code>${commandName} ls</code> - 查看当前对话管理员及头衔（仅超级群/频道，最多列 200 人）
 • <code>${commandName}</code>（或未知子命令）- 显示本帮助
 
 <b>注意事项：</b>
@@ -300,9 +300,12 @@ class ManageAdminPlugin extends Plugin {
 
           const u = await formatEntity(userId || userEntity, true);
           const rankOk = appliedRank === rankToUse;
+          const rightsEcho = isChannelChat
+            ? "权限已重置为仅「封禁用户」"
+            : "普通群仅切换管理员身份（无细粒度权限/头衔）";
           await msg.edit({
             text:
-              `已设置管理员: ${u.display}` +
+              `已设置管理员: ${u.display}，${rightsEcho}` +
               (rankToUse
                 ? rankOk
                   ? `，头衔：${codeTag(rankToUse)}`
@@ -310,7 +313,7 @@ class ManageAdminPlugin extends Plugin {
                     (selfIsCreator
                       ? `可能原因：非超级群或系统暂未同步。`
                       : `可能原因：仅群主可设置头衔；或非超级群；或系统暂未同步。`)
-                : ""),
+                : isChannelChat ? "，头衔已清空" : ""),
             parseMode: "html",
           });
         } catch (e: any) {
@@ -356,7 +359,7 @@ class ManageAdminPlugin extends Plugin {
           }
           const u = await formatEntity(userId || userEntity, true);
           await msg.edit({
-            text: `已移除管理员: ${u.display}`,
+            text: `已移除管理员: ${u.display}（管理员权限与头衔已一并移除）`,
             parseMode: "html",
           });
         } catch (e: any) {

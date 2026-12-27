@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.1.0
 //@ts-nocheck
 import { getPrefixes } from "@utils/pluginManager";
 import { Plugin } from "@utils/pluginBase";
@@ -7,6 +7,7 @@ import { sleep } from "teleproto/Helpers";
 import { safeGetMessages } from "@utils/safeGetMessages";
 
 import { htmlEscape } from "@utils/htmlEscape";
+import { withBotLock, prepareBot, botBaselineId, clearBotRelayState } from "@utils/botRelay";
 
 const prefixes = getPrefixes();
 const mainPrefix = prefixes[0];
@@ -21,16 +22,7 @@ const pluginName = "music_bot";
 const commandName = `${mainPrefix}${pluginName}`;
 
 const botReady = new Map<string, boolean>();
-const botPrepared = new Set<string>();
-// 同一 bot 串行执行，避免并发搜索时回复/媒体串话
-const botQueues = new Map<string, Promise<void>>();
-function withBotLock<T>(bot: string, fn: () => Promise<T>): Promise<T> {
-  const prev = botQueues.get(bot) || Promise.resolve();
-  let release!: () => void;
-  const gate = new Promise<void>((r) => (release = r));
-  botQueues.set(bot, prev.then(() => gate));
-  return prev.then(fn).finally(() => release());
-}
+const NETEASE_BOT = "Music163bot";
 
 const help_text = `
 🎵 <b>music_bot - 多音源音乐搜索</b>
@@ -45,10 +37,10 @@ const help_text = `
 • <code>${mainPrefix}mbne &lt;关键词&gt;</code> - 网易云源
 • <code>${mainPrefix}mbvk &lt;关键词&gt;</code> - VK 源（${bots.vk}）
 • <code>${mainPrefix}mbym &lt;关键词&gt;</code> - YouTube Music 源（${bots.ym}）
-• <code>${commandName} search|kugou|kuwo|qq|netease &lt;关键词&gt;</code> - 上述综合/酷狗/酷我/QQ/网易云的等价写法（子命令区分大小写；VK 与 YouTube Music 请用 <code>mbvk</code>/<code>mbym</code> 快捷命令）
+• <code>${commandName} search|kugou|kuwo|qq|netease|vk|ym &lt;关键词&gt;</code> - 上述各音源的等价写法（子命令不区分大小写）\n• <code>${mainPrefix}netease &lt;关键词/歌曲ID/网易云链接&gt;</code> - 网易云（@${NETEASE_BOT}；纯数字按歌曲 ID，链接解析 song id）
 
 <b>注意事项：</b>
-• 依赖 ${Object.values(bots).join(", ")} 三个第三方 bot，关键词会发送给对应 bot；首次使用会解除拉黑并永久静音该 bot
+• 依赖 ${Object.values(bots).join(", ")} 与 @${NETEASE_BOT} 等第三方 bot，关键词会发送给对应 bot；首次使用会解除拉黑并永久静音该 bot；mbym 会给关键词附加适配后缀以便该 bot 返回歌词版结果
 • 关键词上限 200 字，开头的 <code>/</code> 会被去掉；无关键词或子命令无效时显示本帮助
 • bot 无响应时先打开对应 bot 点 Start 再重试`;
 
@@ -93,36 +85,9 @@ async function searchAndSendMusicInner(
     });
   } catch {}
 
-  // Ensure bot is unblocked and muted (once per process, not on every search)
-  if (!botPrepared.has(bot)) {
-    botPrepared.add(bot);
-    try {
-      await client.invoke(new Api.contacts.Unblock({ id: bot }));
-    } catch {}
-    try {
-      const inputPeer = await client.getInputEntity(bot);
-      await client.invoke(
-        new Api.account.UpdateNotifySettings({
-          peer: new Api.InputNotifyPeer({ peer: inputPeer }),
-          settings: new Api.InputPeerNotifySettings({
-            silent: true,
-            muteUntil: 2147483647, // mute for a long time
-          }),
-        })
-      );
-    } catch {}
-  }
+  await prepareBot(client, bot);
+  const baselineId = await botBaselineId(client, bot);
 
-  
-
-  // 记录发送前 bot 对话的最新消息 id，只认之后的新回复，防串到旧结果
-  let baselineId = 0;
-  try {
-    const before = await safeGetMessages(client, bot, { limit: 1 });
-    baselineId = Math.max(0, ...before.map((m: any) => Number(m.id) || 0));
-  } catch {}
-
-  // Send search command
   const startTs = Math.floor(Date.now() / 1000);
   try {
     await client.sendMessage(bot, {
@@ -241,6 +206,66 @@ async function searchAndSendMusicInner(
   } catch {}
 }
 
+async function searchNeteaseAndSend(msg: Api.Message, commandToBot: string, keyword: string) {
+  return withBotLock(NETEASE_BOT, async () => {
+    const client = msg.client;
+    if (!client) return;
+    try {
+      await msg.edit({ text: `🔎 搜索中：<code>${htmlEscape(keyword)}</code>`, parseMode: "html" });
+    } catch {}
+    await prepareBot(client, NETEASE_BOT);
+    if (!botReady.get(NETEASE_BOT)) {
+      try {
+        await client.invoke(new Api.messages.StartBot({ bot: NETEASE_BOT, peer: NETEASE_BOT, startParam: "" }));
+      } catch {
+        try { await client.sendMessage(NETEASE_BOT, { message: "/start" }); } catch {}
+      }
+      botReady.set(NETEASE_BOT, true);
+    }
+    const baselineId = await botBaselineId(client, NETEASE_BOT);
+    const startTs = Math.floor(Date.now() / 1000);
+    try {
+      await client.sendMessage(NETEASE_BOT, { message: commandToBot });
+    } catch {
+      try { await client.sendMessage(NETEASE_BOT, { message: commandToBot.replace(/^\/(?:search|music)\s+/, "") }); } catch {}
+    }
+    let replyWithButtons: any | undefined;
+    let mediaMsg: any | undefined;
+    for (let i = 0; i < 20 && !mediaMsg && !replyWithButtons; i++) {
+      await sleep(700);
+      const msgs = await safeGetMessages(client, NETEASE_BOT, { limit: 6 });
+      for (const m of msgs.slice().reverse()) {
+        if (!m.out && Number(m.id) > baselineId && (m.date || 0) >= startTs) {
+          if (m.media) mediaMsg = m;
+          else if ((m.buttonCount || 0) > 0) replyWithButtons = m;
+        }
+      }
+    }
+    if (!mediaMsg && replyWithButtons) {
+      try { await replyWithButtons.click({ i: 0 }); }
+      catch { try { await replyWithButtons.click({}); } catch {} }
+      for (let i = 0; i < 20 && !mediaMsg; i++) {
+        await sleep(700);
+        const msgs = await safeGetMessages(client, NETEASE_BOT, { limit: 6 });
+        for (const m of msgs.slice().reverse()) {
+          if (!m.out && m.media && Number(m.id) > Number(replyWithButtons.id) && (m.date || 0) >= (replyWithButtons.date || startTs)) mediaMsg = m;
+        }
+      }
+    }
+    if (!mediaMsg?.media) {
+      await msg.edit({ text: "❌ 未获取到音乐文件。" });
+      return;
+    }
+    const botCaption = (mediaMsg.message || "").replace(/\s*via\s+@Music163bot\s*$/i, "").trim();
+    await client.sendFile(msg.peerId, {
+      file: mediaMsg.media,
+      caption: botCaption || `🎵 ${htmlEscape(keyword)}`,
+      replyTo: msg.replyTo?.replyToTopId || msg.replyTo?.replyToMsgId,
+    });
+    try { await msg.delete(); } catch {}
+  });
+}
+
 function getRemarkFromMsg(msg: Api.Message | string, n: number): string {
   return (typeof msg === "string" ? msg : msg?.message || "")
     .replace(new RegExp(`^\\S+${Array(n).fill("\\s+\\S+").join("")}`), "")
@@ -250,8 +275,7 @@ function getRemarkFromMsg(msg: Api.Message | string, n: number): string {
 class MusicBotPlugin extends Plugin {
   cleanup(): void {
     botReady.clear();
-    botPrepared.clear();
-    botQueues.clear();
+    clearBotRelayState();
   }
 
   description: string = `\n多音源音乐搜索\n${help_text}`;
@@ -262,9 +286,31 @@ class MusicBotPlugin extends Plugin {
     music_bot: async (msg: Api.Message, trigger?: Api.Message) => {
       const text = msg.message || "";
       const parts = text.trim().split(/\s+/);
-      const action = parts[1] || "";
-      const keyword = getRemarkFromMsg(msg, 1);
-      await searchAndSendMusic(msg, action, keyword, bots.default);
+      const action = (parts[1] || "").toLowerCase();
+      const keywordBase = getRemarkFromMsg(msg, 1);
+      if (action === "vk") {
+        await searchAndSendMusic(msg, action, keywordBase, bots.vk);
+      } else if (action === "ym") {
+        await searchAndSendMusic(msg, action, keywordBase ? `${keywordBase} lyric】` : "", bots.ym, keywordBase);
+      } else {
+        await searchAndSendMusic(msg, action, keywordBase, bots.default);
+      }
+    },
+    // netease 并入：保留 .netease 命令、@Music163bot 与 ID/链接解析
+    netease: async (msg: Api.Message, trigger?: Api.Message) => {
+      const keyword = getRemarkFromMsg(msg, 0);
+      if (!keyword) {
+        await msg.edit({ text: help_text, parseMode: "html" });
+        return;
+      }
+      let commandToBot = `/search ${keyword}`;
+      if (/^\d+$/.test(keyword.trim())) {
+        commandToBot = `/music ${keyword.trim()}`;
+      } else if (keyword.includes("music.163.com")) {
+        const id = (keyword.match(/(?:song\?id=|\/song\/)(\d+)/) || [])[1];
+        if (id) commandToBot = `/music ${id}`;
+      }
+      await searchNeteaseAndSend(msg, commandToBot, keyword);
     },
     mbs: async (msg: Api.Message, trigger?: Api.Message) => {
       const action = "search";

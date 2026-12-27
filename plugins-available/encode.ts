@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Plugin } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -28,7 +28,7 @@ const help_text = `🔐 <b>编码解码工具集</b>
 • <code>${mainPrefix}urldecode %E4%BD%A0%E5%A5%BD%E4%B8%96%E7%95%8C</code>
 
 <b>回复消息处理：</b>
-支持回复消息后直接使用命令进行编码/解码`;
+支持回复消息后直接使用命令进行编码/解码；输入上限 10000 字符，结果超过 3000 字符时另发 txt 文件保存全文`;
 
 class EncodePlugin extends Plugin {
 
@@ -42,17 +42,13 @@ class EncodePlugin extends Plugin {
 
     // Base64 编码
     b64encode: async (msg: Api.Message) => {
-      await this.processEncoding(msg, "Base64", "🔐", "encode", {
-        encode: (text: string) => Buffer.from(text, 'utf8').toString('base64'),
-        decode: () => { throw new Error("不支持的操作"); }
-      });
+      await this.processEncoding(msg, "Base64", "🔐", "encode",
+        (text: string) => Buffer.from(text, 'utf8').toString('base64'));
     },
 
     // Base64 解码
     b64decode: async (msg: Api.Message) => {
-      await this.processEncoding(msg, "Base64", "🔐", "decode", {
-        encode: () => { throw new Error("不支持的操作"); },
-        decode: (text: string) => {
+      await this.processEncoding(msg, "Base64", "🔐", "decode", (text: string) => {
           try {
             const compact = text.replace(/\s+/g, "");
             if (!/^[A-Za-z0-9+/]+={0,2}$/.test(compact) || compact.length % 4 === 1) throw new Error("无效的 Base64 字符串");
@@ -64,30 +60,24 @@ class EncodePlugin extends Plugin {
           } catch {
             throw new Error("无效的 Base64 字符串，请检查输入");
           }
-        }
-      });
+        });
     },
 
     // URL 编码
     urlencode: async (msg: Api.Message) => {
-      await this.processEncoding(msg, "URL", "🌐", "encode", {
-        encode: (text: string) => encodeURIComponent(text),
-        decode: () => { throw new Error("不支持的操作"); }
-      });
+      await this.processEncoding(msg, "URL", "🌐", "encode",
+        (text: string) => encodeURIComponent(text));
     },
 
     // URL 解码
     urldecode: async (msg: Api.Message) => {
-      await this.processEncoding(msg, "URL", "🌐", "decode", {
-        encode: () => { throw new Error("不支持的操作"); },
-        decode: (text: string) => {
+      await this.processEncoding(msg, "URL", "🌐", "decode", (text: string) => {
           try {
             return decodeURIComponent(text);
           } catch {
             throw new Error("无效的 URL 编码字符串，请检查输入");
           }
-        }
-      });
+        });
     }
   };
 
@@ -97,7 +87,7 @@ class EncodePlugin extends Plugin {
     typeName: string, 
     icon: string,
     operation: string,
-    processors: { encode: (text: string) => string; decode: (text: string) => string }
+    processor: (text: string) => string
   ): Promise<void> {
     const client = await getGlobalClient();
     if (!client) {
@@ -122,9 +112,7 @@ class EncodePlugin extends Plugin {
       });
 
       // 执行编码/解码
-      const result = operation === "encode" 
-        ? processors.encode(text) 
-        : processors.decode(text);
+      const result = processor(text);
 
       // 显示结果
       await this.showResult(msg, text, result, typeName, operation, icon);
@@ -182,9 +170,22 @@ class EncodePlugin extends Plugin {
     const resultPreview = result.length > 3000 ? result.substring(0, 3000) + "..." : result;
 
     await msg.edit({
-      text: `${icon} <b>${typeName} ${operationText}完成</b>\n\n<b>原文:</b>\n<code>${htmlEscape(originalPreview)}</code>\n\n<b>结果:</b>\n<code>${htmlEscape(resultPreview)}</code>\n\n${result.length > 3000 ? `⚠️ 结果过长，已截取前3000字符显示` : ""}`,
+      text: `${icon} <b>${typeName} ${operationText}完成</b>\n\n<b>原文:</b>\n<code>${htmlEscape(originalPreview)}</code>\n\n<b>结果:</b>\n<code>${htmlEscape(resultPreview)}</code>\n\n${result.length > 3000 ? `⚠️ 结果过长，已截取前3000字符显示，全文见随后发送的 txt 文件` : ""}`,
       parseMode: "html"
     });
+    if (result.length > 3000) {
+      const client = await getGlobalClient();
+      if (client) {
+        const { CustomFile } = await import("teleproto/client/uploads");
+        const buf = Buffer.from(result, "utf8");
+        await client.sendFile(msg.peerId!, {
+          file: new CustomFile(`${typeName.toLowerCase()}-${operation}-result.txt`, buf.length, "", buf),
+          caption: `${typeName} ${operationText}结果全文（${result.length} 字符）`,
+          replyTo: msg.id,
+          forceDocument: true,
+        });
+      }
+    }
   }
 }
 

@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.1
+// @musegram-plugin-version: 1.1.2
 /**
  * @file messageMode.ts
  * @description 消息格式化插件（支持 per-chat 模式、全局模式、白名单、黑名单、频道身份）
@@ -48,7 +48,7 @@ const help_text = `
 📍 白名单 / 黑名单（作用于当前会话，不接受会话 ID 参数；各上限 1000）
 <code>${commandName} whitelist add</code> / <code>remove</code> / <code>list</code>
 <code>${commandName} blacklist add</code> / <code>remove</code> / <code>list</code>
-白名单非空时只处理白名单会话；黑名单会话一律不处理。全局模式与黑白名单也可在面板调整（面板填数字会话 ID）。
+白名单非空时只处理白名单会话；黑名单会话一律不处理。全局模式、黑白名单与单个会话模式也可在面板点选调整。编辑失败（消息已删/无权限）时静默跳过。
 
 🌐 全局模式（应用于未单独设置模式的会话，模式取值同上）
 <code>${commandName} global</code> 查看
@@ -116,6 +116,8 @@ class MessageModePlugin extends Plugin {
   name = "mode";
   description: string = `📌 消息模式插件\n\n${help_text}`;
   private db: any;
+  private pendingChatPick = "";
+  private pendingChatMode: Mode = Mode.OFF;
 
   constructor() {
     super();
@@ -133,11 +135,23 @@ class MessageModePlugin extends Plugin {
   panelAdapter: PanelSettingsAdapter = {
     id: "mode",
     title: "mode 消息模式",
-    description: "自己发送的消息自动套格式；全局模式与黑白名单可在面板调，单个会话模式仍在该会话内用命令设置。白名单非空时只处理白名单会话。",
+    description: "自己发送的消息自动套格式；全局模式、黑白名单与单个会话模式均可在面板调。白名单非空时只处理白名单会话。编辑失败（消息已删/无权限）时静默跳过。",
     category: "插件配置",
     icon: "📌",
     getSchema: (): PanelSettingField[] => [
       { key: "chat_mode_count", label: "已单独设置模式的会话", type: "status" },
+      { key: "chat_modes", label: "各会话模式", type: "textarea", readonly: true, description: "会话 ID = 模式，只读展示" },
+      { key: "chat_pick", label: "选择会话", type: "string", placeholder: "点选会话", pickSource: "chats", pickManualLabel: "手动输入会话ID…", description: "先选会话，再在下方选模式并点应用" },
+      { key: "chat_mode", label: "该会话模式", type: "select", options: [
+        { value: "off", label: "关闭（回退全局）" },
+        { value: "del", label: "删除线" },
+        { value: "bold", label: "加粗" },
+        { value: "italic", label: "斜体" },
+        { value: "underline", label: "下划线" },
+        { value: "mask", label: "遮罩" },
+        { value: "all", label: "全格式" },
+      ] },
+      { key: "apply_chat_mode", label: "应用会话模式", type: "action", actionLabel: "应用", description: "把所选模式写入所选会话，与会话内 mode 命令等价" },
       { key: "global_mode", label: "全局模式", type: "select", options: [
         { value: "off", label: "关闭" },
         { value: "del", label: "删除线" },
@@ -160,6 +174,9 @@ class MessageModePlugin extends Plugin {
         (list || []).filter((id) => id !== LEGACY_CHAT_ID).join(" ");
       return {
         chat_mode_count: `${chats.length} 个`,
+        chat_modes: chats.map((id) => `${id} = ${this.db.data.chats[id]}`).join("\n") || "无",
+        chat_pick: this.pendingChatPick || "",
+        chat_mode: this.pendingChatMode || Mode.OFF,
         global_mode: this.db.data.globalMode || Mode.OFF,
         whitelist: ids(this.db.data.whitelist),
         blacklist: ids(this.db.data.blacklist),
@@ -167,6 +184,17 @@ class MessageModePlugin extends Plugin {
     },
     setValues: async (patch: Record<string, unknown>): Promise<void> => {
       if (!this.db) await this.initDB();
+      if (typeof patch.chat_pick === "string") this.pendingChatPick = patch.chat_pick.trim();
+      if (typeof patch.chat_mode === "string"
+        && Object.values(Mode).includes(patch.chat_mode as Mode)) {
+        this.pendingChatMode = patch.chat_mode as Mode;
+      }
+      if (patch.__action === "apply_chat_mode") {
+        const id = (this.pendingChatPick || "").trim();
+        if (!/^-?\d+$/.test(id)) throw new Error("先点选会话（或手动输入数字会话 ID）");
+        await this.setChatMode(id, this.pendingChatMode || Mode.OFF);
+        return;
+      }
       let changed = false;
       if (typeof patch.global_mode === "string"
         && Object.values(Mode).includes(patch.global_mode as Mode)) {

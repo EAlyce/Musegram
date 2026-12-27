@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Plugin } from "@utils/pluginBase";
 import { getPrefixes } from "@utils/pluginManager";
 import { Api } from "teleproto";
@@ -52,9 +52,9 @@ const helpText = `⚙️ <b>openlist - OpenList 安装与文件保存</b>
 <b>🔧 服务管理（仅限收藏夹）：</b>
 • <code>${commandName} install [目录]</code> - 下载最新版安装并注册 systemd 服务、随机生成管理员账号；目录须为绝对路径，省略为 <code>/opt/openlist</code>，填 <code>/data</code> 实际装到 <code>/data/openlist</code>
 • <code>${commandName} update</code> - 更新到最新版并重启服务
-• <code>${commandName} uninstall</code> - 停止服务并删除整个安装目录（含 data 配置，无确认，请先 backup）
+• <code>${commandName} uninstall confirm</code> - 停止服务并删除整个安装目录（含 data 配置，不可恢复，请先 backup；不带 confirm 只提示将删路径）
 • <code>${commandName} status</code> - 查看服务/端口状态与账号信息
-• <code>${commandName} setport &lt;端口&gt;</code> - 修改配置端口并重启（注意 save 上传与 status 检测固定走 5244，改端口后这两项会失效）
+• <code>${commandName} setport &lt;端口&gt;</code> - 修改配置端口（scheme.http_port）并重启；save/status/登录均读配置端口，改后仍可用
 • <code>${commandName} backup</code> - 把 data 目录备份到 <code>/opt/openlist_backups/backup_时间/</code>
 • <code>${commandName} restore [备份目录名]</code> - 停服务后恢复 data 并启动（省略则用最新备份；只填目录名不填路径，会覆盖现有配置）
 
@@ -66,7 +66,7 @@ const helpText = `⚙️ <b>openlist - OpenList 安装与文件保存</b>
 
 <b>📁 文件保存（任意聊天，回复文件/图片/视频后发送）：</b>
 • <code>${commandName} save</code> - 无默认路径时存到服务器 <code>/root/Openlist/</code>；设了默认路径则上传到该 OpenList 目录
-• <code>${commandName} save &lt;OpenList目录&gt;</code> - 上传到指定挂载目录（路径不能含空格；经本机 127.0.0.1:5244 接口，需已保存正确账号）
+• <code>${commandName} save &lt;OpenList目录&gt;</code> - 上传到指定挂载目录（路径不能含空格；经本机接口、端口读配置，需已保存正确账号；面板同机 OpenList 文件管理免登录，与本插件命令是两条线）
 • <code>${commandName} setdefault &lt;OpenList目录&gt;</code> - 设置 save 的默认上传目录；不填参数则清空、恢复存本机
 • <code>${commandName}</code>（或未知子命令）- 显示本帮助`;
 
@@ -108,8 +108,7 @@ class OpenListPlugin extends Plugin {
           await msg.edit({ text: "⚠️ 此命令仅限在「收藏夹」中使用" });
           return;
         }
-        await msg.edit({ text: "正在准备卸载..." });
-        await this.handleUninstall(msg);
+        await this.handleUninstall(msg, args[2]);
         break;
       case "status":
         if (!(await this.isSavedMessages(msg))) {
@@ -271,7 +270,7 @@ class OpenListPlugin extends Plugin {
       lines.push("安装完成");
       if (version) lines.push(`版本: ${version}`);
       lines.push(`目录: ${installPath}`);
-      lines.push(`访问: http://${ip || "服务器IP"}:5244/`);
+      lines.push(`访问: http://${ip || "服务器IP"}:${await this.getPort()}/`);
       if (username && password) {
         lines.push(`账号: ${username}`);
         lines.push(`密码: ${password}`);
@@ -340,7 +339,7 @@ class OpenListPlugin extends Plugin {
     }
   }
 
-  private async handleUninstall(msg: Api.Message) {
+  private async handleUninstall(msg: Api.Message, confirm?: string) {
     try {
       if (process.platform !== "linux") {
         await msg.edit({ text: "仅支持 Linux（systemd）环境" });
@@ -348,6 +347,14 @@ class OpenListPlugin extends Plugin {
       }
 
       const installPath = await this.detectInstalledPath();
+      if (confirm !== "confirm") {
+        await msg.edit({
+          text: `⚠️ 卸载将停止服务并删除整个安装目录 ${codeTag(installPath)}（含 data 配置，不可恢复，请先 backup）。\n确认请发送 <code>${commandName} uninstall confirm</code>`,
+          parseMode: "html",
+        });
+        return;
+      }
+      await msg.edit({ text: `正在卸载 ${codeTag(installPath)}...`, parseMode: "html" });
       const existed = await this.fileExists(`${installPath}/openlist`);
       await execAsync(`systemctl stop openlist || true`);
       await execAsync(`systemctl disable openlist || true`);
@@ -532,10 +539,22 @@ class OpenListPlugin extends Plugin {
     return await JSONFilePreset(dbPath, { username: "", password: "", defaultPath: "" });
   }
 
-  private async handleSetPort(msg: Api.Message, port?: string) {
+  /** 读 OpenList 配置端口 scheme.http_port，读不到回退 5244。 */
+  private async getPort(): Promise<number> {
     try {
-      if (!port || !/^\d+$/.test(port)) {
-        await msg.edit({ text: `用法: ${commandName} setport [端口号]` });
+      const installPath = await this.detectInstalledPath();
+      const raw = await fs.readFile(`${installPath}/data/config.json`, "utf-8");
+      const port = Number(JSON.parse(raw)?.scheme?.http_port);
+      if (Number.isInteger(port) && port >= 1 && port <= 65535) return port;
+    } catch {}
+    return 5244;
+  }
+
+  private async handleSetPort(msg: Api.Message, portArg?: string) {
+    try {
+      const port = Number(portArg);
+      if (!portArg || !/^\d+$/.test(portArg) || port < 1 || port > 65535) {
+        await msg.edit({ text: `用法: ${commandName} setport [端口号 1~65535]` });
         return;
       }
 
@@ -547,14 +566,13 @@ class OpenListPlugin extends Plugin {
       }
 
       await msg.edit({ text: `正在修改端口为 ${port}...` });
+      const config = JSON.parse(await fs.readFile(configPath, "utf-8"));
+      config.scheme = { ...(config.scheme || {}), http_port: port };
       await execAsync(`systemctl stop openlist || true`);
-      // 使用 sed 安全地替换端口号
-      await execAsync(
-        `sed -i 's/"port": *[0-9]*/"port": ${port}/g' "${configPath}"`
-      );
+      await fs.writeFile(configPath, JSON.stringify(config, null, 2), "utf-8");
       await execAsync(`systemctl start openlist`);
 
-      await msg.edit({ text: `端口已修改为 ${port}，服务已重启。` });
+      await msg.edit({ text: `端口已修改为 ${port}，服务已重启。save/status 将按新端口工作。` });
     } catch (error: any) {
       await msg.edit({ text: `端口修改失败: ${error?.message || error}` });
     }
@@ -664,7 +682,7 @@ class OpenListPlugin extends Plugin {
 
       await msg.edit({ text: `正在上传到: ${codeTag(fullPath)}`, parseMode: "html" });
 
-      const apiUrl = "http://127.0.0.1:5244/api/fs/put";
+      const apiUrl = `http://127.0.0.1:${await this.getPort()}/api/fs/put`;
       
       // 注意：Header 中的中文路径需要编码
       await axios.put(apiUrl, buffer, {
@@ -745,7 +763,7 @@ class OpenListPlugin extends Plugin {
 
   private async getOpenListToken(username: string, password: string): Promise<string> {
     try {
-      const response = await axios.post("http://127.0.0.1:5244/api/auth/login", {
+      const response = await axios.post(`http://127.0.0.1:${await this.getPort()}/api/auth/login`, {
         username,
         password
       });
@@ -771,8 +789,9 @@ class OpenListPlugin extends Plugin {
       );
       const status = (activeOut || "").trim() || "unknown";
 
+      const cfgPort = await this.getPort();
       const { stdout: portOut } = await execAsync(
-        `bash -lc '(ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null) | grep -q ":5244" && echo listen || echo closed'`
+        `bash -lc '(ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null) | grep -q ":${cfgPort} " && echo listen || echo closed'`
       );
       const port = (portOut || "").trim();
 
@@ -799,9 +818,9 @@ class OpenListPlugin extends Plugin {
       lines.push(`<b>状态:</b> ${installed ? `已安装` : "未安装"}`);
       lines.push(`<b>服务:</b> ${status}`);
       if (version) lines.push(`<b>版本:</b> ${version}`);
-      lines.push(`<b>端口:</b> ${port}`);
+      lines.push(`<b>端口:</b> ${cfgPort}（${port}）`);
       if (publicIp && port === "listen") {
-        const url = `http://${publicIp}:5244/`;
+        const url = `http://${publicIp}:${cfgPort}/`;
         lines.push(`<b>链接:</b> <a href="${htmlEscape(url)}">${htmlEscape(url)}</a>`);
       }
 

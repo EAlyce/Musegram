@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import axios from "axios";
 // 不再需要 form-data 依赖，Axios 会自动序列化对象为 FormData
 import { getPrefixes } from "@utils/pluginManager";
@@ -60,12 +60,7 @@ class Ox0Plugin extends Plugin {
       const [, ...args] = parts;
       const sub = (args[0] || "").toLowerCase();
 
-      // 仅当明确输入 help/h 时显示帮助
-      if (sub === "help" || sub === "h") {
-        await sendLongMessage(msg, help_text);
-        return;
-      }
-      if (args[1] && (args[1].toLowerCase() === "help" || args[1].toLowerCase() === "h")) {
+      if (args.some((a) => ["help", "h"].includes(a.toLowerCase()))) {
         await sendLongMessage(msg, help_text);
         return;
       }
@@ -174,7 +169,9 @@ class Ox0Plugin extends Plugin {
           }
           await sendLongMessage(msg, `<code>${htmlEscape(url)}</code>`);
         } catch (err: any) {
-          await sendLongMessage(msg, `❌ <b>错误:</b> 上传失败 — ${htmlEscape(err?.message || String(err))}`);
+          const status = err?.response?.status;
+          const body = String(err?.response?.data || "").trim().slice(0, 200);
+          await sendLongMessage(msg, `❌ <b>错误:</b> 上传失败${status ? `（HTTP ${status}）` : ""} — ${htmlEscape(body || err?.message || String(err))}`);
         }
       } catch (error: any) {
         // FLOOD_WAIT 只提示等待秒数，不再无上限挂起后仍报错

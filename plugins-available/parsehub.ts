@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 //@ts-nocheck
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { Api } from "teleproto";
@@ -10,6 +10,7 @@ import * as fs from "fs";
 import { safeGetMessages, safeGetReplyMessage } from "@utils/safeGetMessages";
 
 import { htmlEscape } from "@utils/htmlEscape";
+import { prepareBot } from "@utils/botRelay";
 
 const BOT_USERNAME = "ParseHubot";
 const POLL_INTERVAL_MS = 2000;
@@ -54,6 +55,7 @@ const helpText = `
 let hasStartedBot = false;
 let botPrepared = false; // unblock+mute only once per process, not per command
 let relayBusy = false;   // one relay at a time: baseline ids are shared state
+let relayStartedAt = 0;
 let firstRunPreStartLastId = 0;
 let shouldIgnoreNextBotMessage = false;
 
@@ -140,27 +142,7 @@ async function ensureBotReady(msg: Api.Message) {
   const client = msg.client;
   if (!client) return;
 
-  // Unblocking + permanently muting the bot overrides the user's own chat
-  // settings; do it once per process instead of on every command.
-  if (!botPrepared) {
-    botPrepared = true;
-    try {
-      await client.invoke(new Api.contacts.Unblock({ id: BOT_USERNAME }));
-    } catch {}
-
-    try {
-      const inputPeer = await client.getInputEntity(BOT_USERNAME);
-      await client.invoke(
-        new Api.account.UpdateNotifySettings({
-          peer: new Api.InputNotifyPeer({ peer: inputPeer }),
-          settings: new Api.InputPeerNotifySettings({
-            silent: true,
-            muteUntil: 2147483647,
-          }),
-        }),
-      );
-    } catch {}
-  }
+  await prepareBot(client, BOT_USERNAME);
 
   if (hasStartedBot) {
     return;
@@ -481,13 +463,15 @@ class ParseHubPlugin extends Plugin {
       }
 
       if (relayBusy) {
+        const waited = Math.max(0, Math.round((Date.now() - relayStartedAt) / 1000));
         await msg.edit({
-          text: "⏳ 已有解析任务正在进行，请等它完成后再试（并发会串结果）。",
+          text: `⏳ 已有解析任务正在进行（已等待 ${waited} 秒），请等它完成后再试（并发会串结果）。`,
           parseMode: "html",
         });
         return;
       }
       relayBusy = true;
+      relayStartedAt = Date.now();
       try {
       await msg.edit({
         text: `✅ 已提交链接至 @${BOT_USERNAME}，正在解析中，请等待。`,
@@ -546,6 +530,7 @@ class ParseHubPlugin extends Plugin {
       } catch {}
       } finally {
         relayBusy = false;
+        relayStartedAt = 0;
       }
     },
   };
@@ -558,39 +543,30 @@ class ParseHubPlugin extends Plugin {
     category: "插件配置",
     icon: "🔗",
     getSchema: (): PanelSettingField[] => [
-      {
-        key: "initialized",
-        label: "已初始化",
-        type: "boolean",
-        default: false,
-        description: "是否已完成首次启动初始化",
-      },
-      {
-        key: "ignoredUpToId",
-        label: "忽略消息 ID",
-        type: "number",
-        min: 0,
-        default: 0,
-        description: "启动时忽略的最大消息 ID (避免处理历史消息)",
-      },
+      { key: "initialized", label: "已初始化", type: "status" },
+      { key: "ignoredUpToId", label: "忽略消息 ID", type: "status" },
+      { key: "busy", label: "解析任务", type: "status" },
       {
         key: "resetState",
         label: "重置状态",
-        type: "boolean",
-        default: false,
-        description: "开启后保存将清空状态文件 (需手动关闭)",
+        type: "action",
+        actionLabel: "重置",
+        actionDanger: true,
+        description: "一次性动作：清空状态文件，下次使用重新初始化",
       },
     ],
     getValues: async () => {
       const state = readState();
       return {
-        initialized: state.initialized,
-        ignoredUpToId: state.ignoredUpToId || 0,
-        resetState: false,
+        initialized: state.initialized ? "是" : "否",
+        ignoredUpToId: String(state.ignoredUpToId || 0),
+        busy: relayBusy
+          ? `进行中（已等待 ${Math.max(0, Math.round((Date.now() - relayStartedAt) / 1000))} 秒）`
+          : "空闲",
       };
     },
     setValues: async (patch: Record<string, unknown>) => {
-      if (patch.resetState === true) {
+      if (patch.__action === "resetState" || patch.resetState === true) {
         try {
           fs.unlinkSync(STATE_PATH);
           console.log("[parsehub] State file reset via panel");
@@ -605,15 +581,6 @@ class ParseHubPlugin extends Plugin {
         return;
       }
 
-      const rawIgnored = Number(patch.ignoredUpToId ?? initState.ignoredUpToId);
-      const state: InitState = {
-        initialized: Boolean(patch.initialized ?? initState.initialized),
-        ignoredUpToId: Number.isFinite(rawIgnored) && rawIgnored > 0
-          ? Math.floor(rawIgnored) : 0,
-      };
-      writeState(state);
-      initState = state;
-      ignoredUpToId = state.ignoredUpToId || 0;
     },
   };
 }

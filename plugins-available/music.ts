@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.3
+// @musegram-plugin-version: 1.0.4
 /**
  * Music Plugin for Musegram
  * Professional YouTube audio downloader with AI-enhanced search
@@ -961,7 +961,6 @@ class Downloader {
       const safeQuery = finalQuery;
 
       // 构建命令选项 - 添加更多兼容性参数和客户端选择
-      const commandConfigs: { command: string; args: string[] }[] = [];
       const baseSearchArg = `ytsearch1:${safeQuery}`;
       const commonArgs = [
         '--no-warnings', 
@@ -991,47 +990,44 @@ class Downloader {
         proxyArgs.push('--proxy', proxy);
       }
 
-      // 策略1: 无认证
-      commandConfigs.push({ command: 'yt-dlp', args: getIdArgs });
-      commandConfigs.push({ command: 'yt-dlp', args: getInfoArgs });
-
-      // 策略2: 仅Cookie
-      if (authArgs.length > 0) {
-        commandConfigs.push({ command: 'yt-dlp', args: [...getIdArgs, ...authArgs] });
-        commandConfigs.push({ command: 'yt-dlp', args: [...getInfoArgs, ...authArgs] });
-      }
-
-      // 策略3: 仅Proxy
-      if (proxyArgs.length > 0) {
-        commandConfigs.push({ command: 'yt-dlp', args: [...getIdArgs, ...proxyArgs] });
-        commandConfigs.push({ command: 'yt-dlp', args: [...getInfoArgs, ...proxyArgs] });
-      }
-
-      // 策略4: Cookie + Proxy
-      if (authArgs.length > 0 && proxyArgs.length > 0) {
-        commandConfigs.push({ command: 'yt-dlp', args: [...getInfoArgs, ...authArgs, ...proxyArgs] });
-      }
-
-      // Python 备用
-      commandConfigs.push({ command: 'python3', args: ['-m', 'yt_dlp', ...getIdArgs] });
-      commandConfigs.push({ command: 'python3', args: ['-m', 'yt_dlp', ...getInfoArgs] });
+      // 有序重试：先最可能成功组（已配置的 Cookie/Proxy 全带上），再逐项降级；
+      // python3 -m yt_dlp 只在 yt-dlp 二进制缺失时作备用，不盲目全矩阵。
+      const labeled: { label: string; command: string; args: string[] }[] = [];
+      const pushGroup = (label: string, extra: string[]) => {
+        labeled.push({ label, command: 'yt-dlp', args: [...getIdArgs, ...extra] });
+        labeled.push({ label: `${label}/详情`, command: 'yt-dlp', args: [...getInfoArgs, ...extra] });
+      };
+      if (authArgs.length > 0 && proxyArgs.length > 0) pushGroup('Cookie+Proxy', [...authArgs, ...proxyArgs]);
+      if (authArgs.length > 0) pushGroup('Cookie', authArgs);
+      if (proxyArgs.length > 0) pushGroup('Proxy', proxyArgs);
+      pushGroup('直连', []);
 
       let stdout = "";
-
-      for (const config of commandConfigs) {
+      let ytdlpMissing = false;
+      for (const config of labeled) {
         try {
-          stdout = await runTrackedProcess(
-            config.command,
-            config.args,
-            "music:yt-dlp-search"
-          );
-
+          stdout = await runTrackedProcess(config.command, config.args, "music:yt-dlp-search");
           if (stdout) {
-            console.log(`[Music] Search successful with: ${config.command}`);
+            console.log(`[Music] Search successful with: ${config.label}`);
             break;
           }
-        } catch (error) {
-          console.log(`[Music] Search failed with: ${config.command}. Error:`, error);
+        } catch (error: any) {
+          const msg = String(error?.message || error || "");
+          const keyLine = msg.split("\n").filter(Boolean).slice(-1)[0] || msg;
+          console.log(`[Music] Search failed (${config.label}): ${keyLine.slice(0, 200)}`);
+          if ((error as any)?.code === 'ENOENT') { ytdlpMissing = true; break; }
+          // 无结果/视频不可用换参数组也不会变好，直接停
+          if (/no results|video unavailable|private video|not available/i.test(msg)) break;
+        }
+      }
+      if (!stdout.trim() && ytdlpMissing) {
+        for (const args of [getIdArgs, getInfoArgs]) {
+          try {
+            stdout = await runTrackedProcess('python3', ['-m', 'yt_dlp', ...args], "music:yt-dlp-search");
+            if (stdout) break;
+          } catch (error: any) {
+            console.log(`[Music] Search failed (python3 -m yt_dlp): ${String(error?.message || error).slice(0, 200)}`);
+          }
         }
       }
 
@@ -1827,7 +1823,7 @@ class MusicPlugin extends Plugin {
 
 <b>注意事项：</b>
 • 歌名以 <code>config</code>/<code>set</code>/<code>clear</code>/<code>help</code> 开头时会被当作子命令
-• Cookie 与 API Key 会保存在服务器配置中，请勿在公开群组发送设置命令`;
+• Cookie 与 API Key 会保存在服务器配置中，请勿在公开群组发送设置命令；配置推荐在面板调整（密钥脱敏回显）\n• 多音源第三方 bot 路线见 music_bot 插件（酷狗/酷我/QQ/网易云/VK/YouTube Music），网易云 ID/链接用 netease 命令`;
 
     this.downloader = new Downloader();
     this.downloader.cleanCache().catch(() => {});

@@ -1,5 +1,5 @@
-// @musegram-plugin-version: 1.0.1
-import { Plugin } from "@utils/pluginBase";
+// @musegram-plugin-version: 1.0.2
+import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { getPrefixes } from "@utils/pluginManager";
 import { Api } from "teleproto";
 import { openStore as JSONFilePreset } from "@utils/lowdbStore";
@@ -24,18 +24,38 @@ interface DBData {
     groups: Record<string, GroupData>; // Key为群组ID
 }
 
+const COMMAND_LIST =
+    `<b>指令:</b>\n` +
+    `• <code>${mainPrefix}goodnight on/off</code> - 开启或关闭本群统计（默认关闭）\n` +
+    `• <code>${mainPrefix}goodnight utc+8</code> - 设置本群时区 (支持 utc+8, utc-5 格式)\n` +
+    `• <code>${mainPrefix}goodnight</code> - 查看本群状态（别名 <code>${mainPrefix}gn</code>，参数同上）`;
+
 class GreetingPlugin extends Plugin {
-    // 动态生成描述，包含帮助信息
-    description = () => {
-        const help = `🌙 <b>早晚安统计插件</b>\n\n` +
-                     `自动回复早晚安并统计排名。默认关闭，需手动开启。\n\n` +
-                     `<b>指令:</b>\n` +
-                     `• <code>${mainPrefix}goodnight on/off</code> - 开启或关闭统计\n` +
-                     `• <code>${mainPrefix}goodnight utc+8</code> - 设置时区 (支持 utc+8, utc-5 格式)\n` +
-                     `• <code>${mainPrefix}goodnight</code> - 查看状态\n` +
-                     `• <code>${mainPrefix}gn</code> - goodnight 的简写别名（参数同上）\n\n` +
-                     `开启后，群成员发送「晚安/睡觉/睡了」等或「早/早上好/早安/起床」等（整条消息完全匹配）会自动回复并统计当日排名，每人每天各计一次。`;
-        return help;
+    description = () =>
+        `🌙 <b>早晚安统计插件</b>\n\n` +
+        `自动回复早晚安并统计排名。默认关闭，需在群内手动开启。\n\n` +
+        COMMAND_LIST + `\n\n` +
+        `开启后，群成员发送「晚安/睡觉/睡了」等或「早/早上好/早安/起床」等（整条消息完全匹配）会自动回复并统计当日排名，每人每天各计一次。`;
+
+    panelAdapter: PanelSettingsAdapter = {
+        id: "goodnight",
+        title: "goodnight 早晚安统计",
+        description: "早晚安统计状态（只读）。开关与时区按群设置，请在群内用 goodnight on/off 与 utc±N 命令调整；默认关闭。",
+        category: "插件配置",
+        icon: "🌙",
+        getSchema: (): PanelSettingField[] => [
+            { key: "enabled_groups", label: "已开启的群", type: "status" },
+            { key: "known_groups", label: "已记录的群", type: "status" },
+        ],
+        getValues: async (): Promise<Record<string, unknown>> => {
+            if (!this.db) await this.initDB();
+            const groups = Object.values(this.db.data.groups || {}) as GroupData[];
+            return {
+                enabled_groups: `${groups.filter((g) => g.enabled).length} 个`,
+                known_groups: `${groups.length} 个`,
+            };
+        },
+        setValues: async (): Promise<void> => {},
     };
     
     // 数据库实例
@@ -174,11 +194,7 @@ class GreetingPlugin extends Plugin {
             const help = `🌙 <b>早晚安统计插件</b>\n\n` +
                          `当前状态: ${status}\n` +
                          `当前时区: UTC${tzSign}${groupData.timezone}\n` +
-                         `当前时间: ${currentTzTime}\n\n` +
-                         `<b>指令:</b>\n` +
-                         `• <code>${mainPrefix}goodnight on/off</code> - 开启或关闭统计\n` +
-                         `• <code>${mainPrefix}goodnight utc+8</code> - 设置时区\n` +
-                         `• <code>${mainPrefix}goodnight</code> - 查看状态（别名 <code>${mainPrefix}gn</code>）`;
+                         `当前时间: ${currentTzTime}\n\n` + COMMAND_LIST;
             await msg.edit({ text: help, parseMode: "html" });
         }
     }

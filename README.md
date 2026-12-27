@@ -7,13 +7,13 @@ Musegram 来自于 TeleBox，是在其基础上独立维护的 Telegram userbot 
 [musegram-proto](https://github.com/EAlyce/musegram-proto)。官方功能插件
 随仓库一并下载至 `plugins-available/`，默认不启用，由用户通过 `.tpm`
 命令或面板商城按需启用。当前官方功能插件共
-<!-- PLUGIN_COUNT -->63<!-- /PLUGIN_COUNT --> 个，清单见文末「插件清单」，
+<!-- PLUGIN_COUNT -->62<!-- /PLUGIN_COUNT --> 个，清单见文末「插件清单」，
 由脚本自动生成。
 
 ## 功能概览
 
 - **插件体系**：内置插件 25 个（核心 7、系统 15、自用 3），官方功能
-  插件 <!-- PLUGIN_COUNT -->63<!-- /PLUGIN_COUNT --> 个远程可安装、更新与卸载，
+  插件 <!-- PLUGIN_COUNT -->62<!-- /PLUGIN_COUNT --> 个远程可安装、更新与卸载，
   并支持注册多个第三方插件源。
 - **默认关闭原则**：带自动副作用的插件（消息监听、定时任务、启动自动
   执行）禁止默认启用，安装后只落盘不加载，须由用户发送启用指令后生效。
@@ -307,7 +307,7 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - 安装脚本只认 `MUSEGRAM_DIR` 等新环境变量与 `~/musegram` 目录。
 - 主题导出文件只认 `musegramExport` 字段。
 
-## 插件清单（<!-- PLUGIN_COUNT -->63<!-- /PLUGIN_COUNT -->）
+## 插件清单（<!-- PLUGIN_COUNT -->62<!-- /PLUGIN_COUNT -->）
 
 以下清单由 `node scripts/plugin-manifest.mjs generate` 根据
 `plugins-available/` 与 `plugins.json` 自动生成，请勿手工编辑计数与条目。
@@ -320,7 +320,7 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `annualreport` v1.0.3 — 生成 Telegram 年度报告：陪伴天数、插件数、社交网络与黑名单统计
 - `atadmins` v1.1.1 — 一键 @ 群组所有管理员，可附带自定义召唤消息
 - `atall` v1.1.1 — 一键 @ 群组所有成员（大群慎用，有封号风险）
-- `audio_to_voice` v1.0.1 — 将回复的音频/音乐文件转换为 Telegram 语音消息
+- `audio_to_voice` v1.0.2 — 将回复的音频/音乐文件转换为 Telegram 语音消息
 - `autodel` v1.1.1 — 自己发送的消息到时自动删除，可按聊天或全局设置
 - `autodelcmd` v1.0.2 — 自动延迟删除自己发送的命令消息，规则可自定义
 - `autorepeat` v1.1.2 — 群内多人发送相同内容时自动复读一次
@@ -337,28 +337,27 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `dme` v1.0.3 — 快速批量删除自己在当前会话的消息，含防撤回模式
 - `eat` v1.0.3 — 回复消息用对方头像生成表情包（eat2 用被回复图片）
 - `eatgif` v1.0.3 — 用自己与对方头像融合生成动图表情
-- `encode` v1.0.1 — Base64 与 URL 编码/解码工具集
+- `encode` v1.0.2 — Base64 与 URL 编码/解码工具集
 - `fbi` v1.0.2 — 跨群组追踪目标用户：最新消息、蹲守、活跃群组分析
-- `getstickers` v1.0.1 — 回复贴纸打包下载整个贴纸包并转换为 GIF 压缩包
+- `getstickers` v1.0.2 — 回复贴纸打包下载整个贴纸包并转换为 GIF 压缩包
 - `gif` v1.0.2 — 将 GIF 或短视频转换为 Telegram 动态贴纸
-- `git` v1.4.0 — 通过 GitHub API 管理仓库、PR、Issue、Release、Actions 等
-- `goodnight` v1.0.1 — 群内早晚安自动回复与当日排名统计
-- `google` v1.0.1 — Google 搜索，直抓失败时自动回退 Firecrawl
-- `gt` v1.0.1 — 谷歌翻译：默认译为中文，en 译为英文，可回复消息翻译
-- `his` v1.0.2 — 查询指定用户在当前聊天中的最近消息历史
+- `git` v1.4.1 — 通过 GitHub API 管理仓库、PR、Issue、Release、Actions 等
+- `goodnight` v1.0.2 — 群内早晚安自动回复与当日排名统计
+- `google` v1.0.2 — Google 搜索，直抓失败时自动回退 Firecrawl
+- `gt` v1.0.2 — 谷歌翻译：默认译为中文，en 译为英文，可回复消息翻译
+- `his` v1.0.3 — 查询指定用户在当前聊天中的最近消息历史
 - `ids` v1.0.4 — 查询用户、频道或群组的基本资料与跳转链接
 - `keyword` v1.1.1 — 关键词命中后自动回复，并可删除消息、封禁或限制发送者
-- `listusernames` v1.0.1 — 列出我管理的公开群组与频道
-- `lottery` v1.0.1 — 群组抽奖，含奖品仓库、关键词参与与自动发奖
-- `manage_admin` v1.0.1 — 管理当前群组/频道的管理员与头衔
-- `mode` v1.1.1 — 自己发出的消息自动套用删除线、加粗、遮罩等格式
-- `music` v1.0.3 — 按歌名或 YouTube 链接下载音频
-- `music_bot` v1.0.1 — 经第三方 bot 多音源搜索音乐并发送音频
+- `listusernames` v1.0.2 — 列出我管理的公开群组与频道
+- `lottery` v1.0.2 — 群组抽奖，含奖品仓库、关键词参与与自动发奖
+- `manage_admin` v1.0.2 — 管理当前群组/频道的管理员与头衔
+- `mode` v1.1.2 — 自己发出的消息自动套用删除线、加粗、遮罩等格式
+- `music` v1.0.4 — 按歌名或 YouTube 链接下载音频
+- `music_bot` v1.1.0 — 经第三方 bot 多音源搜索音乐并发送音频
 - `name` v1.2.0 — 自动更新昵称，显示时间、文案与天气
-- `netease` v1.0.1 — 经第三方 bot 搜索下载网易云音乐
-- `openlist` v1.0.1 — 安装管理 OpenList 并保存文件到挂载目录
-- `oxost` v1.0.1 — 把回复的媒体上传到 0x0.st 并返回链接
-- `parsehub` v1.0.1 — 经第三方 bot 解析各平台链接并转发媒体
+- `openlist` v1.0.2 — 安装管理 OpenList 并保存文件到挂载目录
+- `oxost` v1.0.2 — 把回复的媒体上传到 0x0.st 并返回链接
+- `parsehub` v1.0.2 — 经第三方 bot 解析各平台链接并转发媒体
 - `pic_to_sticker` v1.0.1 — 把图片消息转成方形贴纸
 - `pmcaptcha` v1.5.0 — 陌生人私聊验证，含禅模式与防爆破
 - `qr` v1.0.1 — 生成二维码并解码图片中的二维码

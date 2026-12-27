@@ -1,6 +1,6 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { openStore as JSONFilePreset } from "@utils/lowdbStore";
-import { Plugin } from "@utils/pluginBase";
+import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { getGlobalClient, getCurrentGeneration } from "@utils/runtimeManager";
 import path from "path";
 import Database from "better-sqlite3";
@@ -1015,7 +1015,7 @@ const help_text = `🎰 <b>lottery - 群组抽奖</b>
 
 <b>🎯 抽奖管理（在活动所在群组）：</b>
 • <code>${mainPrefix}lottery create &lt;标题&gt; &lt;关键词&gt; &lt;人数上限&gt; &lt;中奖数&gt; [仓库名/序号] [notify]</code> - 创建活动并置顶公告（收藏夹不能创建）
-  标题、关键词均为单个词（不能含空格，引号不会被当作分组符）；标题 ≤100 字、关键词 ≤50 字、人数 1~10000、中奖数 1~人数；仓库省略时用 <code>default</code>，序号见 <code>create list</code>；<code>notify</code> 须写在仓库之后，表示置顶时通知成员
+  标题、关键词均为单个词（不能含空格，引号不会被当作分组符）；标题 ≤100 字、关键词 ≤50 字、人数 1~10000、中奖数 1~人数；仓库省略时用 <code>default</code>，序号见 <code>create list</code>；仓库之后可加 <code>notify</code>（置顶通知）与参与条件 <code>avatar</code>/<code>username</code>/<code>channel=@频道</code>
 • <code>${mainPrefix}lottery create list</code> - 查看可用奖品仓库及序号
 • <code>${mainPrefix}lottery draw</code> - 手动开奖（创建者或群管理员）
 • <code>${mainPrefix}lottery status</code> - 查看进行中活动状态
@@ -1037,7 +1037,7 @@ const help_text = `🎰 <b>lottery - 群组抽奖</b>
 
 <b>⚠️ 注意事项：</b>
 • 每群同时只能有一个进行中的活动；每人只能参与一次，bot 不能参与；参与确认与关键词消息约 5 秒后自动删除
-• 当前创建命令不提供头像/用户名/关注频道等参与条件设置
+• 参与条件可选：仓库之后可加 <code>avatar</code>（须有头像）、<code>username</code>（须有用户名）、<code>channel=@频道</code>（须关注该频道），可与 <code>notify</code> 任意顺序组合；不加即不限制
 • 开奖会删除活动公告消息，结果消息不自动置顶；奖品私聊发送失败时记录保持待领取，可用 <code>claim</code> 手动标记
 • <code>${mainPrefix}lottery init confirm</code>（<code>initialize</code> 为别名）会删除全部中奖记录并重建表，仅在修复数据时使用`;
 
@@ -1201,7 +1201,22 @@ const lottery = async (msg: Api.Message) => {
       const maxParticipants = parseInt(args[3]);
       const winnerCount = parseInt(args[4]);
       const warehouseIdentifier = args[5] || "default";
-      const shouldNotify = args[6]?.toLowerCase() === "notify";
+      // 仓库之后的尾随选项：notify / avatar / username / channel=@x，任意顺序
+      let shouldNotify = false;
+      let requireAvatar = false;
+      let requireUsername = false;
+      let requiredChannel: string | null = null;
+      for (const opt of args.slice(6)) {
+        const o = opt.toLowerCase();
+        if (o === "notify") shouldNotify = true;
+        else if (o === "avatar") requireAvatar = true;
+        else if (o === "username") requireUsername = true;
+        else if (o.startsWith("channel=") && opt.length > 8) requiredChannel = opt.slice(8);
+        else {
+          await msg.edit({ text: `❌ <b>错误:</b> 未知选项 <code>${htmlEscape(opt)}</code>，可用：notify / avatar / username / channel=@频道`, parseMode: "html" });
+          return;
+        }
+      }
 
       if (
         !Number.isInteger(maxParticipants) || !Number.isInteger(winnerCount) ||
@@ -1262,9 +1277,9 @@ const lottery = async (msg: Api.Message) => {
         distribution_mode: DistributionMode.AUTO_SEND,
         claim_timeout: 86400, // 24 hours
         delete_delay: 5,
-        require_avatar: false,
-        require_username: false,
-        required_channel: null,
+        require_avatar: requireAvatar,
+        require_username: requireUsername,
+        required_channel: requiredChannel,
         allow_bots: false,
         member_filter: null,
         auto_draw_time: null,
@@ -1284,6 +1299,8 @@ const lottery = async (msg: Api.Message) => {
         `👥 <b>参与上限:</b> <b>${maxParticipants}</b> 人\n` +
         `🔑 <b>参与关键词:</b> ${codeTag(keyword)}\n` +
         `📦 <b>奖品仓库:</b> ${htmlEscape(selectedWarehouse)}\n` +
+        ((requireAvatar || requireUsername || requiredChannel)
+          ? `✅ <b>参与条件:</b> ${[requireAvatar ? "须有头像" : "", requireUsername ? "须有用户名" : "", requiredChannel ? `须关注 ${htmlEscape(requiredChannel)}` : ""].filter(Boolean).join("、")}\n` : "") +
         `🎁 <b>可用奖品:</b> ${warehousePrizes.length} 种\n` +
         `🆔 <b>抽奖ID:</b> ${codeTag(uniqueId)}\n\n` +
         `💡 <b>提示:</b> 发送关键词即可参与抽奖`;
@@ -1777,7 +1794,31 @@ class LotteryPlugin extends Plugin {
   }
 
   description: string = help_text;
-  
+
+  panelAdapter: PanelSettingsAdapter = {
+    id: "lottery",
+    title: "lottery 群组抽奖",
+    description: "抽奖状态（只读）。创建、开奖、删活动与奖品仓库仍走群内/私聊命令；参与条件在 create 时用 avatar/username/channel=@频道 设置。",
+    category: "插件配置",
+    icon: "🎰",
+    getSchema: (): PanelSettingField[] => [
+      { key: "active", label: "进行中活动", type: "status" },
+      { key: "warehouses", label: "奖品仓库", type: "status" },
+      { key: "pending", label: "待领取中奖", type: "status" },
+    ],
+    getValues: async (): Promise<Record<string, unknown>> => {
+      const one = (sql: string) => {
+        try { return Number((db.prepare(sql).get() as any)?.c || 0); } catch { return 0; }
+      };
+      return {
+        active: `${one("SELECT COUNT(*) c FROM lottery_config WHERE status='active'")} 个`,
+        warehouses: `${one("SELECT COUNT(DISTINCT warehouse_name) c FROM prize_warehouse")} 个`,
+        pending: `${one("SELECT COUNT(*) c FROM lottery_winners WHERE status='pending'")} 条`,
+      };
+    },
+    setValues: async (): Promise<void> => {},
+  };
+
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     lottery,
   };

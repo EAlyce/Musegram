@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Plugin } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -20,11 +20,11 @@ class AudioToVoicePlugin extends Plugin {
 
   description: string = `🎙️ <b>音频转语音</b><br/><br/>
 <b>命令</b><br/>
-• <code>${mainPrefix}audio_to_voice</code>（回复一条音频/音乐消息；无参数）<br/><br/>
+• <code>${mainPrefix}audio_to_voice</code>（回复一条音频/音乐消息，或命令消息本身带音频；无参数）<br/><br/>
 <b>功能</b><br/>
 • 将音乐文件转换为 Telegram 语音消息（OGG/Opus）<br/><br/>
 <b>用法</b><br/>
-1) 回复音乐文件发送 <code>${mainPrefix}audio_to_voice</code><br/><br/>
+1) 回复音乐文件发送 <code>${mainPrefix}audio_to_voice</code>；或给音频消息加说明 <code>${mainPrefix}audio_to_voice</code>\n• 转换完成后状态消息自动删除，只保留语音消息<br/><br/>
 <b>依赖</b><br/>
 • 需要系统安装 FFmpeg`;
   
@@ -99,14 +99,15 @@ class AudioToVoicePlugin extends Plugin {
        try {
          await execFileAsync('ffmpeg', ['-version']);
        } catch {
-         await statusMsg.edit({ text: "❌ 未检测到 ffmpeg，请先在系统安装 ffmpeg 后重试。macOS 可使用：brew install ffmpeg" });
+         await statusMsg.edit({ text: "❌ 未检测到 ffmpeg，请先在服务器安装 ffmpeg 后重试（Debian/Ubuntu：sudo apt install ffmpeg）。" });
          return;
        }
 
        const tempDir = createDirectoryInTemp("audio_to_voice");
        // 原始下载路径（无扩展名）
-       const audioPath = path.join(tempDir, `audio_${Date.now()}`);
-       const oggPath = path.join(tempDir, `voice_${Date.now()}.ogg`);
+       const uniq = `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+       const audioPath = path.join(tempDir, `audio_${uniq}`);
+       const oggPath = path.join(tempDir, `voice_${uniq}.ogg`);
 
        try {
          // 下载音频文件
@@ -119,7 +120,7 @@ class AudioToVoicePlugin extends Plugin {
          try {
            await execFileAsync('ffmpeg', ['-y', '-i', audioPath, '-vn', '-acodec', 'libopus', '-b:a', '64k', '-ar', '48000', '-ac', '1', oggPath], { timeout: 180000 });
          } catch (e) {
-           throw new Error(`FFmpeg 转码失败，请确认系统已安装 FFmpeg（macOS: brew install ffmpeg）。`);
+           throw new Error(`FFmpeg 转码失败，请确认服务器已安装 FFmpeg（Debian/Ubuntu：sudo apt install ffmpeg）。`);
          }
 
          if (!fs.existsSync(oggPath)) {
@@ -150,21 +151,11 @@ class AudioToVoicePlugin extends Plugin {
          this.safeRemove(audioPath);
          this.safeRemove(oggPath);
          
-         // 清理状态消息，与Python版本逻辑一致
-         if (audioMessage !== msg) {
-           // 如果是回复的音频，删除状态消息
-           try {
-             await statusMsg.delete({ revoke: true });
-           } catch (deleteError) {
-             console.warn("删除状态消息失败:", deleteError);
-           }
-         } else {
-           // 如果是消息本身的音频，清空消息内容
-           try {
-             await statusMsg.edit({ text: "" });
-           } catch (editError) {
-             console.warn("清空消息失败:", editError);
-           }
+         // 统一清理状态消息：回复场景与自身带音频场景一致删除
+         try {
+           await statusMsg.delete({ revoke: true });
+         } catch (deleteError) {
+           console.warn("删除状态消息失败:", deleteError);
          }
          
        } catch (error) {

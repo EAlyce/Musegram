@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.4.0
+// @musegram-plugin-version: 1.4.1
 import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import { getPrefixes } from "@utils/pluginManager";
@@ -15,7 +15,7 @@ const P = prefixes[0];
 const help_text = `⚙️ <b>Git 插件（GitHub API）</b>
 
 <code>${P}git</code> - 帮助与登录状态
-<code>${P}gitlogin &lt;邮箱&gt; &lt;用户名&gt; &lt;Token&gt;</code> - 保存登录信息
+<code>${P}gitlogin &lt;邮箱&gt; &lt;用户名&gt; &lt;Token&gt;</code> - 保存登录信息（兼容入口；推荐在面板插件配置里填 Token，避免 Token 出现在聊天记录）
 <code>${P}gitrepos [用户名]</code> - 仓库列表（默认自己有编辑权限的）
 <code>${P}gitrepo &lt;owner/repo&gt;</code> - 仓库详情
 <code>${P}gitprs &lt;owner/repo&gt; [open|closed|all]</code> - PR 列表
@@ -36,7 +36,13 @@ const help_text = `⚙️ <b>Git 插件（GitHub API）</b>
 <code>${P}gitsearch &lt;关键词&gt;</code> - 搜索仓库
 <code>${P}gitnotif</code> - 未读通知
 <code>${P}gitclose &lt;owner/repo&gt; &lt;编号&gt;</code> - 关闭 Issue/PR
-<code>${P}gitreopen &lt;owner/repo&gt; &lt;编号&gt;</code> - 重开 Issue/PR\n<code>${P}gitgists</code> - Gist 列表\n<code>${P}gitgist &lt;id&gt;</code> - 查看 Gist\n<code>${P}gitgistcreate &lt;public|private&gt; &lt;文件名&gt; &lt;内容&gt;</code> - 创建 Gist\n<code>${P}gitgistedit &lt;id&gt; &lt;文件名&gt; &lt;内容&gt;</code> - 编辑 Gist\n<code>${P}gitgistdelete &lt;id&gt; &lt;id&gt;</code> - 删除 Gist（重复 id 确认）\n<code>${P}gitdeleterepo &lt;owner/repo&gt; &lt;owner/repo&gt;</code> - 彻底删除仓库（第二参数须重复完整仓库名确认，需 delete_repo 权限）`;
+<code>${P}gitreopen &lt;owner/repo&gt; &lt;编号&gt;</code> - 重开 Issue/PR
+<code>${P}gitgists</code> - Gist 列表
+<code>${P}gitgist &lt;id&gt;</code> - 查看 Gist
+<code>${P}gitgistcreate &lt;public|private&gt; &lt;文件名&gt; &lt;内容&gt;</code> - 创建 Gist
+<code>${P}gitgistedit &lt;id&gt; &lt;文件名&gt; &lt;内容&gt;</code> - 编辑 Gist
+<code>${P}gitgistdelete &lt;id&gt; &lt;id&gt;</code> - 删除 Gist（重复 id 确认）
+<code>${P}gitdeleterepo &lt;owner/repo&gt; &lt;owner/repo&gt;</code> - 彻底删除仓库（第二参数须重复完整仓库名确认，需 delete_repo 权限）`;
 
 const CONFIG_KEYS = { EMAIL: "git_email", USERNAME: "git_username", TOKEN: "git_token", API_BASE_URL: "git_api_base_url" };
 const DEFAULT_CONFIG: Record<string, string> = {
@@ -483,7 +489,7 @@ class GitPlugin extends Plugin {
   panelAdapter: PanelSettingsAdapter = {
     id: "git",
     title: "git GitHub 管理",
-    description: "GitHub API 管理配置：仓库/PR/Issue/Release/Actions",
+    description: "GitHub API 管理配置：仓库/PR/Issue/Release/Actions。列表为空时先点「检测」刷新可写仓库与 Gist；检测状态为内存态，重启后需重新检测。",
     category: "插件配置",
     icon: "🔀",
     getSchema: (): PanelSettingField[] => [

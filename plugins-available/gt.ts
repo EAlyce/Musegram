@@ -1,7 +1,9 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Plugin } from "@utils/pluginBase";
 import { Api, TelegramClient } from "teleproto";
 import { safeGetReplyMessage } from "@utils/safeGetMessages";
+import { getPrefixes } from "@utils/pluginManager";
+const mainPrefix = getPrefixes()[0];
 
 import { htmlEscape } from "@utils/htmlEscape";
 
@@ -30,37 +32,37 @@ const gt = async (msg: Api.Message) => {
   }
 
   try {
-    const args = msg.message.split(" ").slice(1); // Remove command part
+    // 按首词切分，保留原文的换行与多空格
+    const rest = (msg.message || "").replace(/^\S+\s*/, "");
+    const firstWord = (rest.match(/^\S+/) || [""])[0];
     let text = "";
     let target = "zh-CN";
 
-    // Check for help command
-    if (args.length > 0 && ["h", "help"].includes(args[0].toLowerCase())) {
+    if (["h", "help"].includes(firstWord.toLowerCase()) && rest.trim() === firstWord) {
       await msg.edit({
         text: `📘 <b>使用说明：</b>
 
 <b>基本用法：</b>
-• <code>gt [文本]</code> - 翻译为中文（默认）
-• <code>gt en [文本]</code> - 翻译为英文
+• <code>${mainPrefix}gt [文本]</code> - 翻译为中文（默认）
+• <code>${mainPrefix}gt en [文本]</code> - 翻译为英文
 
 <b>回复消息翻译：</b>
-• <code>gt</code> 或 <code>gt en</code>
+• <code>${mainPrefix}gt</code> 或 <code>${mainPrefix}gt en</code>
 
 <b>示例：</b>
-1. <code>gt Hello world</code>
-2. <code>gt en 你好，世界</code>
-3. 回复英文消息后 <code>gt</code>`,
+1. <code>${mainPrefix}gt Hello world</code>
+2. <code>${mainPrefix}gt en 你好，世界</code>
+3. 回复英文消息后 <code>${mainPrefix}gt</code>`,
         parseMode: "html",
       });
       return;
     }
 
-    // Check if first argument is "en" for English translation
-    if (args.length > 0 && args[0].toLowerCase() === "en") {
+    if (firstWord.toLowerCase() === "en") {
       target = "en";
-      text = args.slice(1).join(" ");
+      text = rest.slice(firstWord.length).replace(/^\s+/, "");
     } else {
-      text = args.join(" ");
+      text = rest;
     }
 
     // If no text provided, try to get from replied message
@@ -157,7 +159,7 @@ const gt = async (msg: Api.Message) => {
 <code>${htmlEscape(originalPreview)}</code>
 
 <b>译文:</b>
-${htmlEscape(translated)}`,
+${htmlEscape(translated.length > 3500 ? translated.slice(0, 3500) + "\n…（译文过长，已截取前 3500 字符，共 " + translated.length + " 字符）" : translated)}`,
       parseMode: "html",
     });
   } catch (error: any) {
@@ -177,7 +179,7 @@ ${htmlEscape(translated)}`,
 
 class GtPlugin extends Plugin {
 
-  description: string = `🌐 <b>谷歌翻译</b>\n\n• <code>gt [文本]</code> - 翻译为中文（默认）\n• <code>gt en [文本]</code> - 翻译为英文\n• 回复一条消息发 <code>gt</code> / <code>gt en</code> - 翻译被回复消息\n• <code>gt help</code> - 查看帮助\n\n文本上限 5000 字符。\n\n示例：<code>gt Hello world</code>、<code>gt en 你好，世界</code>`;
+  description: string = `🌐 <b>谷歌翻译</b>\n\n• <code>${mainPrefix}gt [文本]</code> - 翻译为中文（默认）\n• <code>${mainPrefix}gt en [文本]</code> - 翻译为英文\n• 回复一条消息发 <code>${mainPrefix}gt</code> / <code>${mainPrefix}gt en</code> - 翻译被回复消息\n• <code>${mainPrefix}gt help</code> - 查看帮助\n\n文本上限 5000 字符。\n\n示例：<code>${mainPrefix}gt Hello world</code>、<code>${mainPrefix}gt en 你好，世界</code>`;
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     gt,
   };

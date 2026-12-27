@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 /**
  * Google 搜索插件
  *
@@ -12,12 +12,15 @@
  * 无需任何 API Key，不硬编码密钥。
  */
 
-import { Plugin } from "@utils/pluginBase";
+import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { getPrefixes } from "@utils/pluginManager";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { Api } from "teleproto";
 import axios from "axios";
 import { htmlEscape } from "@utils/htmlEscape";
+import { safeGetReplyMessage } from "@utils/safeGetMessages";
+import { resolvePluginAssetFile } from "@utils/pathHelpers";
+import { openStore as JSONFilePreset } from "@utils/lowdbStore";
 
 const prefixes = getPrefixes();
 const mainPrefix = prefixes[0];
@@ -38,9 +41,28 @@ const help_text = `🔍 <b>Google 搜索</b>
 
 <b>链路（自动）：</b>
 1. 直抓 Google 结果页（机房 IP 可能被拦截）
-2. Firecrawl 免 Key 搜索回退（⚠️ 查询词会发送到第三方 Firecrawl，设环境变量 GOOGLE_FIRECRAWL=off 可禁用）`;
+2. Firecrawl 免 Key 搜索回退（默认开；⚠️ 查询词会发送到第三方 Firecrawl，可在面板关闭回退或设环境变量 GOOGLE_FIRECRAWL=off 禁用，环境变量优先）`;
 
 type SearchResult = { title: string; url: string; snippet: string };
+
+interface GoogleConfig { firecrawl: boolean; defaultLimit: number }
+let configDb: any = null;
+async function getConfig(): Promise<GoogleConfig> {
+  if (!configDb) {
+    const file = resolvePluginAssetFile({ plugin: "google", fileName: "config.json" });
+    configDb = await JSONFilePreset<GoogleConfig>(file, { firecrawl: true, defaultLimit: DEFAULT_LIMIT });
+  }
+  const d = configDb.data || {};
+  return {
+    firecrawl: d.firecrawl !== false,
+    defaultLimit: Math.min(MAX_LIMIT, Math.max(1, Number(d.defaultLimit) || DEFAULT_LIMIT)),
+  };
+}
+async function setConfig(patch: Partial<GoogleConfig>): Promise<void> {
+  await getConfig();
+  Object.assign(configDb.data, patch);
+  await configDb.write();
+}
 
 function hostOf(url: string): string {
   try {
@@ -63,8 +85,8 @@ function stripHtml(s: string): string {
     .trim();
 }
 
-function parseLimitAndQuery(rawArgs: string[]): { query: string; limit: number } {
-  let limit = DEFAULT_LIMIT;
+function parseLimitAndQuery(rawArgs: string[], defaultLimit = DEFAULT_LIMIT): { query: string; limit: number } {
+  let limit = defaultLimit;
   const parts: string[] = [];
   for (let i = 0; i < rawArgs.length; i++) {
     const a = rawArgs[i];
@@ -144,19 +166,11 @@ async function fetchFirecrawl(query: string, limit: number): Promise<SearchResul
 }
 
 async function getRepliedText(msg: Api.Message): Promise<string | null> {
-  const replyId =
-    (msg as any).replyToMsgId ??
-    (msg as any).replyTo?.replyToMsgId ??
-    null;
-  if (!replyId) return null;
+  if (!msg.replyTo?.replyToMsgId && !(msg as any).replyToMsgId) return null;
   try {
-    const getter = (msg as any).getReplyMessage;
-    if (typeof getter === "function") {
-      const replied = await getter.call(msg);
-      return String(replied?.text ?? replied?.message ?? "").trim();
-    }
-  } catch {}
-  return "";
+    const replied = await safeGetReplyMessage(msg);
+    return String(replied?.text ?? replied?.message ?? "").trim();
+  } catch { return ""; }
 }
 
 async function handleSearch(msg: Api.Message): Promise<void> {
@@ -172,7 +186,8 @@ async function handleSearch(msg: Api.Message): Promise<void> {
     await msg.edit({ text: help_text, parseMode: "html" });
     return;
   }
-  let { query, limit } = parseLimitAndQuery(rawArgs);
+  const cfg = await getConfig();
+  let { query, limit } = parseLimitAndQuery(rawArgs, cfg.defaultLimit);
   if (!query) {
     const replied = await getRepliedText(msg);
     if (replied === null) {
@@ -204,11 +219,11 @@ async function handleSearch(msg: Api.Message): Promise<void> {
     results = direct.results;
   } else {
     if (direct.note) notes.push(direct.note);
-    if (process.env.GOOGLE_FIRECRAWL !== "off") {
+    if (process.env.GOOGLE_FIRECRAWL !== "off" && cfg.firecrawl) {
       results = await fetchFirecrawl(query, limit);
       if (results.length) {
         source = "Firecrawl 回退";
-        notes.push("⚠️ 查询词已发送到第三方 Firecrawl（GOOGLE_FIRECRAWL=off 可禁用）");
+        notes.push("⚠️ 查询词已发送到第三方 Firecrawl（面板可关闭回退，GOOGLE_FIRECRAWL=off 亦可禁用）");
       }
     }
   }
@@ -236,14 +251,20 @@ async function handleSearch(msg: Api.Message): Promise<void> {
     if (r.snippet) body.push("", htmlEscape(r.snippet));
     return `<b>${i + 1}.</b> <a href="${htmlEscape(r.url)}">${htmlEscape(title)}</a>\n<blockquote expandable>${body.join("\n")}</blockquote>`;
   });
-  let text =
-    `🔍 <b>Google</b> · <code>${htmlEscape(query)}</code>\n⏱ ${elapsed}ms · ${results.length} 条 · ${source}\n\n` +
-    blocks.join("\n");
-  if (notes.length) {
-    text += `\n<blockquote expandable>ℹ️ ${htmlEscape(notes.join("；"))}</blockquote>`;
+  const header = `🔍 <b>Google</b> · <code>${htmlEscape(query)}</code>\n⏱ ${elapsed}ms · ${results.length} 条 · ${source}\n\n`;
+  const tail = (notes.length
+    ? `\n<blockquote expandable>ℹ️ ${htmlEscape(notes.join("；"))}</blockquote>` : "") + `\n\n${footer}`;
+  // 按条目拼装控制总长，不硬切 HTML；放不下的条目整条省略并注明
+  let text = header;
+  let shown = 0;
+  for (const block of blocks) {
+    const sep = shown ? "\n" : "";
+    if ((text + sep + block + tail).length > 4000) break;
+    text += sep + block;
+    shown++;
   }
-  text += `\n\n${footer}`;
-  if (text.length > 4000) text = text.slice(0, 3950) + "…";
+  if (shown < blocks.length) text += `\n…另有 ${blocks.length - shown} 条因长度省略`;
+  text += tail;
   await msg.edit({ text, parseMode: "html", linkPreview: false });
 }
 
@@ -254,6 +275,32 @@ class GooglePlugin extends Plugin {
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     google: async (msg) => handleSearch(msg),
     g: async (msg) => handleSearch(msg),
+  };
+
+  panelAdapter: PanelSettingsAdapter = {
+    id: "google",
+    title: "google 搜索",
+    description: "Google 搜索配置。Firecrawl 回退默认开，查询词会发送到第三方 Firecrawl；环境变量 GOOGLE_FIRECRAWL=off 优先于面板开关。",
+    category: "插件配置",
+    icon: "🔍",
+    getSchema: (): PanelSettingField[] => [
+      { key: "firecrawl", label: "Firecrawl 回退", type: "boolean", default: true,
+        description: "直抓被拦时回退第三方 Firecrawl（查询词会发送给它）；关闭后被拦只报错" },
+      { key: "defaultLimit", label: "默认条数", type: "select",
+        options: [3, 5, 8, 10, 15].map((n) => ({ value: String(n), label: `${n} 条` })),
+        description: "命令带 -n 时以命令为准" },
+    ],
+    getValues: async (): Promise<Record<string, unknown>> => {
+      const cfg = await getConfig();
+      return { firecrawl: cfg.firecrawl, defaultLimit: String(cfg.defaultLimit) };
+    },
+    setValues: async (patch: Record<string, unknown>): Promise<void> => {
+      const out: Partial<GoogleConfig> = {};
+      if (typeof patch.firecrawl === "boolean") out.firecrawl = patch.firecrawl;
+      const n = Number(patch.defaultLimit);
+      if (Number.isFinite(n) && n >= 1) out.defaultLimit = Math.min(MAX_LIMIT, Math.floor(n));
+      if (Object.keys(out).length) await setConfig(out);
+    },
   };
 }
 
