@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 //@ts-nocheck
 import { Api } from "teleproto";
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
@@ -41,6 +41,7 @@ interface CommandRule {
   parameters?: string[]; // 特定参数（可选）
   deleteResponse?: boolean; // 是否同时删除响应消息
   exactMatch?: boolean; // 是否精确匹配（只匹配无参数的命令调用）
+  enabled?: boolean; // 单条启停（面板点选）；缺省=启用，存量规则等价
 }
 
 interface AutoDeleteConfig {
@@ -391,7 +392,7 @@ class AutoDeleteService {
     const originalCommand = resolveAlias(command);
 
     // 获取有效的规则配置
-    const rules = this.getEffectiveRules();
+    const rules = this.getEffectiveRules().filter((r) => r.enabled !== false);
     
     // 查找匹配的规则
     let matchedRule: CommandRule | null = null;
@@ -655,6 +656,14 @@ class AutoDeleteService {
     return { success: true, removedRule };
   }
 
+  public async toggleRuleById(ruleId: string): Promise<{ success: boolean; rule?: CommandRule }> {
+    const rule = (this.config.customRules || []).find((r) => r.id === ruleId);
+    if (!rule) return { success: false };
+    rule.enabled = rule.enabled === false ? true : false;
+    await this.saveConfig();
+    return { success: true, rule };
+  }
+
   public getCustomRules(): CommandRule[] {
     return this.config.customRules || [];
   }
@@ -729,7 +738,8 @@ class AutoDeletePlugin extends Plugin {
   description: string = `🗑️ 自动删除命令消息插件
 
 <b>功能说明:</b>
-- 自动监听并延迟删除特定命令的消息
+- 自动监听并延迟删除特定命令的消息（只删命令消息；按聊天删自己全部消息用 autodel）
+- 面板可点选单条规则启停/删除，增改规则仍用命令
 - 支持所有配置的自定义前缀和别名命令
 - 支持自定义删除规则和延迟时间
 - 首次运行自动创建配置文件，包含预设的默认规则
@@ -739,12 +749,13 @@ class AutoDeletePlugin extends Plugin {
 - Saved Messages（收藏夹）中的命令消息
 
 <b>配置管理命令:</b>
-• <code>${mainPrefix}autodelcmd on/off</code> - 启用/禁用自动删除功能（别名 enable/disable）
-• <code>${mainPrefix}autodelcmd status</code> - 查看功能状态和规则统计（别名 st）
-• <code>${mainPrefix}autodelcmd list</code> - 查看所有规则（别名 ls）
+• <code>${mainPrefix}autodelcmd on/off</code> - 启用/禁用自动删除功能（默认禁用；开启即按现有规则删，含删响应规则）
+• <code>${mainPrefix}autodelcmd status</code> - 查看功能状态和规则统计
+• <code>${mainPrefix}autodelcmd list</code> - 查看所有规则
 • <code>${mainPrefix}autodelcmd add [命令] [延迟秒数] [参数1] [参数2] [...] [-r] [-e]</code> - 添加规则
-• <code>${mainPrefix}autodelcmd del [规则ID或命令名]</code> - 按 ID 删除规则、按命令名查看规则（别名 remove）
-• <code>${mainPrefix}autodelcmd reset</code> - 重置为默认配置
+• <code>${mainPrefix}autodelcmd del [规则ID]</code> - 按 ID 删除规则
+• <code>${mainPrefix}autodelcmd show [命令名]</code> - 查看该命令的规则
+• <code>${mainPrefix}autodelcmd reset confirm</code> - 重置为默认规则并禁用（覆盖全部自定义规则）
 
 <b>特殊选项:</b>
 • 🔄 使用 <code>-r</code> 或 <code>--response</code> 参数启用删除响应消息
@@ -758,9 +769,9 @@ class AutoDeletePlugin extends Plugin {
 • <code>${mainPrefix}autodelcmd add speedtest 60 -r</code> - speedtest命令60秒后删除（🔄包含响应）
 • <code>${mainPrefix}autodelcmd add tpm 60 list ls search</code> - tpm list/ls/search任一命令60秒后删除
 • <code>${mainPrefix}autodelcmd add ping 30 -e</code> - 只有无参数的ping命令30秒后删除
-• <code>${mainPrefix}autodelcmd del ping</code> - 查看ping命令的所有规则
+• <code>${mainPrefix}autodelcmd show ping</code> - 查看ping命令的所有规则
 • <code>${mainPrefix}autodelcmd del 1</code> - 使用ID删除指定规则
-• <code>${mainPrefix}autodelcmd reset</code> - 重置为默认配置
+• <code>${mainPrefix}autodelcmd reset confirm</code> - 重置为默认配置
 
 <b>配置文件位置:</b>
 配置文件保存在 <code>assets/autodelcmd/config.json</code>，可直接编辑修改规则。
@@ -783,27 +794,25 @@ class AutoDeletePlugin extends Plugin {
 
       switch (action?.toLowerCase()) {
         case 'status':
-        case 'st':
           await this.handleStatus(msg);
           break;
         case 'on':
-        case 'enable':
           await this.handleEnable(msg);
           break;
         case 'off':
-        case 'disable':
           await this.handleDisable(msg);
           break;
         case 'list':
-        case 'ls':
           await this.handleListRules(msg);
           break;
         case 'add':
           await this.handleAddRule(msg, args);
           break;
         case 'del':
-        case 'remove':
           await this.handleRemoveRule(msg, args);
+          break;
+        case 'show':
+          await this.handleShowRules(msg, args);
           break;
         case 'reset':
           await this.handleReset(msg, args);
@@ -832,7 +841,8 @@ class AutoDeletePlugin extends Plugin {
       const response = rule.deleteResponse ? ' 🔄' : '';
       const exact = rule.exactMatch ? ' 🎯' : '';
       const ruleId = htmlEscape(rule.id || 'unknown');
-      text += `${index + 1}. <code>${htmlEscape(rule.command)}${params}</code> → ${rule.delay}秒${response}${exact} <code>[ID: ${ruleId}]</code>\n`;
+      const off = rule.enabled === false ? ' ⏸️已停用' : '';
+      text += `${index + 1}. <code>${htmlEscape(rule.command)}${params}</code> → ${rule.delay}秒${response}${exact}${off} <code>[ID: ${ruleId}]</code>\n`;
     });
 
     // 添加图标说明
@@ -975,61 +985,58 @@ class AutoDeletePlugin extends Plugin {
 
   private async handleRemoveRule(msg: Api.Message, args: string[]) {
     if (args.length < 1) {
-      await msg.edit({ 
-        text: `❌ 参数不足\n用法: <code>${mainPrefix}autodelcmd del [规则ID或命令名]</code>\n\n` +
-              `<b>删除方式:</b>\n` +
-              `• 使用规则ID删除: <code>${mainPrefix}autodelcmd del [规则ID]</code>\n` +
-              `• 使用命令名查看规则: <code>${mainPrefix}autodelcmd del [命令名]</code>\n\n` +
-              `<b>示例:</b>\n` +
-              `• <code>${mainPrefix}autodelcmd del 1</code> - 使用ID删除规则\n` +
-              `• <code>${mainPrefix}autodelcmd del ping</code> - 查看ping命令的所有规则\n` +
-              `• 使用 <code>${mainPrefix}autodelcmd list</code> 查看所有规则和ID`, 
-        parseMode: "html" 
+      await msg.edit({
+        text: `❌ 参数不足\n用法: <code>${mainPrefix}autodelcmd del [规则ID]</code>（按 ID 删除；查看某命令规则用 <code>${mainPrefix}autodelcmd show [命令名]</code>）`,
+        parseMode: "html"
       });
       return;
     }
-
-    const input = args[0];
-    
-    // 首先尝试按 ID 删除
-    const result = await serviceInstance!.removeCustomRuleById(input);
-    
+    const result = await serviceInstance!.removeCustomRuleById(args[0]);
     if (result.success && result.removedRule) {
       const rule = result.removedRule;
       const params = rule.parameters?.length ? ` [${rule.parameters.map((value) => htmlEscape(value)).join(', ')}]` : '';
       const exact = rule.exactMatch ? ' 🎯' : '';
       const response = rule.deleteResponse ? ' 🔄' : '';
-      
-      await msg.edit({ 
-        text: `✅ 已删除自定义规则:\n<code>${htmlEscape(rule.command)}${params}</code> → ${rule.delay}秒${response}${exact}\n\n<code>[ID: ${htmlEscape(rule.id || "")}]</code>`, 
-        parseMode: "html" 
+      await msg.edit({
+        text: `✅ 已删除自定义规则:\n<code>${htmlEscape(rule.command)}${params}</code> → ${rule.delay}秒${response}${exact}\n\n<code>[ID: ${htmlEscape(rule.id || "")}]</code>`,
+        parseMode: "html"
       });
       return;
     }
-    
-    // 如果 ID 删除失败，尝试按命令名查找规则
+    await msg.edit({
+      text: `❌ 未找到 ID 为 "${htmlEscape(args[0])}" 的规则\n\n使用 <code>${mainPrefix}autodelcmd list</code> 查看所有规则和 ID，或 <code>${mainPrefix}autodelcmd show [命令名]</code> 查看某命令规则`,
+      parseMode: "html"
+    });
+  }
+
+  private async handleShowRules(msg: Api.Message, args: string[]) {
+    if (args.length < 1) {
+      await msg.edit({
+        text: `❌ 参数不足\n用法: <code>${mainPrefix}autodelcmd show [命令名]</code>`,
+        parseMode: "html"
+      });
+      return;
+    }
+    const input = args[0];
     const matchingRules = serviceInstance!.getCustomRulesByCommand(input);
-    
     if (matchingRules.length === 0) {
-      await msg.edit({ 
-        text: `❌ 未找到匹配的规则\n\n• 规则ID "${htmlEscape(input)}" 不存在\n• 命令 "${htmlEscape(input)}" 没有自定义规则\n\n使用 <code>${mainPrefix}autodelcmd list</code> 查看所有规则`, 
-        parseMode: "html" 
+      await msg.edit({
+        text: `❌ 命令 "${htmlEscape(input)}" 没有自定义规则\n\n使用 <code>${mainPrefix}autodelcmd list</code> 查看所有规则`,
+        parseMode: "html"
       });
       return;
     }
-    
-    // 显示匹配的规则供用户选择
     const safeInput = htmlEscape(input);
     let text = `📋 <b>命令 "${safeInput}" 的自定义规则:</b>\n\n`;
     matchingRules.forEach((rule, index) => {
       const params = rule.parameters?.length ? ` [${rule.parameters.map((value) => htmlEscape(value)).join(', ')}]` : '';
       const exact = rule.exactMatch ? ' 🎯' : '';
       const response = rule.deleteResponse ? ' 🔄' : '';
+      const off = rule.enabled === false ? ' ⏸️已停用' : '';
       const ruleId = htmlEscape(rule.id || 'unknown');
-      text += `${index + 1}. <code>${htmlEscape(rule.command)}${params}</code> → ${rule.delay}秒${response}${exact}\n`;
+      text += `${index + 1}. <code>${htmlEscape(rule.command)}${params}</code> → ${rule.delay}秒${response}${exact}${off}\n`;
       text += `   <code>删除: ${mainPrefix}autodelcmd del ${ruleId}</code>\n\n`;
     });
-    
     await msg.edit({ text, parseMode: "html" });
   }
 
@@ -1069,9 +1076,12 @@ class AutoDeletePlugin extends Plugin {
 
   private async handleEnable(msg: Api.Message) {
     await serviceInstance!.setEnabled(true);
-    await msg.edit({ 
-      text: "🟢 <b>自动删除功能已启用</b>\n\n符合规则的命令消息将自动延迟删除", 
-      parseMode: "html" 
+    const rules = serviceInstance!.getAllRules();
+    const active = rules.filter((r) => r.enabled !== false).length;
+    const withResponse = rules.filter((r) => r.enabled !== false && r.deleteResponse).length;
+    await msg.edit({
+      text: `🟢 <b>自动删除功能已启用</b>\n\n生效规则 ${active}/${rules.length} 条（其中 ${withResponse} 条连删响应消息），符合规则的命令消息将自动延迟删除`,
+      parseMode: "html"
     });
   }
 
@@ -1181,28 +1191,70 @@ class AutoDeletePlugin extends Plugin {
   };
 
   // Panel Settings Adapter
+  private panelResult = "";
+
+  private ruleOptions() {
+    const rules = serviceInstance?.getAllRules() || [];
+    return rules.map((r) => ({
+      value: String(r.id || ""),
+      label: `${r.command}${r.parameters?.length ? " " + r.parameters.join(",") : ""} → ${r.delay}秒${r.deleteResponse ? "（连删响应）" : ""}${r.enabled === false ? "（已停用）" : ""}`,
+      badge: r.enabled === false ? "已停用" : "生效",
+    })).filter((o) => o.value);
+  }
+
   panelAdapter: PanelSettingsAdapter = {
     id: "autodelcmd",
-    title: "autodelcmd",
-    description: "自动删除命令消息配置",
+    title: "autodelcmd 自动删除命令消息",
+    description: "总开关默认关；规则点选启停/删除，增改规则仍用命令。开启即按生效规则删（含连删响应）。",
     category: "插件配置",
     icon: "🗑️",
     getSchema: (): PanelSettingField[] => [
-      {
-            "key": "enabled",
-            "label": "启用自动删除",
-            "type": "boolean",
-            "description": "开启后自动删除用户发送的指令消息"
-      }
-],
+      { key: "enabled", label: "启用自动删除", type: "boolean",
+        description: "默认关闭；开启后按下方生效规则延迟删除命令消息" },
+      { key: "rule_status", label: "规则", type: "status" },
+      { key: "rule_list", label: "规则列表（只读）", type: "textarea", readonly: true, maxLength: 10000 },
+      { key: "rule_toggle", label: "启停单条规则", type: "action", actionLabel: "启停",
+        actionPickTitle: "选择要启停的规则", actionPickOptions: this.ruleOptions() },
+      { key: "rule_remove", label: "删除单条规则", type: "action", actionLabel: "删除", actionDanger: true,
+        actionPickTitle: "选择要删除的规则", actionPickOptions: this.ruleOptions() },
+    ],
     getValues: async (): Promise<Record<string, unknown>> => {
       if (!serviceInstance) await ensureServiceInitialized();
-      return { enabled: serviceInstance ? serviceInstance.isEnabled() : false };
+      const rules = serviceInstance?.getAllRules() || [];
+      const active = rules.filter((r) => r.enabled !== false).length;
+      return {
+        enabled: serviceInstance ? serviceInstance.isEnabled() : false,
+        rule_status: `生效 ${active}/${rules.length} 条`,
+        rule_list: rules.length
+          ? rules.map((r) => `[${r.id}] ${r.command}${r.parameters?.length ? " " + r.parameters.join(",") : ""} → ${r.delay}秒${r.deleteResponse ? " 连删响应" : ""}${r.exactMatch ? " 精确" : ""}${r.enabled === false ? " 已停用" : ""}`).join("\n")
+          : "无规则",
+        __action_result: this.panelResult,
+        __reload_schema: true,
+      };
     },
     setValues: async (patch: Record<string, unknown>): Promise<void> => {
-      if (typeof patch.enabled !== "boolean") return;
       if (!serviceInstance) await ensureServiceInitialized();
-      if (serviceInstance) await serviceInstance.setEnabled(patch.enabled);
+      if (!serviceInstance) throw new Error("服务初始化失败");
+      if (typeof patch.__action === "string") {
+        const id = String(patch.__action_arg || "");
+        if (!id) throw new Error("先选择规则");
+        if (patch.__action === "rule_toggle") {
+          const r = await serviceInstance.toggleRuleById(id);
+          if (!r.success || !r.rule) throw new Error("规则不存在");
+          this.panelResult = r.rule.enabled === false ? "⏸️ 已停用该规则" : "▶️ 已启用该规则";
+        } else if (patch.__action === "rule_remove") {
+          const r = await serviceInstance.removeCustomRuleById(id);
+          if (!r.success) throw new Error("规则不存在");
+          this.panelResult = "✅ 已删除该规则";
+        }
+        return;
+      }
+      if (typeof patch.enabled === "boolean") {
+        await serviceInstance.setEnabled(patch.enabled);
+        const rules = serviceInstance.getAllRules();
+        const active = rules.filter((r) => r.enabled !== false).length;
+        this.panelResult = patch.enabled ? `🟢 已启用，生效规则 ${active}/${rules.length} 条` : "🔴 已禁用";
+      }
     },
   };
 }

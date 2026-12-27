@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.1
+// @musegram-plugin-version: 1.1.2
 import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { getCurrentGenerationContext } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -71,24 +71,28 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 // ==================== 配置常量 ====================
 const CONFIG = {
-  MESSAGE_AUTO_DELETE: 10,
-  HELP_AUTO_DELETE: 60,
-  BATCH_CONCURRENCY: 4, // 批量封禁/解封/权限核查并发，防 FLOOD
-  RESOLVE_CONCURRENCY: 4, // 跨管理群解析用户并发
+  // 新装默认不自动删除；存量（已有管理群缓存且无 panel_config）在 setup 中等价迁移为旧默认 10/60
+  MESSAGE_AUTO_DELETE: 0,
+  HELP_AUTO_DELETE: 0,
+  BATCH_CONCURRENCY: 4, // 批量封禁/解封/权限核查/跨群解析并发，防 FLOOD（面板可调）
   CACHE_TTL_MS: 24 * 3600 * 1000,
   CACHE_DB_NAME: "aban_cache.json"
 };
 
 // ==================== 帮助文本 ====================
 const HELP_TEXT = `<b>封禁管理</b>
+注意：<code>ban</code>/<code>sb</code> 除封禁外还会删除目标在当前群的消息并举报骚扰广告。
 
+<b>单群</b>
 <code>${mainPrefix}aban</code> 查看本帮助
 <code>${mainPrefix}kick</code> 踢出（可重新入群）
-<code>${mainPrefix}ban</code> 封禁并清理其在当前群的消息（顺便举报骚扰广告）
-<code>${mainPrefix}unban</code> 解封
+<code>${mainPrefix}ban</code> 封禁+删当前群消息+举报
+<code>${mainPrefix}unban</code> 解封（不会解除禁言）
 <code>${mainPrefix}mute [目标] [时长]</code> 禁言，如 60s/5m/1h/1d（上限 366d），不填时长则永久；目标与时长顺序任意
 <code>${mainPrefix}unmute</code> 解禁言（不会解除封禁）
-<code>${mainPrefix}sb</code> 在全部有封禁权的群批量封禁（顺便举报骚扰广告）
+
+<b>跨群</b>
+<code>${mainPrefix}sb</code> 在全部有封禁权的群批量封禁（同 ban，含删消息+举报）
 <code>${mainPrefix}unsb</code> 在全部有封禁权的群批量解封
 <code>${mainPrefix}refresh</code> 刷新管理群缓存
 
@@ -539,7 +543,7 @@ class UserResolver {
       ...groups.filter((g) => g.kind === "chat"),
     ];
 
-    const limit = (await ensurePLimit())(CONFIG.RESOLVE_CONCURRENCY);
+    const limit = (await ensurePLimit())(CONFIG.BATCH_CONCURRENCY);
     let found: { participant?: any; entity?: any } = {};
 
     await Promise.all(
@@ -1538,8 +1542,10 @@ class CommandHandlers {
 }
 
 function applyAbanPanelConfig(patch: Record<string, unknown>): void {
-  const num = (v: unknown, min: number, max: number) =>
-    typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.round(v))) : null;
+  const num = (v: unknown, min: number, max: number) => {
+    const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
+    return typeof n === "number" && Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : null;
+  };
   const m = num(patch.message_auto_delete, 0, 3600);
   if (m !== null) CONFIG.MESSAGE_AUTO_DELETE = m;
   const h = num(patch.help_auto_delete, 0, 3600);
@@ -1571,8 +1577,24 @@ class AbanPlugin extends Plugin {
 
   async setup(): Promise<void> {
     try {
-      const saved = await CacheManager.getInstance().get("panel_config");
-      if (saved && typeof saved === "object") applyAbanPanelConfig(saved);
+      const cache = CacheManager.getInstance();
+      const saved = await cache.get("panel_config");
+      if (saved && typeof saved === "object") {
+        applyAbanPanelConfig(saved);
+      } else {
+        // 存量等价迁移：旧版已用过（有管理群缓存）但从未存过面板配置的，
+        // 保留旧默认自动删 10/60 并落盘；真正新装保持默认关（0）。
+        const legacy = await cache.get("managed_groups_v6");
+        if (legacy && Array.isArray(legacy.groups)) {
+          CONFIG.MESSAGE_AUTO_DELETE = 10;
+          CONFIG.HELP_AUTO_DELETE = 60;
+          await cache.set("panel_config", {
+            message_auto_delete: CONFIG.MESSAGE_AUTO_DELETE,
+            help_auto_delete: CONFIG.HELP_AUTO_DELETE,
+            batch_concurrency: CONFIG.BATCH_CONCURRENCY,
+          });
+        }
+      }
     } catch { /* panel config optional, defaults stay */ }
   }
 
@@ -1584,9 +1606,15 @@ class AbanPlugin extends Plugin {
     icon: "🚫",
     getSchema: (): PanelSettingField[] => [
       { key: "managed_groups", label: "有封禁权的群组（缓存）", type: "status", description: "只读状态；用 .refresh 刷新" },
-      { key: "message_auto_delete", label: "结果消息自动删除（秒）", type: "number", min: 0, max: 3600, description: "0=不自动删除" },
-      { key: "help_auto_delete", label: "帮助消息自动删除（秒）", type: "number", min: 0, max: 3600, description: "0=不自动删除" },
-      { key: "batch_concurrency", label: "批量操作并发", type: "number", min: 1, max: 16, description: "跨群封禁/解封并发，过高易触发 FLOOD" },
+      { key: "message_auto_delete", label: "结果消息自动删除（秒）", type: "string", placeholder: "点选秒数",
+        pickOptions: ["0", "10", "30", "60", "300"].map((v) => ({ value: v, label: v === "0" ? "0（不自动删除）" : `${v} 秒` })),
+        pickManualLabel: "手动输入秒数（0-3600）…", description: "新装默认 0（关）；存量保留原值" },
+      { key: "help_auto_delete", label: "帮助消息自动删除（秒）", type: "string", placeholder: "点选秒数",
+        pickOptions: ["0", "10", "30", "60", "300"].map((v) => ({ value: v, label: v === "0" ? "0（不自动删除）" : `${v} 秒` })),
+        pickManualLabel: "手动输入秒数（0-3600）…", description: "新装默认 0（关）；存量保留原值" },
+      { key: "batch_concurrency", label: "批量操作并发", type: "string", placeholder: "点选并发",
+        pickOptions: ["1", "2", "4", "8", "16"].map((v) => ({ value: v, label: v })),
+        pickManualLabel: "手动输入并发（1-16）…", description: "跨群封禁/解封与目标解析并发，过高易触发 FLOOD" },
     ],
     getValues: async (): Promise<Record<string, unknown>> => {
       let groups = "未缓存";
@@ -1596,9 +1624,9 @@ class AbanPlugin extends Plugin {
       } catch { /* status only */ }
       return {
         managed_groups: groups,
-        message_auto_delete: CONFIG.MESSAGE_AUTO_DELETE,
-        help_auto_delete: CONFIG.HELP_AUTO_DELETE,
-        batch_concurrency: CONFIG.BATCH_CONCURRENCY,
+        message_auto_delete: String(CONFIG.MESSAGE_AUTO_DELETE),
+        help_auto_delete: String(CONFIG.HELP_AUTO_DELETE),
+        batch_concurrency: String(CONFIG.BATCH_CONCURRENCY),
       };
     },
     setValues: async (patch: Record<string, unknown>): Promise<void> => {

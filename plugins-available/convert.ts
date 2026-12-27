@@ -1,5 +1,6 @@
-// @musegram-plugin-version: 1.0.1
-import { Plugin } from "@utils/pluginBase";
+// @musegram-plugin-version: 1.0.2
+import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
+import * as crypto from "crypto";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
 import { Api } from "teleproto";
@@ -24,8 +25,9 @@ const toSimplified = Converter({ from: "tw", to: "cn" });
 // --- Gemini AI Configuration & Client ---
 const dbDir = path.join(process.cwd(), "assets", "convert");
 if (!fs.existsSync(dbDir)) {
-    fs.mkdirSync(dbDir, { recursive: true });
+    fs.mkdirSync(dbDir, { recursive: true, mode: 0o700 });
 }
+try { fs.chmodSync(dbDir, 0o700); } catch {}
 const GEMINI_CONFIG_DB_PATH = path.join(dbDir, "gemini_config.db");
 const GEMINI_API_KEY = "convert_gemini_api_key";
 
@@ -37,6 +39,7 @@ class GeminiConfigManager {
     if (this.initialized) return;
     try {
       this.db = new Database(GEMINI_CONFIG_DB_PATH);
+      try { fs.chmodSync(GEMINI_CONFIG_DB_PATH, 0o600); } catch {}
       this.db.exec(`CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
       this.initialized = true;
     } catch (error) {
@@ -72,6 +75,16 @@ class GeminiConfigManager {
     }
   }
 
+  static delete(key: string): void {
+    this.init();
+    if (!this.db) return;
+    try {
+      this.db.prepare("DELETE FROM config WHERE key = ?").run(key);
+    } catch (error) {
+      console.error("[convert] Failed to delete config:", error);
+    }
+  }
+
   static cleanup(): void {
     if (this.db) {
       try {
@@ -90,7 +103,7 @@ class GeminiClient {
     }
 
     async searchMusic(query: string): Promise<string> {
-        const model = "gemini-1.5-flash-latest";
+        const model = GeminiConfigManager.get("GEMINI_MODEL") || "gemini-1.5-flash-latest";
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
         
         const systemPrompt = toSimplified(`You are a music information expert. Return information in the following format ONLY, without any other text:
@@ -287,9 +300,53 @@ const help_text = toSimplified(`🎬 <b>视频转音频 AI 助手</b>
    `);
 
 class ConvertPlugin extends Plugin {
+  private busy = false;
+  private panelResult = "";
+
   cleanup(): void {
     GeminiConfigManager.cleanup();
   }
+
+  panelAdapter: PanelSettingsAdapter = {
+    id: "convert",
+    title: "convert 视频转 MP3",
+    description: "Gemini Key 与模型配置；转换仍回复视频用命令。Key 只露末 4 位。",
+    category: "插件配置",
+    icon: "🎬",
+    getSchema: (): PanelSettingField[] => [
+      { key: "key_status", label: "Gemini API Key", type: "status" },
+      { key: "api_key", label: "设置 API Key", type: "password", secret: true,
+        description: "留空不改；清空用下方清除按钮或命令 apikey clear" },
+      { key: "model", label: "Gemini 模型", type: "string", placeholder: "点选模型",
+        pickOptions: [{ value: "gemini-1.5-flash-latest", label: "gemini-1.5-flash-latest（默认）" }],
+        pickManualLabel: "手动输入模型名…" },
+      { key: "clear_key", label: "清除 API Key", type: "action", actionLabel: "清除", actionDanger: true },
+    ],
+    getValues: async (): Promise<Record<string, unknown>> => {
+      const key = GeminiConfigManager.get(GEMINI_API_KEY);
+      return {
+        key_status: key ? `已配置（...${key.slice(-4)}）` : "未配置",
+        api_key: "",
+        model: GeminiConfigManager.get("GEMINI_MODEL") || "gemini-1.5-flash-latest",
+        __action_result: this.panelResult,
+        __reload_schema: true,
+      };
+    },
+    setValues: async (patch: Record<string, unknown>): Promise<void> => {
+      if (patch.__action === "clear_key") {
+        GeminiConfigManager.delete(GEMINI_API_KEY);
+        this.panelResult = "✅ API Key 已清除";
+        return;
+      }
+      if (typeof patch.api_key === "string" && patch.api_key.trim()) {
+        GeminiConfigManager.set(GEMINI_API_KEY, patch.api_key.trim());
+        this.panelResult = "✅ API Key 已保存";
+      }
+      if (typeof patch.model === "string" && patch.model.trim()) {
+        GeminiConfigManager.set("GEMINI_MODEL", patch.model.trim());
+      }
+    },
+  };
 
   description: string = help_text;
   
@@ -300,9 +357,13 @@ class ConvertPlugin extends Plugin {
         const subCommand = (args[0] || "").toLowerCase();
 
         try {
-            if (subCommand === "help" || subCommand === "h" || args.length === 0 && !msg.replyTo) {
+            if (subCommand === "help" || args.length === 0 && !msg.replyTo) {
                 await msg.edit({ text: help_text, parseMode: "html" });
             } else if (subCommand === "clear") {
+                if (this.busy) {
+                    await msg.edit({ text: "⏳ 正在转换中，clear 已跳过以免删在途文件，转换完再清理", parseMode: "html" });
+                    return;
+                }
                 await this.handleClearCommand(msg);
             } else if (subCommand === "apikey") {
                 await this.handleApiKeyCommand(msg, args.slice(1).join(" "));
@@ -320,6 +381,28 @@ class ConvertPlugin extends Plugin {
   };
 
   private async handleVideoConversion(msg: Api.Message, args: string[]): Promise<void> {
+    if (this.busy) {
+      await msg.edit({ text: "⏳ 已有转换在进行中，等它完成再发下一条", parseMode: "html" });
+      return;
+    }
+    this.busy = true;
+    try {
+      await this.doVideoConversion(msg, args);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async doVideoConversion(msg: Api.Message, args: string[]): Promise<void> {
+    // 转换前明确报依赖缺失，而不是靠转换失败推断
+    for (const bin of ["ffmpeg", "ffprobe"]) {
+      try {
+        await execFileAsync(bin, ["-version"], { timeout: 10000 });
+      } catch {
+        await msg.edit({ text: `❌ 依赖缺失：服务器未安装 ${bin}，无法转换`, parseMode: "html" });
+        return;
+      }
+    }
     const client = await getGlobalClient();
     const reply = await safeGetReplyMessage(msg);
 
@@ -339,7 +422,7 @@ class ConvertPlugin extends Plugin {
 
     await msg.edit({ text: "📥 正在下载视频...", parseMode: "html" });
     
-    const timestamp = Date.now();
+    const timestamp = `${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
     const tempVideoPath = path.join(converter.tempDir, `${timestamp}_video`);
     const tempAudioPath = path.join(converter.tempDir, `${timestamp}.mp3`);
     let finalAudioPath = tempAudioPath;
@@ -433,7 +516,7 @@ class ConvertPlugin extends Plugin {
       return;
     }
     if (apiKey.toLowerCase() === "clear") {
-      GeminiConfigManager.set(GEMINI_API_KEY, "");
+      GeminiConfigManager.delete(GEMINI_API_KEY);
       await msg.edit({ text: "✅ API Key 已清除。" });
       return;
     }

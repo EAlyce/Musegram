@@ -1,6 +1,6 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { getPrefixes } from "@utils/pluginManager";
-import { Plugin } from "@utils/pluginBase";
+import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { createDirectoryInAssets } from "@utils/pathHelpers";
 import { openStore as JSONFilePreset } from "@utils/lowdbStore";
@@ -82,6 +82,7 @@ type AvgCacheDB = {
 };
 
 const helpText = `👮 <b>管理员席位管理</b>
+注意：<code>rm</code> 是下掉管理员席位（不是删消息），先预览、加 <code>confirm</code> 才执行；锁定名单也可在面板点选增删。
 
 <b>排序简表</b>
 • <code>${htmlEscape(commandName)} ls</code> - 查看当前对话管理员排序简表
@@ -1492,6 +1493,72 @@ class AdminBoardPlugin extends Plugin {
 
   description: string = helpText;
 
+  private panelChat = "";
+  private panelUser = "";
+  private panelResult = "";
+
+  panelAdapter: PanelSettingsAdapter = {
+    id: "admin_board",
+    title: "admin_board 管理员席位",
+    description: "锁定席位名单点选增删与缓存状态；下掉席位（rm）仍在聊天内用命令预览后 confirm 执行。",
+    category: "插件配置",
+    icon: "👮",
+    getSchema: (): PanelSettingField[] => [
+      { key: "lock_status", label: "已锁定席位", type: "status" },
+      { key: "cache_status", label: "周日均缓存", type: "status" },
+      { key: "lock_list", label: "锁定名单（只读）", type: "textarea", readonly: true, maxLength: 10000,
+        description: "每行 对话ID: 用户ID 列表；与命令 lock/unlock 写同一 seat_locks" },
+      { key: "lock_chat", label: "目标群组", type: "string", placeholder: "点选群组", pickSource: "groups",
+        pickManualLabel: "手动输入对话 ID / @用户名…", description: "锁定/解锁作用的群组" },
+      { key: "lock_user", label: "目标用户", type: "string", placeholder: "点选用户", pickSource: "users",
+        pickManualLabel: "手动输入用户 ID / @用户名…", description: "要锁定或解锁席位的管理员" },
+      { key: "lock_add", label: "锁定席位", type: "action", actionLabel: "锁定" },
+      { key: "lock_remove", label: "解锁席位", type: "action", actionLabel: "解锁" },
+    ],
+    getValues: async (): Promise<Record<string, unknown>> => {
+      const locks = (await getSeatLockDb()).data.lockedSeats || {};
+      const groups = Object.entries(locks).filter(([, v]) => Array.isArray(v) && v.length > 0);
+      const total = groups.reduce((n, [, v]) => n + v.length, 0);
+      const cache = (await getAvgCacheDb()).data.values || {};
+      const cacheTimes = Object.values(cache).map((e) => e?.updatedAt || 0).filter(Boolean);
+      return {
+        lock_status: `${total} 人 / ${groups.length} 个对话`,
+        cache_status: cacheTimes.length
+          ? `${Object.keys(cache).length} 条，最近 ${new Date(Math.max(...cacheTimes)).toLocaleString("zh-CN", { hour12: false })}`
+          : "无缓存",
+        lock_list: groups.length
+          ? groups.map(([k, v]) => `${k}: ${v.join(", ")}`).join("\n")
+          : "无锁定席位",
+        lock_chat: this.panelChat,
+        lock_user: this.panelUser,
+        __action_result: this.panelResult,
+        __reload_schema: true,
+      };
+    },
+    setValues: async (patch: Record<string, unknown>): Promise<void> => {
+      if (typeof patch.lock_chat === "string") this.panelChat = patch.lock_chat.trim();
+      if (typeof patch.lock_user === "string") this.panelUser = patch.lock_user.trim();
+      if (typeof patch.__action !== "string") return;
+      const locked = patch.__action === "lock_add";
+      if (!locked && patch.__action !== "lock_remove") return;
+      if (!this.panelChat || !this.panelUser) throw new Error("先点选目标群组和目标用户");
+      const client = await getGlobalClient();
+      if (!client) throw new Error("Telegram 客户端未初始化");
+      const chatEntity = await client.getEntity(
+        /^-?\d+$/.test(this.panelChat) ? Number(this.panelChat) : this.panelChat,
+      );
+      if (!(chatEntity instanceof Api.Chat || chatEntity instanceof Api.Channel)) {
+        throw new Error("目标必须是群组、超级群或频道");
+      }
+      const userEntity = await client.getEntity(
+        /^-?\d+$/.test(this.panelUser) ? Number(this.panelUser) : this.panelUser,
+      );
+      if (!(userEntity instanceof Api.User)) throw new Error("目标用户必须是用户账号");
+      await updateLockedSeats(toTargetChat(chatEntity), [String(userEntity.id)], locked);
+      this.panelResult = locked ? "✅ 已锁定该席位" : "✅ 已解锁该席位";
+    },
+  };
+
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     admin_board: async (msg: Api.Message) => {
       const client = await getGlobalClient();
@@ -1507,7 +1574,7 @@ class AdminBoardPlugin extends Plugin {
       const parts = rawText.split(/\s+/);
       const action = (parts[1] || "").toLowerCase();
 
-      if (!action || action === "help" || action === "h") {
+      if (!action || action === "help") {
         await msg.edit({
           text: helpText,
           parseMode: "html",

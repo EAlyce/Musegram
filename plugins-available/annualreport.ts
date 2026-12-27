@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.2
+// @musegram-plugin-version: 1.0.3
 import { Plugin } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import { getGlobalClient } from "@utils/runtimeManager";
@@ -60,7 +60,7 @@ class AnnualReportPlugin extends Plugin {
     });
   }
 
-  description = `📊 <b>年度报告</b>\n\n• <code>${getPrefixes()[0]}annualreport</code> - 生成年度报告（无参数）\n\n统计 Musegram 陪伴天数、已装插件数、频道/群组/私聊/机器人数量与黑名单人数；1 月生成时年份为上一年。`;
+  description = `📊 <b>年度报告</b>\n\n• <code>${getPrefixes()[0]}annualreport</code> - 生成年度报告（无参数）\n\n统计陪伴天数、已装插件数、频道/群组/私聊/机器人数量与黑名单人数；1 月生成时年份为上一年。陪伴天数以程序目录 LICENSE 文件修改时间计（无此文件时以本插件首次运行时间计）。带参数不生成报告。`;
 
   cmdHandlers = {
     annualreport: this.handleAnnualReport.bind(this)
@@ -190,6 +190,11 @@ class AnnualReportPlugin extends Plugin {
 
   private async handleAnnualReport(msg: Api.Message): Promise<void> {
     if (!this.db) return;
+    const args = (msg.message || "").trim().split(/\s+/).slice(1).filter(Boolean);
+    if (args.length > 0) {
+      await msg.edit({ text: `❌ 本命令无参数，直接发送 <code>${getPrefixes()[0]}annualreport</code> 生成报告`, parseMode: "html" });
+      return;
+    }
     const client = await getGlobalClient();
     if (!client) {
       await msg.edit({ text: "❌ 无法获取客户端", parseMode: "html" });

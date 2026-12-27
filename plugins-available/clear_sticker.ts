@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Plugin } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { Api } from "teleproto";
@@ -29,7 +29,7 @@ class ClearStickerPlugin extends Plugin {
 • <code>${mainPrefix}clear_sticker [数量]</code> / <code>${mainPrefix}cs [数量]</code><br/><br/>
 <b>说明</b><br/>
 • 清理群内历史贴纸消息（仅群聊可用）<br/>
-• 可选参数“数量”为正整数，用于限制删除数量（上限 2000；不填默认清理全部）`;
+• 可选参数“数量”为正整数，用于限制删除数量；不填最多删 2000 条（超 2000 需再跑一次）`;
   
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     "clear_sticker": this.handleClearSticker.bind(this),
@@ -37,30 +37,20 @@ class ClearStickerPlugin extends Plugin {
   };
 
   private async handleClearSticker(msg: Api.Message): Promise<void> {
-    const client = await getGlobalClient();
-    
-    if (!client) {
-      await msg.edit({
-        text: "❌ 客户端未初始化"
-      });
-      return;
-    }
-    
     try {
+      const args = (msg.message || "").trim().split(/\s+/).slice(1).filter(Boolean);
+      let maxCount = 2000; // 硬上限，避免一次性过大
 
-      if (!msg.peerId || !(msg.peerId instanceof Api.PeerChat || msg.peerId instanceof Api.PeerChannel)) {
-        await msg.edit({
-          text: "❌ 此命令只能在群组中使用。"
-        });
+      if (args.length > 1) {
+        await msg.edit({ text: `❌ 参数过多，只需一个数量，例如：${mainPrefix}clear_sticker 100` });
         return;
       }
-
-
-      const args = msg.message?.split(' ').slice(1) || [];
-      let maxCount = 2000; // 安全上限，避免一次性过大
-      
       if (args.length > 0) {
-        const countArg = parseInt(args[0]);
+        if (!/^\d+$/.test(args[0])) {
+          await msg.edit({ text: `❌ 数量须为正整数，例如：${mainPrefix}clear_sticker 100` });
+          return;
+        }
+        const countArg = parseInt(args[0], 10);
         if (isNaN(countArg) || countArg < 1) {
           await msg.edit({
             text: `❌ 请输入有效的贴纸数量，例如：${mainPrefix}clear_sticker 100`
@@ -70,6 +60,15 @@ class ClearStickerPlugin extends Plugin {
         maxCount = Math.min(countArg, 2000);
       }
 
+      if (!msg.peerId || !(msg.peerId instanceof Api.PeerChat || msg.peerId instanceof Api.PeerChannel)) {
+        await msg.edit({ text: "❌ 此命令只能在群组中使用。" });
+        return;
+      }
+      const client = await getGlobalClient();
+      if (!client) {
+        await msg.edit({ text: "❌ 客户端未初始化" });
+        return;
+      }
       const chatId = msg.peerId;
       
       await msg.edit({
@@ -178,8 +177,8 @@ class ClearStickerPlugin extends Plugin {
 
 
       if (deletedCount > 0) {
-        const resultText = maxCount === Number.MAX_SAFE_INTEGER 
-          ? `✅ 清理完成！\n共删除了 ${deletedCount} 条贴纸消息。`
+        const resultText = deletedCount >= maxCount
+          ? `✅ 已删除 ${deletedCount} 条贴纸消息（已达本次上限 ${maxCount}，群内可能还有，需再跑一次）。`
           : `✅ 清理完成！\n已删除 ${deletedCount} 条贴纸消息。`;
         
         try {

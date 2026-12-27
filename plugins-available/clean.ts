@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { safeGetMe } from "@utils/authGuards";
 // file name: clean.ts
 import { Plugin } from "@utils/pluginBase";
@@ -21,6 +21,8 @@ const sleep = (ms: number): Promise<void> =>
 const HELP_TEXT = `🧹 <b>清理工具 Pro</b>
 
 <b>📝 功能概述:</b>
+• deleted 类无 rm 只预览；blocked 类无后缀立即执行，先看用 search
+• 与 clean_member（按条件清群成员）、clear_sticker（清群贴纸）分工不同
 • <b>删除账号清理</b>: 扫描并清理已注销/删除的账号
 • <b>拉黑用户清理</b>: 解除双向拉黑状态
 • <b>被封禁实体解封</b>: 解封群组中被封禁的用户/频道/群组
@@ -28,18 +30,20 @@ const HELP_TEXT = `🧹 <b>清理工具 Pro</b>
 <b>🔧 命令列表:</b>
 
 <u>删除账号清理:</u>
-• <code>${mainPrefix}clean deleted pm</code> - 扫描私聊中的已注销账号
-• <code>${mainPrefix}clean deleted pm rm</code> - 扫描并删除已注销账号的私聊
-• <code>${mainPrefix}clean deleted member</code> - 扫描群组中的已注销账号
-• <code>${mainPrefix}clean deleted member rm</code> - 扫描并清理群组已注销账号
+• <code>${mainPrefix}clean deleted-pm</code> - 扫描私聊中的已注销账号（只预览）
+• <code>${mainPrefix}clean deleted-pm rm</code> - 扫描并删除已注销账号的私聊
+• <code>${mainPrefix}clean deleted-member</code> - 扫描群组中的已注销账号（只预览）
+• <code>${mainPrefix}clean deleted-member rm</code> - 扫描并清理群组已注销账号
 
 <u>拉黑用户清理:</u>
-• <code>${mainPrefix}clean blocked pm</code> - 清理拉黑用户（智能模式）
-• <code>${mainPrefix}clean blocked pm all</code> - 清理所有拉黑用户（全量模式）
+• <code>${mainPrefix}clean blocked-pm search</code> - 预览拉黑用户（只看不解）
+• <code>${mainPrefix}clean blocked-pm</code> - 清理拉黑用户（智能模式，立即执行）
+• <code>${mainPrefix}clean blocked-pm all</code> - 清理所有拉黑用户（全量模式）
 
 <u>被封禁实体解封:</u>
-• <code>${mainPrefix}clean blocked member</code> - 解封自己封禁的实体
-• <code>${mainPrefix}clean blocked member all</code> - 解封所有被封禁的实体
+• <code>${mainPrefix}clean blocked-member search</code> - 预览群组被封实体（只看不解）
+• <code>${mainPrefix}clean blocked-member</code> - 解封自己封禁的实体（立即执行）
+• <code>${mainPrefix}clean blocked-member all</code> - 解封所有被封禁的实体（含他人封的）
 
 <u>帮助信息:</u>
 • <code>${mainPrefix}clean</code> / <code>${mainPrefix}clean help</code> - 查看本帮助
@@ -95,7 +99,7 @@ class CleanPlugin extends Plugin {
       const subCommand = parts[1]?.toLowerCase();
 
       // 显示帮助
-      if (!subCommand || subCommand === "help" || subCommand === "h") {
+      if (!subCommand || subCommand === "help") {
         await this.editMessage(msg, HELP_TEXT);
         return;
       }
@@ -109,6 +113,16 @@ class CleanPlugin extends Plugin {
           break;
         case "blocked":
           await this.handleBlockedClean(client, msg, parts);
+          break;
+        case "deleted-pm":
+        case "deleted-member":
+          await this.handleDeletedClean(client, msg,
+            [parts[0], "deleted", subCommand.slice("deleted-".length), ...parts.slice(2)]);
+          break;
+        case "blocked-pm":
+        case "blocked-member":
+          await this.handleBlockedClean(client, msg,
+            [parts[0], "blocked", subCommand.slice("blocked-".length), ...parts.slice(2)]);
           break;
         default:
           await this.sendError(msg, `未知子命令: ${htmlEscape(subCommand)}`);
@@ -130,6 +144,14 @@ class CleanPlugin extends Plugin {
       return;
     }
 
+    if (operation !== undefined && operation !== "rm") {
+      await this.sendError(msg, `未知参数: ${htmlEscape(operation)}（deleted 类只支持无后缀预览或 rm 执行）`);
+      return;
+    }
+    if (parts.length > 4) {
+      await this.sendError(msg, "参数过多");
+      return;
+    }
     switch (action) {
       case "pm":
         await this.cleanDeletedPM(client, msg, operation === "rm");
@@ -153,12 +175,20 @@ class CleanPlugin extends Plugin {
       return;
     }
 
+    if (mode !== undefined && mode !== "all" && mode !== "search") {
+      await this.sendError(msg, `未知参数: ${htmlEscape(mode)}（blocked 类只支持无后缀执行、all 全量或 search 预览）`);
+      return;
+    }
+    if (parts.length > 4) {
+      await this.sendError(msg, "参数过多");
+      return;
+    }
     switch (action) {
       case "pm":
-        await this.cleanBlockedPM(client, msg, mode === "all");
+        await this.cleanBlockedPM(client, msg, mode === "all", mode === "search");
         break;
       case "member":
-        await this.unblockMember(client, msg, mode === "all");
+        await this.unblockMember(client, msg, mode === "all", mode === "search");
         break;
       default:
         await this.sendError(msg, `未知类型: ${htmlEscape(action)}`);
@@ -364,10 +394,12 @@ class CleanPlugin extends Plugin {
   }
 
   // 拉黑用户清理：先分页收集全部目标，再逐个解封，避免边删边分页跳人
-  private async cleanBlockedPM(client: any, msg: Api.Message, includeAll: boolean = false): Promise<void> {
+  private async cleanBlockedPM(client: any, msg: Api.Message, includeAll: boolean = false, previewOnly: boolean = false): Promise<void> {
     this.blockedCleanupStartTime = Date.now();
     await this.editMessage(msg,
-      `🧹 开始清理拉黑用户\n\n模式: ${includeAll ? '全量清理' : '智能清理'}`);
+      previewOnly
+        ? "🔍 正在预览拉黑用户（只看不解）..."
+        : `🧹 开始清理拉黑用户\n\n模式: ${includeAll ? '全量清理' : '智能清理'}`);
 
     let success = 0, failed = 0, skipped = 0;
     let consecutiveErrors = 0;
@@ -405,8 +437,19 @@ class CleanPlugin extends Plugin {
     }
     if (totalUsers === 0) totalUsers = collected.size;
 
+    if (previewOnly) {
+      const all = Array.from(collected.values());
+      const smartSkip = all.filter((u: any) => u.bot || u.scam || u.fake).length;
+      const names = all.slice(0, 15).map((u: any) =>
+        `• ${htmlEscape(u.firstName || u.username || "用户")} (<code>${u.id}</code>)${u.bot ? " 🤖" : ""}${u.scam ? " ⚠️scam" : ""}${u.fake ? " ⚠️fake" : ""}`);
+      await this.editMessage(msg,
+        `🔍 <b>拉黑用户预览（未执行）</b>\n\n共 ${all.length} 个；智能模式将跳过 bot/scam/fake 共 ${smartSkip} 个、实际解 ${all.length - smartSkip} 个；all 模式解全部。\n\n${names.join("\n")}${all.length > 15 ? `\n... 以及其他 ${all.length - 15} 个` : ""}\n\n💡 执行：<code>${mainPrefix}clean blocked-pm</code>（智能）或 <code>${mainPrefix}clean blocked-pm all</code>（全量）`);
+      return;
+    }
+
     // 阶段二：对收集到的目标逐个解封
     const targets = Array.from(collected.values());
+    await this.editMessage(msg, `🧹 将处理 ${targets.length} 个拉黑用户${includeAll ? "（全量）" : "（智能，跳过 bot/scam/fake）"}...`);
     let processedUsers = 0;
     for (const user of targets) {
       processedUsers++;
@@ -449,7 +492,7 @@ class CleanPlugin extends Plugin {
   }
 
   // 群组解封
-  private async unblockMember(client: any, msg: Api.Message, includeAll: boolean = false): Promise<void> {
+  private async unblockMember(client: any, msg: Api.Message, includeAll: boolean = false, previewOnly: boolean = false): Promise<void> {
     if (!msg.isChannel && !msg.isGroup) {
       await this.sendError(msg, "此命令只能在群组中使用");
       return;
@@ -470,6 +513,13 @@ class CleanPlugin extends Plugin {
       bannedUsers = bannedUsers.filter((u: any) => u.kickedBy === myId);
     }
     
+    if (previewOnly) {
+      const names = bannedUsers.slice(0, 15).map((e: any) =>
+        `• ${htmlEscape(e.firstName || e.title || "实体")} (<code>${e.id}</code>) [${htmlEscape(e.type || "")}]`);
+      await this.editMessage(msg,
+        `🔍 <b>被封实体预览（未执行）</b>\n\n自己封的 ${bannedUsers.length} 个（search 按智能口径统计）。\n\n${names.join("\n")}${bannedUsers.length > 15 ? `\n... 以及其他 ${bannedUsers.length - 15} 个` : ""}\n\n💡 执行：<code>${mainPrefix}clean blocked-member</code>（只解自己封的）或 <code>${mainPrefix}clean blocked-member all</code>（含他人封的）`);
+      return;
+    }
     if (bannedUsers.length === 0) {
       await this.editMessage(msg, "ℹ️ 没有找到需要解封的实体");
       await sleep(3000);

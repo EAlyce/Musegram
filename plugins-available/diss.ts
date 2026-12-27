@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Plugin } from "@utils/pluginBase";
 import { getPrefixes } from "@utils/pluginManager";
 import { Api } from "teleproto";
@@ -23,6 +23,11 @@ class DissPlugin extends Plugin {
    * 处理diss命令
    */
   private async handleDiss(msg: Api.Message): Promise<void> {
+    const args = (msg.message || "").trim().split(/\s+/).slice(1).filter(Boolean);
+    if (args.length > 0) {
+      await msg.edit({ text: `❌ 本命令无参数，直接发送 <code>${mainPrefix}diss</code>`, parseMode: "html" });
+      return;
+    }
     try {
       // 发送等待消息
       await msg.edit({ text: "🔄 正在获取儒雅随和语录..." });
@@ -31,14 +36,14 @@ class DissPlugin extends Plugin {
       for (let attempt = 1; attempt <= 5; attempt++) {
         try {
           const response = await axios.get("https://api.oddfar.com/yl/q.php?c=1009&encode=text", {
-            timeout: 10000, // 10秒超时
+            timeout: 5000, // 单次 5 秒超时，总等待有上限
             headers: {
               'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
             }
           });
 
           if (response.status === 200 && response.data) {
-            const dissText = response.data.toString().trim();
+            const dissText = response.data.toString().trim().slice(0, 4000);
             
             if (dissText && dissText.length > 0) {
               // 成功获取到语录，发送结果
@@ -55,7 +60,8 @@ class DissPlugin extends Plugin {
           
           // 如果不是最后一次尝试，等待一下再重试
           if (attempt < 5) {
-            await new Promise(resolve => setTimeout(resolve, 1000));
+            // 指数退避：0.5s / 1s / 2s / 4s
+            await new Promise(resolve => setTimeout(resolve, 500 * 2 ** (attempt - 1)));
           }
         }
       }

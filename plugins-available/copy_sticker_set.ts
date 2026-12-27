@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Plugin } from "@utils/pluginBase";
 import { getGlobalClient, tryGetCurrentGenerationContext } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -24,9 +24,7 @@ function timeoutAfter(ms: number, message: string, label: string): Promise<never
   });
 }
 
-class CopyStickerSetPlugin extends Plugin {
-
-  description: string = `📦 <b>复制贴纸包</b><br/><br/>
+const help_text = `📦 <b>复制贴纸包</b><br/><br/>
 <b>命令格式</b><br/>
 • <code>${mainPrefix}copy_sticker_set ＜贴纸包＞ [自定义名称] [limit=数字]</code><br/>
 • <code>${mainPrefix}css ＜贴纸包＞ [自定义名称] [limit=数字]</code><br/><br/>
@@ -44,6 +42,12 @@ class CopyStickerSetPlugin extends Plugin {
 • 如不指定名称，将使用原贴纸包名称<br/>
 • 支持静态和动态贴纸包<br/>
 • 平台限制：最多允许 120 张（超过将报错）`;
+
+class CopyStickerSetPlugin extends Plugin {
+  private busy = false;
+
+
+  description: string = help_text;
   
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     "copy_sticker_set": this.handleCopyStickerSet.bind(this),
@@ -51,6 +55,19 @@ class CopyStickerSetPlugin extends Plugin {
   };
 
   private async handleCopyStickerSet(msg: Api.Message): Promise<void> {
+    if (this.busy) {
+      await msg.edit({ text: "⏳ 已有复制任务在进行中，等它完成再发下一条" });
+      return;
+    }
+    this.busy = true;
+    try {
+      await this.doCopyStickerSet(msg);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async doCopyStickerSet(msg: Api.Message): Promise<void> {
     const client = await getGlobalClient();
     
     if (!client) {
@@ -67,31 +84,7 @@ class CopyStickerSetPlugin extends Plugin {
       const args = parts.slice(1); // 移除命令部分
       
       if (args.length === 0) {
-        await msg.edit({
-           text: "📋 <b>复制贴纸包使用说明</b><br/><br/>" +
-                 "<b>命令格式</b><br/>" +
-                 `<code>${mainPrefix}copy_sticker_set ＜贴纸包＞ [自定义名称] [limit=数字]</code><br/>` +
-                 `<code>${mainPrefix}css ＜贴纸包＞ [自定义名称] [limit=数字]</code><br/><br/>` +
-                 "<b>参数说明</b><br/>" +
-                 "• <code>＜贴纸包＞</code> - 贴纸包链接或短名称（必填）<br/>" +
-                 "• <code>[自定义名称]</code> - 新贴纸包的标题（可选）<br/>" +
-                 "• <code>[limit=数字]</code> - 限制复制数量（最大 120，默认 100）<br/><br/>" +
-                 "<b>使用示例</b><br/>" +
-                 "1. 使用完整链接：<br/>" +
-                 `   <code>${mainPrefix}copy_sticker_set https://t.me/addstickers/example</code><br/><br/>` +
-                 "2. 使用短名称：<br/>" +
-                 `   <code>${mainPrefix}copy_sticker_set example_stickers</code><br/><br/>` +
-                 "3. 自定义新贴纸包名称：<br/>" +
-                 `   <code>${mainPrefix}copy_sticker_set example_stickers 我的专属贴纸包</code><br/><br/>` +
-                 "4. 指定数量上限：<br/>" +
-                 `   <code>${mainPrefix}css example_stickers 我的专属贴纸包 limit=80</code><br/><br/>` +
-                 "<b>注意事项</b><br/>" +
-                 "• 复制的贴纸包将保存到你的账户中<br/>" +
-                 "• 如不指定名称，将使用原贴纸包名称<br/>" +
-                 "• 支持静态和动态贴纸包<br/>" +
-                 "• 平台限制：最多允许 120 张（超过将报错）",
-           parseMode: "html"
-         });
+        await msg.edit({ text: help_text, parseMode: "html" });
         return;
       }
 
@@ -102,6 +95,13 @@ class CopyStickerSetPlugin extends Plugin {
       let restArgs = args.slice(1);
       const restArgsFiltered: string[] = [];
       for (const token of restArgs) {
+        if (/^limit=/i.test(token) && !/^limit=\d+$/i.test(token)) {
+          await msg.edit({
+            text: `<b>❌ 参数错误</b><br/><br/>limit 写法无效：<code>${htmlEscape(token)}</code>，请使用 <code>limit=正整数</code>（最大120）`,
+            parseMode: "html"
+          });
+          return;
+        }
         const m = token.match(/^limit=(\d+)$/i);
         if (m) {
           const v = parseInt(m[1], 10);
@@ -221,10 +221,12 @@ class CopyStickerSetPlugin extends Plugin {
           continue;
         }
 
-        // 更新进度
-        await msg.edit({
-          text: `📦 贴纸包：${htmlEscape(originalSet.title)}\n🎯 处理贴纸 ${i + 1}/${processStickers.length}...`
-        });
+        // 更新进度（每 10 张一次，避免限流）
+        if ((i + 1) % 10 === 0 || i + 1 === processStickers.length) {
+          await msg.edit({
+            text: `📦 贴纸包：${htmlEscape(originalSet.title)}\n🎯 处理贴纸 ${i + 1}/${processStickers.length}...`
+          }).catch(() => {});
+        }
 
         try {
           let emoji = "🙂";

@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.0
+// @musegram-plugin-version: 1.1.1
 import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { createDirectoryInAssets } from "@utils/pathHelpers";
 import { openStore, type Store } from "@utils/lowdbStore";
@@ -55,8 +55,10 @@ function applyPanelConfig(patch: Record<string, unknown>): void {
     panelConfig.header = patch.header.trim().slice(0, 100);
   }
   if (typeof patch.skip_bots === "boolean") panelConfig.skip_bots = patch.skip_bots;
-  const num = (v: unknown, min: number, max: number) =>
-    typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.round(v))) : null;
+  const num = (v: unknown, min: number, max: number) => {
+    const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
+    return typeof n === "number" && Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : null;
+  };
   const split = num(patch.split_length, 500, 4000);
   if (split !== null) panelConfig.split_length = split;
   const interval = num(patch.send_interval_ms, 0, 5000);
@@ -95,11 +97,12 @@ const help_text = `📢 <b>AtAll</b>
 • 智能消息分割
 
 🔧 <b>使用方法:</b>
-• <code>${getPrefixes()[0]}atall</code> - @群组中的所有成员（无参数；标题、跳过机器人、分条长度与间隔在面板配置）
+• <code>${getPrefixes()[0]}atall</code> - @群组中的所有成员（无参数，带参数报错不召唤；标题、跳过机器人、分条长度与间隔在面板配置）
+• <code>${getPrefixes()[0]}atall help</code> - 查看本帮助
 
 ⚠️ <b>注意事项:</b>
 • 极大封号风险，后果自负
-• 大群组中可能会生成很多条消息
+• 大群组中可能会生成很多条消息；成员列表以 Telegram 返回为准，超大群可能取不全
 • 一般来说你可以通过置顶消息来提醒所有人的`;
 
 class AtAllPlugin extends Plugin {
@@ -116,12 +119,16 @@ class AtAllPlugin extends Plugin {
       { key: "usage", label: "召唤方式", type: "status", description: "在目标群内发送命令，面板不直接召唤" },
       { key: "header", label: "消息标题", type: "string", maxLength: 100 },
       { key: "skip_bots", label: "跳过机器人", type: "boolean" },
-      { key: "split_length", label: "单条最大字符", type: "number", min: 500, max: 4000 },
-      { key: "send_interval_ms", label: "分条发送间隔（毫秒）", type: "number", min: 0, max: 5000 },
+      { key: "split_length", label: "单条最大字符", type: "string", placeholder: "点选",
+        pickOptions: [{ value: "1000", label: "1000" }, { value: "2000", label: "2000" }, { value: "3500", label: "3500" }, { value: "4000", label: "4000" }], pickManualLabel: "手动输入字符数（500-4000）…" },
+      { key: "send_interval_ms", label: "分条发送间隔（毫秒）", type: "string", placeholder: "点选",
+        pickOptions: [{ value: "0", label: "0" }, { value: "500", label: "500" }, { value: "1000", label: "1000" }, { value: "2000", label: "2000" }], pickManualLabel: "手动输入毫秒（0-5000）…" },
     ],
     getValues: async (): Promise<Record<string, unknown>> => {
       await ensurePanelConfig();
-      return { usage: `${getPrefixes()[0]}atall`, ...panelConfig };
+      return { usage: `${getPrefixes()[0]}atall`, ...panelConfig,
+        split_length: String(panelConfig.split_length),
+        send_interval_ms: String(panelConfig.send_interval_ms) };
     },
     setValues: async (patch: Record<string, unknown>): Promise<void> => {
       await ensurePanelConfig();
@@ -133,6 +140,15 @@ class AtAllPlugin extends Plugin {
   cmdHandlers = {
     atall: async (msg: Api.Message) => {
       try {
+        const args = (msg.message || "").trim().split(/\s+/).slice(1).filter(Boolean);
+        if (args.length === 1 && args[0].toLowerCase() === "help") {
+          await msg.edit({ text: help_text, parseMode: "html" });
+          return;
+        }
+        if (args.length > 0) {
+          await msg.edit({ text: `❌ 本命令无参数，带参数不召唤。直接发送 <code>${getPrefixes()[0]}atall</code>`, parseMode: "html" });
+          return;
+        }
         await ensurePanelConfig();
         const client = await getGlobalClient();
         if (!client) {

@@ -1,6 +1,6 @@
-// @musegram-plugin-version: 1.0.2
+// @musegram-plugin-version: 1.0.3
 import * as path from "path";
-import { Plugin } from "@utils/pluginBase";
+import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import sharp from "sharp";
 import axios from "axios";
 import { Api } from "teleproto";
@@ -106,17 +106,18 @@ async function loadConfigResource(url: string, forceUpdate = false) {
   parseAndSetConfig(content);
 }
 
-loadConfigResource(baseConfigURL).catch(() => {
-  console.log("初始配置加载失败，将在首次使用时重试");
-});
+// 配置懒加载：首次命令/面板刷新时才拉取，import 无网络副作用
 
-async function sendStickerList(msg: Api.Message) {
-  const stickerList = Object.keys(config)
+function formatStickerList(): string {
+  return Object.keys(config)
     .sort((a, b) => a.localeCompare(b))
     .map((key) => `${key} - ${config[key].name}`)
     .join("\n");
+}
+
+async function sendStickerList(msg: Api.Message) {
   await msg.edit({
-    text: `当前表情包：\n${stickerList}`,
+    text: `当前表情包：\n${formatStickerList()}`,
   });
 }
 
@@ -396,12 +397,8 @@ async function handleSetCommand(params: {
     text: "强制更新表情包配置中，请稍等...",
   });
   await loadConfigResource(url, true);
-  const stickerList = Object.keys(config)
-    .sort((a, b) => a.localeCompare(b))
-    .map((key) => `${key} - ${config[key].name}`)
-    .join("\n");
   await msg.edit({
-    text: `✅ 已强制更新表情包配置\n当前表情包：\n${stickerList}`,
+    text: `✅ 已强制更新表情包配置\n当前表情包：\n${formatStickerList()}`,
   });
 }
 
@@ -433,12 +430,8 @@ const fn = async (
     const stickerName = args[0];
     const entrys = Object.keys(config);
     if (!entrys.includes(stickerName)) {
-      const stickerList = entrys
-        .sort((a, b) => a.localeCompare(b))
-        .map((key) => `${key} - ${config[key].name}`)
-        .join("\n");
       await msg.edit({
-        text: `找不到 ${stickerName} 该表情包，目前可用表情包如下:\n${stickerList}`,
+        text: `找不到 ${stickerName} 该表情包，目前可用表情包如下:\n${formatStickerList()}`,
       });
       return;
     }
@@ -464,6 +457,34 @@ ${mainPrefix}eat set</pre>
 class EatPlugin extends Plugin {
 
   description: string = `${help_text}`;
+
+  private panelResult = "";
+
+  panelAdapter: PanelSettingsAdapter = {
+    id: "eat",
+    title: "eat 头像表情包",
+    description: "配置状态与刷新；生成仍回复消息用 eat/eat2，set 命令保留兼容。",
+    category: "插件配置",
+    icon: "🍽️",
+    getSchema: (): PanelSettingField[] => [
+      { key: "status", label: "表情配置", type: "status" },
+      { key: "source", label: "配置来源", type: "status" },
+      { key: "refresh", label: "刷新配置", type: "action", actionLabel: "刷新",
+        description: "重新拉取默认配置（与 eat set 同一内存配置）" },
+    ],
+    getValues: async (): Promise<Record<string, unknown>> => ({
+      status: Object.keys(config).length ? `已加载 ${Object.keys(config).length} 个表情` : "未加载（首次使用时拉取）",
+      source: baseConfigURL,
+      __action_result: this.panelResult,
+      __reload_schema: true,
+    }),
+    setValues: async (patch: Record<string, unknown>): Promise<void> => {
+      if (patch.__action === "refresh") {
+        await loadConfigResource(baseConfigURL, true);
+        this.panelResult = `✅ 已刷新，共 ${Object.keys(config).length} 个表情`;
+      }
+    },
+  };
 
   cleanup(): void {
     assetBufferCache.clear();

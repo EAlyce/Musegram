@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.0
+// @musegram-plugin-version: 1.1.1
 import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { getPrefixes } from "@utils/pluginManager";
 import { getGlobalClient, type GenerationContext } from "@utils/runtimeManager";
@@ -11,6 +11,33 @@ import { safeGetMe } from "@utils/authGuards";
 const prefixes = getPrefixes();
 const mainPrefix = prefixes[0];
 
+/** 会话键：带标记的 peer id（与面板点选的对话 ID 一致）。
+ * 旧版用 msg.peerId.toString()，对 Peer 对象恒为 "[object Object]"，
+ * 所有聊天的单聊设置实际共用一键、等效全局，loadExistingSettings 中等价迁移。 */
+function chatKeyOf(msg: Api.Message): string {
+  const peer: any = msg.peerId;
+  if (peer?.userId !== undefined) return String(peer.userId);
+  if (peer?.channelId !== undefined) return `-100${peer.channelId}`;
+  if (peer?.chatId !== undefined) return `-${peer.chatId}`;
+  return String((msg as any).chatId ?? "");
+}
+
+
+const HELP_TEXT = `🕒 <b>定时自动删除消息</b><br/><br/>
+<b>命令</b>（本插件按聊天删自己全部消息；只删命令消息用 autodelcmd）<br/>
+• <code>${mainPrefix}autodel [时间] [global]</code> 设置自动删除<br/>
+• <code>${mainPrefix}autodel list</code> 查看当前设置<br/>
+• <code>${mainPrefix}autodel cancel [global]</code> 取消设置<br/><br/>
+<b>时间格式</b><br/>
+• 数字与单位连写：<code>30seconds</code>、<code>5minutes</code>、<code>2hours</code>、<code>1days</code><br/>
+• 简写：<code>30s</code>、<code>5m</code>、<code>2h</code>、<code>1d</code><br/>
+• 中文：<code>30秒</code>、<code>5分</code>/<code>5分钟</code>、<code>2小时</code>/<code>2时</code>、<code>1天</code><br/><br/>
+<b>示例</b><br/>
+• <code>${mainPrefix}autodel 30s</code><br/>
+• <code>${mainPrefix}autodel 5分钟 global</code>（设置全局）<br/><br/>
+<b>⚠️ 安全说明</b><br/>
+• 只会删除您自己发送的消息<br/>
+• 最小删除时间为5秒`;
 
 class AutoDelPlugin extends Plugin {
   cleanup(): void {
@@ -25,24 +52,13 @@ class AutoDelPlugin extends Plugin {
     this.initPromise = null;
   }
 
-  description: string = `🕒 <b>定时自动删除消息</b><br/><br/>
-<b>命令</b><br/>
-• <code>${mainPrefix}autodel [时间] [global]</code> 设置自动删除<br/>
-• <code>${mainPrefix}autodel l</code> 查看当前设置<br/>
-• <code>${mainPrefix}autodel cancel [global]</code> 取消设置<br/><br/>
-<b>时间格式</b><br/>
-• 数字与单位连写：<code>30seconds</code>、<code>5minutes</code>、<code>2hours</code>、<code>1days</code><br/>
-• 简写：<code>30s</code>、<code>5m</code>、<code>2h</code>、<code>1d</code><br/>
-• 中文：<code>30秒</code>、<code>5分</code>/<code>5分钟</code>、<code>2小时</code>/<code>2时</code>、<code>1天</code><br/><br/>
-<b>示例</b><br/>
-• <code>${mainPrefix}autodel 30s</code><br/>
-• <code>${mainPrefix}autodel 5分钟 global</code>（设置全局）<br/><br/>
-<b>⚠️ 安全说明</b><br/>
-• 只会删除您自己发送的消息<br/>
-• 最小删除时间为5秒`;
+  description: string = HELP_TEXT;
   private db: Database.Database | null = null;
   private settings: Map<string, number> = new Map();
   private lifecycle: GenerationContext | null = null;
+  private panelChat = "";
+  private panelChatSeconds = "300";
+  private panelResult = "";
   private initPromise: Promise<void> | null = null;
 
   async setup(context: { lifecycle: GenerationContext }): Promise<void> {
@@ -79,10 +95,18 @@ class AutoDelPlugin extends Plugin {
     getSchema: (): PanelSettingField[] => [
       { key: "global_status", label: "全局设置", type: "status" },
       { key: "chat_count", label: "已单独配置的聊天", type: "status" },
-      { key: "global_seconds", label: "全局自动删除（秒）", type: "number", min: 0, max: 604800,
+      { key: "global_seconds", label: "全局自动删除（秒）", type: "string", placeholder: "点选秒数",
+        pickOptions: ["0", "30", "300", "3600", "86400"].map((v) => ({ value: v, label: v === "0" ? "0（取消全局）" : `${v} 秒` })),
+        pickManualLabel: "手动输入秒数（0 或 5-604800）…",
         description: "0=取消全局；开启时最少 5 秒，只删自己发送的消息" },
       { key: "chat_list", label: "各聊天设置（只读）", type: "textarea", readonly: true, maxLength: 10000,
-        description: "每行 聊天ID：秒数；改单个聊天请在该聊天内用命令" },
+        description: "每行 聊天ID：秒数" },
+      { key: "chat_pick", label: "单个聊天", type: "string", placeholder: "点选聊天", pickSource: "chats",
+        pickManualLabel: "手动输入聊天 ID…", description: "与下方秒数配合，点应用写入该聊天设置（覆盖全局）" },
+      { key: "chat_seconds", label: "该聊天自动删除（秒）", type: "string", placeholder: "点选秒数",
+        pickOptions: ["0", "30", "300", "3600", "86400"].map((v) => ({ value: v, label: v === "0" ? "0（取消该聊天）" : `${v} 秒` })),
+        pickManualLabel: "手动输入秒数（0 或 5-604800）…" },
+      { key: "chat_apply", label: "应用到该聊天", type: "action", actionLabel: "应用" },
     ],
     getValues: async (): Promise<Record<string, unknown>> => {
       await this.ensureDatabase();
@@ -91,15 +115,41 @@ class AutoDelPlugin extends Plugin {
       return {
         global_status: globalSeconds ? `${globalSeconds} 秒` : "未设置",
         chat_count: `${chats.length} 个`,
-        global_seconds: globalSeconds,
+        global_seconds: String(globalSeconds),
         chat_list: chats.length
           ? chats.map(([id, sec]) => `${id}：${sec} 秒`).join("\n")
           : "无",
+        chat_pick: this.panelChat,
+        chat_seconds: this.panelChatSeconds,
+        __action_result: this.panelResult,
+        __reload_schema: true,
       };
     },
     setValues: async (patch: Record<string, unknown>): Promise<void> => {
-      if (typeof patch.global_seconds !== "number" || !Number.isFinite(patch.global_seconds)) return;
-      const seconds = Math.round(patch.global_seconds);
+      if (typeof patch.chat_pick === "string") this.panelChat = patch.chat_pick.trim();
+      if (patch.chat_seconds !== undefined) this.panelChatSeconds = String(patch.chat_seconds);
+      if (patch.__action === "chat_apply") {
+        if (!this.panelChat) throw new Error("先点选聊天");
+        const sec = Math.round(Number(this.panelChatSeconds));
+        if (!Number.isFinite(sec) || sec < 0 || sec > 604800 || (sec !== 0 && sec < 5)) {
+          throw new Error("自动删除时间不能少于 5 秒（填 0 取消该聊天）");
+        }
+        await this.ensureDatabase();
+        if (sec === 0) {
+          this.settings.delete(this.panelChat);
+          this.db?.prepare("DELETE FROM autodel_settings WHERE chat_id = ?").run(this.panelChat);
+          this.panelResult = "✅ 已取消该聊天设置";
+        } else {
+          this.settings.set(this.panelChat, sec);
+          this.db?.prepare(
+            "INSERT OR REPLACE INTO autodel_settings (chat_id, seconds) VALUES (?, ?)"
+          ).run(this.panelChat, sec);
+          this.panelResult = `✅ 该聊天 ${sec} 秒后自动删除自己消息`;
+        }
+        return;
+      }
+      if (patch.global_seconds === undefined || !Number.isFinite(Number(patch.global_seconds))) return;
+      const seconds = Math.round(Number(patch.global_seconds));
       // 与命令一致：最小 5 秒；0 表示取消全局
       if (seconds !== 0 && seconds < 5) {
         throw new Error("自动删除时间不能少于 5 秒（填 0 取消全局）");
@@ -153,6 +203,18 @@ class AutoDelPlugin extends Plugin {
       for (const setting of settings) {
         this.settings.set(setting.chat_id, setting.seconds);
       }
+      // 等价迁移旧 "[object Object]" 键：它过去对所有聊天生效且优先于全局，
+      // 故迁移为全局键 "0" 并覆盖旧全局值，行为不变。
+      const legacy = this.settings.get("[object Object]");
+      if (legacy !== undefined) {
+        this.settings.delete("[object Object]");
+        this.settings.set("0", legacy);
+        this.db.prepare("DELETE FROM autodel_settings WHERE chat_id = ?").run("[object Object]");
+        this.db.prepare(
+          "INSERT OR REPLACE INTO autodel_settings (chat_id, seconds) VALUES (?, ?)"
+        ).run("0", legacy);
+        console.log("[autodel] 已将旧单聊设置等价迁移为全局设置");
+      }
     } catch (error) {
       console.error("Failed to load existing settings:", error);
     }
@@ -161,7 +223,7 @@ class AutoDelPlugin extends Plugin {
   private async handleAutoDel(msg: Api.Message): Promise<void> {
     const args = msg.message.split(" ").slice(1);
     
-    if (args.length === 0 || args[0] === "h") {
+    if (args.length === 0 || args[0] === "help") {
       await msg.edit({
         text: this.getHelpText(),
         parseMode: "html"
@@ -169,7 +231,7 @@ class AutoDelPlugin extends Plugin {
       return;
     }
     
-    if (args[0] === "l") {
+    if (args[0] === "list") {
       await this.showAutoDelSettings(msg);
       return;
     }
@@ -195,22 +257,11 @@ class AutoDelPlugin extends Plugin {
   }
 
   private getHelpText(): string {
-    return `📝 <b>定时删除消息帮助</b>\n\n` +
-           `<b>用法：</b>\n` +
-           `• <code>${mainPrefix}autodel [时间] [global]</code> - 设置自动删除\n` +
-           `• <code>${mainPrefix}autodel l</code> - 查看当前设置\n` +
-           `• <code>${mainPrefix}autodel cancel [global]</code> - 取消设置\n\n` +
-           `<b>时间格式：</b>\n` +
-           `• 英文（连写）：30seconds, 5minutes, 2hours, 1days\n` +
-           `• 简写：30s, 5m, 2h, 1d\n` +
-           `• 中文：30秒，5分/5分钟，2小时/2时，1天\n\n` +
-           `<b>示例：</b>\n` +
-           `• <code>${mainPrefix}autodel 30s</code> - 30秒后自动删除\n` +
-           `• <code>${mainPrefix}autodel 5分钟 global</code> - 全局5分钟自动删除`;
+    return HELP_TEXT;
   }
 
   private async showAutoDelSettings(msg: Api.Message): Promise<void> {
-    const chatId = msg.peerId.toString();
+    const chatId = chatKeyOf(msg);
     const globalSeconds = this.settings.get("0");
     const chatSeconds = this.settings.get(chatId);
     
@@ -237,7 +288,7 @@ class AutoDelPlugin extends Plugin {
   }
 
   private async cancelAutoDelSetting(msg: Api.Message, isGlobal: boolean): Promise<void> {
-    const chatId = isGlobal ? "0" : msg.peerId.toString();
+    const chatId = isGlobal ? "0" : chatKeyOf(msg);
     
     if (!this.settings.has(chatId)) {
       await msg.edit({
@@ -262,7 +313,7 @@ class AutoDelPlugin extends Plugin {
   }
 
   private async setAutoDelSetting(msg: Api.Message, seconds: number, isGlobal: boolean): Promise<void> {
-    const chatId = isGlobal ? "0" : msg.peerId.toString();
+    const chatId = isGlobal ? "0" : chatKeyOf(msg);
     
     // 安全限制：最小删除时间为5秒，防止滥用
     if (seconds < 5) {
@@ -296,7 +347,7 @@ class AutoDelPlugin extends Plugin {
       return;
     }
     
-    const chatId = msg.peerId.toString();
+    const chatId = chatKeyOf(msg);
     const globalSeconds = this.settings.get("0");
     const chatSeconds = this.settings.get(chatId);
     

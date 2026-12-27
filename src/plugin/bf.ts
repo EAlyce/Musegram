@@ -1,4 +1,4 @@
-import { Plugin, type PluginRuntimeContext } from "@utils/pluginBase";
+import { Plugin, type PluginRuntimeContext, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import { safeGetMessages } from "@utils/safeGetMessages";
 import { getGlobalClient } from "@utils/runtimeManager";
@@ -314,12 +314,26 @@ async function restoreBackup(extractPath: string): Promise<void> {
   console.log(`恢复完成，原文件备份在: ${currentBackupDir}`);
 }
 
-const help_text = `<code>${mainPrefix}bf</code> 备份 plugins + assets 目录
-<code>${mainPrefix}bf all</code> - 备份整个程序（包含所有文件）
-<code>${mainPrefix}bf set 对话ID</code> - 设置备份发送到的目标对话
+const help_text = `<code>${mainPrefix}bf</code> - 标准备份（plugins + assets）
+<code>${mainPrefix}bf all</code> - 全量备份（整个程序目录，排除 node_modules/.git/session/temp/logs）
+<code>${mainPrefix}bf set 对话ID</code> - 添加备份发送目标（持久）
 <code>${mainPrefix}bf to 对话ID</code> - 仅本次备份发送到目标对话
-<code>${mainPrefix}bf del 对话ID/all</code> - 删除备份发送到的目标对话
-<code>${mainPrefix}hf</code> - 回复 .tar.gz 备份文件消息后发送，恢复备份并自动重载插件（<code>${mainPrefix}hf help</code> 看说明）`;
+<code>${mainPrefix}bf del 对话ID</code> - 删除一个备份发送目标
+<code>${mainPrefix}bf del all</code> - 清空全部备份发送目标（注意与 <code>bf all</code> 全量备份不同）
+<code>${mainPrefix}hf</code> - 回复 .tar.gz 备份文件消息后发送，恢复备份并自动重载插件
+<code>${mainPrefix}hf help</code> - 查看恢复说明
+未知参数只显示本帮助，不执行备份。无发送目标时备份发到收藏夹。`;
+
+/** set/to 共用：解析对话 ID 列表，100 开头频道 ID 自动补负号 */
+function parseTargetIds(raw: string[]): string[] {
+  return raw
+    .join(" ")
+    .replace(/,/g, " ")
+    .split(/\s+/)
+    .filter(Boolean)
+    .filter((id) => /^-?\d+$/.test(id))
+    .map((id) => (/^100\d+$/.test(id) ? `-${id}` : id));
+}
 
 // 插件类
 class BfPlugin extends Plugin {
@@ -355,17 +369,67 @@ class BfPlugin extends Plugin {
 
   description = `\n📦 备份插件\n\n${help_text}
 
-若想实现定时备份, 可安装并使用 <code>${mainPrefix}tpm i acron</code>
+备注（外部插件 acron，非本插件命令）：若想实现定时备份, 可安装并使用 <code>${mainPrefix}tpm i acron</code>
 每天2点自动备份(调用 <code>${mainPrefix}bf</code> 命令)
 
 <pre>${mainPrefix}acron cmd 0 0 2 * * * me 定时备份
 .bf</pre>
 `;
 
+  private panelBackupType = "standard";
+  private panelResult = "";
+
+  panelAdapter: PanelSettingsAdapter = {
+    id: "bf",
+    title: "bf 备份与恢复",
+    description: "备份发送目标点选增删、备份类型二选一；恢复仍回复备份文件用 hf。无目标时发收藏夹。",
+    category: "插件配置",
+    icon: "📦",
+    getSchema: (): PanelSettingField[] => [
+      { key: "targets_status", label: "发送目标", type: "status" },
+      { key: "targets", label: "备份发送目标", type: "tag-list", tagPlaceholder: "手动添加对话ID",
+        pickSource: "chats", description: "点选添加；移除即删除该目标，清空即只发收藏夹" },
+      { key: "backup_type", label: "备份类型", type: "select", default: "standard",
+        options: [
+          { value: "standard", label: "标准备份（plugins + assets）" },
+          { value: "all", label: "全量备份（整个程序目录）" },
+        ] },
+      { key: "backup_now", label: "立即备份", type: "action", actionLabel: "备份",
+        description: "在收藏夹执行 bf 命令，结果与备份文件在收藏夹可见" },
+    ],
+    getValues: async (): Promise<Record<string, unknown>> => {
+      const targets = await ConfigManager.getTargets();
+      return {
+        targets_status: targets.length ? `${targets.length} 个目标` : "无目标（发收藏夹）",
+        targets: targets.join(" "),
+        backup_type: this.panelBackupType,
+        __action_result: this.panelResult,
+        __reload_schema: true,
+      };
+    },
+    setValues: async (patch: Record<string, unknown>): Promise<void> => {
+      if (typeof patch.targets === "string") {
+        const ids = parseTargetIds(patch.targets.split(/\s+/).filter(Boolean));
+        await ConfigManager.setTargets([...new Set(ids)]);
+      }
+      if (patch.backup_type === "standard" || patch.backup_type === "all") {
+        this.panelBackupType = patch.backup_type;
+      }
+      if (patch.__action === "backup_now") {
+        const client = await getGlobalClient();
+        if (!client) throw new Error("Telegram 客户端未初始化");
+        await client.sendMessage("me", {
+          message: this.panelBackupType === "all" ? `${mainPrefix}bf all` : `${mainPrefix}bf`,
+        });
+        this.panelResult = "✅ 已在收藏夹发起备份，结果见收藏夹";
+      }
+    },
+  };
+
   cmdHandlers = {
     bf: async (msg: Api.Message) => {
       const lifecycle = this.getLifecycle();
-      const args = msg.message.slice(1).split(" ").slice(1);
+      const args = (msg.message || "").trim().split(/\s+/).slice(1);
       const cmd = args[0] || "";
 
       // 设置目标
@@ -378,21 +442,7 @@ class BfPlugin extends Plugin {
           return;
         }
 
-        const ids = args
-          .slice(1)
-          .join(" ")
-          .replace(/,/g, " ")
-          .split(/\s+/)
-          .filter(Boolean);
-        const valid = ids
-          .filter((id) => /^-?\d+$/.test(id))
-          .map((id) => {
-            // 自动转换100开头的频道ID为负数
-            if (/^100\d+$/.test(id)) {
-              return `-${id}`;
-            }
-            return id;
-          });
+        const valid = parseTargetIds(args.slice(1));
 
         if (valid.length === 0) {
           await msg.edit({ text: "❌ 无效的聊天ID", parseMode: "html" });
@@ -442,24 +492,22 @@ class BfPlugin extends Plugin {
           });
           return;
         }
-        const ids = args
-          .slice(1)
-          .join(" ")
-          .replace(/,/g, " ")
-          .split(/\s+/)
-          .filter(Boolean)
-          .map((id) => {
-            // 自动转换100开头的频道ID为负数
-            if (/^100\d+$/.test(id)) {
-              return `-${id}`;
-            }
-            return id;
-          });
+        const ids = parseTargetIds(args.slice(1));
         if (ids.length === 0) {
           await msg.edit({ text: "❌ 无效的聊天ID", parseMode: "html" });
           return;
         }
         oneTimeTargets = ids;
+      }
+
+      // 未知参数不落入备份（打错字不打包发送），只回帮助
+      if (cmd !== "" && cmd !== "all" && cmd !== "to") {
+        await msg.edit({ text: help_text, parseMode: "html" });
+        return;
+      }
+      if (cmd === "all" && args.length > 1) {
+        await msg.edit({ text: help_text, parseMode: "html" });
+        return;
       }
 
       // 执行备份
@@ -639,10 +687,10 @@ class BfPlugin extends Plugin {
 
     hf: async (msg: Api.Message) => {
       const lifecycle = this.getLifecycle();
-      const args = msg.message.slice(1).split(" ").slice(1);
+      const args = (msg.message || "").trim().split(/\s+/).slice(1);
       const cmd = args[0] || "";
 
-      if (cmd === "help" || cmd === "帮助") {
+      if (cmd === "help") {
         await msg.edit({
           text:
             "🔄 <b>Musegram 恢复系统</b>\n\n" +

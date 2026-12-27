@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Plugin } from "@utils/pluginBase";
 import { getPrefixes } from "@utils/pluginManager";
 import { Api } from "teleproto";
@@ -14,7 +14,7 @@ const help_text = `💳 <b>BIN 查询</b>
 <b>示例：</b>
 • <code>${mainPrefix}bin 415042</code>
 
-<b>数据源：</b> Bincheck 优先，Binlist 备用`;
+<b>数据源：</b> Bincheck 优先（只用前 6 位），Binlist 备用（用全部位数补全）。查询会把卡头发送到这两个外部站点。`;
 
 // 显示优化
 function formatScheme(s: any): string {
@@ -134,15 +134,19 @@ class BinPlugin extends Plugin {
       const line = msg.text?.trim()?.split(/\r?\n/g)?.[0] || "";
       const args = line.split(/\s+/) || [];
       const [, ...rest] = args;
-      if (rest.length === 0 || /^h(elp)?$/i.test(rest[0])) {
+      if (rest.length === 0 || (rest.length === 1 && rest[0].toLowerCase() === "help")) {
         await msg.edit({ text: help_text, parseMode: "html" });
         return;
       }
-      if (rest[1] && /^h(elp)?$/i.test(rest[1])) {
-        await msg.edit({ text: help_text, parseMode: "html" });
+      if (rest.length > 1) {
+        await msg.edit({ text: `❌ 参数过多，只需一个 6-8 位卡头\n\n${help_text}`, parseMode: "html" });
         return;
       }
-      const bin = (rest[0] || "").replace(/\D/g, "");
+      const bin = rest[0] || "";
+      if (!/^\d+$/.test(bin)) {
+        await msg.edit({ text: `❌ 无效BIN：<code>${htmlEscape(bin)}</code>\n需6-8位纯数字`, parseMode: "html" });
+        return;
+      }
       if (bin.length < 6 || bin.length > 8) {
         await msg.edit({ text: `❌ 无效BIN：<code>${htmlEscape(rest[0] || "")}</code>\n需6-8位数字`, parseMode: "html" });
         return;
@@ -184,7 +188,8 @@ class BinPlugin extends Plugin {
           `💸货币：${htmlEscape(currencyLine)}\n` +
           `🏦银行：${htmlEscape(bankLine)}\n\n` +
           `💰预付卡：${prepaid}\n` +
-          `🧾商业卡：${businessMark}`;
+          `🧾商业卡：${businessMark}\n\n` +
+          `📡来源：${bc.scheme || bc.bank || bc.country ? `Bincheck（前6位）+ Binlist（${bin.length}位）` : `Binlist（${bin.length}位，Bincheck 无结果）`}`;
         await msg.edit({ text: txt, parseMode: "html" });
       } catch (e: any) {
         if (e?.response?.status === 404) {

@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.0
+// @musegram-plugin-version: 1.1.1
 import { getPrefixes } from "@utils/pluginManager";
 import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { createDirectoryInAssets } from "@utils/pathHelpers";
@@ -35,13 +35,14 @@ const help_text = `👮 <b>一键 AT 管理员</b>
 <b>⚠️ 注意事项:</b>
 • 仅限群组使用，私聊无效
 • 需要获取群组管理员权限
-• 召唤后删除命令消息（面板可关）
+• 召唤后是否删除命令消息由面板开关决定（新装默认关，存量保留原设置）
+• <code>help</code> 是保留字：附言恰为 help 时显示帮助，不召唤
 • 支持回复消息时召唤管理员`;
 
 // ==================== 面板配置（默认值与原硬编码一致） ====================
 const PANEL_DEFAULTS = {
   default_message: "召唤本群所有管理员",
-  delete_command: true,
+  delete_command: false, // 新装默认关；存量 panel_config 原值保留
   delete_delay_sec: 3,
   chunk_max_count: 25,
   chunk_max_length: 3500,
@@ -56,8 +57,10 @@ function applyPanelConfig(patch: Record<string, unknown>): void {
     panelConfig.default_message = patch.default_message.trim().slice(0, 200);
   }
   if (typeof patch.delete_command === "boolean") panelConfig.delete_command = patch.delete_command;
-  const num = (v: unknown, min: number, max: number) =>
-    typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.round(v))) : null;
+  const num = (v: unknown, min: number, max: number) => {
+    const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
+    return typeof n === "number" && Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : null;
+  };
   const delay = num(patch.delete_delay_sec, 0, 60);
   if (delay !== null) panelConfig.delete_delay_sec = delay;
   const count = num(patch.chunk_max_count, 1, 100);
@@ -116,16 +119,24 @@ class AtAdminsPlugin extends Plugin {
     getSchema: (): PanelSettingField[] => [
       { key: "usage", label: "召唤方式", type: "status", description: "在目标群内发送命令，可附带自定义消息" },
       { key: "default_message", label: "默认召唤消息", type: "string", maxLength: 200 },
-      { key: "delete_command", label: "发送后删除命令消息", type: "boolean" },
-      { key: "delete_delay_sec", label: "删除延迟（秒）", type: "number", min: 0, max: 60,
+      { key: "delete_command", label: "发送后删除命令消息", type: "boolean", description: "新装默认关；存量保留原值" },
+      { key: "delete_delay_sec", label: "删除延迟（秒）", type: "string", placeholder: "点选",
+        pickOptions: [{ value: "0", label: "0" }, { value: "3", label: "3" }, { value: "5", label: "5" }, { value: "10", label: "10" }, { value: "30", label: "30" }], pickManualLabel: "手动输入秒数（0-60）…",
         collapseWhen: { key: "delete_command", equals: false } },
-      { key: "chunk_max_count", label: "每条最多人数", type: "number", min: 1, max: 100 },
-      { key: "chunk_max_length", label: "单条最大字符", type: "number", min: 500, max: 4000 },
-      { key: "send_interval_ms", label: "分条发送间隔（毫秒）", type: "number", min: 0, max: 5000 },
+      { key: "chunk_max_count", label: "每条最多人数", type: "string", placeholder: "点选",
+        pickOptions: [{ value: "10", label: "10" }, { value: "25", label: "25" }, { value: "50", label: "50" }, { value: "100", label: "100" }], pickManualLabel: "手动输入人数（1-100）…", description: "与 atall 的区别：atadmins 只召唤管理员，atall 召唤全员" },
+      { key: "chunk_max_length", label: "单条最大字符", type: "string", placeholder: "点选",
+        pickOptions: [{ value: "1000", label: "1000" }, { value: "2000", label: "2000" }, { value: "3500", label: "3500" }, { value: "4000", label: "4000" }], pickManualLabel: "手动输入字符数（500-4000）…" },
+      { key: "send_interval_ms", label: "分条发送间隔（毫秒）", type: "string", placeholder: "点选",
+        pickOptions: [{ value: "0", label: "0" }, { value: "500", label: "500" }, { value: "800", label: "800" }, { value: "1500", label: "1500" }, { value: "3000", label: "3000" }], pickManualLabel: "手动输入毫秒（0-5000）…" },
     ],
     getValues: async (): Promise<Record<string, unknown>> => {
       await ensurePanelConfig();
-      return { usage: `${mainPrefix}atadmins`, ...panelConfig };
+      return { usage: `${mainPrefix}atadmins`, ...panelConfig,
+        delete_delay_sec: String(panelConfig.delete_delay_sec),
+        chunk_max_count: String(panelConfig.chunk_max_count),
+        chunk_max_length: String(panelConfig.chunk_max_length),
+        send_interval_ms: String(panelConfig.send_interval_ms) };
     },
     setValues: async (patch: Record<string, unknown>): Promise<void> => {
       await ensurePanelConfig();
@@ -151,7 +162,7 @@ class AtAdminsPlugin extends Plugin {
 
       try {
         // 明确请求帮助时才显示
-        if (sub === "help" || sub === "h") {
+        if (sub === "help") {
           await msg.edit({
             text: help_text,
             parseMode: "html"

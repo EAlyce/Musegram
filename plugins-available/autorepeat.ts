@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.1
+// @musegram-plugin-version: 1.1.2
 import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { getPrefixes } from "@utils/pluginManager";
 import { getGlobalClient } from "@utils/runtimeManager";
@@ -16,7 +16,7 @@ const mainPrefix = prefixes[0];
 // ==================== 配置常量 ====================
 const CONFIG = {
   CACHE_DB_NAME: "autorepeat.json",  // 修改为 autorepeat.json
-  MESSAGE_AUTO_DELETE: 30,
+  MESSAGE_AUTO_DELETE: 0, // 新装默认关；存量（已有开启群/触发配置且无 panel_config）等价迁移为旧默认 30
 };
 
 // ==================== 帮助文本 ====================
@@ -25,7 +25,7 @@ const HELP_TEXT = `<b>自动复读插件使用说明</b>
 <b>指令列表：</b>
 <code>${mainPrefix}autorepeat on/off</code> - 在群组中使用，开启 / 关闭 当前群组
 <code>${mainPrefix}autorepeat on / off [群组ID / @群组名 / https://t.me/群组名]</code> - 开启指定群组
-<code>${mainPrefix}autorepeat allon</code> - 开启全部群组自动复读
+<code>${mainPrefix}autorepeat allon</code> - 开启全部群组自动复读（影响全部群，开启集合与面板已开启群组同步）
 <code>${mainPrefix}autorepeat alloff</code> - 关闭全部群组自动复读
 <code>${mainPrefix}autorepeat list [页码]</code> - 查看已开启的群组(每页20个)
 <code>${mainPrefix}autorepeat set [时间秒] [人数]</code> - 自定义触发条件（全局生效）(如: ${mainPrefix}autorepeat set 300 5)
@@ -264,6 +264,10 @@ class AutoRepeatManager {
     if (panel && typeof panel.message_auto_delete === "number"
       && Number.isFinite(panel.message_auto_delete)) {
       CONFIG.MESSAGE_AUTO_DELETE = Math.min(3600, Math.max(0, Math.round(panel.message_auto_delete)));
+    } else if (this.enabledGroups.size > 0 || data?.trigger_config || data?.daily_history) {
+      // 存量等价迁移：旧版已用过但未存面板配置，保留旧默认 30 秒并落盘；新装默认关。
+      CONFIG.MESSAGE_AUTO_DELETE = 30;
+      await this.cache.set("panel_config", { message_auto_delete: 30 });
     }
   }
 
@@ -759,13 +763,19 @@ class AutoRepeatPlugin extends Plugin {
     icon: "🔁",
     getSchema: (): PanelSettingField[] => [
       { key: "enabled_count", label: "已开启自动复读的群组", type: "status" },
-      { key: "time_window", label: "触发时间窗口（秒）", type: "number", min: 1, max: 86400 },
-      { key: "min_users", label: "触发最少人数", type: "number", min: 1, max: 1000,
+      { key: "time_window", label: "触发时间窗口（秒）", type: "string", placeholder: "点选秒数",
+        pickOptions: ["60", "180", "300", "600", "1800"].map((v) => ({ value: v, label: `${v} 秒` })),
+        pickManualLabel: "手动输入秒数（1-86400）…" },
+      { key: "min_users", label: "触发最少人数", type: "string", placeholder: "点选人数",
+        pickOptions: ["2", "3", "5", "8", "10"].map((v) => ({ value: v, label: `${v} 人` })),
+        pickManualLabel: "手动输入人数（1-1000）…",
         description: "窗口内不同用户发完全相同内容达到此人数才复读" },
       { key: "enabled_groups", label: "已开启群组", type: "tag-list", tagPlaceholder: "手动添加群组ID", pickSource: "groups",
         description: "点选择添加群组；移除即关闭该群，清空即全部关闭" },
-      { key: "message_auto_delete", label: "结果消息自动删除（秒）", type: "number", min: 0, max: 3600,
-        description: "0=不自动删除" },
+      { key: "message_auto_delete", label: "结果消息自动删除（秒）", type: "string", placeholder: "点选秒数",
+        pickOptions: ["0", "10", "30", "60", "300"].map((v) => ({ value: v, label: v === "0" ? "0（不自动删除）" : `${v} 秒` })),
+        pickManualLabel: "手动输入秒数（0-3600）…",
+        description: "新装默认 0（关）；存量保留原值" },
     ],
     getValues: async (): Promise<Record<string, unknown>> => {
       await AutoRepeatManager.init();
@@ -773,10 +783,10 @@ class AutoRepeatPlugin extends Plugin {
       const groups = AutoRepeatManager.getEnabledGroups();
       return {
         enabled_count: `${groups.length} 个`,
-        time_window: trigger.timeWindow,
-        min_users: trigger.minUsers,
+        time_window: String(trigger.timeWindow),
+        min_users: String(trigger.minUsers),
         enabled_groups: groups.join(" "),
-        message_auto_delete: CONFIG.MESSAGE_AUTO_DELETE,
+        message_auto_delete: String(CONFIG.MESSAGE_AUTO_DELETE),
       };
     },
     setValues: async (patch: Record<string, unknown>): Promise<void> => {
@@ -785,12 +795,12 @@ class AutoRepeatPlugin extends Plugin {
       let timeWindow = trigger.timeWindow;
       let minUsers = trigger.minUsers;
       let triggerChanged = false;
-      if (typeof patch.time_window === "number" && Number.isFinite(patch.time_window)) {
-        timeWindow = Math.min(86400, Math.max(1, Math.round(patch.time_window)));
+      if (patch.time_window !== undefined && Number.isFinite(Number(patch.time_window))) {
+        timeWindow = Math.min(86400, Math.max(1, Math.round(Number(patch.time_window))));
         triggerChanged = true;
       }
-      if (typeof patch.min_users === "number" && Number.isFinite(patch.min_users)) {
-        minUsers = Math.min(1000, Math.max(1, Math.round(patch.min_users)));
+      if (patch.min_users !== undefined && Number.isFinite(Number(patch.min_users))) {
+        minUsers = Math.min(1000, Math.max(1, Math.round(Number(patch.min_users))));
         triggerChanged = true;
       }
       if (triggerChanged) await AutoRepeatManager.setTriggerConfig(timeWindow, minUsers);
@@ -803,9 +813,9 @@ class AutoRepeatPlugin extends Plugin {
         )];
         await AutoRepeatManager.setEnabledGroups(ids);
       }
-      if (typeof patch.message_auto_delete === "number"
-        && Number.isFinite(patch.message_auto_delete)) {
-        await AutoRepeatManager.setMessageAutoDelete(patch.message_auto_delete);
+      if (patch.message_auto_delete !== undefined
+        && Number.isFinite(Number(patch.message_auto_delete))) {
+        await AutoRepeatManager.setMessageAutoDelete(Number(patch.message_auto_delete));
       }
     },
   };

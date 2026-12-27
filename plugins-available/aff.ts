@@ -1,5 +1,6 @@
-// @musegram-plugin-version: 1.0.1
-import { Plugin } from "@utils/pluginBase";
+// @musegram-plugin-version: 1.0.2
+import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
+import { getGlobalClient } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
 import { Api } from "teleproto";
 import { openStore as JSONFilePreset } from "@utils/lowdbStore";
@@ -43,15 +44,71 @@ class AffPlugin extends Plugin {
 在别人要打算买机场的时候光速发出自己的aff信息（支持多条）
 
 <b>使用方法：</b>
-• <code>${mainPrefix}aff</code> - 发送默认aff（如有多条则显示列表）
+• <code>${mainPrefix}aff</code> - 只有 1 条时直接发送；多条时显示列表；0 条提示保存
 • <code>${mainPrefix}aff &lt;序号&gt;</code> - 发送指定序号的aff
-• <code>${mainPrefix}aff list</code> - 查看所有已保存的aff
+• <code>${mainPrefix}aff list [页码]</code> - 查看所有已保存的aff（每页 50 条）
 • <code>${mainPrefix}aff save</code> - 回复一条消息以新增aff
-• <code>${mainPrefix}aff remove &lt;序号&gt;</code> - 删除指定aff（别名 rm / del）`;
+• <code>${mainPrefix}aff remove &lt;序号&gt;</code> - 删除指定aff（删除后后续序号前移）
+面板可点选条目发送到收藏夹或删除；aff 链接在面板列表中可见。`;
 
   // 命令处理器
   cmdHandlers = {
     aff: this.handleAffCommand.bind(this)
+  };
+
+  private panelResult = "";
+
+  private affOptions() {
+    const affs: AffData[] = this.db?.data?.affs || [];
+    return affs.map((a, i) => ({
+      value: String(i + 1),
+      label: `${i + 1}. ${a.text.replace(/\s+/g, " ").slice(0, 40)}`,
+    }));
+  }
+
+  panelAdapter: PanelSettingsAdapter = {
+    id: "aff",
+    title: "aff 推广信息",
+    description: "条目点选发送到收藏夹或删除；新增仍回复消息用 aff save。aff 链接在面板可见。",
+    category: "插件配置",
+    icon: "✈️",
+    getSchema: (): PanelSettingField[] => [
+      { key: "count", label: "已保存条目", type: "status" },
+      { key: "list", label: "条目列表（只读）", type: "textarea", readonly: true, maxLength: 10000 },
+      { key: "send", label: "发送到收藏夹", type: "action", actionLabel: "发送",
+        actionPickTitle: "选择要发送的条目", actionPickOptions: this.affOptions() },
+      { key: "remove", label: "删除条目", type: "action", actionLabel: "删除", actionDanger: true,
+        actionPickTitle: "选择要删除的条目（删除后序号前移）", actionPickOptions: this.affOptions() },
+    ],
+    getValues: async (): Promise<Record<string, unknown>> => {
+      const affs = await this.getAffs();
+      return {
+        count: `${affs.length} 条`,
+        list: affs.length
+          ? affs.map((a, i) => `${i + 1}. ${a.text.replace(/\s+/g, " ").slice(0, 80)}`).join("\n")
+          : "无条目",
+        __action_result: this.panelResult,
+        __reload_schema: true,
+      };
+    },
+    setValues: async (patch: Record<string, unknown>): Promise<void> => {
+      if (typeof patch.__action !== "string") return;
+      const index = parseInt(String(patch.__action_arg || ""), 10);
+      const affs = await this.getAffs();
+      if (!Number.isInteger(index) || index < 1 || index > affs.length) {
+        throw new Error("先选择条目");
+      }
+      if (patch.__action === "send") {
+        const client = await getGlobalClient();
+        if (!client) throw new Error("Telegram 客户端未初始化");
+        const aff = affs[index - 1];
+        await client.sendMessage("me", { message: aff.text, parseMode: "html", linkPreview: !aff.web_page });
+        this.panelResult = `✅ 已发送第 ${index} 条到收藏夹`;
+      } else if (patch.__action === "remove") {
+        await this.removeAff(index - 1);
+        this.panelResult = `✅ 已删除第 ${index} 条，后续序号前移`;
+      }
+    },
   };
 
   // 初始化数据库
@@ -138,12 +195,13 @@ class AffPlugin extends Plugin {
 
       // 4. 列表命令
       if (subCommand === "list") {
-        await this.listAffs(msg);
+        const page = param && /^\d+$/.test(param) ? Math.max(1, parseInt(param)) : 1;
+        await this.listAffs(msg, page);
         return;
       }
 
       // 5. 删除命令
-      if (subCommand === "remove" || subCommand === "rm" || subCommand === "del") {
+      if (subCommand === "remove") {
         await this.handleRemove(msg, param);
         return;
       }
@@ -210,7 +268,7 @@ class AffPlugin extends Plugin {
   }
 
   // 列出所有Aff
-  private async listAffs(msg: Api.Message): Promise<void> {
+  private async listAffs(msg: Api.Message, page = 1): Promise<void> {
     const affs = await this.getAffs();
     
     if (affs.length === 0) {
@@ -221,9 +279,13 @@ class AffPlugin extends Plugin {
       return;
     }
 
-    let listText = "📋 <b>已保存的Aff列表：</b>\n\n";
+    const pageSize = 50;
+    const pages = Math.max(1, Math.ceil(affs.length / pageSize));
+    const cur = Math.min(page, pages);
+    let listText = `📋 <b>已保存的Aff列表（第 ${cur}/${pages} 页，共 ${affs.length} 条）：</b>\n\n`;
     
-    affs.slice(0, 50).forEach((aff, idx) => {
+    affs.slice((cur - 1) * pageSize, cur * pageSize).forEach((aff, i) => {
+      const idx = (cur - 1) * pageSize + i;
       // 截取前30个字符作为预览
       let preview = aff.text.replace(/\n/g, " ").substring(0, 30);
       if (aff.text.length > 30) preview += "...";
@@ -232,7 +294,7 @@ class AffPlugin extends Plugin {
       listText += `<b>${idx + 1}.</b> ${preview}\n`;
     });
 
-    if (affs.length > 50) listText += `\n... 还有 ${affs.length - 50} 条未显示\n`;
+    if (pages > 1) listText += `\n💡 翻页：<code>${mainPrefix}aff list ${cur < pages ? cur + 1 : 1}</code>\n`;
     listText += `\n💡 使用 <code>${mainPrefix}aff &lt;序号&gt;</code> 发送指定条目`;
 
     await msg.edit({

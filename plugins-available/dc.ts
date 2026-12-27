@@ -1,13 +1,26 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Plugin } from "@utils/pluginBase";
+import { getPrefixes } from "@utils/pluginManager";
 import { Api, TelegramClient } from "teleproto";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { safeGetReplyMessage } from "@utils/safeGetMessages";
 
 import { htmlEscape } from "@utils/htmlEscape";
 
+function photoDcId(entity: any): number | null {
+  const photo = entity?.photo;
+  if (!photo || photo.className === "UserProfilePhotoEmpty" || photo.className === "ChatPhotoEmpty") {
+    return null;
+  }
+  return typeof photo.dcId === "number" ? photo.dcId : null;
+}
+
+function dcResultText(name: string, dcId: number): string {
+  return `📍 <b>${htmlEscape(name)}</b> 所在数据中心为: <b>DC${dcId}</b>`;
+}
+
 const dc = async (msg: Api.Message) => {
-  const args = msg.message.slice(1).split(" ").slice(1);
+  const args = (msg.message || "").trim().split(/\s+/).slice(1).filter(Boolean);
   const param = args[0] || "";
 
   // 参数检查
@@ -63,18 +76,16 @@ const dc = async (msg: Api.Message) => {
         );
 
         const user = fullUser.users[0] as Api.User;
-        if (!user.photo || user.photo.className === "UserProfilePhotoEmpty") {
+        const dcId = photoDcId(user);
+        if (dcId === null) {
           await msg.edit({
             text: "❌ 目标用户没有头像，无法获取 DC 信息",
             parseMode: "html",
           });
           return;
         }
-
-        const photo = user.photo as Api.UserProfilePhoto;
-        const firstName = user.firstName || "未知用户";
         await msg.edit({
-          text: `📍 <b>${htmlEscape(firstName)}</b> 所在数据中心为: <b>DC${photo.dcId}</b>`,
+          text: dcResultText(user.firstName || "未知用户", dcId),
           parseMode: "html",
         });
         return;
@@ -95,10 +106,9 @@ const dc = async (msg: Api.Message) => {
             return;
           }
 
-          const photo = chat.photo as Api.ChatPhoto;
           const title = "title" in chat ? (chat as any).title : "未知聊天";
           await msg.edit({
-            text: `📍 <b>${htmlEscape(title)}</b> 所在数据中心为: <b>DC${photo.dcId}</b>`,
+            text: dcResultText(title, photoDcId(chat) as number),
             parseMode: "html",
           });
           return;
@@ -128,10 +138,9 @@ const dc = async (msg: Api.Message) => {
         return;
       }
 
-      const photo = chat.photo as Api.ChatPhoto;
       const title = "title" in chat ? (chat as any).title : "当前聊天";
       await msg.edit({
-        text: `📍 <b>${htmlEscape(title)}</b> 所在数据中心为: <b>DC${photo.dcId}</b>`,
+        text: dcResultText(title, photoDcId(chat) as number),
         parseMode: "html",
       });
       return;
@@ -150,7 +159,7 @@ const dc = async (msg: Api.Message) => {
           }
           if (entity instanceof Api.MessageEntityPhone) {
             if (/^\d+$/.test(param)) {
-              targetUser = parseInt(param);
+              targetUser = param;
             }
             break;
           }
@@ -160,7 +169,7 @@ const dc = async (msg: Api.Message) => {
       // 如果没有找到实体，直接使用参数
       if (!targetUser) {
         if (/^\d+$/.test(param)) {
-          targetUser = parseInt(param);
+          targetUser = param;
         } else {
           targetUser = param;
         }
@@ -169,7 +178,7 @@ const dc = async (msg: Api.Message) => {
       console.error("解析消息实体失败:", entityError);
       // 降级为直接使用参数
       if (/^\d+$/.test(param)) {
-        targetUser = parseInt(param);
+        targetUser = param;
       } else {
         targetUser = param;
       }
@@ -195,18 +204,16 @@ const dc = async (msg: Api.Message) => {
       );
 
       const user = fullUser.users[0] as Api.User;
-      if (!user.photo || user.photo.className === "UserProfilePhotoEmpty") {
+      const dcId = photoDcId(user);
+      if (dcId === null) {
         await msg.edit({
           text: "❌ 目标用户需要先设置头像才能获取 DC 信息",
           parseMode: "html",
         });
         return;
       }
-
-      const photo = user.photo as Api.UserProfilePhoto;
-      const firstName = user.firstName || "未知用户";
       await msg.edit({
-        text: `📍 <b>${htmlEscape(firstName)}</b> 所在数据中心为: <b>DC${photo.dcId}</b>`,
+        text: dcResultText(user.firstName || "未知用户", dcId),
         parseMode: "html",
       });
     } catch (error) {
@@ -255,7 +262,7 @@ const dc = async (msg: Api.Message) => {
 
 class DcPlugin extends Plugin {
 
-  description: string = `📍 <b>DC 查询</b>\n\n• <code>dc</code> - 当前群组/频道的 DC（无参数）\n• <code>dc @用户名</code> / <code>dc 用户ID</code> - 指定用户的 DC（最多一个）\n• 回复一条消息发 <code>dc</code> - 被回复者的 DC\n\n依据头像所在数据中心判断，目标未设置头像时无法获取。`;
+  description: string = `📍 <b>DC 查询</b>\n\n• <code>${getPrefixes()[0]}dc</code> - 当前群组/频道的 DC（无参数）\n• <code>${getPrefixes()[0]}dc @用户名</code> / <code>${getPrefixes()[0]}dc 用户ID</code> - 指定用户的 DC（最多一个）\n• 回复一条消息发 <code>${getPrefixes()[0]}dc</code> - 被回复者的 DC\n\n依据头像所在数据中心判断，目标未设置头像时无法获取。`;
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     dc,
   };

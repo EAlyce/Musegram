@@ -1,50 +1,50 @@
 {
   "aban": {
-    "version": "1.1.1",
+    "version": "1.1.2",
     "desc": "群组封禁管理：踢出、封禁、禁言及跨全部管理群批量封禁/解封",
-    "sha256": "0966efc221880bd5c88f999b751fc85987a1ec97bbba62a07ec4befcbd0e8eec",
+    "sha256": "364e468471eec65fce45ebe1ccb3ec6e64e4f2945718497ee4019508e847b8c6",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/aban.ts"
   },
   "acron": {
     "version": "1.0.2",
     "desc": "定时任务：按 Cron 定时发送、转发、复制、置顶、删除消息或执行命令",
-    "sha256": "7a8456cf6cad58f31e1537480f35f6612417634addcc72df0cde766c35253628",
+    "sha256": "be341574b349994613f90ea1ef9491853429cb5e027295dc23d065a37643769b",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/acron.ts"
   },
   "admin_board": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "管理员席位管理：排序简表、锁定席位、预览后下掉末位管理员",
-    "sha256": "de9a098eb89be21b4d013682c81abf7b5f8fd0e3367bba65343819505c656391",
+    "sha256": "c96691e10c06e62dca75ae9c336bb1ade78a871663d5b163838d2ec9979d12c6",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/admin_board.ts"
   },
   "aff": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "机场 Affiliate 信息管理：保存多条推广信息并按序号快速发送",
-    "sha256": "84a43beddeeb6cac37e8f3214d5c6d9ab033890ccb03ce6c9b9e2815c1dd7204",
+    "sha256": "a92684ce528672c08d988c66c338252bc9ce18a8d96e3016d496990ec308cd4d",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/aff.ts"
   },
   "annualreport": {
-    "version": "1.0.2",
+    "version": "1.0.3",
     "desc": "生成 Telegram 年度报告：陪伴天数、插件数、社交网络与黑名单统计",
-    "sha256": "33ff52fd2c623ce85f73c269989e75a675fa45006af9f17efc762e892c50d076",
+    "sha256": "e8ba490415afba402cdc328f1f0ff85c48f87810cd2acfc41427ec7ac9a7da73",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/annualreport.ts"
   },
   "atadmins": {
-    "version": "1.1.0",
+    "version": "1.1.1",
     "desc": "一键 @ 群组所有管理员，可附带自定义召唤消息",
-    "sha256": "55931ba8794071fbbe54726d425727765fde4516b21f98d77c507c26c9664896",
+    "sha256": "c959402733bdea313f4afb6b215e0e5db060f56f5744cb6e3522ebb47aaa1565",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/atadmins.ts"
   },
   "atall": {
-    "version": "1.1.0",
+    "version": "1.1.1",
     "desc": "一键 @ 群组所有成员（大群慎用，有封号风险）",
-    "sha256": "17ef00d02e4913f4bbac5774fbee758b52f6ee9c716ac828e9e29c523dac3516",
+    "sha256": "cf0f0a141839afff0bc64166c089239fab6a3e90b4c7738baab19d71d1bee877",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/atall.ts"
   },
@@ -56,114 +56,114 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/audio_to_voice.ts"
   },
   "autodel": {
-    "version": "1.1.0",
+    "version": "1.1.1",
     "desc": "自己发送的消息到时自动删除，可按聊天或全局设置",
-    "sha256": "b389698d402162b5c0f5f21d929684add840b28a388ce1344a00aa7b0a4912ec",
+    "sha256": "7a1f1502bb37b8ddc8bc018b12581780e35b0cd9bccf28807515c4bde168d1b2",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/autodel.ts"
   },
   "autodelcmd": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "自动延迟删除自己发送的命令消息，规则可自定义",
-    "sha256": "fb5d49ca9b4847a0a70ee369259896ce9f574ebaf8f0d0f48b9ef1ea43bc819f",
+    "sha256": "9f3f4935031400effd46c8f3b6a2fd2a67a47f5ffd4b16531f7f5e91255fa97c",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/autodelcmd.ts"
   },
   "autorepeat": {
-    "version": "1.1.1",
+    "version": "1.1.2",
     "desc": "群内多人发送相同内容时自动复读一次",
-    "sha256": "423d55edd9333114d52783d64c758f361befa5f88608fa05c79859cb0ea9b847",
+    "sha256": "c6d60e51ca4042faaf1b7131391ac9549a8fe6c61b7920e3e84f625898c87b14",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/autorepeat.ts"
   },
   "bin": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "查询银行卡 BIN 卡头信息（品牌、类型、国家、银行等）",
-    "sha256": "b079c859ca20b3290c3f31350b4edd1958c2b93d0ede4c45519193ac617855a8",
+    "sha256": "3bf61a187cc6f07390115b6f01638dd44bd6a35b3f08a93b1b3b682c8d280276",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/bin.ts"
   },
   "checkin": {
-    "version": "1.0.3",
+    "version": "1.0.4",
     "desc": "定时自动签到：多目标、随机时间、按钮点击与汇总推送",
-    "sha256": "5822aabde9e1792e1a64014105505e27167f104b6cb12cd66f2e31761d6fc860",
+    "sha256": "cbe7e7e15a0231415b9bd25503d12c9fdad78fd817dd3a1567f68ba2f7591d7a",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/checkin.ts"
   },
   "clean": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "清理已注销账号、拉黑用户及群组被封禁实体",
-    "sha256": "7b1a83d02b7a010b81161162f7028167d6d9f4f60470b009f2bb935471e3fbb1",
+    "sha256": "8fb1068d249bb0a712db39c333cbd544fb468562ba65af6a2a314029175a6abd",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/clean.ts"
   },
   "clean_member": {
     "version": "1.1.1",
     "desc": "按未上线/未发言/注销等条件清理群成员，可先预览",
-    "sha256": "fef03ba4aab5a1f3307ab8d229173523a5f3902d6f091d7b908c9e51068a53a4",
+    "sha256": "9938dc79c0225866dd92301875f63c11cd623e5a8e7ed40b8c61d2dbdd320078",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/clean_member.ts"
   },
   "clear_sticker": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "批量清理群内历史贴纸消息",
-    "sha256": "471743ac51a037906e3540650a3f1ddf5061759b2608f03a32ce818e694ed9e3",
+    "sha256": "7c8571509a2f30549dd04b1c03664fea7cd14330efb28a1b3f3658745dbfc560",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/clear_sticker.ts"
   },
   "convert": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "回复视频转 MP3，可用 AI 识别歌曲信息并嵌入元数据与封面",
-    "sha256": "afb1b75eaee3c8b43e5b9fca125da8d723d70eebb12493581f5497492696bef6",
+    "sha256": "cc524a877916d486a404c1f52b8d58e95b61ec58eba8b17d7441756abe8714cb",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/convert.ts"
   },
   "copy_sticker_set": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "将贴纸包复制到自己账户，可改名并限制数量",
-    "sha256": "d516668c44f27c6631c707cec2db23f6fec5f4ea08c0b3c0f6943f71097b74db",
+    "sha256": "4fb67b43734527639eee87338d0d1b9090afaca75e33afad9ee4fc503a1c1ca1",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/copy_sticker_set.ts"
   },
   "da": {
     "version": "1.0.2",
     "desc": "批量删除自己在当前群的全部历史消息",
-    "sha256": "44e3a63e4d68e59499dc004fad1455fedd944cee6f67bc0a0550c08086c6ec66",
+    "sha256": "2946f627d9325cf2a3fceeb3371081a2bb7b3c97cee43c41413e8b17594f21b4",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/da.ts"
   },
   "dc": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "查询用户或群组/频道头像所在的 Telegram 数据中心（DC）",
-    "sha256": "2beb3d7ce713fc20e07477685871199fb67aa93acef023daefb4892a223ebafc",
+    "sha256": "9f327ad82c3499f34c559a14f9560a3b2c575f06e5bdcdfdeffee0a87b2e735e",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/dc.ts"
   },
   "diss": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "随机发送一条儒雅随和版祖安语录",
-    "sha256": "2ad1aa31af906c1774abd5c14805db445151104e3d1653801e5d20ff63607f08",
+    "sha256": "cc52f24cc2d83b8c9c6e006d1adec131b38159b30536f000bcf450ba8182bff2",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/diss.ts"
   },
   "dme": {
     "version": "1.0.3",
     "desc": "快速批量删除自己在当前会话的消息，含防撤回模式",
-    "sha256": "8e4d82a22d8891aa44f2974028a4daf26a5b59cd54667e73f1c5d47b443e5108",
+    "sha256": "92b5bcb2c6b0bf98e5446882d41d87f2696732ee94b170a0ff65c7756fc3f3bb",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/dme.ts"
   },
   "eat": {
-    "version": "1.0.2",
+    "version": "1.0.3",
     "desc": "回复消息用对方头像生成表情包（eat2 用被回复图片）",
-    "sha256": "3020db8f4e53bd7c006a622838288191ebec94d8d98dc79ba0f25c6402c9acf1",
+    "sha256": "9035d742ecc550000c770c1e207ea3fe8609f34c590dd9c0eedb1a241d9e2671",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/eat.ts"
   },
   "eatgif": {
-    "version": "1.0.2",
+    "version": "1.0.3",
     "desc": "用自己与对方头像融合生成动图表情",
-    "sha256": "e61e84d435b7e393846fd84640565eddb4af7df58fd5b82aa0e2fdddb5d5e245",
+    "sha256": "48f74b1dd80fa11b770e9ae638eef637cb0703c8acfc6cd72c9ff8d107ab2110",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/eatgif.ts"
   },
@@ -177,7 +177,7 @@
   "fbi": {
     "version": "1.0.2",
     "desc": "跨群组追踪目标用户：最新消息、蹲守、活跃群组分析",
-    "sha256": "a414a50257be3d6a292ed553b64d8f16bfc5f320661e4f2a384d2e5cfcdcf5e4",
+    "sha256": "1ebcf314f86c4e32fd8f8b379a625a8acb66b0148769719aa3fafc907a3adcc9",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/fbi.ts"
   },
@@ -191,7 +191,7 @@
   "gif": {
     "version": "1.0.2",
     "desc": "将 GIF 或短视频转换为 Telegram 动态贴纸",
-    "sha256": "f520868e57d44e0d949ef04b65c72422dd81f7c8b2f07dcd89915c0a39b53036",
+    "sha256": "f732492da481294d3566b4502827d6c07b1ffb39d6d433921801a9440ba4eb16",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/gif.ts"
   },
@@ -240,7 +240,7 @@
   "keyword": {
     "version": "1.1.1",
     "desc": "关键词命中后自动回复，并可删除消息、封禁或限制发送者",
-    "sha256": "5e205dafe5869cd5574f52444bce8ae1165e7c5118416945c9cc40e2ebe9ed0e",
+    "sha256": "46079cf42bb700be9494210b01b11a5b4ecd2419e74457a01685a0a836f6bbe8",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/keyword.ts"
   },
@@ -329,9 +329,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/pic_to_sticker.ts"
   },
   "pmcaptcha": {
-    "version": "1.4.0",
+    "version": "1.5.0",
     "desc": "陌生人私聊验证，含禅模式与防爆破",
-    "sha256": "9a947676da76f85f345dd2743fe6a3b495116b953f214c11197dc780579931e7",
+    "sha256": "b89df05ce8b8944b6fa671eb90227c3b76654d1775a4a1d669f5debf21e1b2bd",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/pmcaptcha.ts"
   },

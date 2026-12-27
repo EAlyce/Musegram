@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.3
+// @musegram-plugin-version: 1.0.4
 import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -207,9 +207,9 @@ function helpText(): string {
   return `<b>✅ CheckIn 自动签到</b>
 
 <b>基础</b>
-<code>${PREFIX}checkin</code> 立即执行全部签到
+<code>${PREFIX}checkin</code> 立即执行全部签到（裸命令即全签，不显示帮助）
 <code>${PREFIX}checkin settings</code> 查看配置和下次执行时间
-<code>${PREFIX}checkin reset</code> 重置今日状态并重新排期
+<code>${PREFIX}checkin reset</code> 重置今日状态并重新排期（不重置配置）
 
 <b>目标</b>
 <code>${PREFIX}checkin add [ID] [名称] [目标] [data:回调|text:按钮]</code> 然后<b>回复提示消息</b>发送签到命令（目标为 @机器人/群组；data/text 为可选按钮点击方式）
@@ -219,11 +219,11 @@ function helpText(): string {
 <code>${PREFIX}checkin test [ID]</code> 立即测试单个目标
 
 <b>设置</b>
-<code>${PREFIX}checkin set time [HH:MM]</code> 开始时间
-<code>${PREFIX}checkin set range [HH:MM|off]</code> 结束时间，在两者之间随机执行，可跨天
-<code>${PREFIX}checkin set delay [0-${MAX_DELAY}]</code> 额外随机延迟（分钟）
-<code>${PREFIX}checkin set bot [Token] [ChatID|off]</code> Bot 推送汇总
-<code>${PREFIX}checkin set log [ChatID|off]</code> 账号推送汇总
+<code>${PREFIX}checkin time [HH:MM]</code> 开始时间
+<code>${PREFIX}checkin range [HH:MM|off]</code> 结束时间，在两者之间随机执行，可跨天
+<code>${PREFIX}checkin delay [0-${MAX_DELAY}]</code> 额外随机延迟（分钟）
+<code>${PREFIX}checkin bot [Token] [ChatID|off]</code> Bot 推送汇总
+<code>${PREFIX}checkin log [ChatID|off]</code> 账号推送汇总
 
 <b>示例</b>
 <code>${PREFIX}checkin add storm Storm签到 @storm_bot data:checkin</code>
@@ -323,7 +323,7 @@ class CheckInPlugin extends Plugin {
     this.cfg.save({ targets });
 
     await msg.reply({
-      message: `✅ 已${i >= 0 ? "更新" : "添加"}签到目标 <b>${escape(next.name)}</b> (${escape(next.id)})\n命令: <code>${escape(command)}</code>`,
+      message: `✅ 已${i >= 0 ? "更新" : "添加"}签到目标 <b>${escape(next.name)}</b> (${escape(next.id)})，默认启用、将在窗口内自动签到\n命令: <code>${escape(command)}</code>`,
       parseMode: "html",
       linkPreview: false,
     });
@@ -345,7 +345,14 @@ class CheckInPlugin extends Plugin {
         return this.toggleTarget(msg, args[1]);
       case "test":
         return this.testTarget(msg, args[1]);
+      case "time":
+      case "range":
+      case "delay":
+      case "bot":
+      case "log":
+        return this.edit(msg, this.applySetting(action, args[1], args[2]));
       case "set":
+        // 兼容旧三级写法 checkin set time/range/delay/bot/log
         return this.edit(msg, this.applySetting((args[1] || "").toLowerCase(), args[2], args[3]));
       case "settings":
         return this.edit(msg, this.settingsText());
@@ -460,7 +467,7 @@ class CheckInPlugin extends Plugin {
           this.cfg.save({ botToken: "", pushChatId: "" });
           return "✅ 已关闭 Bot 推送";
         }
-        if (!extra) return `❌ 格式: <code>${PREFIX}checkin set bot [Token] [ChatID]</code>，或 off 关闭`;
+        if (!extra) return `❌ 格式: <code>${PREFIX}checkin bot [Token] [ChatID]</code>，或 off 关闭`;
         this.cfg.save({ botToken: value, pushChatId: extra });
         return `✅ Bot 推送已设置 → ${escape(extra)}`;
       }
@@ -645,6 +652,17 @@ class CheckInPlugin extends Plugin {
 
   // ── 面板 ──
 
+  private panelResult = "";
+  private panelNew: Record<string, string> = {};
+
+  private targetOptions() {
+    return this.cfg.get().targets.map((t) => ({
+      value: t.id,
+      label: `${t.name}（${t.target}）${t.enabled ? "" : "（已停用）"}`,
+      badge: t.enabled ? "启用" : "停用",
+    }));
+  }
+
   panelAdapter: PanelSettingsAdapter = {
     id: "checkin",
     title: "checkin",
@@ -658,11 +676,27 @@ class CheckInPlugin extends Plugin {
       { key: "logChat", label: "日志聊天", type: "string", placeholder: "点选对话", pickSource: "chats", pickManualLabel: "手动输入 @用户名 / ID…", description: "未配置 Bot 推送时，汇总由账号发到这里" },
       { key: "botToken", label: "Bot Token", type: "password", secret: true, description: "可选，用 Bot 推送签到汇总" },
       { key: "pushChatId", label: "Bot 推送对话", type: "string", placeholder: "点选对话", pickSource: "chats", pickManualLabel: "手动输入 Chat ID…", description: "配合 Bot Token 使用" },
+      { key: "target_status", label: "签到目标", type: "status" },
+      { key: "target_list", label: "目标列表（只读）", type: "textarea", readonly: true, maxLength: 10000 },
+      { key: "target_toggle", label: "启停目标", type: "action", actionLabel: "启停",
+        actionPickTitle: "选择要启停的目标", actionPickOptions: this.targetOptions() },
+      { key: "target_test", label: "测试目标", type: "action", actionLabel: "测试",
+        actionPickTitle: "选择要立即测试的目标", actionPickOptions: this.targetOptions() },
+      { key: "target_remove", label: "删除目标", type: "action", actionLabel: "删除", actionDanger: true,
+        actionPickTitle: "选择要删除的目标", actionPickOptions: this.targetOptions() },
+      { key: "new_id", label: "新目标 ID", type: "string", placeholder: "如 storm" },
+      { key: "new_name", label: "新目标名称", type: "string", placeholder: "如 Storm签到" },
+      { key: "new_target", label: "新目标对话", type: "string", placeholder: "点选对话", pickSource: "chats",
+        pickManualLabel: "手动输入 @机器人 / 群组 ID…" },
+      { key: "new_command", label: "新目标签到命令", type: "string", placeholder: "如 /sign" },
+      { key: "new_matcher", label: "新目标按钮（可选）", type: "string", placeholder: "data:回调 或 text:按钮文字" },
+      { key: "target_add", label: "添加目标（默认启用）", type: "action", actionLabel: "添加",
+        description: "添加即默认启用，将在每日窗口内自动签到" },
       {
         key: "targets",
-        label: "签到目标",
+        label: "签到目标（高级 JSON 兜底）",
         type: "textarea",
-        description: "JSON 数组，每项包含 id、name、target、command，可选 callbackData 或 buttonText，以及 enabled",
+        description: "JSON 数组，每项包含 id、name、target、command，可选 callbackData 或 buttonText，以及 enabled；日常增删启停用上方点选",
       },
     ],
     getValues: (): Record<string, unknown> => {
@@ -675,9 +709,57 @@ class CheckInPlugin extends Plugin {
         botToken: c.botToken,
         pushChatId: c.pushChatId,
         targets: JSON.stringify(c.targets, null, 2),
+        target_status: `启用 ${c.targets.filter((t) => t.enabled).length}/${c.targets.length} 个`,
+        target_list: c.targets.length
+          ? c.targets.map((t) => `[${t.id}] ${t.name} → ${t.target} ${t.command}${t.enabled ? "" : "（已停用）"}`).join("\n")
+          : "无目标",
+        new_id: this.panelNew.new_id || "",
+        new_name: this.panelNew.new_name || "",
+        new_target: this.panelNew.new_target || "",
+        new_command: this.panelNew.new_command || "",
+        new_matcher: this.panelNew.new_matcher || "",
+        __action_result: this.panelResult,
+        __reload_schema: true,
       };
     },
-    setValues: (patch: Record<string, unknown>): void => {
+    setValues: async (patch: Record<string, unknown>): Promise<void> => {
+      for (const k of ["new_id", "new_name", "new_target", "new_command", "new_matcher"]) {
+        if (typeof patch[k] === "string") this.panelNew[k] = (patch[k] as string).trim();
+      }
+      if (typeof patch.__action === "string") {
+        const id = String(patch.__action_arg || "");
+        const targets = this.cfg.get().targets;
+        if (patch.__action === "target_toggle") {
+          const t = targets.find((x) => x.id === id);
+          if (!t) throw new Error("先选择目标");
+          this.cfg.save({ targets: targets.map((x) => (x.id === id ? { ...x, enabled: !x.enabled } : x)) });
+          this.panelResult = `✅ 已${t.enabled ? "停用" : "启用"} ${t.name}`;
+        } else if (patch.__action === "target_remove") {
+          if (!targets.some((x) => x.id === id)) throw new Error("先选择目标");
+          this.cfg.save({ targets: targets.filter((x) => x.id !== id) });
+          this.panelResult = "✅ 已删除该目标";
+        } else if (patch.__action === "target_test") {
+          const t = targets.find((x) => x.id === id);
+          if (!t) throw new Error("先选择目标");
+          const r = await this.runSingleSign(t);
+          this.panelResult = `${r.success ? "✅" : "❌"} ${t.name} 测试${r.success ? "成功" : "失败"}：${clip(r.message, 200)}`;
+        } else if (patch.__action === "target_add") {
+          const n = this.panelNew;
+          if (!n.new_id || !n.new_name || !n.new_target || !n.new_command) {
+            throw new Error("新目标 ID/名称/对话/签到命令必填");
+          }
+          const matcher = parseMatcher(n.new_matcher ? [n.new_matcher] : []);
+          const next: SignTarget = {
+            id: n.new_id, name: n.new_name, target: n.new_target,
+            command: n.new_command, ...matcher, enabled: true,
+          };
+          const rest = targets.filter((x) => x.id !== next.id);
+          this.cfg.save({ targets: validateTargets([...rest, next]) });
+          this.panelNew = {};
+          this.panelResult = `✅ 已添加 ${next.name}，默认启用、将在窗口内自动签到`;
+        }
+        return;
+      }
       const updates = this.parsePanelPatch(patch);
       this.cfg.save(updates);
       if (updates.runTime !== undefined || updates.runTimeEnd !== undefined || updates.randomDelay !== undefined) this.reschedule();

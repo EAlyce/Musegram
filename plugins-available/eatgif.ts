@@ -1,5 +1,5 @@
-// @musegram-plugin-version: 1.0.2
-import { Plugin } from "@utils/pluginBase";
+// @musegram-plugin-version: 1.0.3
+import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import sharp from "sharp";
 import axios from "axios";
 import {
@@ -65,7 +65,7 @@ async function loadGifListConfig(url: string): Promise<void> {
   const res = await axios.get(url, { timeout: 15000, maxContentLength: 2 * 1024 * 1024 });
   config = res.data;
 }
-loadGifListConfig(baseConfigURL).catch(() => {});
+// 配置懒加载：首次命令/面板刷新时才拉取，import 无网络副作用
 
 // 命令前缀与帮助
 const prefixes = getPrefixes();
@@ -76,8 +76,8 @@ const commandName = `${mainPrefix}${pluginName}`;
 const help_text = `🧩 <b>头像动图表情</b>
 
 <b>用法：</b>
-<code>${commandName} [list|ls|clear|名称]</code>
-• <b>空 / list / ls</b>：查看表情列表
+<code>${commandName} [list|clear|名称]</code>
+• <b>空 / list</b>：查看表情列表
 • <b>clear</b>：清理缓存并刷新配置
 • <b>生成</b>：回复目标消息并输入名称（用自己与对方头像融合）`;
 
@@ -154,6 +154,42 @@ async function assetBufferFor(filePath: string): Promise<Buffer> {
 class EatGifPlugin extends Plugin {
 
   description: string = `生成头像融合动图\n\n${help_text}`;
+
+  private busy = false;
+  private panelResult = "";
+
+  panelAdapter: PanelSettingsAdapter = {
+    id: "eatgif",
+    title: "eatgif 头像动图表情",
+    description: "配置状态与清缓存；生成仍回复消息用命令，clear 命令保留兼容。",
+    category: "插件配置",
+    icon: "🧩",
+    getSchema: (): PanelSettingField[] => [
+      { key: "status", label: "表情配置", type: "status" },
+      { key: "cache", label: "本地缓存", type: "status" },
+      { key: "clear", label: "清缓存并刷新配置", type: "action", actionLabel: "清理", actionDanger: true,
+        description: "删除 assets/eatgif 缓存并重新拉取配置；生成中不可用" },
+    ],
+    getValues: async (): Promise<Record<string, unknown>> => ({
+      status: config ? `已加载 ${Object.keys(config).length} 个表情` : "未加载（首次使用时拉取）",
+      cache: fs.existsSync(ASSET_PATH) ? "有缓存" : "无缓存",
+      __action_result: this.panelResult,
+      __reload_schema: true,
+    }),
+    setValues: async (patch: Record<string, unknown>): Promise<void> => {
+      if (patch.__action === "clear") {
+        if (this.busy) throw new Error("正在生成中，等它完成再清缓存");
+        this.busy = true;
+        try {
+          fs.rmSync(ASSET_PATH, { recursive: true, force: true });
+          await loadGifListConfig(baseConfigURL);
+          this.panelResult = "✅ 已清理缓存并刷新配置";
+        } finally {
+          this.busy = false;
+        }
+      }
+    },
+  };
   cmdHandlers: Record<
     string,
     (msg: Api.Message, trigger?: Api.Message) => Promise<void>
@@ -161,7 +197,6 @@ class EatGifPlugin extends Plugin {
     eatgif: async (msg, trigger) => {
       await this.handleEatGif(msg, trigger);
     },
-    // eatgif2
   };
 
   private async handleEatGif(msg: Api.Message, trigger?: Api.Message) {
@@ -173,18 +208,27 @@ class EatGifPlugin extends Plugin {
     try {
       await ensureConfig();
 
-      if (!sub || sub === "list" || sub === "ls") {
+      if (!sub || sub === "list") {
         await msg.edit({ text: this.listAllStickers(), parseMode: "html" });
         return;
       }
 
-      if (sub === "help" || sub === "h") {
+      if (sub === "help") {
         await msg.edit({ text: help_text, parseMode: "html" });
         return;
       }
 
       if (sub === "clear") {
-        await this.clearRes(msg);
+        if (this.busy) {
+          await msg.edit({ text: "⏳ 正在生成中，等它完成再清缓存", parseMode: "html" });
+          return;
+        }
+        this.busy = true;
+        try {
+          await this.clearRes(msg);
+        } finally {
+          this.busy = false;
+        }
         return;
       }
 
@@ -204,11 +248,20 @@ class EatGifPlugin extends Plugin {
         return;
       }
 
-      await msg.edit({
-        text: `⏳ 正在生成 <b>${htmlEscape(config[sub].desc)}</b>...`,
-        parseMode: "html",
-      });
-      await this.generateGif(sub, { msg, trigger });
+      if (this.busy) {
+        await msg.edit({ text: "⏳ 已有生成/清缓存任务在进行中，等它完成再发下一条", parseMode: "html" });
+        return;
+      }
+      this.busy = true;
+      try {
+        await msg.edit({
+          text: `⏳ 正在生成 <b>${htmlEscape(config[sub].desc)}</b>...`,
+          parseMode: "html",
+        });
+        await this.generateGif(sub, { msg, trigger });
+      } finally {
+        this.busy = false;
+      }
     } catch (e: any) {
       await msg.edit({
         text: `❌ 失败：${htmlEscape(e?.message || String(e))}`,
