@@ -7,9 +7,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/aban.ts"
   },
   "acron": {
-    "version": "1.0.2",
+    "version": "1.0.3",
     "desc": "定时任务：按 Cron 定时发送、转发、复制、置顶、删除消息或执行命令",
-    "sha256": "be341574b349994613f90ea1ef9491853429cb5e027295dc23d065a37643769b",
+    "sha256": "df9606d126613cd691ad459f41225e4fbe9dcf47187623e9dcb7308f8f51454f",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/acron.ts"
   },
@@ -287,9 +287,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/music_bot.ts"
   },
   "name": {
-    "version": "1.2.1",
+    "version": "1.2.2",
     "desc": "自动更新昵称，显示时间、文案与天气",
-    "sha256": "028d800d91bab4ddb1becb7f45fb0b6c46a1c33a87859a10cc2d95cde95fbf45",
+    "sha256": "5a5ced44d9e70b855f6a98a36ea16e9f8ffdc193956da8282fe00b7efa790b29",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/name.ts"
   },
@@ -315,9 +315,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/parsehub.ts"
   },
   "pic_to_sticker": {
-    "version": "1.0.2",
+    "version": "1.0.3",
     "desc": "把图片消息转成方形贴纸",
-    "sha256": "c5ea8421d70855811550b06764b7dfaff117766d6c62c2af3d6728df59de9cf2",
+    "sha256": "cfff106699702113b8afaff7deeed0f11adc1c91f002f9f68074776079ad3577",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/pic_to_sticker.ts"
   },
@@ -357,9 +357,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/sendat.ts"
   },
   "shift": {
-    "version": "1.5.2",
+    "version": "1.5.3",
     "desc": "消息自动转发规则、过滤筛选与定向备份（队列/断点续传）",
-    "sha256": "d49dd897befd91b237fe89cadcf583948a24f1d7fdcd372158a2ee0cec31dd9b",
+    "sha256": "b126d33066243179dae75df248e86a8630ad5e50093237fd5a1296c0e9526bba",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/shift.ts"
   },

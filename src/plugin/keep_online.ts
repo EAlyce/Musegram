@@ -64,7 +64,9 @@ class KeepOnlinePlugin extends Plugin {
           const timestamp = Date.now() / 1000;
           await fs.promises.writeFile(file + ".tmp", `${timestamp.toFixed(0)}`, "utf-8");
           await fs.promises.rename(file + ".tmp", file);
-        } catch (e) {}
+        } catch (e) {
+          console.error("[keep_online] 心跳失败:", e instanceof Error ? e.message : e);
+        }
       },
     },
   };

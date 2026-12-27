@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.5.2
+// @musegram-plugin-version: 1.5.3
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import path from "path";
 import Database from "better-sqlite3";
@@ -2709,6 +2709,7 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
         key: "stats_overview",
         label: "转发统计（只读展示）",
         type: "textarea",
+        readonly: true,
         maxLength: 20000,
         description: "各源总转发与最近 7 天明细；编辑不保存，重新打开本页刷新",
       },
@@ -2716,6 +2717,7 @@ const shiftPanelAdapter: PanelSettingsAdapter = {
         key: "backups_overview",
         label: "定向备份任务状态（只读展示）",
         type: "textarea",
+        readonly: true,
         maxLength: 20000,
         description: "最近 20 个定向备份任务的状态/进度/失败数/游标；编辑不保存，重新打开本页刷新",
       },
@@ -3935,6 +3937,12 @@ class ShiftPlugin extends Plugin {
           await directedBackupCommand(msg, args.slice(1));
           return;
         }
+
+        await msg.edit({
+          text: `❌ <b>未知子命令</b> <code>${htmlEscape(sub)}</code>\n发送 <code>${mainPrefix}shift help</code> 查看可用子命令`,
+          parseMode: "html",
+        });
+        return;
       } catch (error: any) {
         console.error("[SHIFT] 命令执行失败:", error);
         await msg.edit({

@@ -357,21 +357,24 @@ function registerSudo(): void {
         };
         const db = new SudoDB();
         try {
-          // Users
-          const users = JSON.parse(String(patch.users || "[]")) as Array<{ uid: number; username?: string }>;
-          const currentUsers = db.ls();
-          currentUsers.forEach((u) => db.del(u.uid));
-          users.forEach((u) => {
-            if (u && typeof u.uid === "number") db.add(u.uid, u.username || "");
-          });
-
-          // Chats
-          const chats = JSON.parse(String(patch.chats || "[]")) as Array<{ id: number; name?: string }>;
-          const currentChats = db.lsChats();
-          currentChats.forEach((c) => db.delChat(c.id));
-          chats.forEach((c) => {
-            if (c && typeof c.id === "number") db.addChat(c.id, c.name || "");
-          });
+          // Partial patch: a missing field leaves that half untouched;
+          // a present field replaces that list wholesale (as before).
+          if (patch.users !== undefined) {
+            const users = JSON.parse(String(patch.users || "[]")) as Array<{ uid: number; username?: string }>;
+            const currentUsers = db.ls();
+            currentUsers.forEach((u) => db.del(u.uid));
+            users.forEach((u) => {
+              if (u && typeof u.uid === "number") db.add(u.uid, u.username || "");
+            });
+          }
+          if (patch.chats !== undefined) {
+            const chats = JSON.parse(String(patch.chats || "[]")) as Array<{ id: number; name?: string }>;
+            const currentChats = db.lsChats();
+            currentChats.forEach((c) => db.delChat(c.id));
+            chats.forEach((c) => {
+              if (c && typeof c.id === "number") db.addChat(c.id, c.name || "");
+            });
+          }
         } finally {
           db.close();
         }
@@ -386,7 +389,7 @@ function registerEnv(): void {
   registerPanelSettings({
     id: "env",
     title: "运行环境",
-    description: "常用环境开关（写入 .env）",
+    description: "常用环境开关（写入 .env，改动需重启 Musegram 后生效）",
     category: "系统",
     getSchema: (): PanelSettingField[] => [
       {
@@ -630,6 +633,7 @@ function registerWorkbench(): void {
         key: "workbench_overview",
         label: "队列状态（只读）",
         type: "textarea",
+        readonly: true,
         maxLength: 20000,
         description: "Pending/Running/Waiting 与 NextRun；重新打开本页或点刷新更新",
       },

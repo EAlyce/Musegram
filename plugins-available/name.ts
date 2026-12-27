@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.2.1
+// @musegram-plugin-version: 1.2.2
 /*自动昵称更新插件 v3*/
 
 import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
@@ -29,7 +29,7 @@ const help_text = `🤖 <b>自动昵称更新插件 v3</b>
 
 面板「name 自动昵称」配置页顶部有实时预览，模式/样式/顺序/时区/天气地点均可点选，改动热生效。
 命令别名：<code>${mainPrefix}acn</code> 与 <code>${mainPrefix}name</code> 等价，下文子命令均可互换；无子命令或 <code>help</code>/<code>h</code> 显示本帮助。频道身份下不能使用。是否已开启以 status/config 显示为准。
-本帮助按面板四层排列：①开关（save/on/off/update/reset）②模式样式（mode/style/order/tz）③组件开关（show 与 time/text/weather/emoji 单项开关管同一批组件，任一入口改动另一入口同步显示；emoji/timezone 用 emoji、tz 管理）④文案与天气。enable/disable、now、timezone 为兼容别名，推荐用 on/off、update、tz。
+本帮助按面板四层排列：①开关（save/on/off/update/reset）②模式样式（mode/style/order/tz）③组件开关（show 与 time/text/weather/emoji 单项开关管同一批组件，任一入口改动另一入口同步显示；emoji/timezone 用 emoji、tz 管理）④文案与天气。子命令只列主写法 on/off、update、tz。
 
 <b>🔧 基础操作：</b>
 <blockquote expandable>• <code>${mainPrefix}name save</code>
@@ -38,15 +38,13 @@ const help_text = `🤖 <b>自动昵称更新插件 v3</b>
   ⚠️ 建议在"干净"昵称下执行；已有 weather/style/order 等设置不会被清空
 • <code>${mainPrefix}name on</code> / <code>off</code>
   开启或关闭自动昵称更新功能
-  开启后每分钟自动更新一次；关闭（off/disable）会恢复保存的原始昵称并停止自动更新
-• <code>${mainPrefix}name enable</code> / <code>disable</code>
-  同上（别名命令）
+  开启后每分钟自动更新一次；关闭（off）会恢复保存的原始昵称并停止自动更新
 • <code>${mainPrefix}name mode</code>
   循环切换显示模式：time → text → both → time
   • <code>time</code> - 只显示昵称 + 时间（如：张三 09:30）
   • <code>text</code> - 只显示昵称 + 文案（如：张三 摸鱼中）
   • <code>both</code> - 显示昵称 + 文案 + 时间（如：张三 摸鱼中 09:30）
-• <code>${mainPrefix}name update</code> / <code>now</code>
+• <code>${mainPrefix}name update</code>
   立即手动更新一次昵称，不等下一分钟
 • <code>${mainPrefix}name reset</code>
   恢复原始昵称并停止自动更新（不删除配置）
@@ -68,8 +66,8 @@ const help_text = `🤖 <b>自动昵称更新插件 v3</b>
   • <code>simp</code> - 显示时区缩写，如 HKT / CST / EDT
   • <code>offset</code> - 显示纯偏移量，如 +8:00
   • <code>custom:文字</code> - 自定义显示文字，如 custom:北京时间
-• <code>${mainPrefix}name timezone</code>
-  等同于 <code>${mainPrefix}name tz</code>（别名）</blockquote>
+• <code>${mainPrefix}name tz</code>
+  查看当前时区设置</blockquote>
 <b>🎨 外观设置：</b>
 <blockquote expandable>• <code>${mainPrefix}name emoji on</code> / <code>off</code>
   开启或关闭时钟 emoji（🕐🕑🕒...）

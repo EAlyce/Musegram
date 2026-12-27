@@ -66,6 +66,29 @@ type ApiResult = {
   body: unknown;
 };
 
+/**
+ * Settings visibility: system providers and alwaysShow service configs
+ * always show; plugin providers only while that plugin is loaded.
+ * The list endpoint and the single-provider GET/PUT share this predicate
+ * so a hidden provider cannot be read or written by direct URL.
+ */
+function isSettingsProviderVisible(
+  x: { id: string; category?: string; alwaysShow?: boolean },
+  loadedPluginNames: Set<string>,
+): boolean {
+  if (x.category === "系统") return true;
+  if (x.alwaysShow) return true;
+  return loadedPluginNames.has(x.id);
+}
+
+async function visibleSettingsProvider(id: string): Promise<boolean> {
+  const provider = listPanelSettingsProviders().find((x) => x.id === id);
+  if (!provider) return false;
+  if (provider.category === "系统" || provider.alwaysShow) return true;
+  const loaded = new Set((await help.listLoadedPlugins()).map((x) => x.name));
+  return isSettingsProviderVisible(provider, loaded);
+}
+
 let server: http.Server | null = null;
 let runningMeta: { host: string; port: number } | null = null;
 
@@ -919,6 +942,16 @@ async function routeApi(
     if (!gate.isOwner) {
       return { status: 403, body: { error: "仅主人可使用插件工具" } };
     }
+    // Uninstalled plugin = no tool API (same rule as settings visibility:
+    // not installed, not shown, not reachable). entities/files are generic
+    // owner-only result-file helpers, not tied to one plugin.
+    const toolPlugin = p.split("/")[3] || "";
+    if (["speedtest", "ssh", "sub", "sunremove"].includes(toolPlugin)) {
+      const loaded = new Set((await help.listLoadedPlugins()).map((x) => x.name));
+      if (!loaded.has(toolPlugin)) {
+        return { status: 404, body: { error: `插件 ${toolPlugin} 未安装` } };
+      }
+    }
     try {
       if (method === "GET" && p === "/api/tools/speedtest/status") {
         return { status: 200, body: await tools.speedtestStatus() };
@@ -976,6 +1009,11 @@ async function routeApi(
         if (!["speedtest", "st", "ssh", "sub"].includes(command)) {
           return { status: 400, body: { error: "不支持的插件指令" } };
         }
+        const runPlugin = command === "st" ? "speedtest" : command;
+        const loadedForRun = new Set((await help.listLoadedPlugins()).map((x) => x.name));
+        if (!loadedForRun.has(runPlugin)) {
+          return { status: 404, body: { error: `插件 ${runPlugin} 未安装` } };
+        }
         const out = await help.runHelpCommand({
           command,
           args: body.args != null ? String(body.args) : "",
@@ -1005,14 +1043,7 @@ async function routeApi(
     const allProviders = [...builtinProviders];
     
     const list = allProviders
-      .filter((x) => {
-        // System plugins always show
-        if (x.category === "系统") return true;
-        // Built-in service configs (e.g. OpenList) always show
-        if (x.alwaysShow) return true;
-        // Check if plugin is loaded
-        return loadedPluginNames.has(x.id);
-      })
+      .filter((x) => isSettingsProviderVisible(x, loadedPluginNames))
       .map((x) => ({
         id: x.id,
         title: x.title,
@@ -1023,10 +1054,16 @@ async function routeApi(
   }
   if (method === "GET" && p.startsWith("/api/settings/")) {
     const id = decodeURIComponent(p.slice("/api/settings/".length));
+    if (!(await visibleSettingsProvider(id))) {
+      return { status: 404, body: { error: `未找到设置提供者: ${id}` } };
+    }
     return { status: 200, body: await getProviderSnapshot(id) };
   }
   if (method === "PUT" && p.startsWith("/api/settings/")) {
     const id = decodeURIComponent(p.slice("/api/settings/".length));
+    if (!(await visibleSettingsProvider(id))) {
+      return { status: 404, body: { error: `未找到设置提供者: ${id}` } };
+    }
     const body = await parseJsonBody(req);
     const values = await applyProviderValues(id, body);
     return { status: 200, body: { ok: true, values } };

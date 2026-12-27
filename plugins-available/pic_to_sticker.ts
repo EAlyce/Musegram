@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.2
+// @musegram-plugin-version: 1.0.3
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -77,7 +77,7 @@ class PicToStickerPlugin extends Plugin {
       format: 'webp',
       size: 512,
       background: 'transparent',
-      autoDelete: true,
+      autoDelete: false,
       compressionLevel: 6
     };
     this.loadConfig();
@@ -102,7 +102,9 @@ class PicToStickerPlugin extends Plugin {
       size: clamp(raw.size, 256, 512, 512),
       background: ["transparent", "white", "black"].includes(raw.background as string)
         ? (raw.background as string) : "transparent",
-      autoDelete: raw.autoDelete !== false,
+      // New installs default off (auto side effect); an explicit saved
+      // true/false is preserved as-is.
+      autoDelete: raw.autoDelete === true,
       compressionLevel: clamp(raw.compressionLevel, 0, 9, 6),
     };
   }
@@ -672,7 +674,8 @@ class PicToStickerPlugin extends Plugin {
             "key": "autoDelete",
             "label": "自动删除命令消息",
             "type": "boolean",
-            "description": "转换后自动删除 pts 命令消息（不删除原图）"
+            "default": false,
+            "description": "转换后自动删除 pts 命令消息（不删除原图）；新装默认关闭"
       },
       {
             "key": "compressionLevel",

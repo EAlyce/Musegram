@@ -57,3 +57,36 @@ test("no @ts-nocheck left in plugins-available", () => {
     if (f.endsWith(".ts")) assert.ok(!read("plugins-available/" + f).includes("@ts-nocheck"), f);
   }
 });
+
+test("panel API: settings single-provider and tools share visibility rule", () => {
+  const src = read("src/utils/panel/httpServer.ts");
+  assert.ok(src.includes("isSettingsProviderVisible"));
+  assert.ok(src.includes("visibleSettingsProvider(id)"));
+  assert.ok(src.includes("插件 ${toolPlugin} 未安装"));
+  assert.ok(src.includes("插件 ${runPlugin} 未安装"));
+});
+
+test("sudo setValues: missing field does not clear the other half", () => {
+  const src = read("src/utils/panel/builtinProviders.ts");
+  assert.ok(src.includes("if (patch.users !== undefined)"));
+  assert.ok(src.includes("if (patch.chats !== undefined)"));
+  assert.ok(src.includes("改动需重启"));
+  assert.ok(src.includes("readonly: true"));
+});
+
+test("pic_to_sticker autoDelete: new install off, saved value preserved", () => {
+  const src = read("plugins-available/pic_to_sticker.ts");
+  assert.ok(src.includes("autoDelete: false,"));
+  assert.ok(src.includes("autoDelete: raw.autoDelete === true,"));
+});
+
+test("panel command does not override manual/off tunnel; shift unknown subcommand replies", () => {
+  const panel = read("src/plugin/panel.ts");
+  assert.ok(panel.includes("cfgA.tunnelMode !== \"manual\""));
+  assert.ok(panel.includes("cfgB.tunnelMode !== \"manual\""));
+  const shift = read("plugins-available/shift.ts");
+  assert.ok(shift.includes("未知子命令"));
+  assert.ok((shift.match(/readonly: true/g) || []).length >= 2);
+  const keep = read("src/plugin/keep_online.ts");
+  assert.ok(keep.includes("[keep_online] 心跳失败"));
+});

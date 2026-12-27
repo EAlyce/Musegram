@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.2
+// @musegram-plugin-version: 1.0.3
 import { getPrefixes } from "@utils/pluginManager";
 import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { Api } from "teleproto";
@@ -602,13 +602,13 @@ ${mainPrefix}bf</pre>
 <pre>${mainPrefix}acron cmd 0 0 2 * * * me 定时更新表情包
 ${mainPrefix}eat set</pre>
 
-• <code>${mainPrefix}acron list</code>, <code>${mainPrefix}acron ls</code> - 列出当前会话中的所有定时任务
-• <code>${mainPrefix}acron ls all</code>, <code>${mainPrefix}acron la</code> - 列出所有的定时任务
-• <code>${mainPrefix}acron ls del</code> - 列出当前会话中的类型为 del 的定时任务
-• <code>${mainPrefix}acron ls all del</code>, <code>${mainPrefix}acron la del</code> - 列出所有的类型为 del 的定时任务
+• <code>${mainPrefix}acron list</code> - 列出当前会话中的所有定时任务
+• <code>${mainPrefix}acron list all</code> - 列出所有的定时任务
+• <code>${mainPrefix}acron list del</code> - 列出当前会话中的类型为 del 的定时任务
+• <code>${mainPrefix}acron list all del</code> - 列出所有的类型为 del 的定时任务
 • <code>${mainPrefix}acron rm 定时任务ID</code> - 删除指定的定时任务
-• <code>${mainPrefix}acron disable/off 定时任务ID</code> - 禁用指定的定时任务
-• <code>${mainPrefix}acron enable/on 定时任务ID</code> - 启用指定的定时任务
+• <code>${mainPrefix}acron disable 定时任务ID</code> - 禁用指定的定时任务
+• <code>${mainPrefix}acron enable 定时任务ID</code> - 启用指定的定时任务
 `;
 
 class AcronPlugin extends Plugin {

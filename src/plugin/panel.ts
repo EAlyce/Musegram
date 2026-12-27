@@ -47,7 +47,7 @@ const HELP = `<b>🎛️ Musegram Panel</b>
 Bot 私聊按钮面板，自动向 @BotFather 申请专属机器人，只认主人。
 
 <b>命令（扁平，一条一条复制）</b>
-<code>${mainPrefix}panel</code> - 申请/打开面板（无 bot 自动申请；切回 auto 隧道并启用）
+<code>${mainPrefix}panel</code> - 申请/打开面板（无 bot 自动申请并启用；隧道为 manual/off 时不覆盖，保留显式设置）
 <code>${mainPrefix}panel status</code> - 面板状态
 <code>${mainPrefix}panel on</code> - 开启面板
 <code>${mainPrefix}panel off</code> - 停用面板
@@ -158,7 +158,9 @@ class PanelPlugin extends Plugin {
           const provisioned = await provisionPanelBot();
           // 统一自动隧道：无自有 HTTPS 时切 auto，.panel 后自动起隧道配小程序
           const cfgA = await readPanelConfig();
-          if (!cfgA.publicBaseUrl || cfgA.publicBaseUrl.includes("trycloudflare.com")) {
+          // Never override an explicit manual/off tunnel choice.
+          if (cfgA.tunnelMode !== "manual" && cfgA.tunnelMode !== "off" &&
+              (!cfgA.publicBaseUrl || cfgA.publicBaseUrl.includes("trycloudflare.com"))) {
             if (cfgA.tunnelMode !== "auto") await updatePanelConfig({ tunnelMode: "auto" });
           }
           await setPanelEnabled(true);
@@ -207,7 +209,8 @@ class PanelPlugin extends Plugin {
             await provisionPanelBot();
           }
           const cfgB = await readPanelConfig();
-          if (!cfgB.publicBaseUrl || cfgB.publicBaseUrl.includes("trycloudflare.com")) {
+          if (cfgB.tunnelMode !== "manual" && cfgB.tunnelMode !== "off" &&
+              (!cfgB.publicBaseUrl || cfgB.publicBaseUrl.includes("trycloudflare.com"))) {
             if (cfgB.tunnelMode !== "auto") await updatePanelConfig({ tunnelMode: "auto" });
           }
           await setPanelEnabled(true);
