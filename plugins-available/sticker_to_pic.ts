@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Plugin } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -115,27 +115,21 @@ class StickerToPicPlugin extends Plugin {
         return;
       }
 
-      // 解析转换参数
+      // 解析转换参数：png/transparent/doc 可任意序组合，未知参数明确报错
+      const lowered = args.map((a) => a.toLowerCase());
+      const unknown = lowered.filter((a) => !['png', 'transparent', 'doc'].includes(a));
       let outputFormat = 'jpg';
       let keepTransparency = false;
       let sendAsDocument = false;
 
-      if (sub === 'png') {
-        outputFormat = 'png';
-        keepTransparency = args.includes('transparent');
-      } else if (sub === 'transparent') {
-        outputFormat = 'png';
-        keepTransparency = true;
-      } else if (sub === 'doc') {
-        sendAsDocument = true;
-        if (args.includes('png')) {
-          outputFormat = 'png';
-          keepTransparency = args.includes('transparent');
-        }
+      if (unknown.length === 0 && lowered.length > 0) {
+        sendAsDocument = lowered.includes('doc');
+        if (lowered.includes('png') || lowered.includes('transparent')) outputFormat = 'png';
+        keepTransparency = lowered.includes('transparent');
       } else {
         // 未知子命令，提示错误
         await msg.edit({
-          text: `❌ <b>未知子命令:</b> <code>${htmlEscape(sub)}</code>\n\n请使用 <code>${mainPrefix}stp help</code> 查看可用选项`,
+          text: `❌ <b>未知参数:</b> <code>${htmlEscape(unknown.join(' ') || sub)}</code>（可用: png / transparent / doc，可组合）\n\n请使用 <code>${mainPrefix}stp help</code> 查看可用选项`,
           parseMode: "html"
         });
         return;

@@ -354,27 +354,27 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `mode` v1.1.2 — 自己发出的消息自动套用删除线、加粗、遮罩等格式
 - `music` v1.0.4 — 按歌名或 YouTube 链接下载音频
 - `music_bot` v1.1.0 — 经第三方 bot 多音源搜索音乐并发送音频
-- `name` v1.2.0 — 自动更新昵称，显示时间、文案与天气
+- `name` v1.2.1 — 自动更新昵称，显示时间、文案与天气
 - `openlist` v1.0.2 — 安装管理 OpenList 并保存文件到挂载目录
 - `oxost` v1.0.2 — 把回复的媒体上传到 0x0.st 并返回链接
 - `parsehub` v1.0.2 — 经第三方 bot 解析各平台链接并转发媒体
-- `pic_to_sticker` v1.0.1 — 把图片消息转成方形贴纸
+- `pic_to_sticker` v1.0.2 — 把图片消息转成方形贴纸
 - `pmcaptcha` v1.5.0 — 陌生人私聊验证，含禅模式与防爆破
-- `qr` v1.0.1 — 生成二维码并解码图片中的二维码
-- `quote` v1.0.2 — 回复消息生成语录贴纸或图片
-- `rate` v1.0.1 — 加密货币与法币汇率查询及数量换算
-- `sendat` v1.0.1 — 定时/周期发送消息，可查看、暂停、恢复、删除任务
-- `shift` v1.5.0 — 消息自动转发规则、过滤筛选与定向备份（队列/断点续传）
-- `soutu` v1.0.1 — 回复图片生成 Google Lens / Yandex 搜图链接
-- `speedtest` v1.3.0 — Ookla 本机与多台远程服务器网络测速
-- `ssh` v1.1.0 — SSH 密钥、端口、登录方式与防火墙端口管理
-- `sticker` v1.0.1 — 回复贴纸一键收藏到自己的贴纸包
-- `sticker_to_pic` v1.0.1 — Telegram 贴纸转 JPG/PNG 图片
-- `sub` v1.1.0 — Sub-Store 安装、更新、备份、恢复管理（Docker/Node 版）
-- `sunremove` v1.1.0 — 一键解除本群被自己封禁的用户
-- `trace` v1.0.1 — 按用户/关键字自动发送表情回应追踪
-- `warp` v1.0.2 — Cloudflare WARP 管理（WireProxy 代理/iptables 透明代理）
-- `weather` v1.0.1 — 全球城市实时天气查询
+- `qr` v1.0.2 — 生成二维码并解码图片中的二维码
+- `quote` v1.0.3 — 回复消息生成语录贴纸或图片
+- `rate` v1.0.2 — 加密货币与法币汇率查询及数量换算
+- `sendat` v1.0.2 — 定时/周期发送消息，可查看、暂停、恢复、删除任务
+- `shift` v1.5.1 — 消息自动转发规则、过滤筛选与定向备份（队列/断点续传）
+- `soutu` v1.0.2 — 回复图片生成 Google Lens / Yandex 搜图链接
+- `speedtest` v1.3.1 — Ookla 本机与多台远程服务器网络测速
+- `ssh` v1.1.1 — SSH 密钥、端口、登录方式与防火墙端口管理
+- `sticker` v1.0.2 — 回复贴纸一键收藏到自己的贴纸包
+- `sticker_to_pic` v1.0.2 — Telegram 贴纸转 JPG/PNG 图片
+- `sub` v1.1.1 — Sub-Store 安装、更新、备份、恢复管理（Docker/Node 版）
+- `sunremove` v1.1.1 — 一键解除本群被自己封禁的用户
+- `trace` v1.0.2 — 按用户/关键字自动发送表情回应追踪
+- `warp` v1.0.3 — Cloudflare WARP 管理（WireProxy 代理/iptables 透明代理）
+- `weather` v1.0.2 — 全球城市实时天气查询
 <!-- /PLUGIN_LIST -->
 
 ## 安全说明

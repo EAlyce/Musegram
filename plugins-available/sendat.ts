@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 // plugins/sendat.ts
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { Api } from "teleproto";
@@ -569,27 +569,30 @@ seconds, minutes, hours, date, times（成对写「数值 单位」，可组合�
     await msg.edit({ text: response, parseMode: "html" });
   }
 
-  private async handleRemoveTask(msg: Api.Message, taskIdStr: string): Promise<void> {
+  // 统一归属校验：解析 ID、查任务、本人或 sudo 才可操作；返回 null 表示已回复错误
+  private async findOwnTask(msg: Api.Message, taskIdStr: string, opts: { notFoundText?: string; denyText: string }): Promise<{ taskId: number; task: SendTask | undefined } | null> {
     const taskId = parseInt(taskIdStr);
     if (isNaN(taskId)) {
       await msg.edit({ text: "❌ 请输入有效的任务ID", parseMode: "html" });
-      return;
+      return null;
     }
-
     const task = this.taskManager.getTask(taskId);
     if (!task) {
-      await msg.edit({ text: "❌ 任务不存在", parseMode: "html" });
-      return;
+      if (opts.notFoundText) await msg.edit({ text: opts.notFoundText, parseMode: "html" });
+      return !opts.notFoundText ? { taskId, task } : null;
     }
-
-    // 权限检查：只能删除自己的任务或者是管理员
     const chatId = msg.chatId?.toJSNumber() || 0;
-    const userId = msg.senderId?.toJSNumber();
-
-    if (task.cid !== chatId && !(await this.isSudoUser(userId))) {
-      await msg.edit({ text: "❌ 只能删除自己的任务", parseMode: "html" });
-      return;
+    if (task.cid !== chatId && !(await this.isSudoUser(msg.senderId?.toJSNumber()))) {
+      await msg.edit({ text: opts.denyText, parseMode: "html" });
+      return null;
     }
+    return { taskId, task };
+  }
+
+  private async handleRemoveTask(msg: Api.Message, taskIdStr: string): Promise<void> {
+    const found = await this.findOwnTask(msg, taskIdStr, { notFoundText: "❌ 任务不存在", denyText: "❌ 只能删除自己的任务" });
+    if (!found) return;
+    const { taskId } = found;
 
     const success = await this.taskManager.removeTask(taskId);
     if (success) {
@@ -600,17 +603,9 @@ seconds, minutes, hours, date, times（成对写「数值 单位」，可组合�
   }
 
   private async handlePauseTask(msg: Api.Message, taskIdStr: string): Promise<void> {
-    const taskId = parseInt(taskIdStr);
-    if (isNaN(taskId)) {
-      await msg.edit({ text: "❌ 请输入有效的任务ID", parseMode: "html" });
-      return;
-    }
-
-    const task = this.taskManager.getTask(taskId);
-    if (task && task.cid !== (msg.chatId?.toJSNumber() || 0) && !(await this.isSudoUser(msg.senderId?.toJSNumber()))) {
-      await msg.edit({ text: "❌ 只能操作自己的任务", parseMode: "html" });
-      return;
-    }
+    const found = await this.findOwnTask(msg, taskIdStr, { denyText: "❌ 只能操作自己的任务" });
+    if (!found) return;
+    const { taskId } = found;
     const success = await this.taskManager.pauseTask(taskId);
     if (success) {
       await msg.edit({ text: `⏸️ 已暂停任务 #${taskId}`, parseMode: "html" });
@@ -620,17 +615,9 @@ seconds, minutes, hours, date, times（成对写「数值 单位」，可组合�
   }
 
   private async handleResumeTask(msg: Api.Message, taskIdStr: string): Promise<void> {
-    const taskId = parseInt(taskIdStr);
-    if (isNaN(taskId)) {
-      await msg.edit({ text: "❌ 请输入有效的任务ID", parseMode: "html" });
-      return;
-    }
-
-    const task = this.taskManager.getTask(taskId);
-    if (task && task.cid !== (msg.chatId?.toJSNumber() || 0) && !(await this.isSudoUser(msg.senderId?.toJSNumber()))) {
-      await msg.edit({ text: "❌ 只能操作自己的任务", parseMode: "html" });
-      return;
-    }
+    const found = await this.findOwnTask(msg, taskIdStr, { denyText: "❌ 只能操作自己的任务" });
+    if (!found) return;
+    const { taskId } = found;
     const success = await this.taskManager.resumeTask(taskId);
     if (success) {
       await msg.edit({ text: `▶️ 已恢复任务 #${taskId}`, parseMode: "html" });

@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -37,8 +37,8 @@ const help_text = `🎯 <b>自动回应插件 (Trace)</b>
 
 📊 <b>管理命令</b>
 ├ 📈 <code>${mainPrefix}trace status</code> - 查看追踪统计
-├ 🗑️ <code>${mainPrefix}trace clean confirm</code> - 清除所有追踪（需 confirm）
-└ ⚠️ <code>${mainPrefix}trace reset confirm</code> - 重置全部数据（需 confirm）
+├ 🗑️ <code>${mainPrefix}trace clean confirm</code> - 清除全部追踪名单与关键字（保留 log/big 配置，需 confirm）
+└ ⚠️ <code>${mainPrefix}trace reset confirm</code> - 重置全部数据（名单、关键字与 log/big 配置全回默认，需 confirm）
 
 ⚙️ <b>配置选项</b>
 ├ 📝 <code>${mainPrefix}trace log [true|false]</code>
@@ -86,7 +86,7 @@ class TracePlugin extends Plugin {
   panelAdapter: PanelSettingsAdapter = {
     id: "trace",
     title: "trace",
-    description: "自动回应追踪配置",
+    description: "自动回应追踪配置（log/big 开关与命令同键等价；追踪名单与关键字用命令 status 查看、kw del/回复取消删除）",
     category: "插件配置",
     icon: "🎯",
     getSchema: (): PanelSettingField[] => [

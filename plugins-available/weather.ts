@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Plugin } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -216,14 +216,17 @@ class WeatherPlugin extends Plugin {
 
       if (!geoResponse.data.results || geoResponse.data.results.length === 0) {
         await msg.edit({
-          text: `❌ <b>城市未找到</b>\n\n无法找到城市: <code>${htmlEscape(originalCityInput)}</code>\n\n<b>💡 建议:</b>\n• 检查城市名拼写\n• 尝试使用英文名称\n• 尝试添加国家名，如: Beijing China\n\n<b>示例:</b>\n• <code>${mainPrefix}weather beijing</code>\n• <code>${mainPrefix}weather 上海</code>\n• <code>${mainPrefix}weather London</code>`,
+          text: `❌ <b>城市未找到（地理编码阶段）</b>\n\n无法找到城市: <code>${htmlEscape(originalCityInput)}</code>\n\n<b>💡 建议:</b>\n• 检查城市名拼写\n• 尝试使用英文名称\n• 尝试添加国家名，如: Beijing China\n\n<b>示例:</b>\n• <code>${mainPrefix}weather beijing</code>\n• <code>${mainPrefix}weather 上海</code>\n• <code>${mainPrefix}weather London</code>`,
           parseMode: "html"
         });
         return;
       }
 
-      // 选择第一个匹配结果
+      // 选择第一个匹配结果（原意不变）；多结果时在报告尾注消歧写法
       const location = geoResponse.data.results[0];
+      const alternatives = geoResponse.data.results.slice(1, 4)
+        .map((r: any) => [r.name, r.admin1, r.country].filter(Boolean).join(", "))
+        .filter((s: string) => s && s !== location.name);
       
       // 构建位置名称，过滤undefined的地区信息
       const locationParts = [];
@@ -267,14 +270,17 @@ class WeatherPlugin extends Plugin {
       
       if (!data.current) {
         await msg.edit({
-          text: "❌ <b>无法获取天气数据</b>",
+          text: "❌ <b>无法获取天气数据（天气接口阶段）</b>",
           parseMode: "html"
         });
         return;
       }
 
       // 构建天气报告
-      const weatherReport = this.buildWeatherReport(data, locationName);
+      let weatherReport = this.buildWeatherReport(data, locationName);
+      if (alternatives.length) {
+        weatherReport += `\n\n📌 同名地点还有：${alternatives.map((s: string) => htmlEscape(s)).join("；")}。查错地点时可带国家/地区消歧，如 <code>${mainPrefix}weather ${htmlEscape(originalCityInput)} China</code>`;
+      }
       
       await msg.edit({
         text: weatherReport,

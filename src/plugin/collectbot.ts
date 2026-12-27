@@ -149,7 +149,13 @@ async function resolveBotPeer(client: any): Promise<any> {
 }
 
 class CollectBotPlugin extends Plugin {
-  description = "收藏bot接管（自动监听+收件箱队列，.collectscan [分钟] 手动补扫）：转发/发送到收藏 bot 的媒体（文档/图片）用 MTProto 下载、按扩展名归类到 OpenList 目录，一条消息编辑下载进度，完成后给出链接；单文件上限 4GB。需环境变量 COLLECTBOT_BOT_ID 等配置，未配置时不动作。";
+  description = [
+    "收藏 bot 接管（默认关闭，须在内置插件中手动启用）",
+    ".collectscan [分钟] - 手动补扫最近 N 分钟（默认 180）",
+    ".collectscan compare <源> - 对比诊断（只读）",
+    "自动行为：监听收藏 bot 媒体、每 5 分钟补扫、启动补扫，经收件箱队列下载归类到 OpenList",
+    "单文件上限 4GB；需环境变量 COLLECTBOT_BOT_ID 等配置，未配置时不动作",
+  ].join("\n");
   listenMessageHandler = async (msg: Api.Message): Promise<void> => {
     const peer: any = msg.peerId as any;
     const peerId = String(peer?.userId ?? peer?.channelId ?? peer?.chatId ?? "");

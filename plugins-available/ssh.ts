@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.0
+// @musegram-plugin-version: 1.1.1
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -421,7 +421,7 @@ class SSHPlugin extends Plugin {
   panelAdapter = {
     id: "ssh",
     title: "ssh",
-    description: "SSH 管理和服务器配置",
+    description: "SSH 管理和服务器配置。面板只读查看状态；改密码/端口/登录方式、密钥替换与清空等危险动作只走命令并保留 confirm 与收藏夹限定",
     category: "插件配置",
     icon: "🔐",
     getSchema: () => [],

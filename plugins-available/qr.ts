@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Plugin } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { Api } from "teleproto";
@@ -20,8 +20,11 @@ const mainPrefix = getPrefixes()[0];
 const execFileAsync = promisify(execFile);
 
 // HTML转义函数
+// 依赖检测成功后进程内缓存；失败不缓存，装完可直接重试
+let depsVerified = false;
 // 检查并安装依赖
 async function ensureDependencies(): Promise<void> {
+  if (depsVerified) return;
   const missingDeps: string[] = [];
   
   try {
@@ -66,6 +69,25 @@ async function ensureDependencies(): Promise<void> {
     }
     
     throw new Error(`❌ 缺少依赖: ${missingDeps.join(', ')}\n\n📦 安装命令:\n${installCmd}\n\n💡 安装完成后请重试`);
+  }
+  depsVerified = true;
+}
+
+// 两处编码入口共用：只差回复目标（命令消息 / 被回复消息）
+async function sendQRCode(msg: Api.Message, text: string, replyTarget: Api.Message): Promise<void> {
+  await msg.edit({ text: '⏳ 正在生成二维码...' });
+  try {
+    const imageBuffer = await generateQRCode(text);
+    await replyTarget.reply({
+      file: new CustomFile('qrcode.png', imageBuffer.length, '', imageBuffer),
+      message: '✅ 二维码生成完成'
+    });
+    await msg.delete();
+  } catch (error: any) {
+    await msg.edit({
+      text: `❌ <b>生成二维码失败</b>\n\n<code>${htmlEscape(error.message || '未知错误')}</code>`,
+      parseMode: 'html'
+    });
   }
 }
 
@@ -225,23 +247,7 @@ class QRPlugin extends Plugin {
 
         // 1. 优先处理命令后的文本 (编码)
         if (textToEncode) {
-          await msg.edit({
-            text: '⏳ 正在生成二维码...'
-          });
-          try {
-            const imageBuffer = await generateQRCode(textToEncode);
-            await msg.reply({
-              file: new CustomFile('qrcode.png', imageBuffer.length, '', imageBuffer),
-              message: '✅ 二维码生成完成'
-            });
-            await msg.delete();
-          } catch (error: any) {
-            const errorMsg = error.message || '未知错误';
-            await msg.edit({
-              text: `❌ <b>生成二维码失败</b>\n\n<code>${htmlEscape(errorMsg)}</code>`,
-              parseMode: 'html'
-            });
-          }
+          await sendQRCode(msg, textToEncode, msg);
           return;
         }
 
@@ -297,23 +303,7 @@ class QRPlugin extends Plugin {
 
         // 3. 检查回复的是否是纯文本 (编码)
         if (replied && replied.message) {
-          await msg.edit({
-            text: '⏳ 正在生成二维码...'
-          });
-          try {
-            const imageBuffer = await generateQRCode(replied.message);
-            await replied.reply({
-              file: new CustomFile('qrcode.png', imageBuffer.length, '', imageBuffer),
-              message: '✅ 二维码生成完成'
-            });
-            await msg.delete();
-          } catch (error: any) {
-            const errorMsg = error.message || '未知错误';
-            await msg.edit({
-              text: `❌ <b>生成二维码失败</b>\n\n<code>${htmlEscape(errorMsg)}</code>`,
-              parseMode: 'html'
-            });
-          }
+          await sendQRCode(msg, replied.message, replied);
           return;
         }
 

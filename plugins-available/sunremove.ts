@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.0
+// @musegram-plugin-version: 1.1.1
 import { Plugin, type PanelSettingsAdapter } from "@utils/pluginBase";
 import { getPrefixes } from "@utils/pluginManager";
 import { Api } from "teleproto";
@@ -64,22 +64,36 @@ class SunRemovePlugin extends Plugin {
           offset += participants.length;
           if (participants.length < limit) break;
         }
+        const failedIds: string[] = [];
         for (const participant of targets) {
-          try {
-            await client.invoke(
-              new Api.channels.EditBanned({
-                channel: msg.peerId as any,
-                participant: participant as any,
-                bannedRights: new Api.ChatBannedRights({ untilDate: 0 }),
-              })
-            );
-            count++;
-          } catch (e) {
-            failed++;
-            console.error("[sunremove]", e);
+          // FloodWait 退避重试：被限流不应记失败跳过（最多重试 3 次）
+          let done = false;
+          for (let attempt = 0; attempt < 4 && !done; attempt++) {
+            try {
+              await client.invoke(
+                new Api.channels.EditBanned({
+                  channel: msg.peerId as any,
+                  participant: participant as any,
+                  bannedRights: new Api.ChatBannedRights({ untilDate: 0 }),
+                })
+              );
+              count++;
+              done = true;
+            } catch (e: any) {
+              const waitSec = Number(e?.seconds ?? /FLOOD_WAIT_(\d+)/.exec(String(e?.message || e))?.[1] ?? 0);
+              if (waitSec > 0 && attempt < 3) {
+                await new Promise((r) => setTimeout(r, (waitSec + 1) * 1000));
+                continue;
+              }
+              failed++;
+              failedIds.push(String(participant?.userId ?? participant));
+              console.error("[sunremove]", e);
+              done = true;
+            }
           }
         }
-        await msg.edit({ text: `搞定，解除了 ${count} 个${failed ? `，失败 ${failed} 个` : ""}` });
+        const failNote = failed ? `，失败 ${failed} 个（${failedIds.slice(0, 10).join(", ")}${failedIds.length > 10 ? "…" : ""}）` : "";
+        await msg.edit({ text: `搞定，解除了 ${count} 个${failNote}` });
         await new Promise((r) => setTimeout(r, 2000));
         await msg.delete({ revoke: true });
       } catch (e: any) {

@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Api } from "teleproto";
 import { Plugin } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
@@ -299,9 +299,7 @@ class RatePlugin extends Plugin {
       // jsDelivr 镜像的每日更新静态汇率（无钥，稳定）
       `https://cdn.jsdelivr.net/gh/fawazahmed0/currency-api@1/latest/currencies/${encodeURIComponent(key.toLowerCase())}.json`
     ];
-    for (const url of endpoints) {
-      try {
-        const { data } = await axios.get(url, { timeout: 8000 });
+    const rates = await this.fetchWithFallback(endpoints, (data) => {
         let rates: Record<string, number> | null = null;
         // 标准结构与 open.er-api、frankfurter
         if (data?.rates) rates = data.rates;
@@ -310,16 +308,26 @@ class RatePlugin extends Plugin {
         if (!rates && data?.data?.rates) rates = data.data.rates;
         // Fawaz Ahmed currency API: { date: '...', usd: { eur: 0.93, ... } }
         if (!rates && typeof data === 'object' && data && data[key]) rates = data[key];
-        if (rates) {
-          const normalized = Object.fromEntries(
-            Object.entries(rates).map(([k, v]) => [k.toLowerCase(), Number(v)])
-          );
-          this.fiatRatesCache[key] = { rates: normalized, ts: now };
-          return normalized;
-        }
+        if (!rates) return null;
+        return Object.fromEntries(
+          Object.entries(rates).map(([k, v]) => [k.toLowerCase(), Number(v)])
+        ) as Record<string, number>;
+    });
+    if (!rates) throw new Error('法币汇率服务不可用');
+    this.fiatRatesCache[key] = { rates, ts: now };
+    return rates;
+  }
+
+  // 统一多源回退骨架：依次请求，解析器返回非空即采用；全部失败返回 null
+  private async fetchWithFallback<T>(urls: string[], parse: (data: any) => T | null, timeout = 8000): Promise<T | null> {
+    for (const url of urls) {
+      try {
+        const { data } = await axios.get(url, { timeout });
+        const parsed = parse(data);
+        if (parsed) return parsed;
       } catch {}
     }
-    throw new Error('法币汇率服务不可用');
+    return null;
   }
 
   // 智能解析参数：抓取两种货币与数量（数量可在任意位置）
@@ -423,11 +431,9 @@ class RatePlugin extends Plugin {
     
     for (const bridge of bridges) {
       try {
-        console.log(`[RatePlugin] 尝试通过 ${bridge} 桥接: ${crypto} -> ${fiat}`);
         
         // 获取加密货币对稳定币价格
         const cryptoPrice = await this.fetchBinancePrice(`${crypto}${bridge}`);
-        console.log(`[RatePlugin] ${crypto}${bridge} 价格: ${cryptoPrice}`);
         
         // 如果目标就是稳定币
         if (fiat.toUpperCase() === bridge) {
@@ -440,13 +446,11 @@ class RatePlugin extends Plugin {
           bridgeForFiat = 'usd';
         }
         
-        console.log(`[RatePlugin] 获取 ${bridgeForFiat} 到 ${fiat} 的汇率`);
         const fiatRates = await this.fetchFiatRates(bridgeForFiat);
         const fiatRate = fiatRates[fiat.toLowerCase()];
         
         if (fiatRate) {
           const finalPrice = cryptoPrice * fiatRate;
-          console.log(`[RatePlugin] 最终价格: ${crypto} = ${finalPrice} ${fiat}`);
           return { price: finalPrice, lastUpdated: new Date() };
         } else {
           lastError = `无法获取 ${bridgeForFiat} 到 ${fiat} 的汇率`;

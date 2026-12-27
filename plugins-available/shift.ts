@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.5.0
+// @musegram-plugin-version: 1.5.1
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import path from "path";
 import Database from "better-sqlite3";
@@ -1109,7 +1109,7 @@ const HELP_TEXT = `🚀 <b>转发规则管理插件</b>
 • <code>${mainPrefix}shiftbackup cancel &lt;任务ID&gt;</code> - 取消任务
 • <code>${mainPrefix}shiftbackup retry &lt;任务ID&gt;</code> - 重试失败项
 • <code>${mainPrefix}shiftbackup del &lt;任务ID&gt;</code> - 删除任务记录
-• <code>${mainPrefix}shift backup &lt;源&gt; &lt;目标&gt;</code> - 同定向备份（全部类型、全部历史、旧→新，进入同一队列）
+• <code>${mainPrefix}shift backup &lt;源&gt; &lt;目标&gt;</code> - 兼容入口：同定向备份（全部类型、全部历史、旧→新，进入同一队列）；新用法推荐上面的 <code>${mainPrefix}shiftbackup</code> 主入口（可带类型与数量）
 
 <b>🎯 支持的消息类型</b>
 

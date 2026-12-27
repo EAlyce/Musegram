@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.3.0
+// @musegram-plugin-version: 1.3.1
 import { openStore as JSONFilePreset } from "@utils/lowdbStore";
 /**
  * SpeedNext plugin for Musegram - Network Speed Test
@@ -43,9 +43,9 @@ const help_txt = `<b>使用方法:</b>
 <code>${commandName} type photo/sticker/file/txt</code> - 设置优先使用的消息类型
 <code>${commandName} clear</code> - 清除默认服务器
 <code>${commandName} config</code> - 显示配置信息
-<code>${commandName} check</code> - 检查网络连接状态
-<code>${commandName} diagnose</code> - 诊断speedtest可执行文件问题
-<code>${commandName} fix</code> - 自动修复speedtest安装问题
+<code>${commandName} check</code> - 检查网络连接状态（查网络）
+<code>${commandName} diagnose</code> - 诊断 speedtest 可执行文件问题（查 CLI，只读不修复）
+<code>${commandName} fix</code> - 自动修复 speedtest 安装问题（修 CLI）
 <code>${commandName} update</code> - 更新 Speedtest CLI
 
 <b>系统speedtest支持:</b>
@@ -1531,7 +1531,7 @@ class SpeednextPlugin extends Plugin {
   panelAdapter: PanelSettingsAdapter = {
     id: "speedtest",
     title: "speedtest",
-    description: "网络测速配置",
+    description: "网络测速配置。默认服务器 ID 可先用命令 list 查看可用服务器再填，留空=自动选择；多服务器测速用独立命令 speedlink（别名 sl）",
     category: "插件配置",
     icon: "🚀",
     getSchema: (): PanelSettingField[] => [

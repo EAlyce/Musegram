@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.0
+// @musegram-plugin-version: 1.1.1
 import { Plugin, type PanelSettingsAdapter } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -345,7 +345,7 @@ class SubStorePlugin extends Plugin {
   panelAdapter = {
     id: "sub",
     title: "sub",
-    description: "Sub-Store 管理",
+    description: "Sub-Store 管理。面板只读查看状态；安装/更新/卸载/重装 Docker 与 autoupdate 开关只走命令，危险动作保留 confirm",
     category: "插件配置",
     icon: "🧩",
     getSchema: () => [],
@@ -380,7 +380,7 @@ class SubStorePlugin extends Plugin {
             const dockerCheck = await checkDockerIntegrity();
             if (!dockerCheck.valid) {
               await msg.edit({
-                text: `❌ Docker检查失败: ${dockerCheck.error}\n\n🔧 请先执行: <code>${mainPrefix}sub fix-docker</code>`,
+                text: `❌ Docker检查失败: ${dockerCheck.error}\n\n🔧 请先执行: <code>${mainPrefix}sub fix-docker confirm</code>`,
                 parseMode: "html",
               });
               return;
@@ -419,7 +419,7 @@ class SubStorePlugin extends Plugin {
                 error.message.includes("Cannot connect to the Docker daemon") ||
                 error.message.includes("docker.service not found")
               ) {
-                errorMsg += `🔧 Docker未正确安装，请执行: <code>${mainPrefix}sub fix-docker</code>\n\n`;
+                errorMsg += `🔧 Docker未正确安装，请执行: <code>${mainPrefix}sub fix-docker confirm</code>\n\n`;
               }
               errorMsg += `💡 可执行 ${mainPrefix}sub info 查看系统状态`;
               await msg.edit({ text: errorMsg, parseMode: "html" });

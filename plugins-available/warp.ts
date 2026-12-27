@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.2
+// @musegram-plugin-version: 1.0.3
 // 插件系统
 import { Plugin } from "@utils/pluginBase";
 import { getPrefixes } from "@utils/pluginManager";
@@ -501,9 +501,9 @@ const helpText = `⚡ <b>WARP 管理面板</b>
 <code>${htmlEscape(mainPrefix)}warp stop</code> - 停止 WireProxy
 <code>${htmlEscape(mainPrefix)}warp ip</code> - 重启 WireProxy (更换 WARP IP)
 <code>${htmlEscape(mainPrefix)}warp port &lt;端口&gt;</code> - 修改 WireProxy 监听端口
-<code>${htmlEscape(mainPrefix)}warp proxy</code> - 配置 Telegram 代理设置 (需要 WireProxy 运行)
+<code>${htmlEscape(mainPrefix)}warp proxy</code> - 配置 Telegram 代理设置 (需要 WireProxy 运行；会改写 Telegram 代理配置)
 <code>${htmlEscape(mainPrefix)}warp unproxy</code> - 关闭 Telegram 代理设置
-<code>${htmlEscape(mainPrefix)}warp music</code> - 配置 Music 插件代理设置
+<code>${htmlEscape(mainPrefix)}warp music</code> - 配置 Music 插件代理设置（会改写 Music 插件代理配置）
 <code>${htmlEscape(mainPrefix)}warp unmusic</code> - 关闭 Music 插件代理设置
 
 <b>系统</b>

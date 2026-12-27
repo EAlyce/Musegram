@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Plugin } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import { getPrefixes } from "@utils/pluginManager";
@@ -50,14 +50,9 @@ class SoutuPlugin extends Plugin {
           return;
         }
 
-        // help 在后：.soutu [sub] help
-        if (args[1] && (args[1].toLowerCase() === "help" || args[1].toLowerCase() === "h")) {
-          await msg.edit({ text: help_text, parseMode: "html" });
-          return;
-        }
-
-        // 默认行为：执行搜图
-        await this.handleSearch(msg);
+        // 未知子参数明确报错，不触发上传（拼错 help 不应把图片传到图床）
+        await msg.edit({ text: `❌ <b>未知参数:</b> <code>${htmlEscape(sub)}</code>\n用法：回复图片后 <code>${mainPrefix}${pluginName}</code> 搜图，或 <code>${mainPrefix}${pluginName} help</code> 看帮助`, parseMode: "html" });
+        return;
 
       } catch (error: any) {
         console.error('[soutu] 插件执行失败:', error);
@@ -78,7 +73,7 @@ class SoutuPlugin extends Plugin {
       return;
     }
 
-    await msg.edit({ text: "⏳ 正在下载并上传图片...", parseMode: "html" });
+    await msg.edit({ text: "⏳ 正在下载并上传图片到临时图床 0x0.st（约 30 天有效）...", parseMode: "html" });
     
     try {
       const buffer = await replied.downloadMedia();

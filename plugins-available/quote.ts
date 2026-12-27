@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.2
+// @musegram-plugin-version: 1.0.3
 import { Api } from "teleproto";
 import { CustomFile } from "teleproto/client/uploads";
 import { utils } from "teleproto";
@@ -192,7 +192,8 @@ function quoteMs(start: number): number {
 }
 
 function quoteTiming(label: string, start: number, extra?: Record<string, any>): void {
-  console.warn("quote timing", label, `${quoteMs(start)}ms`, extra || "");
+  // 计时日志默认关，QUOTE_DEBUG=1 时才打，避免每次命令刷日志
+  if (process.env.QUOTE_DEBUG === "1") console.debug("quote timing", label, `${quoteMs(start)}ms`, extra || "");
 }
 
 // Timeout budgets (ms) for MTProto RPCs inside the quote pipeline. Telegram RPCs
@@ -294,6 +295,17 @@ function normalizeColorToken(arg: string): string {
   return arg;
 }
 
+// 参数同义词单一映射表：解析与帮助文案同源，新增同义词只改此处
+const QUOTE_ARG_SYNONYMS: Record<string, keyof QuoteArgs> = {
+  r: "reply", reply: "reply",
+  png: "png", image: "png", img: "png",
+  stories: "stories", story: "stories",
+  hidden: "hidden", hide: "hidden", anonymous: "hidden",
+  media: "media", m: "media",
+  crop: "crop",
+  rate: "rate", rating: "rate",
+};
+
 function parseArgs(text: string): QuoteArgs {
   const args = text.trim().split(/\s+/).filter(Boolean);
   const out: QuoteArgs = {
@@ -316,39 +328,16 @@ function parseArgs(text: string): QuoteArgs {
     const arg = args[i];
     const lower = arg.toLowerCase();
 
-    if (lower === "r" || lower === "reply") {
-      out.reply = true;
-      continue;
-    }
-    if (lower === "png" || lower === "image" || lower === "img") {
-      out.png = true;
-      out.img = true;
-      continue;
-    }
-    if (lower === "stories" || lower === "story") {
-      out.stories = true;
+    const synKey = QUOTE_ARG_SYNONYMS[lower];
+    if (synKey) {
+      (out as any)[synKey] = true;
+      if (synKey === "png") out.img = true;
       continue;
     }
     if (lower === "webp" || lower === "quote") {
       // explicit default sticker mode
       out.png = false;
       out.stories = false;
-      continue;
-    }
-    if (lower === "hidden" || lower === "hide" || lower === "anonymous") {
-      out.hidden = true;
-      continue;
-    }
-    if (lower === "media" || lower === "m") {
-      out.media = true;
-      continue;
-    }
-    if (lower === "crop") {
-      out.crop = true;
-      continue;
-    }
-    if (lower === "rate" || lower === "rating") {
-      out.rate = true;
       continue;
     }
 

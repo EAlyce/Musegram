@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -42,16 +42,18 @@ class PicToStickerPlugin extends Plugin {
 • <code>${mainPrefix}pts config</code> - 查看当前配置
 • <code>${mainPrefix}pts help</code>（或 <code>h</code>）- 显示本帮助
 
-<b>⚙️ 配置（命令修改，格式/压缩级别在面板改）：</b>
+<b>⚙️ 配置（命令与面板等价，写同一配置）：</b>
 • <code>${mainPrefix}pts config emoji [表情]</code> - 默认表情（默认 🙂）
 • <code>${mainPrefix}pts config size [256-512]</code> - 贴纸边长像素（默认 512）
 • <code>${mainPrefix}pts config quality [1-100]</code> - WebP 质量（默认 90）
 • <code>${mainPrefix}pts config bg [transparent/white/black]</code> - 补边背景（默认 transparent，<code>background</code> 为别名）
 • <code>${mainPrefix}pts config auto [on/off]</code> - 转换后自动删除命令消息（默认 on；不删除原图）
+• <code>${mainPrefix}pts config format [webp/png]</code> - 输出格式（默认 webp）
+• <code>${mainPrefix}pts config compression [0-9]</code> - 压缩级别（默认 6；PNG 为 compressionLevel，WebP 为 effort）
 
 <b>📌 注意事项：</b>
 • 只处理图片消息（相册/压缩图），以文件形式发送的 JPG/PNG/GIF 不处理；图片上限 20MB
-• 输出默认 WebP，面板可改 PNG 及压缩级别；透明背景在 bg 为 transparent 时保留`;
+• 输出默认 WebP，命令或面板均可改 PNG 及压缩级别；透明背景在 bg 为 transparent 时保留`;
 
   description = this.help_text;
   private configPath: string;
@@ -194,6 +196,7 @@ class PicToStickerPlugin extends Plugin {
 ` +
           `<b>自动删除:</b> ${this.config.autoDelete ? '开启' : '关闭'}
 ` +
+          `<b>输出格式:</b> ${this.config.format}\n` +
           `<b>压缩等级:</b> ${this.config.compressionLevel}
 
 ` +
@@ -261,8 +264,31 @@ class PicToStickerPlugin extends Plugin {
           }
           break;
 
+        case "format":
+          if (!['webp', 'png'].includes(value.toLowerCase())) {
+            message = `❌ 格式必须是: webp/png`;
+          } else {
+            this.config.format = value.toLowerCase() as 'webp' | 'png';
+            updated = true;
+            message = `✅ 输出格式已设置为: ${this.config.format}`;
+          }
+          break;
+
+        case "compression":
+        case "compressionlevel": {
+          const level = parseInt(value);
+          if (isNaN(level) || level < 0 || level > 9) {
+            message = `❌ 压缩级别必须在 0-9 之间`;
+          } else {
+            this.config.compressionLevel = level;
+            updated = true;
+            message = `✅ 压缩级别已设置为: ${level}`;
+          }
+          break;
+        }
+
         default:
-          message = `❌ 未知配置选项: ${htmlEscape(option)}`;
+          message = `❌ 未知配置选项: ${htmlEscape(option)}（可用: emoji/size/quality/bg/auto/format/compression）`;
       }
 
       if (updated) {

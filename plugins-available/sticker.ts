@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Plugin } from "@utils/pluginBase";
 import { getGlobalClient, tryGetCurrentGenerationContext } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -482,8 +482,9 @@ class StickerPlugin extends Plugin {
   ): Promise<void> {
     const stickersBot = "stickers";
     try {
-        // Helper to get the latest message from the bot
-        const getLatestBotResponse = async () => {
+        // 统一等待 @Stickers 响应：固定延时后取最新一条（各步骤延时与原行为一致）
+        const waitBotResponse = async (delayMs: number, label: string) => {
+            await lifecycleSleep(delayMs, label);
             const history = await safeGetMessages(client, stickersBot, { limit: 1 });
             return history[0];
         };
@@ -494,8 +495,7 @@ class StickerPlugin extends Plugin {
 
         // Send pack name
         await client.sendMessage(stickersBot, { message: packName });
-        await lifecycleSleep(1500, "sticker:bot-pack-delay");
-        let response = await getLatestBotResponse();
+        let response = await waitBotResponse(1500, "sticker:bot-pack-delay");
         if (response?.message.toLowerCase().includes("invalid set")) {
             throw new StickerError(`贴纸包 <code>${htmlEscape(packName)}</code> 无效或您不是该包的所有者。`);
         }
@@ -505,8 +505,7 @@ class StickerPlugin extends Plugin {
             messages: [stickerMsg.id],
             fromPeer: stickerMsg.peerId,
         });
-        await lifecycleSleep(2500, "sticker:bot-process-delay"); // Wait for processing and response
-        response = await getLatestBotResponse();
+        response = await waitBotResponse(2500, "sticker:bot-process-delay"); // Wait for processing and response
         
         if (response?.message) {
             const responseText = response.message.toLowerCase();
