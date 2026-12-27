@@ -138,6 +138,7 @@ export interface PanelSettingField {
 
 /** Supported field types */
 export type PanelFieldType =
+  | "section"
   | "status"
   | "action"
   | "string"

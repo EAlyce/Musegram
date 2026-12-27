@@ -47,6 +47,7 @@ export interface PanelConfig {
 }
 
 export type PanelFieldType =
+  | "section"
   | "status"
   | "action"
   | "string"

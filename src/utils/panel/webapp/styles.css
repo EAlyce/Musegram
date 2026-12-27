@@ -1106,3 +1106,6 @@ body.css-safe-top .modal{
 .name-preview .name-preview-note:empty{display:none}
 .name-text-chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .name-text-chip{min-height:32px}
+
+.field-section{margin-top:14px;padding-top:12px;border-top:1px solid var(--border,rgba(128,128,128,.25))}
+.field-section-title{font-size:15px;font-weight:700;color:var(--text)}

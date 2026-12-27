@@ -2443,6 +2443,9 @@
     const hint = hints ? `<div class="hint">${escape(hints)}</div>` : "";
     const group = (inner) =>
       `<div class="field-group" data-field-key="${escape(f.key)}">${inner}${hint}</div>`;
+    if (f.type === "section") {
+      return `<div class="field-group field-section" data-field-key="${escape(f.key)}"><div class="field-section-title">${escape(f.label)}</div>${f.description ? `<div class="hint">${escape(f.description)}</div>` : ""}</div>`;
+    }
     // Status list row: current state on the left, value on the right.
     if (f.type === "status") {
       return group(`<div class="status-row"><span class="status-label">${escape(f.label)}</span><span class="status-value">${escape(String(val == null || val === "" ? "—" : val))}</span></div>`);
@@ -2544,7 +2547,7 @@
         };
         return;
       }
-      if (f.type === "status" || f.readonly) return;
+      if (f.type === "status" || f.type === "section" || f.readonly) return;
       const el = form.elements[f.key];
       if (!el || el.dataset.hotWired) return;
       el.dataset.hotWired = "1";

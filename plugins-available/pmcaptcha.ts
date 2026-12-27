@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.4.0
+// @musegram-plugin-version: 1.5.0
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -15,8 +15,9 @@ import { safeGetMessages } from "@utils/safeGetMessages";
 
 import { safeGetMe } from "@utils/authGuards";
 import { htmlEscape } from "@utils/htmlEscape";
+import { enqueueWorkbench, registerWorkbenchHandler, listWorkbenchTasks, workbenchAction, noteFloodWait } from "@utils/workbench";
 
-const PLUGIN_VERSION = "5.0.9";
+const PLUGIN_VERSION = "5.1.0";
 const REPORT_MESSAGE = "陌生人骚扰诈骗";
 
 function codeTag(value: any): string {
@@ -41,7 +42,29 @@ function log(level: LogLevel, message: string, data?: any) {
 enum CaptchaMode {
   MATH    = "math",     // 个位算数（纯文字）
   EMOJI   = "emoji",    // 表情验证（任意贴纸或表情 emoji 均可通过）
-  REJECT  = "direct_reject", // 直接拒绝（视为验证失败，不发验证题）
+}
+
+// ─── 拦截强度（四层重排：拦截策略层） ─────────────────────────────────────────
+// normal 正常验证 / no_common_group 无共同群拒绝 / reject_all 全部拒绝（原禅模式）。
+// 旧 zen_mode / reject_no_common_group / captcha_mode=direct_reject 在 initDb 迁移到本档位后清理。
+type InterceptPolicy = "normal" | "no_common_group" | "reject_all";
+const INTERCEPT_POLICIES: InterceptPolicy[] = ["normal", "no_common_group", "reject_all"];
+const POLICY_LABEL: Record<InterceptPolicy, string> = {
+  normal: "正常验证",
+  no_common_group: "无共同群拒绝",
+  reject_all: "全部拒绝（禅模式）",
+};
+/** 旧配置 → 拦截强度（纯函数，隔离自检直接抽取验证）：
+ *  zen_mode 开 → reject_all；否则 captcha_mode=direct_reject → reject_all
+ *  （direct_reject 原语义为陌生人全部直接拒绝，与无共同群档不等价，全部拒绝档更等价）；
+ *  否则 reject_no_common_group 开 → no_common_group；否则 normal。
+ *  已有合法 intercept_policy 时以它为准（幂等）。 */
+function deriveInterceptPolicy(config: Record<string, any>): InterceptPolicy {
+  if (INTERCEPT_POLICIES.includes(config?.intercept_policy)) return config.intercept_policy;
+  if (config?.zen_mode === true) return "reject_all";
+  if (config?.captcha_mode === "direct_reject") return "reject_all";
+  if (config?.reject_no_common_group === true) return "no_common_group";
+  return "normal";
 }
 
 /** 旧模式名 sticker 兼容映射到表情验证 */
@@ -135,10 +158,11 @@ const K = {
   PREMIUM:          "auto_premium",            // Premium 用户策略: "allow"|"ban"|"only"|"none"
   NO_AVATAR:        "auto_no_avatar",          // 无头像用户策略: "none"|"allow"|"verify"|"ban"
   NO_USERNAME:      "auto_no_username",        // 无用户名用户策略: "none"|"allow"|"verify"|"ban"
-  NO_GROUP_REJECT:  "reject_no_common_group",  // 无共同群直接拒绝私聊（回复后按验证失败动作处置）
+  POLICY:           "intercept_policy",        // 拦截强度：normal | no_common_group | reject_all
+  NO_GROUP_REJECT:  "reject_no_common_group",  // 旧键，仅迁移读取，迁移后清理
   REJECT_BOT:       "reject_bot_users",        // 不接受 bot 类型用户私聊（回复+举报+拉黑；验证只针对人类账号，bot 不进白名单/已验证，有我方历史消息的常用 bot 仅放行不加白）
   HISTORY_WL:       "auto_history_whitelist",  // 有历史对话加白：历史中存在我方发出的消息则自动加入白名单
-  ZEN:              "zen_mode",                 // 禅模式：最高优先级拒绝所有私聊（静音+归档+回复）
+  ZEN:              "zen_mode",                 // 旧键，仅迁移读取，迁移后清理（现为 intercept_policy=reject_all）
   ZEN_ESCALATION:   "zen_escalation",           // 禅模式计数升级开关（超阈值警告/举报拉黑）
   ZEN_WARN_AFTER:   "zen_warn_after",           // 禅模式自动回复超过该条数发警告
   ZEN_BLOCK_AFTER:  "zen_block_after",          // 禅模式自动回复超过该条数举报骚扰并拉黑
@@ -185,10 +209,9 @@ const DEFAULT_CONFIG = {
   [K.PREMIUM]:          "none" as string,  // Premium 策略: allow|ban|only|none
   [K.NO_AVATAR]:        "none" as string,  // 无头像策略: none|allow|verify|ban（默认无处理，不改变现有行为）
   [K.NO_USERNAME]:      "none" as string,  // 无用户名策略: none|allow|verify|ban（默认无处理，不改变现有行为）
-  [K.NO_GROUP_REJECT]:  false,             // 无共同群拒绝，默认关
+  [K.POLICY]:           "normal" as InterceptPolicy, // 拦截强度默认正常验证
   [K.REJECT_BOT]:       true,              // 不接受 bot 私聊，默认开（有我方历史消息的常用 bot 仅放行，不进白名单/已验证）
   [K.HISTORY_WL]:       true,              // 有历史对话（我方发过消息）自动加白，默认开
-  [K.ZEN]:              false,             // 禅模式，默认关
   [K.ZEN_ESCALATION]:   true,              // 禅模式计数升级，默认开
   [K.ZEN_WARN_AFTER]:   10,                // 超过 10 条发警告
   [K.ZEN_BLOCK_AFTER]:  20,                // 超过 20 条举报骚扰并拉黑
@@ -274,6 +297,22 @@ async function initDb() {
       JSONFilePreset(path.join(pmcDir,  "pmcaptcha_config.json"), DEFAULT_CONFIG) as Promise<JsonDb>,
       JSONFilePreset(path.join(dataDir, "pmcaptcha_data.json"),   DEFAULT_DATA)   as Promise<JsonDb>,
     ]);
+    // 四层重排迁移：旧 zen_mode / reject_no_common_group / direct_reject → intercept_policy，
+    // direct_reject 题型改回表情验证，旧字段清理。幂等，已迁移配置不重复改。
+    {
+      const data = configDb.data;
+      const policy = deriveInterceptPolicy(data);
+      let changed = false;
+      if (data[K.POLICY] !== policy) { data[K.POLICY] = policy; changed = true; }
+      if (data[K.CAP_MODE] === "direct_reject") { data[K.CAP_MODE] = CaptchaMode.EMOJI; changed = true; }
+      for (const legacy of [K.ZEN, K.NO_GROUP_REJECT]) {
+        if (legacy in data) { delete data[legacy]; changed = true; }
+      }
+      if (changed) {
+        await configDb.write();
+        log(LogLevel.INFO, `Intercept policy migrated: ${policy} (captcha_mode=${data[K.CAP_MODE]})`);
+      }
+    }
     dbReady = true;
     log(LogLevel.INFO, `Config DB ready | Data DB: ${path.join(dataDir, "pmcaptcha_data.json")}`);
   } catch (e) {
@@ -378,10 +417,11 @@ const cfg = {
   },
   wlWords:         () => get<string[]>(K.WL_WORDS, []),
   blWords:         () => get<string[]>(K.BL_WORDS, []),
-  noGroupReject:   () => get<boolean>(K.NO_GROUP_REJECT, false),
+  policy:          (): InterceptPolicy => deriveInterceptPolicy({ intercept_policy: get<string>(K.POLICY, "normal") }),
+  noGroupReject:   () => cfg.policy() === "no_common_group",
   rejectBot:       () => get<boolean>(K.REJECT_BOT, true),
   historyWhitelist:() => get<boolean>(K.HISTORY_WL, true),
-  zen:             () => get<boolean>(K.ZEN, false),
+  zen:             () => cfg.policy() === "reject_all", // 全部拒绝档（原禅模式）：覆盖白名单等全部放行规则，bot 豁免不变
   zenEscalation:   () => get<boolean>(K.ZEN_ESCALATION, true),
   zenWarnAfter:    () => {
     const n = Number(get<number>(K.ZEN_WARN_AFTER, 10));
@@ -1630,7 +1670,6 @@ function modeLabel(m: CaptchaMode): string {
   return {
     [CaptchaMode.MATH]:    "个位算数验证",
     [CaptchaMode.EMOJI]:   "表情验证",
-    [CaptchaMode.REJECT]:  "直接拒绝（视为验证失败）",
   }[m] ?? m;
 }
 
@@ -1670,21 +1709,6 @@ async function sendCaptcha(client: TelegramClient, userId: number): Promise<void
   }
 
   const mode    = cfg.mode();
-  if (mode === CaptchaMode.REJECT) {
-    // 直接拒绝：不发验证题，回复拒绝说明后等同验证失败，
-    // 按失败动作开关处置（与无共同群直接拒绝路径一致）。
-    log(LogLevel.INFO, `Direct-reject stranger ${userId} (captcha mode=direct_reject)`);
-    try {
-      await client.sendMessage(peerTarget(userId), {
-        message: "该用户拒绝陌生人私聊。请您通过其他方式联系。",
-      });
-    } catch (e) { log(LogLevel.WARN, `direct-reject reply failed ${userId}`, e); }
-    const name = await getDisplayName(client, userId).catch(() => String(userId));
-    await runFailActions(client, userId);
-    rec.addFailed(userId, name, "auto_block", usernameCache.get(userId));
-    addPmLog(userId, "直接拒绝，按验证失败动作处置");
-    return;
-  }
   const timeout = cfg.timeout();
   const tries   = cfg.maxTries();
   const actions = cfg.failActions();
@@ -2275,6 +2299,13 @@ function clearZenCounts() {
   set(D.ZEN_COUNTS, []);
 }
 
+/** 切换拦截强度；离开全部拒绝档时清零计数（原关禅模式语义）。 */
+function setPolicy(policy: InterceptPolicy) {
+  const prev = cfg.policy();
+  set(K.POLICY, policy);
+  if (prev === "reject_all" && policy !== "reject_all") clearZenCounts();
+}
+
 async function handleZenMode(client: TelegramClient, userId: number) {
   removeCaptchaState(userId);
   if (!cfg.zenEscalation()) {
@@ -2352,37 +2383,35 @@ function enqueueZenMode(client: TelegramClient, userId: number): Promise<void> {
 // 触发期间不再逐条自动回复，避免回复本身触发限流。
 const ZEN_BURST_WINDOW_MS = 30_000;
 const zenBurstWindow = new Map<number, number>(); // userId -> 最近私聊时间
-const zenBurstQueue: number[] = [];
-const zenBurstQueued = new Set<number>();
+// 处置队列只走工作台 long 道（面板可见/可取消/持久化/全局 FLOOD_WAIT 闸门），
+// 不再自带内部队列；zen_burst_queue 旧持久化仅作一次性迁移来源，迁移后清空。
+const zenBurstPending = new Set<number>();
 let zenBurstActive = false;
 let zenBurstProcessed = 0;
 let zenBurstTotal = 0;
-let zenBurstWorkerGeneration = -1;
-let zenBurstPersistTick = 0;
+let zenBurstSession = "";
+let zenBurstReconcileAt = 0;
 
 const sleepMs = (ms: number) => new Promise(r => setTimeout(r, ms));
 
-function persistZenBurstQueue(force = false) {
-  // 千人队列逐条写盘太重：每 20 次变更落盘一次，关键节点强制落盘
-  if (!force && ++zenBurstPersistTick % 20 !== 0) return;
-  set(D.ZEN_BURST_QUEUE, [...zenBurstQueue]);
-}
-
-function savedZenBurstQueue(): number[] {
-  const raw = cfg.zenBurstQueue();
-  if (!Array.isArray(raw)) return [];
-  return [...new Set(raw.map(Number).filter(id => Number.isFinite(id) && id > 0))];
-}
-
 function stopZenBurst(reason: string) {
-  if (zenBurstActive || zenBurstQueue.length) {
-    log(LogLevel.INFO, `Anti-burst stopped (${reason}), dropped queue ${zenBurstQueue.length}`);
+  if (zenBurstActive || zenBurstPending.size) {
+    log(LogLevel.INFO, `Anti-burst stopped (${reason}), cancelling workbench tasks ${zenBurstPending.size}`);
   }
   zenBurstActive = false;
-  zenBurstQueue.length = 0;
-  zenBurstQueued.clear();
+  zenBurstPending.clear();
   zenBurstWindow.clear();
   set(D.ZEN_BURST_QUEUE, []);
+  void (async () => {
+    try {
+      const tasks = await listWorkbenchTasks(10000);
+      for (const t of tasks) {
+        if (t.kind === "pmcaptcha-antiburst" && ["queued", "paused"].includes(t.status)) {
+          await workbenchAction("cancel", t.id).catch(() => undefined);
+        }
+      }
+    } catch (e) { log(LogLevel.WARN, "stopZenBurst cancel workbench failed", e); }
+  })();
 }
 
 function floodWaitSecondsRaw(e: any): number {
@@ -2405,6 +2434,7 @@ async function burstStep(label: string, fn: () => Promise<any>): Promise<boolean
       const wait = floodWaitSecondsRaw(e);
       if (wait > 0) {
         log(LogLevel.WARN, `${label}: FLOOD_WAIT ${wait}s, waiting in queue`);
+        await noteFloodWait(wait, label).catch(() => undefined);
         await sleepMs((wait + 1) * 1000);
         continue;
       }
@@ -2470,79 +2500,104 @@ async function processZenBurstUser(client: TelegramClient, userId: number) {
   log(LogLevel.INFO, `Anti-burst: archived+reported+blocked+deleted ${userId}`);
 }
 
-async function zenBurstWorker(client: TelegramClient, generation: number) {
-  while (zenBurstActive && zenBurstQueue.length) {
-    if (generation !== runtimeGeneration) {
-      // 插件已重载：停下并保留持久化队列，由新一代实例恢复，不双跑
-      log(LogLevel.WARN, `Anti-burst worker generation changed, queue kept (${zenBurstQueue.length})`);
-      persistZenBurstQueue(true);
-      return;
-    }
-    if (!cfg.zenAntiburst()) { stopZenBurst("disabled"); break; }
-    const userId = zenBurstQueue.shift()!;
-    zenBurstQueued.delete(userId);
+function finishZenBurstIfDrained(client?: TelegramClient) {
+  if (!zenBurstActive || zenBurstPending.size) return;
+  const done = zenBurstProcessed;
+  const total = zenBurstTotal;
+  zenBurstActive = false;
+  zenBurstWindow.clear();
+  log(LogLevel.INFO, `Anti-burst finished: ${done}/${total} users processed`);
+  if (client) void notifySelf(client, `防爆破处理完成：共处置 ${done} 名用户（归档→举报→拉黑→双方删除）`);
+}
+
+/** 面板取消/暂停后 pending 可能残留：按工作台实际任务对账，防 active 卡死。 */
+function reconcileZenBurst() {
+  if (!zenBurstActive || Date.now() - zenBurstReconcileAt < 5000) return;
+  zenBurstReconcileAt = Date.now();
+  void (async () => {
     try {
-      await processZenBurstUser(client, userId);
-      zenBurstProcessed++;
-    } catch (e) {
-      log(LogLevel.ERROR, `Anti-burst user ${userId} failed`, e);
-    }
-    persistZenBurstQueue();
-    await sleepMs(200); // 串行节流，降低触发限流的概率
-  }
-  if (zenBurstActive && !zenBurstQueue.length) {
-    const done = zenBurstProcessed;
-    const total = zenBurstTotal;
-    zenBurstActive = false;
-    zenBurstWindow.clear();
-    persistZenBurstQueue(true);
-    log(LogLevel.INFO, `Anti-burst finished: ${done}/${total} users processed`);
-    await notifySelf(client, `🛡️ 防爆破处理完成：共处置 ${done} 名用户（归档→举报→拉黑→双方删除）`);
-  }
+      const tasks = await listWorkbenchTasks(10000);
+      const live = tasks.filter(t => t.kind === "pmcaptcha-antiburst" &&
+        ["queued", "running", "paused"].includes(t.status));
+      if (!live.length) {
+        zenBurstPending.clear();
+        finishZenBurstIfDrained();
+      }
+    } catch {}
+  })();
 }
 
-function startZenBurstWorker(client: TelegramClient) {
-  if (zenBurstWorkerGeneration === runtimeGeneration) return; // 本代 worker 已在跑
-  const generation = runtimeGeneration;
-  zenBurstWorkerGeneration = generation;
-  void zenBurstWorker(client, generation).finally(() => {
-    if (zenBurstWorkerGeneration === generation) zenBurstWorkerGeneration = -1;
-  });
-}
-
-function enqueueZenBurst(client: TelegramClient, userId: number) {
-  if (zenBurstQueued.has(userId)) return;
-  if (zenBurstQueue.length >= 20000) {
+function enqueueZenBurst(userId: number) {
+  if (zenBurstPending.has(userId)) return;
+  if (zenBurstPending.size >= 20000) {
     log(LogLevel.WARN, `Anti-burst queue full (20000), skip ${userId}`);
     return;
   }
-  zenBurstQueue.push(userId);
-  zenBurstQueued.add(userId);
+  zenBurstPending.add(userId);
   zenBurstTotal++;
-  persistZenBurstQueue();
-  startZenBurstWorker(client);
+  void enqueueWorkbench({
+    lane: "long",
+    kind: "pmcaptcha-antiburst",
+    label: `防爆破处置 ${userId}`,
+    payload: { userId, session: zenBurstSession },
+    idempotencyKey: `pmcaptcha-antiburst:${zenBurstSession}:${userId}`,
+    maxAttempts: 3,
+  }).catch(e => {
+    log(LogLevel.ERROR, `Anti-burst enqueue workbench failed ${userId}`, e);
+    zenBurstPending.delete(userId);
+    finishZenBurstIfDrained();
+  });
 }
 
-// 私聊到达时先过防爆破判定（独立于禅模式，禅模式开/关都计数）。
-// 返回 true 表示已由防爆破接管（触发中/处理中，不再走后续规则）；false 走正常流程。
+// 工作台 long 道 handler：逐人串行处置，面板可见可取消，重启由工作台恢复重跑。
+registerWorkbenchHandler("pmcaptcha-antiburst", async (task) => {
+  const userId = Number((task.payload as any)?.userId);
+  if (!userId) return "无效用户";
+  if (!cfg.zenAntiburst()) {
+    zenBurstPending.delete(userId);
+    finishZenBurstIfDrained();
+    return "防爆破已关闭，跳过";
+  }
+  zenBurstActive = true;
+  zenBurstPending.add(userId);
+  const client = await getGlobalClient();
+  try {
+    await processZenBurstUser(client, userId);
+    zenBurstProcessed++;
+    return `已处置 ${userId}`;
+  } finally {
+    zenBurstPending.delete(userId);
+    await sleepMs(200); // 串行节流，降低触发限流的概率
+    finishZenBurstIfDrained(client);
+  }
+});
+
+function startZenBurstSession(client: TelegramClient, ids: number[], reason: string) {
+  zenBurstActive = true;
+  zenBurstProcessed = 0;
+  zenBurstTotal = 0;
+  zenBurstSession = `${Date.now()}`;
+  log(LogLevel.WARN, `Anti-burst ${reason}: ${ids.length} users, enqueue to workbench long lane`);
+  void notifySelf(client, `防爆破触发：开始逐一归档→举报→拉黑→双方删除（工作台队列限速，面板可查看/取消），遇限制间隔排队等待`);
+  for (const id of ids) enqueueZenBurst(id);
+}
+
+// 私聊到达时先过防爆破判定（独立开关；超阈值期间临时升为全部拒绝接管，含白名单，
+// 不永久改拦截强度档位）。返回 true 表示已接管；false 走正常流程。
 function noteZenBurstArrival(client: TelegramClient, userId: number): boolean {
   if (!cfg.zenAntiburst()) return false;
   if (!zenBurstActive) {
     const saved = savedZenBurstQueue();
     if (saved.length) {
-      // 重启/重载后恢复未处理完的队列
-      zenBurstActive = true;
-      zenBurstProcessed = 0;
-      zenBurstTotal = 0;
-      log(LogLevel.INFO, `Anti-burst resumed saved queue: ${saved.length} users`);
-      for (const id of saved) enqueueZenBurst(client, id);
-      enqueueZenBurst(client, userId);
-      persistZenBurstQueue(true);
+      // 旧内部持久化队列一次性迁移进工作台，迁移后清空旧键
+      set(D.ZEN_BURST_QUEUE, []);
+      startZenBurstSession(client, [...saved, userId], "resumed legacy queue");
       return true;
     }
   }
   if (zenBurstActive) {
-    enqueueZenBurst(client, userId);
+    reconcileZenBurst();
+    enqueueZenBurst(userId);
     return true;
   }
   const now = Date.now();
@@ -2553,15 +2608,9 @@ function noteZenBurstArrival(client: TelegramClient, userId: number): boolean {
       if (now - ts > ZEN_BURST_WINDOW_MS) zenBurstWindow.delete(id);
     }
     if (zenBurstWindow.size >= threshold) {
-      zenBurstActive = true;
-      zenBurstProcessed = 0;
-      zenBurstTotal = 0;
       const ids = [...zenBurstWindow.keys()];
       zenBurstWindow.clear();
-      log(LogLevel.WARN, `Anti-burst triggered: ${ids.length} users in 30s (threshold ${threshold})`);
-      void notifySelf(client, `🛡️ 防爆破触发：30 秒内 ${ids.length} 名用户私聊，开始逐一归档→举报→拉黑→双方删除，遇限制间隔排队等待`);
-      for (const id of ids) enqueueZenBurst(client, id);
-      persistZenBurstQueue(true);
+      startZenBurstSession(client, ids, `triggered ${ids.length} users in 30s (threshold ${threshold})`);
       return true;
     }
   }
@@ -3007,7 +3056,7 @@ async function messageListener(message: Api.Message) {
       // 无头像/无用户名 verify 策略：强制验证，不受验证总开关影响
       await archiveChat(client, userId);
       await muteChat(client, userId);
-      addPmLog(userId, cfg.mode() === CaptchaMode.REJECT ? `${autoResult.forceCaptcha}，直接拒绝` : `${autoResult.forceCaptcha}，已发送验证`);
+      addPmLog(userId, `${autoResult.forceCaptcha}，已发送验证`);
       await sendCaptcha(client, userId);
       return;
     }
@@ -3016,7 +3065,7 @@ async function messageListener(message: Api.Message) {
     await archiveChat(client, userId);
     await muteChat(client, userId);
     if (cfg.captchaOn()) {
-      addPmLog(userId, cfg.mode() === CaptchaMode.REJECT ? "陌生人私聊，直接拒绝" : "陌生人私聊，已发送验证");
+      addPmLog(userId, "陌生人私聊，已发送验证");
       await sendCaptcha(client, userId);
     } else {
       addPmLog(userId, "陌生人私聊，静音归档（未开验证）");
@@ -3081,9 +3130,15 @@ function helpText(section?: string): string {
 • <code>${p}pmc captcha math</code>
   个位算数验证（默认，两个一位数的加/减/乘）
 • <code>${p}pmc captcha emoji</code>
-  表情验证（任意贴纸或表情 emoji 均可，sticker 为兼容别名；也可写 <code>${p}pmc captcha mode math/emoji/direct_reject</code>）
-• <code>${p}pmc captcha direct_reject</code>
-  直接拒绝（不发验证题，视为验证失败，按失败动作开关处置）</blockquote>
+  表情验证（任意贴纸或表情 emoji 均可，sticker 为兼容别名；也可写 <code>${p}pmc captcha mode math/emoji</code>）</blockquote>
+
+<b>拦截策略：</b>
+<blockquote expandable>• <code>${p}pmc policy normal</code>
+  正常验证（陌生人走验证层）
+• <code>${p}pmc policy no_common_group</code>
+  无共同群拒绝（无共同群陌生人回复拒绝后按失败动作处置，有共同群走验证）
+• <code>${p}pmc policy reject_all</code>
+  全部拒绝（原禅模式，含白名单，静音归档并回复，计数升级）</blockquote>
 
 <b>⚙️ 参数设置：</b>
 <blockquote expandable>• <code>${p}pmc set time <秒></code>
@@ -3148,8 +3203,9 @@ function helpText(section?: string): string {
 • <code>${p}pmc set nousername none/allow/verify/ban</code> — 无用户名用户策略
 • <code>${p}pmc set reject-bot on/off</code> — 不接受 bot 私聊（默认 on；我方主动启动/发过消息的 bot 仅放行不加白）
 • <code>${p}pmc set history-wl on/off</code> — 历史对话里我方发过消息则自动加白（默认 on）
-• <code>${p}pmc set nogroup on/off</code> — 无共同群拒绝私聊（回复后按验证失败动作处置）
-• <code>${p}pmc zen on/off</code> — 禅模式（最高优先级，拒绝所有私聊含白名单，静音归档并回复；计数升级默认超过 10 条警告、超过 20 条举报骚扰并拉黑，阈值与开关可在面板调，关闭禅模式清零计数）
+• <code>${p}pmc policy normal/no_common_group/reject_all</code> — 拦截强度三档（正常验证 / 无共同群拒绝 / 全部拒绝即原禅模式）
+• <code>${p}pmc set nogroup on/off</code> — 兼容旧命令，映射到拦截强度 no_common_group / normal
+• <code>${p}pmc zen on/off</code> — 兼容旧命令，映射到拦截强度 reject_all / normal（计数升级默认超过 10 条警告、超过 20 条举报骚扰并拉黑，阈值与开关可在面板调）
 • <code>${p}pmc zen reset</code> — 清零禅模式计数
 • <code>${p}pmc burst on/off</code> — 防爆破开关（独立，不依附禅模式；30 秒内私聊用户数达到触发起点（默认 100）时批量归档→举报→拉黑→双方删除，含白名单；<code>${p}pmc zen burst</code> 为等价写法）
 • <code>${p}pmc burst &lt;数量&gt;</code> — 防爆破触发起点（30 秒内私聊用户数，最低 100）</blockquote>
@@ -3180,9 +3236,15 @@ function helpText(section?: string): string {
 • <code>${p}pmc captcha math</code>
   个位算数验证（默认，两个一位数的加/减/乘）
 • <code>${p}pmc captcha emoji</code>
-  表情验证（任意贴纸或表情 emoji 均可，sticker 为兼容别名；也可写 <code>${p}pmc captcha mode math/emoji/direct_reject</code>）
-• <code>${p}pmc captcha direct_reject</code>
-  直接拒绝（不发验证题，视为验证失败，按失败动作开关处置）</blockquote>`,
+  表情验证（任意贴纸或表情 emoji 均可，sticker 为兼容别名；也可写 <code>${p}pmc captcha mode math/emoji</code>）</blockquote>
+
+<b>拦截策略：</b>
+<blockquote expandable>• <code>${p}pmc policy normal</code>
+  正常验证（陌生人走验证层）
+• <code>${p}pmc policy no_common_group</code>
+  无共同群拒绝（无共同群陌生人回复拒绝后按失败动作处置，有共同群走验证）
+• <code>${p}pmc policy reject_all</code>
+  全部拒绝（原禅模式，含白名单，静音归档并回复，计数升级）</blockquote>`,
 
     set: `<b>⚙️ 参数设置</b>
 
@@ -3351,9 +3413,9 @@ const pmcaptcha = async (message: Api.Message) => {
           `📊 <b>PMCaptcha v${PLUGIN_VERSION}</b>\n\n` +
           `<b>核心设置</b>\n` +
           `• 插件：${cfg.pluginOn() ? "✅ 启用" : "🚫 禁用"}\n` +
-          `• 禅模式：${cfg.zen() ? "🧘 开启（拒绝所有私聊）" : "❌ 关闭"}` +
+          `• 拦截强度：${POLICY_LABEL[cfg.policy()]}（${cfg.policy()}）` +
           `${cfg.zenEscalation() ? `（计数升级：>${cfg.zenWarnAfter()} 条警告，>${cfg.zenBlockAfter()} 条举报拉黑，${cfg.zenResetHours() > 0 ? cfg.zenResetHours() + " 小时无消息重置" : "不自动重置"}，已计数 ${zenCountList().length} 人）` : "（计数升级关）"}\n` +
-          `• 防爆破：${cfg.zenAntiburst() ? `✅ 开启（30 秒内 ≥${cfg.zenAntiburstAt()} 名用户私聊触发${zenBurstActive ? `，处理中：队列 ${zenBurstQueue.length} 人，已处置 ${zenBurstProcessed}/${zenBurstTotal}` : ""}）` : "❌ 关闭"}\n` +
+          `• 防爆破：${cfg.zenAntiburst() ? `✅ 开启（30 秒内 ≥${cfg.zenAntiburstAt()} 名用户私聊触发${zenBurstActive ? `，处理中：队列 ${zenBurstPending.size} 人，已处置 ${zenBurstProcessed}/${zenBurstTotal}` : ""}）` : "❌ 关闭"}\n` +
           `• 验证：${cfg.captchaOn() ? "✅ 开启" : "❌ 关闭（默认）"}\n` +
           `• 模式：${htmlEscape(modeLabel(cfg.mode()))}${modeInvalid ? " ⚠️ 原设置无效已自动降级" : ""}\n` +
           `• 超时：${htmlEscape(cfg.timeout() > 0 ? cfg.timeout() + " 秒" : "不限")}\n` +
@@ -3406,7 +3468,7 @@ const pmcaptcha = async (message: Api.Message) => {
           break;
         }
         await edit(
-          `防爆破：${cfg.zenAntiburst() ? "✅ 开启" : "❌ 关闭"}（独立，不依附禅模式；30 秒内 ≥${cfg.zenAntiburstAt()} 名用户私聊触发${zenBurstActive ? `，处理中：队列 ${zenBurstQueue.length} 人，已处置 ${zenBurstProcessed}/${zenBurstTotal}` : ""}）\n\n` +
+          `防爆破：${cfg.zenAntiburst() ? "✅ 开启" : "❌ 关闭"}（独立，不依附禅模式；30 秒内 ≥${cfg.zenAntiburstAt()} 名用户私聊触发${zenBurstActive ? `，处理中：队列 ${zenBurstPending.size} 人，已处置 ${zenBurstProcessed}/${zenBurstTotal}` : ""}）\n\n` +
           `<code>${mainPrefix}pmc burst on/off</code> — 开关防爆破\n` +
           `<code>${mainPrefix}pmc burst &lt;数量&gt;</code> — 触发起点（最低 100）`
         );
@@ -3416,11 +3478,11 @@ const pmcaptcha = async (message: Api.Message) => {
       case "zen": {
         const sub = args[1]?.toLowerCase();
         if (sub === "on" || sub === "off") {
-          set(K.ZEN, sub === "on");
-          if (sub === "off") { clearZenCounts(); } // 防爆破独立，关禅模式不停防爆破
+          // 兼容旧命令：映射到拦截强度 reject_all / normal
+          setPolicy(sub === "on" ? "reject_all" : "normal");
           await edit(sub === "on"
-            ? `🧘 禅模式已开启：拒绝所有私聊（含白名单），静音归档并回复；自动回复超过 ${cfg.zenWarnAfter()} 条警告，超过 ${cfg.zenBlockAfter()} 条举报骚扰并拉黑`
-            : "❌ 禅模式已关闭，计数已清零");
+            ? `拦截强度已设为全部拒绝（原禅模式）：拒绝所有私聊（含白名单），静音归档并回复；自动回复超过 ${cfg.zenWarnAfter()} 条警告，超过 ${cfg.zenBlockAfter()} 条举报骚扰并拉黑`
+            : "拦截强度已设为正常验证，全部拒绝计数已清零");
           break;
         }
         if (sub === "reset") {
@@ -3446,21 +3508,42 @@ const pmcaptcha = async (message: Api.Message) => {
             break;
           }
           await edit(
-            `防爆破：${cfg.zenAntiburst() ? "✅ 开启" : "❌ 关闭"}（30 秒内 ≥${cfg.zenAntiburstAt()} 名用户私聊触发${zenBurstActive ? `，处理中：队列 ${zenBurstQueue.length} 人，已处置 ${zenBurstProcessed}/${zenBurstTotal}` : ""}）\n\n` +
+            `防爆破：${cfg.zenAntiburst() ? "✅ 开启" : "❌ 关闭"}（30 秒内 ≥${cfg.zenAntiburstAt()} 名用户私聊触发${zenBurstActive ? `，处理中：队列 ${zenBurstPending.size} 人，已处置 ${zenBurstProcessed}/${zenBurstTotal}` : ""}）\n\n` +
             `<code>${mainPrefix}pmc burst on/off</code> — 开关防爆破\n` +
             `<code>${mainPrefix}pmc burst &lt;数量&gt;</code> — 触发起点（最低 100）`
           );
           break;
         }
         await edit(
-          `禅模式：${cfg.zen() ? "🧘 开启" : "❌ 关闭"}\n` +
+          `拦截强度：${POLICY_LABEL[cfg.policy()]}（${cfg.policy()}）\n` +
           `计数升级：${cfg.zenEscalation() ? `✅ 超过 ${cfg.zenWarnAfter()} 条警告，超过 ${cfg.zenBlockAfter()} 条举报骚扰并拉黑，${cfg.zenResetHours() > 0 ? cfg.zenResetHours() + " 小时无消息重置" : "不自动重置"}，已计数 ${zenCountList().length} 人` : "❌ 关闭"}\n` +
-          `防爆破：${cfg.zenAntiburst() ? `✅ 30 秒内 ≥${cfg.zenAntiburstAt()} 名用户私聊触发批量归档→举报→拉黑→双方删除${zenBurstActive ? `（处理中：队列 ${zenBurstQueue.length} 人，已处置 ${zenBurstProcessed}/${zenBurstTotal}）` : ""}` : "❌ 关闭"}\n\n` +
-          `<code>${mainPrefix}pmc zen on/off</code> — 开关禅模式（关闭清零计数）\n` +
+          `防爆破：${cfg.zenAntiburst() ? `✅ 30 秒内 ≥${cfg.zenAntiburstAt()} 名用户私聊触发批量归档→举报→拉黑→双方删除${zenBurstActive ? `（处理中：队列 ${zenBurstPending.size} 人，已处置 ${zenBurstProcessed}/${zenBurstTotal}）` : ""}` : "❌ 关闭"}\n\n` +
+          `<code>${mainPrefix}pmc policy normal/no_common_group/reject_all</code> — 拦截强度三档\n` +
+          `<code>${mainPrefix}pmc zen on/off</code> — 兼容旧命令，映射 reject_all / normal\n` +
           `<code>${mainPrefix}pmc zen reset</code> — 清零全部计数\n` +
           `<code>${mainPrefix}pmc burst on/off</code> — 防爆破开关\n` +
           `<code>${mainPrefix}pmc burst &lt;数量&gt;</code> — 防爆破触发起点（最低 100）\n` +
           `最高优先级覆盖全部规则，所有私聊静音归档并回复「${ZEN_REPLY}」`
+        );
+        break;
+      }
+
+      case "policy": {
+        const arg = args[1]?.toLowerCase();
+        const alias: Record<string, InterceptPolicy> = {
+          normal: "normal", no_common_group: "no_common_group", nogroup: "no_common_group",
+          reject_all: "reject_all", all: "reject_all", zen: "reject_all",
+        };
+        if (arg && alias[arg]) {
+          setPolicy(alias[arg]);
+          await edit(`拦截强度：<b>${POLICY_LABEL[alias[arg]]}</b>（${alias[arg]}）`);
+          break;
+        }
+        await edit(
+          `拦截强度：<b>${POLICY_LABEL[cfg.policy()]}</b>（${cfg.policy()}）\n\n` +
+          `<code>${mainPrefix}pmc policy normal</code> — 正常验证\n` +
+          `<code>${mainPrefix}pmc policy no_common_group</code> — 无共同群拒绝\n` +
+          `<code>${mainPrefix}pmc policy reject_all</code> — 全部拒绝（原禅模式，含白名单）`
         );
         break;
       }
@@ -3475,7 +3558,13 @@ const pmcaptcha = async (message: Api.Message) => {
           break;
         }
 
-        // 直接用模式名作为三级命令（math / emoji / direct_reject，sticker 为兼容别名）
+        // direct_reject 已并入拦截策略层：映射到全部拒绝档并提示
+        if (sub === "direct_reject" || (sub === "mode" && args[2]?.toLowerCase() === "direct_reject")) {
+          setPolicy("reject_all");
+          await edit(`直接拒绝已并入拦截策略：拦截强度设为<b>全部拒绝（原禅模式）</b>（reject_all）。\n验证方式只保留表情/算数，用 <code>${mainPrefix}pmc policy normal</code> 恢复正常验证。`);
+          break;
+        }
+        // 直接用模式名作为三级命令（math / emoji，sticker 为兼容别名）
         const directMode = sub ? normalizeCaptchaMode(sub) : null;
         if (directMode) {
           set(K.CAP_MODE, directMode);
@@ -3492,8 +3581,7 @@ const pmcaptcha = async (message: Api.Message) => {
               `当前模式：<b>${htmlEscape(modeLabel(current))}</b>（${codeTag(current)}）\n\n` +
               `可用模式：\n` +
               `<code>math</code>  — 个位算数验证（默认）\n` +
-              `<code>emoji</code> — 表情验证（任意贴纸或表情 emoji 均可，sticker 为兼容别名；也可写 <code>${mainPrefix}pmc captcha mode math/emoji/direct_reject</code>）\n` +
-              `<code>direct_reject</code> — 直接拒绝（视为验证失败）\n\n` +
+              `<code>emoji</code> — 表情验证（任意贴纸或表情 emoji 均可，sticker 为兼容别名；也可写 <code>${mainPrefix}pmc captcha mode math/emoji</code>）\n\n` +
               `用法：<code>${mainPrefix}pmc captcha &lt;模式&gt;</code>`
             );
             break;
@@ -3509,8 +3597,7 @@ const pmcaptcha = async (message: Api.Message) => {
           `当前模式：<b>${htmlEscape(modeLabel(cfg.mode()))}</b>\n\n` +
           `<code>${mainPrefix}pmc captcha on/off</code>           — 开关验证\n` +
           `<code>${mainPrefix}pmc captcha math</code>  — 个位算数验证\n` +
-          `<code>${mainPrefix}pmc captcha emoji</code> — 表情验证（任意贴纸或表情 emoji）\n` +
-          `<code>${mainPrefix}pmc captcha direct_reject</code> — 直接拒绝（视为验证失败）\n\n` +
+          `<code>${mainPrefix}pmc captcha emoji</code> — 表情验证（任意贴纸或表情 emoji）\n\n` +
           ``
         );
         break;
@@ -3542,8 +3629,8 @@ const pmcaptcha = async (message: Api.Message) => {
             `<code>premium</code>    — Premium用户策略 (allow/ban/only/none)\n` +
             `<code>noavatar</code>   — 无头像用户策略 (none/allow/verify/ban)\n` +
             `<code>nousername</code> — 无用户名用户策略 (none/allow/verify/ban)\n` +
-            `<code>nogroup</code>    — 无共同群拒绝私聊 (on/off)\n` +
-            `<code>zen</code>        — 禅模式 (on/off，最高优先级拒绝所有私聊)\n\n` +
+            `<code>nogroup</code>    — 兼容旧命令，映射拦截强度 no_common_group/normal\n` +
+            `<code>zen</code>        — 兼容旧命令，映射拦截强度 reject_all/normal\n\n` +
             ``
           );
           break;
@@ -3743,8 +3830,8 @@ const pmcaptcha = async (message: Api.Message) => {
               );
               break;
             }
-            set(K.NO_GROUP_REJECT, v === "on");
-            await edit(`✅ 无共同群拒绝：${v === "on" ? "✅ 已启用" : "❌ 已禁用"}`);
+            setPolicy(v === "on" ? "no_common_group" : "normal");
+            await edit(`拦截强度：<b>${POLICY_LABEL[cfg.policy()]}</b>（兼容旧命令 nogroup ${v} 已映射）`);
             break;
           }
 
@@ -3791,9 +3878,8 @@ const pmcaptcha = async (message: Api.Message) => {
               );
               break;
             }
-            set(K.ZEN, v === "on");
-            if (v === "off") clearZenCounts();
-            await edit(`✅ 禅模式：${v === "on" ? "🧘 已启用" : "❌ 已禁用，计数已清零"}`);
+            setPolicy(v === "on" ? "reject_all" : "normal");
+            await edit(`拦截强度：<b>${POLICY_LABEL[cfg.policy()]}</b>（兼容旧命令 zen ${v} 已映射）`);
             break;
           }
 
@@ -4234,65 +4320,70 @@ class PMCaptchaPlugin extends Plugin {
   panelAdapter: PanelSettingsAdapter = {
     id: "pmcaptcha",
     title: "pmcaptcha 私聊验证",
-    description: "陌生人私聊验证：禅模式（计数警告/举报拉黑）、独立防爆破批量处置、表情 / 个位算数 / 直接拒绝、自动过白规则、失败与通过动作",
+    description: "四层：放行 / 拦截策略（正常验证·无共同群拒绝·全部拒绝）/ 验证（表情·算数）/ 处置（失败动作五开关）；防爆破走工作台队列限速",
     category: "插件配置",
-    icon: "🛡️",
     getSchema: (): PanelSettingField[] => [
       { key: K.ENABLED, label: "启用插件", type: "boolean", description: "关闭时验证设置保留，下次启用自动恢复" },
-      { key: K.ZEN, label: "禅模式", type: "boolean", description: "优先级最高，覆盖全部规则：拒绝所有私聊（含白名单），静音归档并回复在共同群中联系；关闭时清零计数" },
-      { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: K.ZEN_ESCALATION, label: "禅模式计数升级", type: "boolean", description: "按用户累计自动回复条数：超过警告阈值发警告，超过拉黑阈值举报骚扰并拉黑并提示" },
-      { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, collapseWhen: [{ key: K.ZEN, equals: false }, { key: K.ZEN_ESCALATION, equals: false }], key: K.ZEN_WARN_AFTER, label: "禅模式警告阈值（条）", type: "number", min: 1, max: 1000, default: 10, description: "自动回复超过该条数发出警告" },
-      { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, collapseWhen: [{ key: K.ZEN, equals: false }, { key: K.ZEN_ESCALATION, equals: false }], key: K.ZEN_BLOCK_AFTER, label: "禅模式拉黑阈值（条）", type: "number", min: 2, max: 1000, default: 20, description: "自动回复超过该条数举报骚扰并拉黑；必须大于警告阈值" },
-      { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, collapseWhen: [{ key: K.ZEN, equals: false }, { key: K.ZEN_ESCALATION, equals: false }], key: K.ZEN_RESET_HOURS, label: "禅模式计数重置（小时）", type: "number", min: 0, max: 8760, default: 24, description: "无新消息超过该时长计数重置；0 = 不自动重置" },
-      { disabledWhen: { key: K.ZEN, equals: false, hint: "禅模式未开启，此功能临时失效" }, key: "zen_reset_counts", label: "立即清零禅模式计数", type: "boolean", description: "打开即清零全部用户计数并自动复位" },
-      { key: K.ZEN_ANTIBURST, label: "防爆破", type: "boolean", description: "独立开关，不依附禅模式：30 秒内私聊用户数达到触发起点时，逐一归档→举报→拉黑→双方删除；遇操作限制间隔排队等待，不丢队列" },
-      { disabledWhen: { key: K.ZEN_ANTIBURST, equals: false, hint: "防爆破未开启，此功能临时失效" }, collapseWhen: { key: K.ZEN_ANTIBURST, equals: false }, key: K.ZEN_ANTIBURST_AT, label: "防爆破触发起点（30 秒内用户数）", type: "number", min: 100, max: 10000, default: 100, description: "30 秒内同时私聊的不同用户数达到该值触发防爆破；最低 100" },
       { key: "pm_log_users", label: "最近私聊日志", type: "user-list", userListReadonly: true, userListAvatarCheck: true, userListCountUnit: "条", description: "最近私聊记录：头像 / 昵称 / 用户名 / ID / 时间 / 处置结果；无头像显示 Musegram 图标；点刷新实时拉取并强制检测无头像成员头像（绕过失败缓存重试，回报检测/命中/仍缺失数）" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_ENABLED, label: "启用验证", type: "boolean", description: "陌生人私聊时发送验证题" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.REJECT_BOT, label: "不接受bot私聊", type: "boolean", description: "bot 类型用户私聊回复拒绝后举报并拉黑；验证只针对人类账号，bot 不进白名单/已验证；我方主动启动或解除黑名单的 bot 获 24 小时主动豁免（到期恢复判定，我方再发消息刷新），仅放行不加白" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.NO_GROUP_REJECT, label: "无共同群直接拒绝", type: "boolean", description: "无共同群的陌生人回复拒绝说明后等同验证失败，按失败动作开关处置（屏蔽/举报/双方删除/静音/归档），不走验证；查不到共同群数时不误伤" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_MODE, label: "验证方式", type: "select", description: "表情、个位算数、直接拒绝三种；直接拒绝不发验证题，视为验证失败按失败动作开关处置", options: [
-        { value: CaptchaMode.EMOJI, label: "表情验证（任意贴纸或表情 emoji）" },
-        { value: CaptchaMode.MATH, label: "个位算数（两个一位数加/减/乘）" },
-        { value: CaptchaMode.REJECT, label: "直接拒绝（视为验证失败）" },
+      { key: "section_pass", label: "放行层", type: "section", description: "白名单 / 已验证 / 主动启动 bot 24 小时豁免 / 历史对话自动加白，命中直接放行；全部拒绝档下本层失效（bot 豁免不变）" },
+      { disabledWhen: { key: K.POLICY, equals: "reject_all", hint: "全部拒绝档开启中，此功能临时失效" }, key: "whitelist_users", label: "白名单列表", type: "user-list", userListClearable: true, userListAvatarCheck: true, userListClearHint: "白名单与已验证记录将全部删除，这些用户下次私聊需重新走验证。", description: "白名单与已验证用户合并显示（标注来源，仅人类账号，bot 记录自动清理）：头像 / 昵称 / 用户名 / ID / 时间 / 来源；无头像显示 Musegram 图标；点刷新实时探测账号状态（是否已被屏蔽/已注销/用户名变更）并强制检测无头像成员头像，回报检测/变化数，点 × 移除同时删白名单与已验证记录，一键清空同口径批量删除，下次私聊重新走验证" },
+      { disabledWhen: { key: K.POLICY, equals: "reject_all", hint: "全部拒绝档开启中，此功能临时失效" }, key: K.INITIATIVE, label: "主动发出的消息加白", type: "boolean", description: "我方主动发出消息时，人类账号对方自动加入白名单放行（bot 不加白）" },
+      { disabledWhen: { key: K.POLICY, equals: "reject_all", hint: "全部拒绝档开启中，此功能临时失效" }, key: K.HISTORY_WL, label: "有历史对话加白", type: "boolean", description: "历史对话中存在我方发出的消息（主动发过/聊过）时，人类账号自动加入白名单放行（bot 仅放行不加白）" },
+      { disabledWhen: { key: K.POLICY, equals: "reject_all", hint: "全部拒绝档开启中，此功能临时失效" }, key: K.HISTORY_COUNT, label: "聊天记录过白阈值", type: "number", min: -1, max: 1000, default: -1, description: "历史消息数达到该值自动通过；-1 = 禁用" },
+      { disabledWhen: { key: K.POLICY, equals: "reject_all", hint: "全部拒绝档开启中，此功能临时失效" }, key: K.GROUPS_IN_COMMON, label: "共同群过白阈值", type: "number", min: -1, max: 10000, default: -1, description: "共同群达到该值自动通过；-1 = 禁用" },
+      { disabledWhen: { key: K.POLICY, equals: "reject_all", hint: "全部拒绝档开启中，此功能临时失效" }, key: K.WL_WORDS, label: "白名单关键词", type: "tag-list", tagPlaceholder: "添加关键词", description: "首条消息包含任一关键词自动通过" },
+      { key: "section_policy", label: "拦截策略层", type: "section", description: "拦截强度三档：正常验证 / 无共同群拒绝 / 全部拒绝（原禅模式，含白名单）；防爆破独立开关，超阈值期间临时全部拒绝接管并经工作台队列限速批量处置" },
+      { key: K.POLICY, label: "拦截强度", type: "select", description: "正常验证：陌生人走验证层；无共同群拒绝：无共同群陌生人回复拒绝后按失败动作处置，有共同群走验证；全部拒绝：原禅模式，覆盖白名单等全部放行规则（bot 豁免不变），静音归档并回复，离开该档清零计数", options: [
+        { value: "normal", label: "正常验证" },
+        { value: "no_common_group", label: "无共同群拒绝" },
+        { value: "reject_all", label: "全部拒绝（禅模式）" },
       ] },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, collapseWhen: { key: K.CAP_ENABLED, equals: false }, key: K.CAP_TIMEOUT, label: "验证超时（秒）", type: "number", min: 0, max: 86400, default: 30, description: "0 = 不限时" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, collapseWhen: { key: K.CAP_ENABLED, equals: false }, key: K.CAP_TRIES, label: "最大尝试次数", type: "number", min: 0, max: 100, default: 3, description: "0 = 不限次数" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_PROMPT, label: "自定义验证提示", type: "textarea", description: "留空恢复默认；{question} 为题目/表情验证提示占位符" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "fail_block", label: "失败动作：屏蔽", type: "boolean", description: "验证失败/超时后屏蔽用户" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "fail_report", label: "失败动作：举报", type: "boolean", description: "举报陌生人骚扰诈骗（固定顺序：举报→拉黑→删对话）" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "fail_delete", label: "失败动作：删除对话", type: "boolean", description: "双方删除全部消息并完全删除对话框" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "fail_mute", label: "失败动作：永久静音", type: "boolean", description: "默认已静音，此开关为额外确认执行" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "fail_archive", label: "失败动作：归档", type: "boolean", description: "默认已归档，此开关为额外确认执行" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "pass_unmute", label: "通过动作：取消静音", type: "boolean", description: "验证通过后取消静音" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "pass_unarchive", label: "通过动作：取消归档", type: "boolean", description: "验证通过后取消归档" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "pass_wl", label: "通过动作：加入白名单", type: "boolean", description: "验证通过后加入白名单，下次免验证" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.INITIATIVE, label: "主动发出的消息加白", type: "boolean", description: "我方主动发出消息时，人类账号对方自动加入白名单放行（bot 不加白）" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.HISTORY_WL, label: "有历史对话加白", type: "boolean", description: "历史对话中存在我方发出的消息（主动发过/聊过）时，人类账号自动加入白名单放行（bot 仅放行不加白）" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: "whitelist_users", label: "白名单列表", type: "user-list", userListClearable: true, userListAvatarCheck: true, userListClearHint: "白名单与已验证记录将全部删除，这些用户下次私聊需重新走验证。", description: "白名单与已验证用户合并显示（标注来源，仅人类账号，bot 记录自动清理）：头像 / 昵称 / 用户名 / ID / 时间 / 来源；无头像显示 Musegram 图标；点刷新实时探测账号状态（是否已被屏蔽/已注销/用户名变更）并强制检测无头像成员头像，回报检测/变化数，点 × 移除同时删白名单与已验证记录，一键清空同口径批量删除，下次私聊重新走验证" },
-      { key: "blacklist_users", label: "黑名单列表", type: "user-list", userListClearable: true, userListAvatarCheck: true, userListClearHint: "黑名单记录将全部删除，并逐个解除拉黑（限流时排队等待，不丢）；其中 bot 自动获 24 小时主动豁免并静音归档，回复不被再次拦截；人类账号解除后再次私聊仍按原验证逻辑。", description: "被拦截/拉黑用户（bot 账号标注 bot 并保留拉黑）：头像 / 昵称 / 用户名 / ID / 时间 / 原因；无头像显示 Musegram 图标；点刷新实时拉取 Telegram 被屏蔽用户列表与本地合并核对（标注已屏蔽/实际未屏蔽/已注销，Telegram 已屏蔽但本地无记录的合并显示）并强制检测头像，点 × 移除并解除拉黑，一键清空同口径批量执行；解除黑名单的 bot 自动获 24 小时主动豁免并静音归档（回复不被再次拦截形成循环），人类账号仍按原验证逻辑；刷新发现外部已解除屏蔽的 bot 同样豁免静音归档" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.HISTORY_COUNT, label: "聊天记录过白阈值", type: "number", min: -1, max: 1000, default: -1, description: "历史消息数达到该值自动通过；-1 = 禁用" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.GROUPS_IN_COMMON, label: "共同群过白阈值", type: "number", min: -1, max: 10000, default: -1, description: "共同群达到该值自动通过；-1 = 禁用" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.WL_WORDS, label: "白名单关键词", type: "tag-list", tagPlaceholder: "添加关键词", description: "首条消息包含任一关键词自动通过" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.BL_WORDS, label: "黑名单关键词", type: "tag-list", tagPlaceholder: "添加关键词", description: "首条消息包含任一关键词自动拦截并执行失败动作" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.PREMIUM, label: "Premium 用户策略", type: "select", description: "对 Telegram Premium 用户的判断方式", options: [
+      { collapseWhen: [{ key: K.POLICY, equals: "normal" }, { key: K.POLICY, equals: "no_common_group" }], key: K.ZEN_ESCALATION, label: "全部拒绝计数升级", type: "boolean", description: "仅全部拒绝档生效：按用户累计自动回复条数，超过警告阈值发警告，超过拉黑阈值举报骚扰并拉黑并提示" },
+      { collapseWhen: [{ key: K.POLICY, equals: "normal" }, { key: K.POLICY, equals: "no_common_group" }, { key: K.ZEN_ESCALATION, equals: false }], key: K.ZEN_WARN_AFTER, label: "全部拒绝警告阈值（条）", type: "number", min: 1, max: 1000, default: 10, description: "自动回复超过该条数发出警告" },
+      { collapseWhen: [{ key: K.POLICY, equals: "normal" }, { key: K.POLICY, equals: "no_common_group" }, { key: K.ZEN_ESCALATION, equals: false }], key: K.ZEN_BLOCK_AFTER, label: "全部拒绝拉黑阈值（条）", type: "number", min: 2, max: 1000, default: 20, description: "自动回复超过该条数举报骚扰并拉黑；必须大于警告阈值" },
+      { collapseWhen: [{ key: K.POLICY, equals: "normal" }, { key: K.POLICY, equals: "no_common_group" }, { key: K.ZEN_ESCALATION, equals: false }], key: K.ZEN_RESET_HOURS, label: "全部拒绝计数重置（小时）", type: "number", min: 0, max: 8760, default: 24, description: "无新消息超过该时长计数重置；0 = 不自动重置" },
+      { collapseWhen: [{ key: K.POLICY, equals: "normal" }, { key: K.POLICY, equals: "no_common_group" }], key: "zen_reset_counts", label: "立即清零全部拒绝计数", type: "boolean", description: "打开即清零全部用户计数并自动复位" },
+      { key: K.ZEN_ANTIBURST, label: "防爆破", type: "boolean", description: "独立开关：30 秒内私聊用户数达到触发起点时临时全部拒绝接管，逐一归档→举报→拉黑→双方删除，经工作台 long 道队列串行限速（面板工作台可见/可取消），遇 FLOOD_WAIT 全局闸门等待不丢任务" },
+      { disabledWhen: { key: K.ZEN_ANTIBURST, equals: false, hint: "防爆破未开启，此功能临时失效" }, collapseWhen: { key: K.ZEN_ANTIBURST, equals: false }, key: K.ZEN_ANTIBURST_AT, label: "防爆破触发起点（30 秒内用户数）", type: "number", min: 100, max: 10000, default: 100, description: "30 秒内同时私聊的不同用户数达到该值触发防爆破；最低 100" },
+      { disabledWhen: { key: K.POLICY, equals: "reject_all", hint: "全部拒绝档开启中，此功能临时失效" }, key: K.REJECT_BOT, label: "不接受bot私聊", type: "boolean", description: "bot 类型用户私聊回复拒绝后举报并拉黑；验证只针对人类账号，bot 不进白名单/已验证；我方主动启动或解除黑名单的 bot 获 24 小时主动豁免（到期恢复判定，我方再发消息刷新），仅放行不加白" },
+      { disabledWhen: { key: K.POLICY, equals: "reject_all", hint: "全部拒绝档开启中，此功能临时失效" }, key: K.BL_WORDS, label: "黑名单关键词", type: "tag-list", tagPlaceholder: "添加关键词", description: "首条消息包含任一关键词自动拦截并执行失败动作" },
+      { disabledWhen: { key: K.POLICY, equals: "reject_all", hint: "全部拒绝档开启中，此功能临时失效" }, key: K.PREMIUM, label: "Premium 用户策略", type: "select", description: "对 Telegram Premium 用户的判断方式", options: [
         { value: "none", label: "无（不做特殊处理）" },
         { value: "allow", label: "允许（Premium 自动通过）" },
         { value: "ban", label: "封禁（拒绝 Premium）" },
         { value: "only", label: "仅限（仅允许 Premium）" },
       ] },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.NO_AVATAR, label: "无头像用户策略", type: "select", description: "对无头像人类账号的处置（独立配置，紧随 Premium 策略判定、同级处置；拒绝拉黑等同验证失败走失败动作链含双方删除；与无用户名同命中取最严 ban > verify > allow；已凭白名单/已验证/历史对话等放行者不受影响）", options: [
+      { disabledWhen: { key: K.POLICY, equals: "reject_all", hint: "全部拒绝档开启中，此功能临时失效" }, key: K.NO_AVATAR, label: "无头像用户策略", type: "select", description: "对无头像人类账号的处置（独立配置，紧随 Premium 策略判定、同级处置；拒绝拉黑等同验证失败走失败动作链含双方删除；与无用户名同命中取最严 ban > verify > allow；已凭白名单/已验证/历史对话等放行者不受影响）", options: [
         { value: "none", label: "无（不做特殊处理）" },
         { value: "allow", label: "放行（无头像自动通过）" },
         { value: "verify", label: "验证（无头像强制验证）" },
         { value: "ban", label: "拒绝拉黑（拒绝无头像）" },
       ] },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.NO_USERNAME, label: "无用户名用户策略", type: "select", description: "对无用户名人类账号的处置（独立配置，口径同无头像；拒绝拉黑等同验证失败走失败动作链含双方删除；主用户名或收藏用户名任一存在即算有用户名）", options: [
+      { disabledWhen: { key: K.POLICY, equals: "reject_all", hint: "全部拒绝档开启中，此功能临时失效" }, key: K.NO_USERNAME, label: "无用户名用户策略", type: "select", description: "对无用户名人类账号的处置（独立配置，口径同无头像；拒绝拉黑等同验证失败走失败动作链含双方删除；主用户名或收藏用户名任一存在即算有用户名）", options: [
         { value: "none", label: "无（不做特殊处理）" },
         { value: "allow", label: "放行（无用户名自动通过）" },
         { value: "verify", label: "验证（无用户名强制验证）" },
         { value: "ban", label: "拒绝拉黑（拒绝无用户名）" },
       ] },
+      { key: "section_captcha", label: "验证层", type: "section", description: "只留表情 / 算数题型与超时、次数；直接拒绝已并入拦截策略层" },
+      { disabledWhen: { key: K.POLICY, equals: "reject_all", hint: "全部拒绝档开启中，此功能临时失效" }, key: K.CAP_ENABLED, label: "启用验证", type: "boolean", description: "陌生人私聊时发送验证题" },
+      { disabledWhen: { key: K.POLICY, equals: "reject_all", hint: "全部拒绝档开启中，此功能临时失效" }, key: K.CAP_MODE, label: "验证方式", type: "select", description: "表情、个位算数两种", options: [
+        { value: CaptchaMode.EMOJI, label: "表情验证（任意贴纸或表情 emoji）" },
+        { value: CaptchaMode.MATH, label: "个位算数（两个一位数加/减/乘）" },
+      ] },
+      { disabledWhen: { key: K.POLICY, equals: "reject_all", hint: "全部拒绝档开启中，此功能临时失效" }, collapseWhen: { key: K.CAP_ENABLED, equals: false }, key: K.CAP_TIMEOUT, label: "验证超时（秒）", type: "number", min: 0, max: 86400, default: 30, description: "0 = 不限时" },
+      { disabledWhen: { key: K.POLICY, equals: "reject_all", hint: "全部拒绝档开启中，此功能临时失效" }, collapseWhen: { key: K.CAP_ENABLED, equals: false }, key: K.CAP_TRIES, label: "最大尝试次数", type: "number", min: 0, max: 100, default: 3, description: "0 = 不限次数" },
+      { disabledWhen: { key: K.POLICY, equals: "reject_all", hint: "全部拒绝档开启中，此功能临时失效" }, key: K.CAP_PROMPT, label: "自定义验证提示", type: "textarea", description: "留空恢复默认；{question} 为题目/表情验证提示占位符" },
+      { key: "section_actions", label: "处置层", type: "section", description: "验证失败动作五开关独立配置；通过动作与黑名单列表" },
+      { disabledWhen: { key: K.POLICY, equals: "reject_all", hint: "全部拒绝档开启中，此功能临时失效" }, key: "fail_block", label: "失败动作：屏蔽", type: "boolean", description: "验证失败/超时后屏蔽用户" },
+      { disabledWhen: { key: K.POLICY, equals: "reject_all", hint: "全部拒绝档开启中，此功能临时失效" }, key: "fail_report", label: "失败动作：举报", type: "boolean", description: "举报陌生人骚扰诈骗（固定顺序：举报→拉黑→删对话）" },
+      { disabledWhen: { key: K.POLICY, equals: "reject_all", hint: "全部拒绝档开启中，此功能临时失效" }, key: "fail_delete", label: "失败动作：删除对话", type: "boolean", description: "双方删除全部消息并完全删除对话框" },
+      { disabledWhen: { key: K.POLICY, equals: "reject_all", hint: "全部拒绝档开启中，此功能临时失效" }, key: "fail_mute", label: "失败动作：永久静音", type: "boolean", description: "默认已静音，此开关为额外确认执行" },
+      { disabledWhen: { key: K.POLICY, equals: "reject_all", hint: "全部拒绝档开启中，此功能临时失效" }, key: "fail_archive", label: "失败动作：归档", type: "boolean", description: "默认已归档，此开关为额外确认执行" },
+      { disabledWhen: { key: K.POLICY, equals: "reject_all", hint: "全部拒绝档开启中，此功能临时失效" }, key: "pass_unmute", label: "通过动作：取消静音", type: "boolean", description: "验证通过后取消静音" },
+      { disabledWhen: { key: K.POLICY, equals: "reject_all", hint: "全部拒绝档开启中，此功能临时失效" }, key: "pass_unarchive", label: "通过动作：取消归档", type: "boolean", description: "验证通过后取消归档" },
+      { disabledWhen: { key: K.POLICY, equals: "reject_all", hint: "全部拒绝档开启中，此功能临时失效" }, key: "pass_wl", label: "通过动作：加入白名单", type: "boolean", description: "验证通过后加入白名单，下次免验证" },
+      { key: "blacklist_users", label: "黑名单列表", type: "user-list", userListClearable: true, userListAvatarCheck: true, userListClearHint: "黑名单记录将全部删除，并逐个解除拉黑（限流时排队等待，不丢）；其中 bot 自动获 24 小时主动豁免并静音归档，回复不被再次拦截；人类账号解除后再次私聊仍按原验证逻辑。", description: "被拦截/拉黑用户（bot 账号标注 bot 并保留拉黑）：头像 / 昵称 / 用户名 / ID / 时间 / 原因；无头像显示 Musegram 图标；点刷新实时拉取 Telegram 被屏蔽用户列表与本地合并核对（标注已屏蔽/实际未屏蔽/已注销，Telegram 已屏蔽但本地无记录的合并显示）并强制检测头像，点 × 移除并解除拉黑，一键清空同口径批量执行；解除黑名单的 bot 自动获 24 小时主动豁免并静音归档（回复不被再次拦截形成循环），人类账号仍按原验证逻辑；刷新发现外部已解除屏蔽的 bot 同样豁免静音归档" },
     ],
     getValues: async (): Promise<Record<string, unknown>> => {
       await waitDb();
@@ -4440,7 +4531,7 @@ class PMCaptchaPlugin extends Plugin {
       const pass = cfg.passActions();
       return {
         [K.ENABLED]: cfg.pluginOn(),
-        [K.ZEN]: cfg.zen(),
+        [K.POLICY]: cfg.policy(),
         [K.ZEN_ESCALATION]: cfg.zenEscalation(),
         [K.ZEN_WARN_AFTER]: cfg.zenWarnAfter(),
         [K.ZEN_BLOCK_AFTER]: cfg.zenBlockAfter(),
@@ -4449,7 +4540,6 @@ class PMCaptchaPlugin extends Plugin {
         [K.ZEN_ANTIBURST]: cfg.zenAntiburst(),
         [K.ZEN_ANTIBURST_AT]: cfg.zenAntiburstAt(),
         [K.CAP_ENABLED]: cfg.captchaOn(),
-        [K.NO_GROUP_REJECT]: cfg.noGroupReject(),
         [K.REJECT_BOT]: cfg.rejectBot(),
         [K.HISTORY_WL]: cfg.historyWhitelist(),
         [K.CAP_MODE]: cfg.mode(),
@@ -4488,12 +4578,24 @@ class PMCaptchaPlugin extends Plugin {
         pendingAvatarForce = { field: patch["__avatar_refresh"] as string, at: Date.now() };
       }
       delete patch["__avatar_refresh"];
-      // 禅模式开启时其余功能临时失效：面板变灰禁用，后端同步忽略对失效项的写入
-      const zenEffective = typeof patch[K.ZEN] === "boolean" ? patch[K.ZEN] : cfg.zen();
+      // 旧面板兼容：zen_mode / reject_no_common_group 映射到拦截强度
+      if (patch[K.POLICY] === undefined) {
+        if (patch[K.ZEN] === true) patch[K.POLICY] = "reject_all";
+        else if (patch[K.ZEN] === false && cfg.policy() === "reject_all") patch[K.POLICY] = "normal";
+        else if (patch[K.NO_GROUP_REJECT] === true) patch[K.POLICY] = "no_common_group";
+        else if (patch[K.NO_GROUP_REJECT] === false && cfg.policy() === "no_common_group") patch[K.POLICY] = "normal";
+      }
+      delete patch[K.ZEN];
+      delete patch[K.NO_GROUP_REJECT];
+      const patchedPolicy = INTERCEPT_POLICIES.includes(patch[K.POLICY] as InterceptPolicy)
+        ? patch[K.POLICY] as InterceptPolicy : undefined;
+      if (patch[K.POLICY] !== undefined && !patchedPolicy) delete patch[K.POLICY];
+      // 全部拒绝档开启时其余功能临时失效：面板变灰禁用，后端同步忽略对失效项的写入
+      const zenEffective = (patchedPolicy ?? cfg.policy()) === "reject_all";
       // 防爆破独立开关：禅模式开/关都可操作；触发起点仅防爆破开启时可写（关时变灰）
       const burstEffective = typeof patch[K.ZEN_ANTIBURST] === "boolean" ? patch[K.ZEN_ANTIBURST] : cfg.zenAntiburst();
       if (zenEffective) {
-        const zenKeys = new Set<string>([K.ENABLED, K.ZEN, K.ZEN_ESCALATION, K.ZEN_WARN_AFTER,
+        const zenKeys = new Set<string>([K.ENABLED, K.POLICY, K.ZEN_ESCALATION, K.ZEN_WARN_AFTER,
           K.ZEN_BLOCK_AFTER, K.ZEN_RESET_HOURS, "zen_reset_counts", K.ZEN_ANTIBURST, K.ZEN_ANTIBURST_AT, "blacklist_users"]);
         patch = Object.fromEntries(Object.entries(patch).filter(([k]) => zenKeys.has(k)));
       } else {
@@ -4503,11 +4605,11 @@ class PMCaptchaPlugin extends Plugin {
         patch = Object.fromEntries(Object.entries(patch).filter(([k]) => !zenSubKeys.has(k)));
       }
       if (!burstEffective) delete patch[K.ZEN_ANTIBURST_AT];
-      const boolKeys = [K.ENABLED, K.ZEN, K.ZEN_ESCALATION, K.ZEN_ANTIBURST, K.CAP_ENABLED, K.NO_GROUP_REJECT, K.REJECT_BOT, K.HISTORY_WL, K.INITIATIVE] as const;
+      const boolKeys = [K.ENABLED, K.ZEN_ESCALATION, K.ZEN_ANTIBURST, K.CAP_ENABLED, K.REJECT_BOT, K.HISTORY_WL, K.INITIATIVE] as const;
       for (const k of boolKeys) {
         if (typeof patch[k] === "boolean") set(k, patch[k]);
       }
-      if (patch[K.ZEN] === false) { clearZenCounts(); } // 防爆破独立，关禅模式不停防爆破
+      if (patchedPolicy) setPolicy(patchedPolicy); // 离开全部拒绝档清零计数；防爆破独立不停
       if (patch[K.ZEN_ANTIBURST] === false) stopZenBurst("antiburst off");
       if (patch["zen_reset_counts"] === true) clearZenCounts();
       const patchedMode = normalizeCaptchaMode(patch[K.CAP_MODE]);
