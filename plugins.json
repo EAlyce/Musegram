@@ -231,9 +231,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/his.ts"
   },
   "ids": {
-    "version": "1.0.3",
+    "version": "1.0.4",
     "desc": "查询用户、频道或群组的基本资料与跳转链接",
-    "sha256": "b9f29e58925d0637d6167980c016233e15bdb7da101807a63f2d07cc5ee26b79",
+    "sha256": "69d928b8cdb081ff6e0c0fab9e80f56761cbd6365bc1189a973bd4b1ee8500dd",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/ids.ts"
   },

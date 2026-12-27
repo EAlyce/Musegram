@@ -6,9 +6,6 @@ import { createDirectoryInTemp } from "@utils/pathHelpers";
 import fs from "fs";
 import path from "path";
 import { getGlobalClient } from "@utils/runtimeManager";
-import { execFile } from "child_process";
-import { promisify } from "util";
-import { getCurrentGenerationContext } from "@utils/runtimeManager";
 import { reloadRuntime } from "@utils/runtimeManager";
 import { htmlEscape } from "@utils/htmlEscape";
 import {
@@ -19,11 +16,9 @@ import {
 
 const prefixes = getPrefixes();
 const mainPrefix = prefixes[0];
-const execFileAsync = promisify(execFile);
 
 const exitDir = createDirectoryInTemp("exit");
 const exitFile = path.join(exitDir, "msg.json");
-const pendingExitTimers = new Set<ReturnType<typeof setTimeout>>();
 
 async function updateReloadStatus(params: {
   client: Api.Message["client"];
@@ -50,24 +45,6 @@ async function updateReloadStatus(params: {
       console.error("Fallback sendMessage also failed (client may be destroyed):", sendError);
     }
   }
-}
-
-function scheduleTrackedTimeout(
-  callback: () => void | Promise<void>,
-  delay: number
-): ReturnType<typeof setTimeout> {
-  let timer: ReturnType<typeof setTimeout>;
-  const context = getCurrentGenerationContext();
-  timer = context.setTimeout(() => {
-    pendingExitTimers.delete(timer);
-    const task = Promise.resolve(callback());
-    context.trackTask(task, { label: "reload:scheduled-timeout" });
-    task.catch((error) => {
-      console.error("[RELOAD] Scheduled timeout failed:", error);
-    });
-  }, delay, { label: "reload:scheduled-timeout" });
-  pendingExitTimers.add(timer);
-  return timer;
 }
 
 /**
@@ -311,24 +288,14 @@ const HELP_TEXT = `🔄 重载与重启（两回事，别混）
 • <code>${mainPrefix}reload</code> — 重载插件：只重新加载插件代码，不重启进程、不掉登录，毫秒到秒级。改完插件/开关插件用这个。
 • <code>${mainPrefix}restart</code> — 重启进程：整个程序退出后由 PM2 拉起，秒级，期间短暂离线。改了框架/依赖、或重载解决不了时用这个。
 
-🩺 想管内存 / 自动保护？用：
-• <code>${mainPrefix}memory health</code> — 看内存
-• <code>${mainPrefix}memory on</code> — 打开自动保护
-• <code>${mainPrefix}memory</code> — 完整说明（小白友好）
+内存与自动保护见 <code>${mainPrefix}memory</code>。
 `;
 
 class ReloadPlugin extends Plugin {
-  cleanup(): void {
-    for (const timer of pendingExitTimers) {
-      clearTimeout(timer);
-    }
-    pendingExitTimers.clear();
-  }
-
   description = HELP_TEXT;
-  // exit/pmr are legacy aliases of restart (same process-restart meaning);
-  // kept dispatchable, hidden from help so only reload/restart are listed.
-  hiddenCommands = ["exit", "pmr"];
+  // exit is the single hidden alias of restart (same process-restart
+  // meaning); hidden from help so only reload/restart are listed.
+  hiddenCommands = ["exit"];
 
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     reload: async (msg) => {
@@ -382,16 +349,6 @@ class ReloadPlugin extends Plugin {
       await executeExit(msg);
     },
 
-    pmr: async (msg) => {
-      await msg.delete({ revoke: false });
-      scheduleTrackedTimeout(async () => {
-        try {
-          await execFileAsync("pm2", ["restart", "musegram"]);
-        } catch (error) {
-          console.error("PM2 restart failed:", error);
-        }
-      }, 500);
-    },
   };
 }
 

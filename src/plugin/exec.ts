@@ -137,10 +137,10 @@ async function handleExec(params: { msg: Api.Message; command: string; lifecycle
     let text =
       `✅ 执行完成（${(costMs / 1000).toFixed(2)}s）\n` +
       `命令：\`${command}\`\n\n` +
-      `shell 输出：\n${stdout || "(无输出)"}`;
+      `标准输出：\n${stdout || "(无输出)"}`;
 
     if (stderr) {
-      text += `\n\nshell 错误：\n${stderr}`;
+      text += `\n\n标准错误：\n${stderr}`;
     }
 
     await msg.edit({
@@ -194,7 +194,10 @@ class ExecPlugin extends Plugin {
     throw new Error("Exec plugin lifecycle is not initialized");
   }
 
-  description: string = `运行 shell 命令\n<code>${mainPrefix}exec &lt;命令&gt;</code> - 在服务器上执行 shell 命令并返回输出（例：<code>${mainPrefix}exec ls -la</code>；输出过长会截断；无参数显示用法）`;
+  description: string = `在服务器上执行命令并返回输出
+<code>${mainPrefix}exec &lt;命令&gt;</code> - 执行命令（例：<code>${mainPrefix}exec ls -la</code>）
+<code>${mainPrefix}exec</code> - 显示用法
+命令按空格与引号切分为程序与参数直接执行，不经 shell，管道/重定向/变量展开不生效；输出超过 3500 字截断并标注。`;
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     exec: async (msg) => {
       // Strip the matched prefix (any length), then the command token.

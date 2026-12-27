@@ -52,7 +52,7 @@ async function setAlias(args: string[], msg: Api.Message) {
   const pluginEntry = getPluginEntry(originalCmd);
 
   if (!pluginEntry) {
-    await msg.edit({ text: `没找到${originalCmd}该原始命令，不保存该重定向` });
+    await msg.edit({ text: `没找到原始命令 ${originalCmd}，不保存该重定向（切分结果：别名「${final}」→ 原命令「${original}」）` });
     await msg.deleteWithDelay(5000);
     return;
   }
@@ -117,10 +117,12 @@ async function listAlias(args: string[], msg: Api.Message) {
 
 class AliasPlugin extends Plugin {
 
-  description: string = `插件命名重命名
-<code>${mainPrefix}alias set a b</code> - 使用别名 <code>a</code> 执行 <code>b</code>（同一原命令只保留一个别名，新设置会覆盖旧别名）
-<code>${mainPrefix}alias del a</code> - 删除别名
-<code>${mainPrefix}alias ls</code> - 查看所有别名（别名 list；无参数显示本帮助）`;
+  description: string = `插件命令重命名
+<code>${mainPrefix}alias set a b</code> - 使用别名 <code>a</code> 执行原命令 <code>b</code>（同一原命令只保留一个别名，新设置覆盖旧别名）
+<code>${mainPrefix}alias del a</code> - 删除别名 <code>a</code>
+<code>${mainPrefix}alias ls</code> - 查看所有别名
+<code>${mainPrefix}alias</code> - 显示本帮助
+别名与原命令均可多词：切分优先匹配已注册原命令，未匹配时按首词别名、次词原命令切分，保存前回显切分结果。`;
 
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     alias: async (msg) => {
@@ -134,7 +136,7 @@ class AliasPlugin extends Plugin {
       const sub = args[0];
       if (sub === "set") return await setAlias(args, msg);
       if (sub === "del") return await delAlias(args, msg);
-      if (sub === "ls" || sub === "list") return await listAlias(args, msg);
+      if (sub === "ls") return await listAlias(args, msg);
 
       await msg.edit({ text: `未知子命令: ${sub}\n\n${this.description}`, parseMode: "html" });
     },

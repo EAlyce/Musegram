@@ -189,7 +189,15 @@ async function exec(
   });
 }
 
-const help_text = `▎格式
+const help_text = `▎命令
+<code>${commandName} add [备注]</code> - 添加任务（新任务默认禁用，添加后用 on 启用；三行式见下）
+<code>${commandName} ls</code> - 列出所有任务
+<code>${commandName} ls -v</code> - 列出所有任务（详细版，⚠️ 可能包含隐私）
+<code>${commandName} rm [id]</code> - 移除指定任务
+<code>${commandName} on [id]</code> - 启用指定任务
+<code>${commandName} off [id]</code> - 禁用指定任务
+
+▎格式
 
 <pre>${commandName} add [备注]
 [匹配逻辑]
@@ -247,12 +255,6 @@ await run('${mainPrefix}update -f', msg); await run('${mainPrefix}dme 1', msg); 
 return !msg.fwdFrom && ['a', 'b'].includes(msg.sender?.username) && msg.text === ',,'
 await run('${mainPrefix}tpm update', msg); await run('${mainPrefix}dme 1', msg); try { await msg.delete() } catch (e) {};</pre>
 
-▎管理
-<code>${commandName} ls</code>, <code>${commandName} list</code>: 列出所有任务
-<code>${commandName} ls -v</code>, <code>${commandName} list -v</code>, <code>${commandName} lv</code>: 列出所有任务(详细版, ⚠️ 可能包含隐私, 酌情在公开场合使用)
-<code>${commandName} del [id]</code>, <code>${commandName} rm [id]</code>: 移除指定任务
-<code>${commandName} enable [id]</code>, <code>${commandName} on [id]</code>: 启用指定任务
-<code>${commandName} disable [id]</code>, <code>${commandName} off [id]</code>: 禁用指定任务
 `;
 
 class KittPlugin extends Plugin {
@@ -280,15 +282,15 @@ class KittPlugin extends Plugin {
           remark,
           match,
           action,
+          status: "0",
         });
         await db.write();
         await msg.edit({
-          text: `任务 ${codeTag(id)} 已添加`,
+          text: `任务 ${codeTag(id)} 已添加（默认禁用，发 <code>${commandName} on ${id}</code> 启用）`,
           parseMode: "html",
         });
-      } else if (["ls", "list", "lv"].includes(command)) {
-        const verbose =
-          command === "lv" || ["-v", "--verbose"].includes(args[2]);
+      } else if (command === "ls") {
+        const verbose = ["-v", "--verbose"].includes(args[2]);
         const db = await getDB();
         const tasks = db.data.tasks;
         if (tasks.length === 0) {
@@ -334,7 +336,7 @@ class KittPlugin extends Plugin {
             }${text}` || "当前没有任何任务",
           parseMode: "html",
         });
-      } else if (["rm", "del"].includes(command)) {
+      } else if (command === "rm") {
         const taskId = args[2];
         const db = await getDB();
         const tasks = db.data.tasks;
@@ -352,7 +354,7 @@ class KittPlugin extends Plugin {
           text: `任务 ${codeTag(taskId)} 已删除`,
           parseMode: "html",
         });
-      } else if (["disable", "off"].includes(command)) {
+      } else if (command === "off") {
         const taskId = args[2];
         const db = await getDB();
         const tasks = db.data.tasks;
@@ -370,7 +372,7 @@ class KittPlugin extends Plugin {
           text: `任务 ${codeTag(taskId)} 已禁用`,
           parseMode: "html",
         });
-      } else if (["enable", "on"].includes(command)) {
+      } else if (command === "on") {
         const taskId = args[2];
         const db = await getDB();
         const tasks = db.data.tasks;
@@ -388,11 +390,15 @@ class KittPlugin extends Plugin {
           text: `任务 ${codeTag(taskId)} 已启用`,
           parseMode: "html",
         });
+      } else {
+        await msg.edit({
+          text: `${command ? `❌ 未知子命令: ${codeTag(command)}\n\n` : ""}${help_text}`,
+          parseMode: "html",
+        });
       }
     },
   };
   // 可使用环境变量 MUSEGRAM_LISTENER_HANDLE_EDITED 设置, 多个插件用空格分隔
-  // listenMessageHandlerIgnoreEdited: boolean = false;
   listenMessageHandler?:
     | ((msg: Api.Message, options?: { isEdited?: boolean }) => Promise<void>)
     | undefined = async (

@@ -65,11 +65,27 @@ const fn = async (msg: Api.Message) => {
   console.log("SendLog plugin triggered");
 
   const parts = msg.message.trim().split(/\s+/);
+  if (parts.length >= 2 && parts[1] !== "set" && parts[1] !== "clean") {
+    await msg.edit({
+      text: `❌ 未知子命令: <code>${htmlEscape(parts[1])}</code>，未发送日志\n<code>${mainPrefix}sendlog</code> - 发送日志\n<code>${mainPrefix}sendlog set &lt;对话 ID|@用户名|me&gt;</code> - 设置发送目标\n<code>${mainPrefix}sendlog clean</code> - 清理日志文件`,
+      parseMode: "html",
+    });
+    return;
+  }
   if (parts.length >= 2 && parts[1] === "set") {
     const target = parts[2];
     if (!target) {
-      await msg.edit({ text: `用法: ${mainPrefix}sendlog set &lt;chatId|me&gt;` });
+      await msg.edit({ text: `用法: ${mainPrefix}sendlog set &lt;对话 ID|@用户名|me&gt;`, parseMode: "html" });
       return;
+    }
+    if (target !== "me") {
+      try {
+        const entity = await msg.client?.getEntity(target);
+        if (!entity) throw new Error("not resolvable");
+      } catch {
+        await msg.edit({ text: `❌ 目标无法解析，未保存：<code>${htmlEscape(target)}</code>（可用对话 ID、@用户名或 me）`, parseMode: "html" });
+        return;
+      }
     }
     const db = new SendLogDB();
     db.setTarget(target);
@@ -87,7 +103,7 @@ const fn = async (msg: Api.Message) => {
 
     if (!outLog && !errLog) {
       await msg.edit({
-        text: "❌ 未找到日志文件\n\n已检查路径:\n• ./logs/musegram-*.log (ecosystem 默认)\n• ~/.pm2/logs/musegram-*.log\n• ./logs/*.log\n• /var/log/musegram/*.log",
+        text: "❌ 未找到日志文件\n\n已检查路径:\n• ./logs/musegram.log（合并日志）\n• $PM2_LOG_DIR/musegram-out.log / musegram-error.log（如已设置）\n• ~/.pm2/logs/musegram-out.log / musegram-error.log / musegram-err.log\n• /var/log/musegram/out.log / error.log",
       });
       return;
     }
@@ -145,7 +161,7 @@ const fn = async (msg: Api.Message) => {
 
     if (!outLog && !errLog) {
       await msg.edit({
-        text: "❌ 未找到日志文件\n\n已检查路径:\n• ./logs/musegram-*.log (ecosystem 默认)\n• ~/.pm2/logs/musegram-*.log\n• ./logs/*.log\n• /var/log/musegram/*.log\n\n建议:\n• 检查PM2进程状态\n• 确认日志文件路径",
+        text: "❌ 未找到日志文件\n\n已检查路径:\n• ./logs/musegram.log（合并日志）\n• $PM2_LOG_DIR/musegram-out.log / musegram-error.log（如已设置）\n• ~/.pm2/logs/musegram-out.log / musegram-error.log / musegram-err.log\n• /var/log/musegram/out.log / error.log\n\n建议:\n• 检查PM2进程状态\n• 确认日志文件路径",
       });
       return;
     }
@@ -165,7 +181,7 @@ const fn = async (msg: Api.Message) => {
         } else {
           await msg.client?.sendFile(target, {
             file: outLog,
-            caption: `📄 日志 (${sizeKB}KB)\n📁 ${outLog}`,
+            caption: `📄 日志 ${path.basename(outLog)} (${sizeKB}KB)`,
           });
           results.push(`✅ 日志已发送 (${sizeKB}KB)`);
           sentCount++;
@@ -192,7 +208,7 @@ const fn = async (msg: Api.Message) => {
         } else {
           await msg.client?.sendFile(target, {
             file: errLog,
-            caption: `🚨 错误日志 (${sizeKB}KB)\n📁 ${errLog}`,
+            caption: `🚨 错误日志 ${path.basename(errLog)} (${sizeKB}KB)`,
           });
           results.push(`✅ 错误日志已发送 (${sizeKB}KB)`);
           sentCount++;
@@ -232,7 +248,7 @@ const fn = async (msg: Api.Message) => {
 
 class SendLogPlugin extends Plugin {
 
-  description: string = `发送日志文件到收藏夹或自定义目标\n<code>${mainPrefix}sendlog</code> 发送日志文件\n<code>${mainPrefix}sendlog set &lt;对话 ID|@用户名|me&gt;</code> 设置发送目标 (默认 me)\n<code>${mainPrefix}sendlog clean</code> 清理日志文件\n<code>${mainPrefix}log</code> - 同 sendlog（别名）\n日志等级用 <code>${mainPrefix}loglevel</code>`;
+  description: string = `发送日志文件到收藏夹或自定义目标\n<code>${mainPrefix}sendlog</code> 发送日志文件\n<code>${mainPrefix}sendlog set &lt;对话 ID|@用户名|me&gt;</code> 设置发送目标 (默认 me)\n<code>${mainPrefix}sendlog clean</code> 清理日志文件\n日志等级用 <code>${mainPrefix}loglevel</code>`;
   hiddenCommands = ["log"];
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     sendlog: fn,

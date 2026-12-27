@@ -180,14 +180,17 @@ const TARGET_ALIASES: Record<string, ThemeFormat> = {
   // iOS engine
   ios: "ios-theme",
   iphone: "ios-theme",
-  // Cloud themeSettings clients (no proprietary file — use settings export / cloud link)
-  // Still map convert-to-X to closest file format for palette transfer
-  unigram: "tdesktop-theme",
-  web: "tdesktop-theme",
-  webk: "tdesktop-theme",
-  weba: "tdesktop-theme",
-  telegramweb: "tdesktop-theme",
 };
+
+// Cloud themeSettings clients (no proprietary file): converting to these
+// goes through cloud-settings, not a desktop file.
+const CLOUD_SETTINGS_CLIENTS = new Set([
+  "unigram",
+  "web",
+  "webk",
+  "weba",
+  "telegramweb",
+]);
 
 const TARGET_CLIENT_LABELS: Record<ThemeFormat, string> = {
   attheme: "📱 Android",
@@ -3298,7 +3301,7 @@ function buildHelpText(): string {
 
 class ThemePlugin extends Plugin {
   name = "theme";
-  description = `🎨 主题转换 · 四端 + 云端\n发送主题文件（.attheme/.tdesktop-theme/.tgios-theme/.tgx-theme 等）自动转换全部格式并生成云端 settings；t.me/addtheme 链接自动拉取转换。\n<code>${mainPrefix}theme</code> / <code>${mainPrefix}theme help</code> - 完整帮助\n<code>${mainPrefix}theme &lt;客户端&gt;</code>（回复主题文件）- 转到指定引擎：android/desktop/tgx/macos/ios 及 Nekogram、64Gram 等别名\n<code>${mainPrefix}theme link t.me/addtheme/xxx</code> - 拉取云端主题\n<code>${mainPrefix}theme cloud</code>（回复文件）- 上传为云端主题\n<code>${mainPrefix}theme cloud-settings</code>（回复文件）- 创建云端 accent 主题（Unigram/Web，别名 settings/cloudsettings）\n<code>${mainPrefix}theme clients</code> - 支持的客户端/引擎列表（别名 list）`;
+  description = `🎨 主题转换 · 四端 + 云端\n发送主题文件（.attheme/.tdesktop-theme/.tgios-theme/.tgx-theme 等）自动转换全部格式并生成云端 settings；t.me/addtheme 链接自动拉取转换。\n<code>${mainPrefix}theme</code> - 完整帮助\n<code>${mainPrefix}theme help</code> - 完整帮助\n<code>${mainPrefix}theme &lt;客户端&gt;</code>（回复主题文件）- 转到指定引擎：android/desktop/tgx/macos/ios 及 Nekogram、64Gram 等别名\n<code>${mainPrefix}theme link t.me/addtheme/xxx</code> - 拉取云端主题\n<code>${mainPrefix}theme cloud</code>（回复文件）- 上传为云端主题\n<code>${mainPrefix}theme cloud-settings</code>（回复文件）- 创建云端 accent 主题（Unigram/Web）\n<code>${mainPrefix}theme clients</code> - 支持的客户端/引擎列表`;
 
   cmdHandlers = {
     theme: this.handleCmd.bind(this),
@@ -3331,6 +3334,13 @@ class ThemePlugin extends Plugin {
     }
 
     // ── link ────────────────────────────────────────────────────────────
+    if (sub === "link" && !parts[1]) {
+      await msg.edit({
+        text: html`❌ 链接格式: <code>${mainPrefix}theme link t.me/addtheme/xxx</code>`,
+        parseMode: "html",
+      });
+      return;
+    }
     if (sub === "link" && parts[1]) {
       const linkMatch = parts[1].match(/(?:https?:\/\/)?t\.me\/addtheme\/([a-zA-Z0-9_\-\.]+)/);
       if (linkMatch) {
@@ -3348,13 +3358,13 @@ class ThemePlugin extends Plugin {
     }
 
     // ── cloud-settings: createTheme with InputThemeSettings (Unigram/Web) ─
-    if (sub === "cloud-settings" || sub === "settings" || sub === "cloudsettings") {
+    if (sub === "cloud-settings") {
       await this.handleCloudSettingsUpload(msg);
       return;
     }
 
     // ── clients: list supported engines ─────────────────────────────────
-    if (sub === "clients" || sub === "list") {
+    if (sub === "clients") {
       await msg.edit({
         text: html`
 <b>支持的客户端 / 引擎</b>
@@ -3374,6 +3384,15 @@ class ThemePlugin extends Plugin {
       return;
     }
 
+    // ── cloud-settings-only clients ─────────────────────────────────────
+    if (CLOUD_SETTINGS_CLIENTS.has(sub)) {
+      await msg.edit({
+        text: html`ℹ️ <code>${sub}</code> 无独立主题文件，使用云端 themeSettings：回复主题文件发 <code>${mainPrefix}theme cloud-settings</code>，或用 <code>${mainPrefix}theme link t.me/addtheme/xxx</code> 附带的 settings JSON。`,
+        parseMode: "html",
+      });
+      return;
+    }
+
     // ── direct conversion to target client ──────────────────────────────
     const target = TARGET_ALIASES[sub];
     if (target) {
@@ -3381,8 +3400,11 @@ class ThemePlugin extends Plugin {
       return;
     }
 
-    // fallback: show help
-    await msg.edit({ text: buildHelpText(), parseMode: "html" });
+    // unknown client/subcommand: say so and list the engines
+    await msg.edit({
+      text: html`❌ 未知客户端/子命令: <code>${sub}</code><br/><br/>可选引擎: <code>android</code> · <code>desktop</code> · <code>tgx</code> · <code>macos</code> · <code>ios</code>（及 Nekogram、64Gram 等客户端名）<br/>云端: <code>${mainPrefix}theme cloud</code> · <code>${mainPrefix}theme cloud-settings</code><br/>完整列表: <code>${mainPrefix}theme clients</code> · 帮助: <code>${mainPrefix}theme help</code>`,
+      parseMode: "html",
+    });
   }
 
   // ── listen: file attachments + t.me/addtheme links ───────────────────

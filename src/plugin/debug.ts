@@ -13,10 +13,11 @@ const prefixes = getPrefixes();
 const mainPrefix = prefixes[0];
 class DebugPlugin extends Plugin {
 
-  description: string = `<code>${mainPrefix}id 回复一条消息 或 留空查看当前对话 或 消息链接 或 用户名 或 群组ID</code> - 获取详细的用户、群组或频道信息
-<code>${mainPrefix}entity [id/@name] 或 回复一条消息 或 留空查看当前对话</code> - 获取 entity 信息
-<code>${mainPrefix}msg 回复一条消息</code> - 获取 msg 信息
-<code>${mainPrefix}echo 回复一条消息</code> - 尝试以原样回复
+  description: string = `调试信息查询（四条命令分工不同）
+<code>${mainPrefix}id [消息链接|用户名|群组ID]</code> - 综合详情：用户/群组/频道信息（回复消息查发送者，留空查当前对话）
+<code>${mainPrefix}entity [id|@name]</code> - 原始 entity 信息（回复消息或留空同 id 的目标取法）
+<code>${mainPrefix}msg</code> - 被回复消息本身的信息（须回复一条消息）
+<code>${mainPrefix}echo</code> - 原样重发被回复消息（须回复一条消息）
 `;
   cmdHandlers: Record<
     string,

@@ -92,26 +92,15 @@ function actorFromMessage(msg: Api.Message): string {
   return String((msg as any).senderId ?? (msg as any).chatId ?? "unknown");
 }
 
-const helpText = `<b>Musegram Leech V1</b>
-
-<code>${mainPrefix}leech login</code> / <code>${mainPrefix}leech session</code>
-  检查当前 Telegram session / Check current Telegram session.
-
-<code>${mainPrefix}leech chat here --from 2026-01-01 --to 2026-01-31</code>（chat 别名 group/messages；--from 与 --to 必填；--limit 默认不限，--batch 每批条数默认 100、上限 100）
-  抓取当前聊天日期范围内的消息并保存到 SQLite。
-
-<code>${mainPrefix}leech chat @username --from 2026-01-01 --to 2026-01-31 --limit 500 --batch 100</code>
-  抓取指定 chat/group/channel 的消息。target 支持 @username、数字 ID、t.me 链接、here。
-
-<code>${mainPrefix}leech jobs [limit]</code>
-  查看最近任务。
-
-<code>${mainPrefix}leech stats</code>
-  查看 SQLite 保存统计。
-
-<code>${mainPrefix}leech db</code>
-  显示本地 SQLite DB 路径。
-
+const helpText = `<b>Musegram Leech</b>：抓取聊天消息入本地 SQLite
+<code>${mainPrefix}leech session</code> - 检查当前 Telegram session
+<code>${mainPrefix}leech chat &lt;目标&gt; --from YYYY-MM-DD --to YYYY-MM-DD</code> - 抓取日期范围内消息（--from/--to 必填）
+<code>${mainPrefix}leech chat here --from 2026-01-01 --to 2026-01-31 --limit 500 --batch 100</code> - 示例（--limit 默认不限；--batch 每批条数默认 100、上限 100）
+<code>${mainPrefix}leech jobs [limit]</code> - 查看最近任务
+<code>${mainPrefix}leech stats</code> - 查看 SQLite 保存统计
+<code>${mainPrefix}leech db</code> - 显示本地 SQLite DB 路径
+<code>${mainPrefix}leech help</code> - 本帮助（无参数同 help）
+目标支持 @username、数字 ID、t.me 链接、here（当前聊天）。
 所有 action 会输出 JSON structured log，并写入 <code>leech_actions</code> 表。`;
 
 class LeechPlugin extends Plugin {
@@ -139,7 +128,7 @@ class LeechPlugin extends Plugin {
           details: { raw: msg.message },
         });
 
-        if (sub === "help" || sub === "h") {
+        if (sub === "help") {
           await msg.edit({ text: helpText, parseMode: "html" });
           logger.log({
             actionId: commandActionId,
@@ -150,7 +139,7 @@ class LeechPlugin extends Plugin {
           return;
         }
 
-        if (sub === "login" || sub === "session") {
+        if (sub === "session") {
           await this.handleSession(msg, service, actor);
           logger.log({
             actionId: commandActionId,
@@ -161,7 +150,7 @@ class LeechPlugin extends Plugin {
           return;
         }
 
-        if (sub === "chat" || sub === "group" || sub === "messages") {
+        if (sub === "chat") {
           await this.handleChat(msg, service, rest, actor);
           logger.log({
             actionId: commandActionId,
@@ -210,7 +199,7 @@ class LeechPlugin extends Plugin {
         }
 
         await msg.edit({
-          text: `❌ Unknown leech subcommand: <code>${htmlEscape(sub)}</code>\n\n${helpText}`,
+          text: `❌ 未知子命令: <code>${htmlEscape(sub)}</code>\n\n${helpText}`,
           parseMode: "html",
         });
         logger.log({

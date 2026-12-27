@@ -662,9 +662,17 @@ function parseTarget(input: string): {
   return { type: "domain", value: input };
 }
 
+const PING_HELP = `🏓 网络延迟测试
+<code>${mainPrefix}ping</code> - Telegram API 与消息编辑延迟
+<code>${mainPrefix}ping all</code> - DC1-DC5 全部数据中心延迟（每 DC 一次探活）
+<code>${mainPrefix}ping dc1</code> - 指定数据中心全套探活（dc1~dc5 任一，DNS/TCP/ICMP/HTTP/HTTPS）
+<code>${mainPrefix}ping &lt;IP/域名&gt;</code> - 目标延迟测试（同 dcN 全套探活）
+<code>${mainPrefix}ping help</code> - 本说明
+支持 IP / 域名 / dc1-dc5；可走 config/PM2 代理。`;
+
 class PingPlugin extends Plugin {
 
-  description: string = `🏓 网络延迟测试工具\n\n• ${mainPrefix}ping - Telegram API延迟\n• ${mainPrefix}ping &lt;IP/域名&gt; - 目标延迟测试\n• ${mainPrefix}ping dc1 - 指定数据中心延迟（dc1~dc5 任一）\n• ${mainPrefix}ping dc - 所有数据中心延迟（同 all）\n• ${mainPrefix}ping help - 使用说明\n• ${mainPrefix}ping all - 所有数据中心延迟`;
+  description: string = PING_HELP;
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     ping: async (msg) => {
       const client = await getGlobalClient();
@@ -677,7 +685,14 @@ class PingPlugin extends Plugin {
       }
 
       try {
-        const args = msg.message.split(" ").slice(1);
+        const args = msg.message.trim().split(/\s+/).slice(1).filter(Boolean);
+        if (args.length > 1) {
+          await msg.edit({
+            text: `❌ 参数过多，只接受一个目标\n\n${PING_HELP}`,
+            parseMode: "html",
+          });
+          return;
+        }
         const target = args[0]?.toLowerCase();
 
         // 无参数 - 基础Telegram延迟测试
@@ -710,7 +725,7 @@ class PingPlugin extends Plugin {
         }
 
         // 所有数据中心测试
-        if (target === "all" || target === "dc") {
+        if (target === "all") {
           await msg.edit({
             text: "🔍 正在测试所有数据中心延迟...",
           });
@@ -727,11 +742,8 @@ class PingPlugin extends Plugin {
         }
 
         // 帮助信息
-        if (target === "help" || target === "h") {
-          await msg.edit({
-            text: `🏓 <b>Ping工具使用说明</b>\n\n<b>基础用法:</b>\n• <code>${mainPrefix}ping</code> - Telegram延迟测试\n• <code>${mainPrefix}ping all</code> - 所有数据中心延迟\n\n<b>网络测试:</b>\n• <code>${mainPrefix}ping 8.8.8.8</code> - IP地址ping\n• <code>${mainPrefix}ping google.com</code> - 域名ping\n• <code>${mainPrefix}ping dc1</code> - 指定数据中心\n\n<b>数据中心:</b>\n• DC1-DC5: 分别对应不同地区服务器\n\n💡 <i>支持 IP / 域名 / dc1-dc5；可走 config/PM2 代理</i>`,
-            parseMode: "html",
-          });
+        if (target === "help") {
+          await msg.edit({ text: PING_HELP, parseMode: "html" });
           return;
         }
 

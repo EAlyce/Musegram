@@ -288,7 +288,7 @@ class surePlugin extends Plugin {
           await handleChatAddDel(msg, parts[3], subCommand);
           return;
         }
-        if (subCommand === "ls" || subCommand === "list") {
+        if (subCommand === "ls") {
           await handleChatList(msg);
           return;
         }
@@ -318,7 +318,7 @@ class surePlugin extends Plugin {
           }
           return;
         }
-        if (subCommand === "ls" || subCommand === "list") {
+        if (subCommand === "ls") {
           await handleMsgList(msg);
           return;
         }
@@ -328,7 +328,7 @@ class surePlugin extends Plugin {
         await handleAddDel(msg, target, command);
         return;
       }
-      if (command === "ls" || command === "list") {
+      if (command === "ls") {
         await handleList(msg);
         return;
       }

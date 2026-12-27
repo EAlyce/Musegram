@@ -1209,7 +1209,7 @@ export async function updateAllPlugins(
 async function handleSourceCommand(args: string[], msg: Api.Message): Promise<void> {
   const subCmd = args[1];
 
-  if (!subCmd || subCmd === "show" || subCmd === "info" || subCmd === "list" || subCmd === "ls") {
+  if (!subCmd) {
     const { sources } = await getPluginCatalog();
     const lines = sources.map((src) => {
       const tag = src.official ? "官方源" : "[第三方源]";
@@ -1220,7 +1220,7 @@ async function handleSourceCommand(args: string[], msg: Api.Message): Promise<vo
     });
     await sendOrEditMessage(
       msg,
-      `🗄️ <b>插件源</b>\n\n${lines.join("\n\n")}\n\n添加: <code>${mainPrefix}tpm source add &lt;仓库URL&gt;</code>\n移除单个: <code>${mainPrefix}tpm source remove &lt;源id&gt;</code>\n清除全部第三方源: <code>${mainPrefix}tpm source remove</code>`,
+      `🗄️ <b>插件源</b>\n\n${lines.join("\n\n")}\n\n添加: <code>${mainPrefix}tpm source add &lt;仓库URL&gt;</code>\n移除单个: <code>${mainPrefix}tpm source remove &lt;源id&gt;</code>\n清除全部第三方源: <code>${mainPrefix}tpm source remove all</code>`,
       { parseMode: "html" },
     );
     return;
@@ -1264,15 +1264,27 @@ async function handleSourceCommand(args: string[], msg: Api.Message): Promise<vo
     return;
   }
 
-  if (subCmd === "remove" || subCmd === "rm" || subCmd === "del" || subCmd === "delete" || subCmd === "clear") {
+  if (subCmd === "remove") {
     const target = args[2];
-    const { removed, remaining } = await removeRegisteredSource(target);
+    if (!target) {
+      const { sources } = await getPluginCatalog();
+      const third = sources.filter((x) => !x.official);
+      await sendOrEditMessage(
+        msg,
+        `❌ 请指定要移除的源 id，未清除任何源\n移除单个: <code>${mainPrefix}tpm source remove &lt;源id&gt;</code>\n清除全部第三方源: <code>${mainPrefix}tpm source remove all</code>${third.length ? `\n当前第三方源: ${third.map((x) => codeTag(x.id)).join("、")}` : "\n当前没有第三方源"}`,
+        { parseMode: "html" },
+      );
+      return;
+    }
+    const { removed, remaining } = await removeRegisteredSource(
+      target === "all" ? undefined : target,
+    );
     if (!removed.length) {
       await sendOrEditMessage(
         msg,
-        target
-          ? `未找到第三方插件源: ${codeTag(target)}`
-          : "当前没有设置第三方插件源",
+        target === "all"
+          ? "当前没有设置第三方插件源"
+          : `未找到第三方插件源: ${codeTag(target)}`,
         { parseMode: "html" },
       );
       return;
@@ -1284,7 +1296,7 @@ async function handleSourceCommand(args: string[], msg: Api.Message): Promise<vo
     return;
   }
 
-  await sendOrEditMessage(msg, `❌ 未知 source 子命令: ${codeTag(subCmd)}\n\n用法:\n• <code>${mainPrefix}tpm source add &lt;url&gt;</code> - 添加第三方源\n• <code>${mainPrefix}tpm source remove &lt;源id&gt;</code> - 移除单个\n• <code>${mainPrefix}tpm source remove</code> - 清除全部第三方源\n• <code>${mainPrefix}tpm source</code> - 查看全部插件源`, { parseMode: "html" });
+  await sendOrEditMessage(msg, `❌ 未知 source 子命令: ${codeTag(subCmd)}\n\n用法:\n• <code>${mainPrefix}tpm source add &lt;url&gt;</code> - 添加第三方源\n• <code>${mainPrefix}tpm source remove &lt;源id&gt;</code> - 移除单个\n• <code>${mainPrefix}tpm source remove all</code> - 清除全部第三方源\n• <code>${mainPrefix}tpm source</code> - 查看全部插件源`, { parseMode: "html" });
 }
 
 async function setPluginEnabled(
@@ -1341,7 +1353,7 @@ class TpmPlugin extends Plugin {
 <b>🔍 查看插件:</b>
 • <code>${mainPrefix}tpm search</code> (别名: <code>s</code>) - 显示远程插件列表
 • <code>${mainPrefix}tpm ls</code> (别名: <code>list</code>) - 查看已安装记录
-• <code>${mainPrefix}tpm ls -v</code> 或 <code>${mainPrefix}tpm lv</code> - 查看详细记录
+• <code>${mainPrefix}tpm ls -v</code> - 查看详细记录
 
 <b>⬇️ 安装插件:</b>
 • <code>${mainPrefix}tpm i [插件名]</code> (别名: <code>install</code>) - 安装单个插件
@@ -1352,12 +1364,12 @@ class TpmPlugin extends Plugin {
 • <code>${mainPrefix}tpm disable [插件名]</code> - 停用插件（文件保留）
 
 <b>🔄 更新插件:</b>
-• <code>${mainPrefix}tpm update</code> (别名: <code>updateAll</code>, <code>ua</code>) - 一键更新所有已启用的插件（先比远程版本，有新版才下载）
+• <code>${mainPrefix}tpm update</code> (别名: <code>ua</code>) - 一键更新所有已启用的插件（先比远程版本，有新版才下载）
 • <code>${mainPrefix}tpm update [插件名]</code> - 更新单个插件
 • <code>${mainPrefix}tpm update -f</code> - 强制更新（覆盖 [第三方]/本地修改版本，覆盖前备份到 backups/third-party/ 并告知路径）
 
 <b>🗑️ 卸载插件:</b>
-• <code>${mainPrefix}tpm rm [插件名]</code> (别名: <code>remove</code>, <code>uninstall</code>, <code>un</code>) - 卸载单个插件（官方移回 plugins-available/，[第三方] 移入 backups/ 并告知路径，不直接删除）
+• <code>${mainPrefix}tpm rm [插件名]</code> (别名: <code>remove</code>) - 卸载单个插件（官方移回 plugins-available/，[第三方] 移入 backups/ 并告知路径，不直接删除）
 • <code>${mainPrefix}tpm rm [插件名1] [插件名2]</code> - 卸载多个插件
 • <code>${mainPrefix}tpm rm all</code> - 卸载全部插件并刷新本地缓存
 
@@ -1367,7 +1379,7 @@ class TpmPlugin extends Plugin {
 <b>🗄️ 插件源:</b>
 • <code>${mainPrefix}tpm source add &lt;giturl&gt;</code> - 添加第三方插件源（可多个）
 • <code>${mainPrefix}tpm source remove &lt;源id&gt;</code> - 移除单个第三方源
-• <code>${mainPrefix}tpm source remove</code> - 清除全部第三方源
+• <code>${mainPrefix}tpm source remove all</code> - 清除全部第三方源
 • <code>${mainPrefix}tpm source</code> - 查看全部插件源`;
 
   ignoreEdited: boolean = true;
@@ -1385,12 +1397,7 @@ class TpmPlugin extends Plugin {
         await installPlugin(args, msg);
       } else if (cmd === "enable" || cmd === "disable") {
         await setPluginEnabled(args.slice(1), cmd === "enable", msg);
-      } else if (
-        cmd === "uninstall" ||
-        cmd == "un" ||
-        cmd === "remove" ||
-        cmd === "rm"
-      ) {
+      } else if (cmd === "remove" || cmd === "rm") {
         const pluginNames = args.slice(1);
         if (pluginNames.length === 0) {
           await msg.edit({ text: "请提供要卸载的插件名称" });
@@ -1408,12 +1415,12 @@ class TpmPlugin extends Plugin {
         await uploadPlugin(args, msg);
       } else if (cmd === "search" || cmd === "s") {
         await search(msg);
-      } else if (cmd === "list" || cmd === "ls" || cmd === "lv") {
+      } else if (cmd === "list" || cmd === "ls") {
         await showPluginRecords(
           msg,
-          ["-v", "--verbose"].includes(args[1]) || cmd === "lv"
+          ["-v", "--verbose"].includes(args[1])
         );
-      } else if (cmd === "update" || cmd === "updateAll" || cmd === "ua") {
+      } else if (cmd === "update" || cmd === "ua") {
         const force = args.includes("-f") || args.includes("--force");
         const only = args
           .slice(1)

@@ -87,7 +87,6 @@ async function notify(subject: string, body: string): Promise<string[]> {
 let failStreak = 0;
 let downSince: number | null = null;
 let lastCheck = 0;
-let lastOk = 0;
 const FAIL_THRESHOLD = 3; // 5 分钟一次，连续 3 次失败（约 15 分钟）判定掉线
 
 async function probe() {
@@ -98,7 +97,6 @@ async function probe() {
   try {
     const client = await getGlobalClient();
     await client.getMe();
-    lastOk = Date.now();
     if (downSince !== null) {
       const mins = Math.round((Date.now() - downSince) / 60000);
       downSince = null;
@@ -126,8 +124,8 @@ const help_text = `<b>🐕 掉线看门狗</b>
 <code>${mainPrefix}watchdog</code> - 查看状态
 <code>${mainPrefix}watchdog on</code> - 开启看门狗
 <code>${mainPrefix}watchdog off</code> - 关闭看门狗
-<code>${mainPrefix}watchdog email 你的邮箱</code> - 设置告警邮箱
-<code>${mainPrefix}watchdog ntfy 随机topic串</code> - 设置 ntfy 推送频道
+<code>${mainPrefix}watchdog email 你的邮箱</code> - 设置告警邮箱（设置即自动开启看门狗）
+<code>${mainPrefix}watchdog ntfy 随机topic串</code> - 设置 ntfy 推送频道（设置即自动开启看门狗）
 <code>${mainPrefix}watchdog test</code> - 发一条测试通知
 
 <b>邮件怎么收：</b>填邮箱即可，零注册。首次会收到 formsubmit.co 的激活确认邮件，点确认后告警邮件直达收件箱（转发 QQ 邮箱也行）。
@@ -150,7 +148,7 @@ class WatchdogPlugin extends Plugin {
       const arg = parts[1] || "";
       const edit = async (text: string) => { await msg.edit({ text, parseMode: "html" }); };
       const c = cfg();
-      if (sub === "on") { c.enabled = true; await save(); await edit("✅ 看门狗已开启（每 5 分钟探活）"); return; }
+      if (sub === "on") { c.enabled = true; await save(); await edit(`✅ 看门狗已开启（每 5 分钟探活）${!c.email && !c.ntfyTopic ? "\n⚠️ 尚未设置邮箱或 ntfy topic，告警无处发送，先设置通道" : ""}`); return; }
       if (sub === "off") { c.enabled = false; await save(); await edit("❌ 看门狗已关闭"); return; }
       if (sub === "email") {
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(arg)) { await edit(`用法：<code>${mainPrefix}watchdog email 你的邮箱</code>`); return; }
@@ -170,7 +168,12 @@ class WatchdogPlugin extends Plugin {
         await edit(`测试通知已发：${r.join("、")}`);
         return;
       }
-      await edit(`<b>🐕 看门狗状态</b>\n开关：${c.enabled ? "✅ 开" : "❌ 关"}\n邮箱：${c.email ? htmlEscape(c.email) : "未设置"}\nntfy：${c.ntfyTopic ? htmlEscape(c.ntfyTopic) : "未设置"}\n状态：${downSince ? "⚠️ 掉线中" : "✅ 在线"}\n上次探活：${lastCheck ? new Date(lastCheck).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" }) : "暂无"}\n\n${help_text}`);
+      if (sub) {
+        await edit(`❌ 未知子命令: <code>${htmlEscape(sub)}</code>\n\n${help_text}`);
+        return;
+      }
+      const maskedEmail = c.email ? c.email.replace(/^(.{1,2})[^@]*(@.*)$/, "$1***$2") : "";
+      await edit(`<b>🐕 看门狗状态</b>\n开关：${c.enabled ? "✅ 开" : "❌ 关"}\n邮箱：${maskedEmail ? htmlEscape(maskedEmail) : "未设置"}\nntfy：${c.ntfyTopic ? "已设置" : "未设置"}\n状态：${downSince ? "⚠️ 掉线中" : "✅ 在线"}\n上次探活：${lastCheck ? new Date(lastCheck).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" }) : "暂无"}${c.enabled && !c.email && !c.ntfyTopic ? "\n⚠️ 已开启但未设置告警通道，告警无处发送" : ""}\n\n${help_text}`);
     },
   };
 }

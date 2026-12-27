@@ -126,16 +126,6 @@ const T = {
       `请先正常登录当前版本，再发 <code>${mainPrefix}switch go</code>。`,
     ].join("\n"),
 
-  legacyRemoved: () =>
-    [
-      `ℹ️ 现在只有两个命令：`,
-      ``,
-      `<code>${mainPrefix}switch go</code> — 切到另一个版本`,
-      `<code>${mainPrefix}switch status</code> — 查看状态`,
-      ``,
-      `不用 login / code / pwd / revert。`,
-    ].join("\n"),
-
   unknownSub: (sub: string) =>
     `不知道 <code>${htmlEscape(sub)}</code> 是什么命令。\n\n` + T.help(),
 };
@@ -191,7 +181,7 @@ function spawnController(source: MusegramVersion, target: MusegramVersion): void
 
 const plugin = new (class extends Plugin {
   name = "switch";
-  description = `版本切换：在两个 Musegram 版本间互切（session 直转不重新登录，插件配置迁移）\n<code>${mainPrefix}switch go</code> - 切到另一个版本（再切回来同样发 go）\n<code>${mainPrefix}switch status</code> - 查看当前版本与切换状态\n<code>${mainPrefix}switch</code> / <code>${mainPrefix}switch help</code> - 本帮助。无需 login/code/password/revert。`;
+  description = `版本切换：在两个 Musegram 版本间互切（session 直转不重新登录，插件配置迁移）\n<code>${mainPrefix}switch go</code> - 切到另一个版本（再切回来同样发 go）\n<code>${mainPrefix}switch status</code> - 查看当前版本与切换状态\n<code>${mainPrefix}switch</code> - 本帮助\n<code>${mainPrefix}switch help</code> - 本帮助`;
 
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     switch: async (msg) => {
@@ -205,16 +195,6 @@ const plugin = new (class extends Plugin {
       }
       if (sub === "status") {
         await msg.edit({ text: T.status(loadSwitchState(DEFAULT_SWITCH_HOME)), parseMode: "html" });
-        return;
-      }
-      if (
-        sub === "login" ||
-        sub === "code" ||
-        sub === "pwd" ||
-        sub === "password" ||
-        sub === "revert"
-      ) {
-        await msg.edit({ text: T.legacyRemoved(), parseMode: "html" });
         return;
       }
       if (sub === "go") {

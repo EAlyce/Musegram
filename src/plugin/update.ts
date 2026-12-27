@@ -826,11 +826,14 @@ function isGitHubBot(msg: Api.Message): boolean {
 
 class UpdatePlugin extends Plugin {
   description: string =
-    `更新项目：拉取最新代码并安装依赖\n<code>${mainPrefix}update</code> 更新到最新版\n` +
-    `<code>${mainPrefix}update -f</code> / <code>${mainPrefix}update --force</code> 强制更新（package.json 变更时自动启用）\n` +
-    `<code>${mainPrefix}update auto on</code> / <code>${mainPrefix}update auto off</code> 自动更新开关（默认关闭；<code>${mainPrefix}update auto</code> 查看状态）\n` +
-    `<code>${mainPrefix}update autofix</code> 一键修复：移除重名插件 → 硬同步远程代码 → 重启 → 更新插件\n` +
-    `<code>${mainPrefix}update ver</code> / <code>${mainPrefix}update version</code> 查看当前版本`;
+    `更新 Musegram 主仓库：拉取最新代码并安装依赖（插件更新用 <code>${mainPrefix}tpm update</code>）\n` +
+    `<code>${mainPrefix}update</code> - 更新到最新版\n` +
+    `<code>${mainPrefix}update -f</code> - 强制更新（--force 同义；package.json 变更时自动启用）\n` +
+    `<code>${mainPrefix}update ver</code> - 查看当前版本\n` +
+    `<code>${mainPrefix}update auto</code> - 查看自动更新状态（默认关闭）\n` +
+    `<code>${mainPrefix}update auto on</code> - 开启自动更新\n` +
+    `<code>${mainPrefix}update auto off</code> - 关闭自动更新\n` +
+    `<code>${mainPrefix}update autofix</code> - 一键修复：移除重名插件 → 硬同步远程代码 → 重启 → 更新插件`;
 
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     update: async (msg) => {
@@ -841,7 +844,7 @@ class UpdatePlugin extends Plugin {
         return;
       }
 
-      if (parts[0] === "ver" || parts[0] === "version") {
+      if (parts[0] === "ver") {
         await handleVersion(msg);
         return;
       }
@@ -863,6 +866,13 @@ class UpdatePlugin extends Plugin {
           await msg.edit({ text: "🔒 自动更新已关闭" });
           return;
         }
+        if (sub !== undefined) {
+          await msg.edit({
+            text: `❌ 未知子命令: <code>${sub}</code>\n用法：<code>${mainPrefix}update auto</code> 查看状态，<code>${mainPrefix}update auto on</code> 开启，<code>${mainPrefix}update auto off</code> 关闭`,
+            parseMode: "html",
+          });
+          return;
+        }
         const state = loadAutoUpdateState();
         await msg.edit({
           text: `自动更新状态：${state.enabled ? "✅ 开启" : "🔒 关闭"}\n\n使用 <code>${mainPrefix}update auto on/off</code> 切换`,
@@ -870,6 +880,14 @@ class UpdatePlugin extends Plugin {
         return;
       }
 
+      const unknown = parts.find((p) => p !== "-f" && p !== "--force");
+      if (unknown !== undefined) {
+        await msg.edit({
+          text: `❌ 未知子命令: <code>${unknown}</code>，未执行更新\n\n${this.description}`,
+          parseMode: "html",
+        });
+        return;
+      }
       const force = parts.includes("--force") || parts.includes("-f");
       await update(force, msg);
     },

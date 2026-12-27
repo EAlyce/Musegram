@@ -8,15 +8,36 @@ const mainPrefix = prefixes[0];
 
 class RePlugin extends Plugin {
 
-  description: string = `复读：回复一条消息，把它（及后续消息）原样再发一遍\n<code>${mainPrefix}re</code> - 复读被回复的那条（须回复消息使用）\n<code>${mainPrefix}re [消息数] [复读次数]</code> - 从被回复消息起取 N 条，整组重复 M 次（均默认 1）`;
+  description: string = `复读：回复一条消息，把它（及后续消息）原样再发一遍
+<code>${mainPrefix}re</code> - 复读被回复的那条（须回复消息使用）
+<code>${mainPrefix}re [消息数 N] [复读次数 M]</code> - 从被回复消息起取 N 条，整组重复 M 次（均默认 1，须正整数）
+优先转发（带原作者标记）；群组禁止转发时改为复制发送（不带原作者标记）。`;
   cmdHandlers: Record<
     string,
     (msg: Api.Message, trigger?: Api.Message) => Promise<void>
   > = {
     re: async (msg, trigger) => {
-      const [, ...args] = msg.text.slice(1).split(" ");
-      const count = parseInt(args[0]) || 1;
-      const repeat = parseInt(args[1]) || 1;
+      const text = (msg.text || "").trim();
+      const prefix = [...getPrefixes()]
+        .sort((a, b) => b.length - a.length)
+        .find((p) => text.startsWith(p));
+      const rest = prefix ? text.slice(prefix.length) : text;
+      const args = rest.replace(/^\S+/, "").trim().split(/\s+/).filter(Boolean);
+      const parsePositive = (v: string | undefined): number | null => {
+        if (v === undefined) return 1;
+        if (!/^\d+$/.test(v)) return null;
+        const n = parseInt(v, 10);
+        return n > 0 ? n : null;
+      };
+      const count = parsePositive(args[0]);
+      const repeat = parsePositive(args[1]);
+      if (count === null || repeat === null || args.length > 2) {
+        await msg.edit({
+          text: `参数须为正整数，用法：<code>${mainPrefix}re [消息数 N] [复读次数 M]</code>`,
+          parseMode: "html",
+        });
+        return;
+      }
 
       try {
         if (!msg.isReply) {
@@ -73,10 +94,17 @@ class RePlugin extends Plugin {
         
         // 如果转发失败（群组禁止转发），使用复制方式
         if (forwardFailed && messages && messages.length > 0) {
+          let skipped = 0;
           for (let i = 0; i < repeat; i++) {
             for (const message of messages) {
-              await this.copyMessage(msg.client!, msg.peerId, message, replied?.replyTo?.replyToTopId || replied?.replyTo?.replyToMsgId);
+              const copied = await this.copyMessage(msg.client!, msg.peerId, message, replied?.replyTo?.replyToTopId || replied?.replyTo?.replyToMsgId);
+              if (!copied) skipped++;
             }
+          }
+          if (skipped > 0) {
+            await msg.client?.sendMessage(msg.peerId, {
+              message: `复读完成，其中 ${skipped} 条无媒体无文本消息无法复制，已跳过。`,
+            });
           }
         }
       } catch (error) {
@@ -102,7 +130,7 @@ class RePlugin extends Plugin {
     peerId: any,
     message: Api.Message,
     topMsgId?: number
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
       const sendOptions: any = {
         ...(topMsgId ? { replyTo: topMsgId } : {}),
@@ -130,7 +158,10 @@ class RePlugin extends Plugin {
         }
         
         await client.sendMessage(peerId, sendOptions);
+      } else {
+        return false;
       }
+      return true;
     } catch (error) {
       console.error("复制消息失败:", error);
       throw error;

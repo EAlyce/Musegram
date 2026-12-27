@@ -571,60 +571,47 @@ interface VersionInfo {
 
 // ── Help text ───────────────────────────────────────────────────────────
 const HELP_TEXT = `🧠 <b>Memory · 内存守护 & 系统状态</b>
+帮你盯着 Musegram 吃了多少内存，偏高时自动收拾；也能看系统状态。
 
-一句话：帮你盯着 Musegram 吃了多少内存，偏高时自动收拾；也能看系统状态。
-
-————————
 📌 <b>新手怎么用（3 步）</b>
 1. 发 <code>${mainPrefix}memory health</code> 看当前内存是否正常
 2. 发 <code>${mainPrefix}memory on</code> 打开自动保护（默认是关的）
 3. 想看详细状态发 <code>${mainPrefix}memory protect</code>
 
-————————
 📖 <b>常用命令</b>
-• <code>${mainPrefix}memory health</code>
-  查看现在内存用了多少、是否安全
-• <code>${mainPrefix}memory status</code> / <code>${mainPrefix}status</code>
-  查看系统运行状态（CPU、内存、磁盘等）
-• <code>${mainPrefix}memory sysinfo</code> / <code>${mainPrefix}sysinfo</code>
-  以 sysinfo 格式显示系统信息
-• <code>${mainPrefix}memory on</code> / <code>${mainPrefix}memory off</code>
-  打开 / 关闭自动保护
-• <code>${mainPrefix}memory protect</code>
-  看保护开没开、现在安不安全、系统建议你做什么
-• <code>${mainPrefix}memory reset</code>
-  把「对比起点」记成当前内存（适合刚清理完之后）
-• <code>${mainPrefix}memory set safe</code>
-  更敏感：内存稍高就处理（机器内存小推荐）
-• <code>${mainPrefix}memory set normal</code>
-  默认平衡（大多数人用这个）
-• <code>${mainPrefix}memory set aggressive</code>
-  更宽松：少打扰（插件很多、内存本来就高时用）
-• <code>${mainPrefix}memory silent on</code> / <code>${mainPrefix}memory silent off</code>
-  自动处理时要不要私信通知你（默认会通知「收藏夹/Saved Messages」）
+<code>${mainPrefix}memory health</code> - 速览：现在内存用了多少、是否安全
+<code>${mainPrefix}memory protect</code> - 详情：保护开没开、阈值与涨幅、系统建议
+<code>${mainPrefix}memory on</code> - 打开自动保护
+<code>${mainPrefix}memory off</code> - 关闭自动保护
+<code>${mainPrefix}memory reset</code> - 把「对比起点」记成当前内存（适合刚清理完之后）
+<code>${mainPrefix}memory set safe</code> - 更敏感：内存稍高就处理（机器内存小推荐）
+<code>${mainPrefix}memory set normal</code> - 默认平衡（大多数人用这个）
+<code>${mainPrefix}memory set aggressive</code> - 更宽松：少打扰（插件很多、内存本来就高时用）
+<code>${mainPrefix}memory silent on</code> - 自动处理时不私信通知
+<code>${mainPrefix}memory silent off</code> - 自动处理时私信通知（默认）
+<code>${mainPrefix}status</code> - 系统运行状态（CPU、内存、磁盘等）
+<code>${mainPrefix}sysinfo</code> - 以 sysinfo 格式显示系统信息
 
-————————
 ⚙️ <b>进阶（一般不用改）</b>
-• <code>${mainPrefix}memory mode auto</code> — 打开保护时自动记起点
-• <code>${mainPrefix}memory mode manual</code> — 只有你执行 reset 才改起点
-• <code>${mainPrefix}memory mode reload</code> — 每次重载插件后改起点
-• <code>${mainPrefix}memory set heap 150</code> — 程序内存上限（MB）
-• <code>${mainPrefix}memory set rss 512</code> — 总占用上限（MB）
-• <code>${mainPrefix}memory set growth 120</code> — 相对起点涨幅上限（MB）
-• <code>${mainPrefix}memory template show</code> — 查看状态模板
-• <code>${mainPrefix}memory template set</code> — 回复消息设置自定义模板
-• <code>${mainPrefix}memory template reset</code> — 重置默认模板
-• <code>${mainPrefix}memory baseline</code> / <code>${mainPrefix}memory baseline reset</code> — 查看 / 重置对比起点
-• <code>${mainPrefix}memory lifecycle</code> — 查看 generation 生命周期
-• <code>${mainPrefix}memory stress</code> — reload 压测观察项
+<code>${mainPrefix}memory mode auto</code> - 打开保护时自动记起点（内部名 on-enable）
+<code>${mainPrefix}memory mode manual</code> - 只有你执行 reset 才改起点
+<code>${mainPrefix}memory mode reload</code> - 每次重载插件后改起点（内部名 on-reload）
+<code>${mainPrefix}memory set heap 150</code> - 程序内存上限（MB）
+<code>${mainPrefix}memory set rss 512</code> - 总占用上限（MB）
+<code>${mainPrefix}memory set growth 120</code> - 相对起点涨幅上限（MB）
+<code>${mainPrefix}memory baseline</code> - 查看对比起点（重记用 reset）
+<code>${mainPrefix}memory template show</code> - 查看状态模板
+<code>${mainPrefix}memory template set</code> - 回复消息设置自定义模板
+<code>${mainPrefix}memory template reset</code> - 重置默认模板
+<code>${mainPrefix}memory lifecycle</code> - 查看 generation 生命周期
+<code>${mainPrefix}memory stress</code> - reload 压测观察项
 
-————————
-🧠 <b>自动保护怎么工作（人话）</b>
+🧠 <b>自动保护怎么工作</b>
 1. 大约每 10 分钟检查一次
 2. 要连续好几次都偏高才动手（避免误报）
 3. 如果你正在跑任务，会先等一等，尽量不打断
 4. 处理顺序：先尝试清理 → 再软重载 → 实在不行才整进程重启（PM2 会自动拉起）
-5. 版本切换 / 正在重载时，绝对不会乱动
+5. 版本切换 / 正在重载时，不会乱动
 
 💡 不知道从哪开始？先发 <code>${mainPrefix}memory on</code>，再发 <code>${mainPrefix}memory protect</code> 看一眼就行。`;
 
@@ -710,33 +697,6 @@ class MemoryPlugin extends Plugin {
         return;
       }
 
-      // ── memory status (system status) ──
-      if (subCmd === "status") {
-        const statusSub = parts[2]?.toLowerCase();
-        if (statusSub === "lifecycle") {
-          await this.handleLifecycleStatus(msg);
-          return;
-        }
-        if (statusSub === "stress") {
-          await this.handleLifecycleStress(msg);
-          return;
-        }
-        await this.showStatus(msg);
-        return;
-      }
-
-      // ── memory sysinfo ──
-      if (subCmd === "sysinfo") {
-        try {
-          await msg.edit({ text: "🔄 正在获取系统信息...", parseMode: "html" });
-          const sysInfo = await this.getSystemInfo();
-          await msg.edit({ text: sysInfo, parseMode: "html" });
-        } catch (error) {
-          await this.handleError(msg, error, "sysinfo");
-        }
-        return;
-      }
-
       // ── memory lifecycle ──
       if (subCmd === "lifecycle") {
         await this.handleLifecycleStatus(msg);
@@ -765,7 +725,7 @@ class MemoryPlugin extends Plugin {
       }
 
       // ── memory protect / s (protection status) ──
-      if (subCmd === "protect" || subCmd === "s") {
+      if (subCmd === "protect") {
         const configDB = await initHealthConfig();
         const memory = getMemoryUsage();
         const growth = getGrowthStatus(configDB.data, memory);
@@ -949,9 +909,7 @@ class MemoryPlugin extends Plugin {
         const configDB = await initHealthConfig();
         const action = parts[2]?.toLowerCase() || "status";
         if (action === "reset") {
-          updateMemoryBaseline(configDB.data, getMemoryUsage());
-          await configDB.write();
-          await msg.edit({ text: `✅ 已把当前内存记为新的对比起点`, parseMode: "html" });
+          await msg.edit({ text: `重记对比起点用 <code>${mainPrefix}memory reset</code>`, parseMode: "html" });
         } else {
           await msg.edit({
             text:
@@ -972,16 +930,6 @@ class MemoryPlugin extends Plugin {
 
     // ── top-level status (matches README: `.status`) ──
     status: async (msg) => {
-      const parts = msg.text?.trim().split(/\s+/) || [];
-      const sub = parts[1]?.toLowerCase();
-      if (sub === "lifecycle") {
-        await this.handleLifecycleStatus(msg);
-        return;
-      }
-      if (sub === "stress") {
-        await this.handleLifecycleStress(msg);
-        return;
-      }
       await this.showStatus(msg);
     },
 
@@ -1069,7 +1017,7 @@ class MemoryPlugin extends Plugin {
     await this.statusDb.write();
 
     await msg.edit({
-      text: `✅ 模板已保存！使用 <code>${mainPrefix}memory status</code> 查看效果`,
+      text: `✅ 模板已保存！使用 <code>${mainPrefix}status</code> 查看效果`,
       parseMode: "html",
     });
   }

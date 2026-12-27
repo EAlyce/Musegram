@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.3
+// @musegram-plugin-version: 1.0.4
 import { Plugin } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -9,6 +9,22 @@ import { htmlEscape } from "@utils/htmlEscape";
 import { withFloodRetry } from "@utils/tgApi";
 
 const codeTag = (text: string | number): string => `<code>${htmlEscape(String(text))}</code>`;
+
+/** 目标输入归一化（与 his 共用口径：tg://user?id=、t.me 链接、@用户名、裸名、数字 ID） */
+export function normalizeTargetInput(target: string): string {
+  const tgId = target.match(/^tg:\/\/user\?id=(\d+)$/i);
+  return tgId ? tgId[1] : target.replace(/^https?:\/\/t\.me\//i, "").replace(/^@/, "").split(/[/?#]/)[0];
+}
+
+const USER_TAGS: Array<[string, string]> = [
+  ["isBot", "🤖 机器人"], ["isVerified", "✅ 已验证"], ["isPremium", "⭐ Premium"],
+  ["isScam", "⚠️ 诈骗"], ["isFake", "❌ 虚假"], ["isDeleted", "🗑 已注销"], ["isRestricted", "🚫 受限"],
+];
+const CHAT_TAGS: Array<[string, string]> = [
+  ["isVerified", "✅ 已验证"], ["isScam", "⚠️ 诈骗"], ["isFake", "❌ 虚假"],
+];
+const buildTags = (info: any, table: Array<[string, string]>): string[] =>
+  table.filter(([k]) => info[k]).map(([, label]) => label);
 
 const prefixes = getPrefixes();
 const mainPrefix = prefixes[0];
@@ -29,7 +45,7 @@ const help_text = `🆔 <b>用户信息查询</b>
 
 <b>显示信息：</b>
 • 用户：显示名、全部用户名、ID、注册年月（官方字段优先，否则按 ID 估算并标注）、头像 DC、共同群数、在线状态、简介、跳转链接；在群内查询时另显示入群时间（如可获取）；bot/Premium/已验证/诈骗/已注销等状态标签、联系人关系、已被拉黑、电话（如可见）按实际有无显示
-• 频道/群组：类型、用户名、ID、创建时间、头像 DC、成员数、简介与链接（如有）`;
+• 频道/群组：类型、用户名、ID、创建时间、头像 DC、成员数、简介与链接（如有）\n• 同一目标 60 秒内重复查询走缓存，结果会标注缓存时效`;
 
 type CacheEntry = { at: number; value: any };
 const CACHE_TTL_MS = 60_000;
@@ -67,10 +83,13 @@ class IdsPlugin extends Plugin {
 
   // 短时缓存：同一目标 60 秒内重复查询不再打接口，上限 100 条防无界增长
   private cache = new Map<string, CacheEntry>();
+  private lastCacheAgeMs: number | null = null;
   private cacheGet(key: string): any {
     const e = this.cache.get(key);
     if (!e) return undefined;
-    if (Date.now() - e.at > CACHE_TTL_MS) { this.cache.delete(key); return undefined; }
+    const age = Date.now() - e.at;
+    if (age > CACHE_TTL_MS) { this.cache.delete(key); return undefined; }
+    if (this.lastCacheAgeMs === null || age > this.lastCacheAgeMs) this.lastCacheAgeMs = age;
     return e.value;
   }
   private cacheSet(key: string, value: any) {
@@ -100,6 +119,7 @@ class IdsPlugin extends Plugin {
         msg.edit({ text: "🔍 <b>正在查询用户信息...</b>", parseMode: "html" }).catch(() => {});
       }, 700);
 
+      this.lastCacheAgeMs = null;
       try {
         let entity: any = null;
         let targetId: number | null = null;
@@ -127,7 +147,10 @@ class IdsPlugin extends Plugin {
         }
         if (!targetId) throw new Error("无法获取用户信息");
 
-        const result = await this.queryAndFormat(client, entity, targetId, msg);
+        let result = await this.queryAndFormat(client, entity, targetId, msg);
+        if (this.lastCacheAgeMs !== null) {
+          result += `\n\n<i>数据来自 ${Math.max(1, Math.round(this.lastCacheAgeMs / 1000))} 秒前缓存（60 秒内重复查询走缓存）</i>`;
+        }
         if (hintTimer) { clearTimeout(hintTimer); hintTimer = null; }
         await this.sendLongMessage(msg, result);
       } catch (error: any) {
@@ -197,14 +220,13 @@ class IdsPlugin extends Plugin {
   }
 
   private async parseTarget(client: any, target: string): Promise<{ entity: any; id: number }> {
-    const tgId = target.match(/^tg:\/\/user\?id=(\d+)$/i);
-    const raw = tgId ? tgId[1] : target.replace(/^https?:\/\/t\.me\//i, "").replace(/^@/, "").split(/[/?#]/)[0];
+    const raw = normalizeTargetInput(target);
     if (/^-?\d+$/.test(raw)) {
       const id = Number(raw);
       const cached = this.cacheGet(`entity:${id}`);
       if (cached) return { entity: cached, id };
       try {
-        const e = await withFloodRetry(() => client.getEntity(id), { maxWaitSec: 30 });
+        const e: any = await withFloodRetry(() => client.getEntity(id), { maxWaitSec: 30 });
         this.cacheSet(`entity:${id}`, e);
         return { entity: e, id: Number(e.id) * (id < 0 ? -1 : 1) === id ? id : Number(e.id) };
       } catch { return { entity: null, id }; }
@@ -212,7 +234,7 @@ class IdsPlugin extends Plugin {
     if (!/^[A-Za-z][A-Za-z0-9_]{3,}$/.test(raw)) throw new Error("无效格式");
     const cached = this.cacheGet(`name:${raw.toLowerCase()}`);
     if (cached) return cached;
-    const resolved = await withFloodRetry(
+    const resolved: any = await withFloodRetry(
       () => client.invoke(new Api.contacts.ResolveUsername({ username: raw })), { maxWaitSec: 30 });
     const e = resolved.users?.find((u: any) => u.className !== "UserEmpty") || resolved.chats?.[0];
     if (!e) throw new Error("未找到该用户名对应的用户");
@@ -247,7 +269,7 @@ class IdsPlugin extends Plugin {
     const fullUser = full?.users?.find((c: any) => Number(c.id) === userId) || full?.users?.[0] || user;
     const usernames = this.getUsernames(fullUser);
     let joinedDate: string | null = null;
-    const pDate = (participant?.participant as any)?.date;
+    const pDate = (participant as any)?.participant?.date;
     if (pDate) {
       const jd = new Date(pDate * 1000);
       const p = (n: number) => n.toString().padStart(2, "0");
@@ -300,14 +322,7 @@ class IdsPlugin extends Plugin {
       ? `${info.firstName}${info.lastName ? " " + info.lastName : ""}`
       : info.username ? `@${info.username}` : `用户 ${info.id}`;
     const usernameInfo = info.usernames.length ? info.usernames.map((u: string) => `@${u}`).join("、") : "无用户名";
-    const tags: string[] = [];
-    if (info.isBot) tags.push("🤖 机器人");
-    if (info.isVerified) tags.push("✅ 已验证");
-    if (info.isPremium) tags.push("⭐ Premium");
-    if (info.isScam) tags.push("⚠️ 诈骗");
-    if (info.isFake) tags.push("❌ 虚假");
-    if (info.isDeleted) tags.push("🗑 已注销");
-    if (info.isRestricted) tags.push("🚫 受限");
+    const tags = buildTags(info, USER_TAGS);
     let bio = info.bio || "无简介";
     if (bio.length > 200) bio = bio.substring(0, 200) + "...";
     const link1 = `tg://user?id=${info.id}`;
@@ -361,10 +376,7 @@ class IdsPlugin extends Plugin {
   private formatChat(info: any): string {
     const type = info.kind === "chat" ? "普通群组" : info.isBroadcast ? "频道" : info.isMegagroup ? "超级群组" : "频道/群组";
     const usernameInfo = info.usernames.length ? info.usernames.map((u: string) => `@${u}`).join("、") : "无用户名（私有）";
-    const tags: string[] = [];
-    if (info.isVerified) tags.push("✅ 已验证");
-    if (info.isScam) tags.push("⚠️ 诈骗");
-    if (info.isFake) tags.push("❌ 虚假");
+    const tags = buildTags(info, CHAT_TAGS);
     let bio = info.bio || "无简介";
     if (bio.length > 200) bio = bio.substring(0, 200) + "...";
     const link = info.username ? `https://t.me/${info.username}` : null;

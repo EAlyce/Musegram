@@ -115,7 +115,8 @@ function formatModuleCommands(
     if (!entry?.plugin?.cmdHandlers) continue;
     const keys = visibleKeys(entry.plugin).sort();
     if (keys.length > 1) {
-      groups.set(keys[0], keys);
+      // 组名用插件名（与 .help <插件名> 查法一致），命令串跟随其后
+      groups.set(entry.plugin.name || keys[0], keys);
     }
   }
 
@@ -138,7 +139,7 @@ function formatModuleCommands(
 
   aliasDB.close();
   return {
-    text: `🔧 <b>功能模块:</b>\n<blockquote expandable>${lines.join("\n")}\n</blockquote>`,
+    text: `🔧 <b>功能模块（续上条总览）:</b>\n<blockquote expandable>${lines.join("\n")}\n</blockquote>`,
   };
 }
 
@@ -221,13 +222,11 @@ class HelpPlugin extends Plugin {
       const planner = new EntityPlanner();
       planner.consume(6);
 
-      const { text: cmdText } = formatCommandsSafely(
-        visibleKeys(plugin).sort(),
-        aliasDB,
-        mainPrefix,
-        planner
+      const cmdLines = visibleKeys(plugin).sort().map((k) =>
+        formatCommandsSafely([k], aliasDB, mainPrefix, planner).text
       );
       aliasDB.close();
+      const cmdText = cmdLines.join("\n");
 
       let description: string;
       if (!plugin.description) description = "暂无描述信息";
@@ -251,16 +250,13 @@ class HelpPlugin extends Plugin {
 
       await msg.edit({
         text: [
-          `🔧 <b>${htmlEscape(command.toUpperCase())}</b>`,
-          "",
-          `📝 <b>功能描述:</b>`,
-          description,
+          `🔧 <b>${htmlEscape((plugin.name || command).toUpperCase())}</b>`,
           "",
           `🏷️ <b>命令:</b>`,
           cmdText,
           "",
-          `⚡ <b>使用方法:</b>`,
-          `<code>${mainPrefix}${command} [参数]</code>`,
+          `📝 <b>功能描述:</b>`,
+          description,
           cronInfo,
           `💡 <i>提示: 使用</i> <code>${mainPrefix}help</code> <i>查看所有命令</i>`,
         ].join("\n"),
