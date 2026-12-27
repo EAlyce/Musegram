@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { openStore as JSONFilePreset } from "@utils/lowdbStore";
 // 文件名: plugins/gif.ts
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
@@ -24,10 +24,9 @@ interface GifConverterConfig {
   maxWidth: number;    // 像素
   maxHeight: number;   // 像素
   quality: number;     // 1-31, 数值越低质量越高
-  autoAddToStickerPack: boolean; // 是否自动添加到贴纸包
-  defaultStickerPackName: string; // 默认贴纸包名称
-  defaultEmoji: string; // 默认表情
 }
+
+let gifActiveConversions = 0;
 
 class GifConverter {
   private client: any;
@@ -38,9 +37,6 @@ class GifConverter {
     maxWidth: 512,      // Telegram 贴纸最大宽度
     maxHeight: 512,     // Telegram 贴纸最大高度
     quality: 15,        // 中等质量
-    autoAddToStickerPack: false, // 禁用自动添加到贴纸包
-    defaultStickerPackName: "my_custom_stickers", // 默认贴纸包名称
-    defaultEmoji: "😀"   // 默认表情（会被随机表情覆盖）
   };
   
   // 随机表情数组
@@ -90,6 +86,10 @@ class GifConverter {
 
     // 检查是否有清理参数
     if (args === "clear" || args === "c") {
+      if (gifActiveConversions > 0) {
+        await msg.edit({ text: "⏳ 有转换正在进行，完成后方可清理临时文件。" });
+        return;
+      }
       await this.clearTempFiles(msg);
       return;
     }
@@ -111,6 +111,7 @@ class GifConverter {
       return;
     }
 
+    gifActiveConversions++;
     try {
       await this.convertToSticker(msg, repliedMsg);
     } catch (error: any) {
@@ -118,6 +119,8 @@ class GifConverter {
       await msg.edit({
         text: `❌ 转换失败：${error.message}\n\n💡 请检查支持的格式和限制。`
       });
+    } finally {
+      gifActiveConversions = Math.max(0, gifActiveConversions - 1);
     }
   }
 
@@ -125,25 +128,25 @@ class GifConverter {
     const prefixes = await getPrefixes();
     const prefix = prefixes[0] || ".";
     
-    const helpText = `**🎭 GIF 转贴纸插件帮助**
+    const helpText = `<b>🎭 GIF 转贴纸插件帮助</b>
 
-**基本用法：**
-回复包含 GIF 或视频的消息，然后发送 \`${prefix}gif\`
+<b>基本用法：</b>
+回复包含 GIF 或视频的消息，然后发送 <code>${prefix}gif</code>
 
-**支持格式：**
+<b>支持格式：</b>
 • GIF 动图
 • MP4, AVI, MOV, WEBM 等视频格式
 
-**限制条件：**
+<b>限制条件：</b>
 • 文件大小：≤ ${this.config.maxFileSize}MB
 • 视频时长：≤ ${this.config.maxDuration}秒
 • 分辨率：自动调整至 ${this.config.maxWidth}x${this.config.maxHeight} 以内
 
-**其他命令：**
-• \`${prefix}gif help\` - 显示此帮助
-• \`${prefix}gif clear\` - 清理临时文件
+<b>其他命令：</b>
+• <code>${prefix}gif help</code> - 显示此帮助
+• <code>${prefix}gif clear</code> - 清理临时文件
 
-**注意事项：**
+<b>注意事项：</b>
 • 转换后的贴纸将以 WebM 格式发送
 • 过长或过大的视频会被自动裁剪和压缩
 • 建议使用时长较短的 GIF 或视频以获得最佳效果`;
@@ -402,39 +405,39 @@ class GifStickerPlugin extends Plugin {
 
   description: string = `GIF 和视频转贴纸插件
 
-**功能特性：**
+<b>功能特性：</b>
 • 将 GIF 动图转换为 Telegram 贴纸
 • 将短视频转换为动态贴纸
 • 自动优化文件大小和分辨率
 • 支持多种视频格式
 
-**使用方法：**
+<b>使用方法：</b>
 1. 回复包含 GIF 或视频的消息
 2. 发送 <code>${mainPrefix}gif</code> 命令
 3. 插件会自动转换并发送贴纸
 
-**支持格式：**
+<b>支持格式：</b>
 • GIF 动图
 • MP4, AVI, MOV, WEBM 等视频
 
-**限制条件：**（默认，可在面板调整）
+<b>限制条件：</b>（默认，可在面板调整）
 • 文件大小：≤ 50MB
 • 视频时长：≤ 10秒
 • 自动调整至贴纸规格（默认 512×512 以内），输出 WebM 动态贴纸
 
-**自动化功能：**
+<b>自动化功能：</b>
 • 直接发送为贴纸
 
-**其他命令：**
-• \`${mainPrefix}gif help\` - 显示帮助\n• \`${mainPrefix}gif clear\` - 清理临时文件（别名 c）
+<b>其他命令：</b>
+• <code>${mainPrefix}gif help</code> - 显示帮助\n• <code>${mainPrefix}gif clear</code> - 清理临时文件（别名 c）
 
-**依赖要求：**
+<b>依赖要求：</b>
 需要系统安装 FFmpeg
 
-**安装 FFmpeg：**
-• Ubuntu/Debian: \`sudo apt install ffmpeg\`
-• CentOS/RHEL: \`sudo yum install ffmpeg\`
-• macOS: \`brew install ffmpeg\`
+<b>安装 FFmpeg：</b>
+• Ubuntu/Debian: <code>sudo apt install ffmpeg</code>
+• CentOS/RHEL: <code>sudo yum install ffmpeg</code>
+• macOS: <code>brew install ffmpeg</code>
 • Windows: 下载官方二进制文件`;
 
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
@@ -462,7 +465,7 @@ class GifStickerPlugin extends Plugin {
             "type": "number",
             "min": 1,
             "max": 50,
-            "default": 20,
+            "default": 50,
             "description": "允许转换的最大文件大小"
       },
       {

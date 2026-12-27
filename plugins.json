@@ -7,7 +7,7 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/aban.ts"
   },
   "acron": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "定时任务：按 Cron 定时发送、转发、复制、置顶、删除消息或执行命令",
     "sha256": "7a8456cf6cad58f31e1537480f35f6612417634addcc72df0cde766c35253628",
     "source": "official",
@@ -98,7 +98,7 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/clean.ts"
   },
   "clean_member": {
-    "version": "1.1.0",
+    "version": "1.1.1",
     "desc": "按未上线/未发言/注销等条件清理群成员，可先预览",
     "sha256": "fef03ba4aab5a1f3307ab8d229173523a5f3902d6f091d7b908c9e51068a53a4",
     "source": "official",
@@ -126,7 +126,7 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/copy_sticker_set.ts"
   },
   "da": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "批量删除自己在当前群的全部历史消息",
     "sha256": "44e3a63e4d68e59499dc004fad1455fedd944cee6f67bc0a0550c08086c6ec66",
     "source": "official",
@@ -147,7 +147,7 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/diss.ts"
   },
   "dme": {
-    "version": "1.0.2",
+    "version": "1.0.3",
     "desc": "快速批量删除自己在当前会话的消息，含防撤回模式",
     "sha256": "8e4d82a22d8891aa44f2974028a4daf26a5b59cd54667e73f1c5d47b443e5108",
     "source": "official",
@@ -175,7 +175,7 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/encode.ts"
   },
   "fbi": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "跨群组追踪目标用户：最新消息、蹲守、活跃群组分析",
     "sha256": "a414a50257be3d6a292ed553b64d8f16bfc5f320661e4f2a384d2e5cfcdcf5e4",
     "source": "official",
@@ -189,7 +189,7 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/getstickers.ts"
   },
   "gif": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "desc": "将 GIF 或短视频转换为 Telegram 动态贴纸",
     "sha256": "f520868e57d44e0d949ef04b65c72422dd81f7c8b2f07dcd89915c0a39b53036",
     "source": "official",
@@ -238,7 +238,7 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/ids.ts"
   },
   "keyword": {
-    "version": "1.1.0",
+    "version": "1.1.1",
     "desc": "关键词命中后自动回复，并可删除消息、封禁或限制发送者",
     "sha256": "5e205dafe5869cd5574f52444bce8ae1165e7c5118416945c9cc40e2ebe9ed0e",
     "source": "official",

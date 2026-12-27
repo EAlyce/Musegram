@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { getPrefixes } from "@utils/pluginManager";
 import { Plugin } from "@utils/pluginBase";
 import { Api, TelegramClient } from "teleproto";
@@ -96,6 +96,20 @@ initDatabase().catch(console.error);
 // 内存停止标志：stop 立即生效，避免运行中任务用旧 task 对象 saveTask 覆盖回 isRunning=true
 const stoppedChats = new Set<string>();
 const isStopped = (chatId: string) => stoppedChats.has(chatId);
+// 本进程内真正在跑的任务；重启/reload 后残留 isRunning 不在此集合内，视为已中断
+const activeChats = new Set<string>();
+const markInterruptedIfStale = async (task: DeleteTask): Promise<boolean> => {
+  if (task.isRunning && !activeChats.has(task.chatId)) {
+    task.isRunning = false;
+    task.isPaused = true;
+    task.sleepUntil = null;
+    task.lastUpdate = Date.now();
+    task.errors.push("进程重启或插件重载，任务已中断（未自动续跑，再发 da true 续删）");
+    await saveTask(task);
+    return true;
+  }
+  return false;
+};
 
 // 工具函数
 const sleep = (ms: number): Promise<void> =>
@@ -105,15 +119,15 @@ const sleep = (ms: number): Promise<void> =>
  * 使用messages.search直接搜索自己的消息 - 高效版本
  * 从dme.ts移植的优化搜索函数
  */
-async function searchMyMessagesOptimized(
+async function* searchMyMessageBatches(
   client: TelegramClient,
   chatEntity: any,
   myId: bigInt.BigInteger,
   batchSize: number = 100,
   shouldStop?: () => boolean
-): Promise<Api.Message[]> {
-  const allMyMessages: Api.Message[] = [];
+): AsyncGenerator<Api.Message[]> {
   let offsetId = 0;
+  let found = 0;
 
   console.log(`[DA] 使用优化搜索模式，直接定位自己的消息`);
 
@@ -141,7 +155,7 @@ async function searchMyMessagesOptimized(
       // 正确处理搜索结果类型
       const resultMessages = (searchResult as any).messages;
       if (!resultMessages || resultMessages.length === 0) {
-        console.log(`[DA] 搜索完成，共找到 ${allMyMessages.length} 条自己的消息`);
+        console.log(`[DA] 搜索完成，共找到 ${found} 条自己的消息`);
         break;
       }
 
@@ -149,12 +163,12 @@ async function searchMyMessagesOptimized(
         m.className === "Message" && m.senderId?.toString() === myId.toString()
       );
 
+      // offset 以本页最后一条（含非自己/服务消息）为准，避免过滤后死循环
+      offsetId = resultMessages[resultMessages.length - 1].id;
       if (messages.length > 0) {
-        allMyMessages.push(...messages);
-        offsetId = messages[messages.length - 1].id;
-        console.log(`[DA] 批次搜索到 ${messages.length} 条消息，总计 ${allMyMessages.length} 条`);
-      } else {
-        break;
+        found += messages.length;
+        console.log(`[DA] 批次搜索到 ${messages.length} 条消息，总计 ${found} 条`);
+        yield messages;
       }
 
       // 避免API限制
@@ -162,10 +176,8 @@ async function searchMyMessagesOptimized(
     }
   } catch (error: any) {
     console.error("[DA] 优化搜索失败:", error);
-    return [];
+    throw error;
   }
-
-  return allMyMessages;
 }
 
 // 发送或更新进度到收藏夹
@@ -268,9 +280,18 @@ const fastDeleteBatch = async (
   } catch (error: any) {
     // FLOOD_WAIT处理
     if (error.message?.includes("FLOOD_WAIT") && floodRetries < 5) {
-      const waitTime = Math.min(parseInt(error.message.match(/\d+/)?.[0] || "30"), 3600) * 1000;
-      await sleep(waitTime);
+      const waitSec = Math.min(parseInt(error.message.match(/\d+/)?.[0] || "30"), 3600);
+      task.sleepUntil = Date.now() + waitSec * 1000;
+      task.errors.push(`FLOOD_WAIT：暂停 ${waitSec} 秒后重试`);
+      await saveTask(task);
+      await sendProgressToSaved(client, task, `FLOOD_WAIT 暂停 ${waitSec} 秒`);
+      await sleep(waitSec * 1000);
+      task.sleepUntil = null;
       return fastDeleteBatch(client, chatId, messages, task, floodRetries + 1); // 重试(上限5次)
+    }
+    if (error.message?.includes("FLOOD_WAIT")) {
+      task.isPaused = true;
+      task.errors.push("FLOOD_WAIT 重试耗尽，任务暂停（再发 da true 续删）");
     }
     
     // 批量失败，逐个删除
@@ -349,6 +370,7 @@ const da = async (msg: Api.Message) => {
     // 处理状态查询
     if (sub === "status") {
       const task = await getTask(taskId);
+      if (task) await markInterruptedIfStale(task);
       
       if (!task) {
         await msg.delete();
@@ -372,7 +394,8 @@ const da = async (msg: Api.Message) => {
 
     // 检查是否已有运行中的任务
     const existingTask = await getTask(taskId);
-    
+    if (existingTask) await markInterruptedIfStale(existingTask);
+
     if (existingTask && existingTask.isRunning) {
       await msg.delete();
       return;
@@ -418,145 +441,64 @@ const da = async (msg: Api.Message) => {
            if (!me) return;
     const myId = me.id;
 
-    // 检查管理员权限
-    let isAdmin = false;
-    try {
-      const chat = await client.getEntity(chatId);
-      if (chat.className === "Channel") {
-        try {
-          const result = await client.invoke(
-            new Api.channels.GetParticipant({
-              channel: chat as Api.Channel,
-              participant: myId,
-            })
-          );
-          isAdmin =
-            result.participant instanceof Api.ChannelParticipantAdmin ||
-            result.participant instanceof Api.ChannelParticipantCreator;
-        } catch (permError) {
-          console.log("权限检查失败，尝试备用方法:", permError);
-          try {
-            const adminResult = await client.invoke(
-              new Api.channels.GetParticipants({
-                channel: chat as Api.Channel,
-                filter: new Api.ChannelParticipantsAdmins(),
-                offset: 0,
-                limit: 100,
-                hash: 0 as any,
-              })
-            );
-            if ("users" in adminResult) {
-              const admins = adminResult.users as Api.User[];
-              isAdmin = admins.some(
-                (admin) => Number(admin.id) === Number(myId)
-              );
-            }
-          } catch (adminListError) {
-            console.log("管理员列表获取失败:", adminListError);
-            isAdmin = false;
-          }
-        }
-      }
-    } catch (e) {
-      console.error("权限检查失败:", e);
-      isAdmin = false;
-    }
-
-    // 启动日志
-    console.log(`[DA] 任务启动 - 群组: ${chatName} | 模式: ${isAdmin ? "管理员" : "普通用户"}`);
-
-    // 自动发送任务开始状态到收藏夹
+    // 只删自己消息：管理员与普通成员同一路径（与帮助/插件定位一致）
+    console.log(`[DA] 任务启动 - 群组: ${chatName} | 只删自己消息`);
     const msgId = await sendProgressToSaved(client, task, "任务已启动");
     if (msgId) {
       task.savedMessageId = msgId;
       await saveTask(task);
     }
-
-    // 批处理配置
     const BATCH_SIZE = 100;
-
-    if (isAdmin) {
-      // 管理员模式：使用传统遍历删除所有消息
-      console.log(`[DA] 管理员模式：遍历删除所有消息`);
-      let messages: Api.Message[] = [];
-      
-      const deleteIterator = client.iterMessages(chatId, { minId: 1 });
-      
-      for await (const message of deleteIterator) {
-        // 检查是否需要停止
+    activeChats.add(taskId);
+    try {
+      const chatEntity = await client.getEntity(chatId);
+      let foundAny = false;
+      for await (const batch of searchMyMessageBatches(
+        client, chatEntity, myId, BATCH_SIZE, () => isStopped(taskId)
+      )) {
+        foundAny = true;
+        // 停止检查每批一次（不再逐条读 DB）
         const currentTask = await getTask(taskId);
         if (isStopped(taskId) || !currentTask || !currentTask.isRunning) {
           task.isRunning = false;
+          task.isPaused = true;
           await saveTask(task);
-          // 最后更新一次收藏夹状态
-          if (client) {
-            await sendProgressToSaved(client, task, "已停止");
-          }
+          await sendProgressToSaved(client, task, "已停止");
           return;
         }
-
-        messages.push(message);
-
-        // 达到批处理大小时执行删除
-        if (messages.length >= BATCH_SIZE) {
-          await fastDeleteBatch(client, chatId, messages, task);
-          messages = [];
-        }
-      }
-
-      // 删除剩余消息
-      if (messages.length > 0) {
-        await fastDeleteBatch(client, chatId, messages, task);
-      }
-    } else {
-      // 普通用户模式：使用优化搜索只删除自己的消息
-      console.log(`[DA] 普通用户模式：使用优化搜索删除自己的消息`);
-      
-      try {
-        const chatEntity = await client.getEntity(chatId);
-        const myMessages = await searchMyMessagesOptimized(client, chatEntity, myId, BATCH_SIZE, () => isStopped(taskId));
-        
-        if (myMessages.length === 0) {
-          console.log(`[DA] 未找到任何自己的消息`);
+        await fastDeleteBatch(client, chatId, batch, task);
+        if (task.isPaused) {
           task.isRunning = false;
           await saveTask(task);
-          await sendProgressToSaved(client, task, "未找到消息");
+          await sendProgressToSaved(client, task, "已暂停");
           return;
         }
-
-        console.log(`[DA] 找到 ${myMessages.length} 条自己的消息，开始批量删除`);
-
-        // 分批删除消息，优化进度报告
-        const totalBatches = Math.ceil(myMessages.length / BATCH_SIZE);
-        let currentBatch = 0;
-        
-        for (let i = 0; i < myMessages.length; i += BATCH_SIZE) {
-          currentBatch++;
-          
-          // 检查是否需要停止
-          const currentTask = await getTask(taskId);
-          if (isStopped(taskId) || !currentTask || !currentTask.isRunning) {
-            task.isRunning = false;
-            await saveTask(task);
-            await sendProgressToSaved(client, task, "已停止");
-            return;
-          }
-
-          const batch = myMessages.slice(i, i + BATCH_SIZE);
-          console.log(`[DA] 优化模式：处理批次 ${currentBatch}/${totalBatches}，消息数: ${batch.length}`);
-          
-          await fastDeleteBatch(client, chatId, batch, task);
-
-          // 静默处理，无进度反馈
-        }
-      } catch (error) {
-        console.error("[DA] 优化删除失败:", error);
-        task.errors.push(`优化删除失败: ${error}`);
+      }
+      if (isStopped(taskId)) {
         task.isRunning = false;
+        task.isPaused = true;
         await saveTask(task);
-        await sendProgressToSaved(client, task, "执行失败");
+        await sendProgressToSaved(client, task, "已停止");
         return;
       }
+      if (!foundAny) {
+        console.log(`[DA] 未找到任何自己的消息`);
+        task.isRunning = false;
+        await saveTask(task);
+        await sendProgressToSaved(client, task, "未找到消息");
+        await removeTask(taskId);
+        return;
+      }
+    } catch (error) {
+      console.error("[DA] 删除失败:", error);
+      task.errors.push(`删除失败: ${error}`);
+      task.isRunning = false;
+      task.isPaused = true;
+      await saveTask(task);
+      await sendProgressToSaved(client, task, "执行失败");
+      return;
+    } finally {
+      activeChats.delete(taskId);
     }
 
     // 任务完成

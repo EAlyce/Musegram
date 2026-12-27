@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.0
+// @musegram-plugin-version: 1.1.1
 import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { openStore, type Store } from "@utils/lowdbStore";
 import { Api, TelegramClient } from "teleproto";
@@ -589,7 +589,7 @@ function getHelpText(): string {
 • <code>${mainPrefix}clean_member 4 chat:-1001234567890</code>
   └ 移出指定群组的注销账户
 • <code>${mainPrefix}clean_member 1 7 limit:10</code>
-  └ 移出7天未上线，最多10人
+  └ 移出7天未上线，最多10人（天数按输入值执行，不设下限）
 `;
 }
 
@@ -657,7 +657,6 @@ const clean_member = async (msg: Api.Message) => {
       await msg.edit({ text: "❌ <b>参数错误</b>\n\n参数必须为正整数", parseMode: "html" });
       return;
     }
-    if (mode === "1" || mode === "2") day = Math.max(day, 7);
   } else if (positional.length > 0) {
     await msg.edit({ text: `❌ <b>参数错误</b>\n\n模式${mode}不需要数字参数`, parseMode: "html" });
     return;

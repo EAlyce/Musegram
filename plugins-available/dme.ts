@@ -1,5 +1,6 @@
-// @musegram-plugin-version: 1.0.2
+// @musegram-plugin-version: 1.0.3
 import { safeGetMe } from "@utils/authGuards";
+import { getPrefixes } from "@utils/pluginManager";
 /**
  * DME (Delete My Messages) Plugin for Musegram
  * 智能防撤回删除插件 - 优化版本
@@ -42,9 +43,13 @@ const CONFIG = {
   },
 } as const;
 
+// 不限量约定值：999 与 999999 均表示删除全部（帮助与代码一致）
+const isUnlimitedCount = (n: number): boolean =>
+  n === 999 || n === CONFIG.UNLIMITED_REQUEST_COUNT;
+
 // 工具函数
 // 获取命令前缀
-const prefixes = ["."];
+const prefixes = getPrefixes();
 const mainPrefix = prefixes[0];
 
 const sleep = (ms: number): Promise<void> =>
@@ -313,6 +318,7 @@ async function getSendAsIdentitySet(
     console.log(`[DME] 获取发送身份失败，回退基础匹配: ${error?.message || error}`);
   }
   return { typedKeys, rawIds };
+
 }
 
 function isMyMessageByIdentity(
@@ -621,7 +627,7 @@ async function deleteInSavedMessages(
   maxMessageId?: number
 ): Promise<{ processedCount: number; actualCount: number; editedCount: number }> {
   const targetCount =
-    userRequestedCount === CONFIG.UNLIMITED_REQUEST_COUNT ? Infinity : userRequestedCount;
+    isUnlimitedCount(userRequestedCount) ? Infinity : userRequestedCount;
   let offsetId = 0;
   let collected = 0;
   let deleted = 0;
@@ -706,7 +712,7 @@ async function traditionalStreamProcessing(
 }> {
   console.log(`[DME] 使用传统遍历消息流式处理模式`);
   
-  const targetCount = userRequestedCount === 999999 ? Infinity : userRequestedCount;
+  const targetCount = isUnlimitedCount(userRequestedCount) ? Infinity : userRequestedCount;
   const trollImagePath = isAntiRecallMode ? await getTrollImage() : null;
   const sendAsIdentity =
     chatEntity.className === "Channel"
@@ -916,7 +922,7 @@ async function quickDeleteMyMessages(
   console.log(`[DME] 使用快速删除模式`);
   
   const targetCount =
-    userRequestedCount === CONFIG.UNLIMITED_REQUEST_COUNT
+    isUnlimitedCount(userRequestedCount)
       ? Infinity
       : userRequestedCount;
   let offsetId = 0;
@@ -1086,9 +1092,9 @@ async function searchEditAndDeleteMyMessages(
     return await traditionalStreamProcessing(client, chatEntity, myId, userRequestedCount, true, topicRootId, maxMessageId);
   }
   
-  console.log(`[DME] 流式处理模式，目标数量: ${userRequestedCount === 999999 ? "全部" : userRequestedCount}`);
+  console.log(`[DME] 流式处理模式，目标数量: ${isUnlimitedCount(userRequestedCount) ? "全部" : userRequestedCount}`);
 
-  const targetCount = userRequestedCount === 999999 ? Infinity : userRequestedCount;
+  const targetCount = isUnlimitedCount(userRequestedCount) ? Infinity : userRequestedCount;
   const trollImagePath = await getTrollImage();
   
   let totalProcessed = 0;
@@ -1262,7 +1268,7 @@ const help_text = `🗑️ <b>智能防撤回删除插件</b>
 <b>示例：</b>
 • <code>${mainPrefix}dme 10</code> - 快速删除最近10条消息
 • <code>${mainPrefix}dme -f 100</code> - 防撤回删除最近100条消息
-• <code>${mainPrefix}dme 999</code> - 删除自己在当前会话的全部消息（999 为不限量约定值）`;
+• <code>${mainPrefix}dme 999</code> - 删除自己在当前会话的全部消息（999 或 999999 为不限量约定值）`;
 
 const dme = async (msg: Api.Message) => {
   const client = await getGlobalClient();
@@ -1326,7 +1332,7 @@ const dme = async (msg: Api.Message) => {
 
     const requestedTotalCount = userRequestedCount;
     const effectiveRequestCount =
-      requestedTotalCount === CONFIG.UNLIMITED_REQUEST_COUNT
+      isUnlimitedCount(requestedTotalCount)
         ? requestedTotalCount
         : Math.min(requestedTotalCount, CONFIG.MAX_SAFE_REQUEST_COUNT);
 
@@ -1402,7 +1408,7 @@ const dme = async (msg: Api.Message) => {
     console.log(`[DME] 处理消息: ${result.processedCount} 条`);
     console.log(`[DME] 编辑媒体: ${result.editedCount} 条`);
     if (
-      requestedTotalCount !== CONFIG.UNLIMITED_REQUEST_COUNT &&
+      !isUnlimitedCount(requestedTotalCount) &&
       result.processedCount < requestedTotalCount
     ) {
       console.log(

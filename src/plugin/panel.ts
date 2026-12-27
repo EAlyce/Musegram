@@ -47,7 +47,7 @@ const HELP = `<b>🎛️ Musegram Panel</b>
 Bot 私聊按钮面板，自动向 @BotFather 申请专属机器人，只认主人。
 
 <b>命令（扁平，一条一条复制）</b>
-<code>${mainPrefix}panel</code> - 申请/打开面板
+<code>${mainPrefix}panel</code> - 申请/打开面板（无 bot 自动申请；切回 auto 隧道并启用）
 <code>${mainPrefix}panel status</code> - 面板状态
 <code>${mainPrefix}panel on</code> - 开启面板
 <code>${mainPrefix}panel off</code> - 停用面板
@@ -55,13 +55,20 @@ Bot 私聊按钮面板，自动向 @BotFather 申请专属机器人，只认主�
 <code>${mainPrefix}panel help</code> - 本帮助
 
 <blockquote expandable><b>高级（可选）</b>
-• <code>${mainPrefix}panel set <bot_token></code> 手动填 token
-• <code>${mainPrefix}panel url https://你的域名</code> 小程序公网地址
-• <code>${mainPrefix}panel tunnel auto|cloudflare|manual|off</code>（默认 auto：无自有域名时自动隧道生成小程序地址）
-• <code>${mainPrefix}panel port 8787</code> / <code>bind 0.0.0.0</code> / <code>name 显示名</code>
-• <code>${mainPrefix}panel admin add|del|list [userid]</code> 小程序额外管理员
-• <code>${mainPrefix}panel open</code> 小程序入口说明
-• <code>${mainPrefix}panel restart</code> 重启面板服务（HTTP/Bot，非插件重载、非进程重启）</blockquote>
+<code>${mainPrefix}panel set <bot_token></code> - 手动填 token
+<code>${mainPrefix}panel url https://你的域名</code> - 小程序公网地址
+<code>${mainPrefix}panel tunnel auto</code> - 自动隧道（默认，无自有域名时生成小程序地址）
+<code>${mainPrefix}panel tunnel cloudflare</code> - Cloudflare 隧道
+<code>${mainPrefix}panel tunnel manual</code> - 手动公网地址
+<code>${mainPrefix}panel tunnel off</code> - 关闭隧道
+<code>${mainPrefix}panel port 8787</code> - 面板端口
+<code>${mainPrefix}panel bind 0.0.0.0</code> - 绑定地址
+<code>${mainPrefix}panel name 显示名</code> - 显示名
+<code>${mainPrefix}panel admin add [userid]</code> - 添加小程序额外管理员
+<code>${mainPrefix}panel admin del [userid]</code> - 删除小程序额外管理员
+<code>${mainPrefix}panel admin list</code> - 列出小程序额外管理员
+<code>${mainPrefix}panel open</code> - 小程序入口说明
+<code>${mainPrefix}panel restart</code> - 重启面板服务（HTTP/Bot，非插件重载、非进程重启）</blockquote>
 
 <b>用法</b>
 1. 发 <code>${mainPrefix}panel</code>，Musegram 自动申请 bot 并回复链接

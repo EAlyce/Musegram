@@ -19,7 +19,8 @@ class CronManager {
     name: string,
     cron: string,
     handler: CronHandler,
-    context?: GenerationContext
+    context?: GenerationContext,
+    options?: { timeZone?: string }
   ): () => void {
     if (this.tasks.has(name)) {
       throw new Error(`Cron task "${name}" already exists.`);
@@ -52,7 +53,7 @@ class CronManager {
         taskState.executionsFinished += 1;
       });
       task.catch(console.error);
-    });
+    }, null, false, options?.timeZone);
 
     taskState.job = job;
     job.start();

@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.1.0
+// @musegram-plugin-version: 1.1.1
 import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import { getGlobalClient } from "@utils/runtimeManager";
@@ -274,12 +274,12 @@ class KeywordTask {
   parseTask(text: string): void {
     const data = text.split("\n+++\n");
     if (data.length < 2) {
-      throw new Error("任务格式无效");
+      throw new Error("任务格式无效：第 1 段关键词与第 2 段回复内容须以单独一行 +++ 分隔");
     }
 
     for (const part of data) {
       if (part === "") {
-        throw new Error("任务格式无效");
+        throw new Error("任务格式无效：存在空段（+++ 分隔的每段不能为空）");
       }
     }
 
@@ -301,7 +301,7 @@ class KeywordTask {
         } else if (option.startsWith("ignore_forward")) {
           this.ignore_forward = true;
         } else if (option.trim() !== "") {
-          throw new Error("任务格式无效");
+          throw new Error(`任务格式无效：第 3 段匹配选项「${option}」未知（可用 include/exact/regexp/case/ignore_forward）`);
         }
       }
 
@@ -322,7 +322,7 @@ class KeywordTask {
         } else if (action.startsWith("restrict")) {
           this.restrict = parseInt(action.replace("restrict", "")) || 0;
         } else if (action.trim() !== "") {
-          throw new Error("任务格式无效");
+          throw new Error(`任务格式无效：第 4 段执行动作「${action}」未知（可用 delete/ban<秒>/restrict<秒>）`);
         }
       }
     }
@@ -386,12 +386,17 @@ if (db) {
 }
 
 // ==================== 面板配置（默认值与原行为一致：启用、冷却 5 秒） ====================
-const panelConfig = { enabled: true, cooldown_sec: 5 };
+const panelConfig = { enabled: false, cooldown_sec: 5 }; // 新装默认关；存量 meta/任务在 loadPanelConfig 中等价恢复
 
 function loadPanelConfig(): void {
   if (!db) return;
   try {
     const rows = db.prepare("SELECT key, value FROM keyword_meta").all() as any[];
+    if (!rows.some((r: any) => r.key === "enabled")) {
+      // 无 enabled 记录：已有任务的存量库等价保持启用；全新库保持默认关
+      const n = db.prepare("SELECT COUNT(*) AS n FROM keyword_tasks").get() as any;
+      panelConfig.enabled = Number(n?.n || 0) > 0;
+    }
     for (const row of rows) {
       if (row.key === "enabled") panelConfig.enabled = row.value !== "0";
       if (row.key === "cooldown_sec") {
@@ -565,7 +570,7 @@ class KeywordTasks {
           exact: row.exact === 1,
           case: row.case_sensitive === 1,
           ignore_forward: row.ignore_forward === 1,
-          reply: row.reply === 1,
+          reply: true, // reply 列保留兼容，恒以回复形式发送
           delete: row.delete_msg === 1,
           ban: row.ban,
           restrict: row.restrict,
@@ -700,7 +705,7 @@ const help_text = `🔑 <b>keyword - 关键词自动回复/处置</b>
 • <code>ignore_forward</code> - 忽略转发消息
 
 <b>⚡ 执行动作（第 4 段，空格分隔）：</b>
-• <code>reply</code> - 以回复形式发送回复内容（此项写不写都会以回复形式发送，无法关闭；回复内容为空时不发送）
+• 回复内容恒以回复形式发送（旧任务写的 <code>reply</code> 仍兼容接受；回复内容为空时不发送）
 • <code>delete</code> - 删除触发消息
 • <code>ban&lt;秒&gt;</code> - 封禁发送者，如 <code>ban3600</code>（60~31622400 秒，需管理员封禁权限）
 • <code>restrict&lt;秒&gt;</code> - 限制发送者发言等权限，如 <code>restrict600</code>（范围同上；与 ban 同写时只执行 ban）
@@ -723,7 +728,7 @@ const help_text = `🔑 <b>keyword - 关键词自动回复/处置</b>
 +++
 regexp
 +++
-reply delete
+delete
 +++
 10</code>
 
@@ -941,7 +946,7 @@ class KeywordPlugin extends Plugin {
       } catch { /* status only */ }
       const lines = tasks.slice(0, 100).map((t) => {
         const actions = [
-          t.reply ? "回复" : "",
+          "回复",
           t.delete ? "删原消息" : "",
           t.ban ? `封禁${t.ban}秒` : "",
           t.restrict ? `限制${t.restrict}秒` : "",

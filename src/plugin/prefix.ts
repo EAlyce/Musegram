@@ -37,13 +37,6 @@ class PrefixPlugin extends Plugin {
         await msg.edit({ text: help_text, parseMode: "html" });
         return;
       }
-      if (
-        args[1] &&
-        (args[1].toLowerCase() === "help" || args[1].toLowerCase() === "h")
-      ) {
-        await msg.edit({ text: help_text, parseMode: "html" });
-        return;
-      }
       let base: string[] | undefined;
       if (sub === "add") {
         const adds = args.slice(1).filter(Boolean);
@@ -66,7 +59,10 @@ class PrefixPlugin extends Plugin {
         }
       }
       if (sub !== "set" && !base) {
-        await msg.edit({ text: help_text, parseMode: "html" });
+        await msg.edit({
+          text: `❌ 未知子命令 <code>${htmlEscape(sub)}</code>\n\n${help_text}`,
+          parseMode: "html",
+        });
         return;
       }
       const list = (base ?? args.slice(1)).filter(Boolean);
@@ -75,14 +71,23 @@ class PrefixPlugin extends Plugin {
         return;
       }
       const uniq = Array.from(new Set(list));
-      // 直接设置前缀以避免缓存问题
-      const pluginManager = require("@utils/pluginManager");
-      if (pluginManager.setPrefixes) {
-        pluginManager.setPrefixes(uniq);
-      } else {
-        // 备用方案：修改环境变量后重载
-        console.log('[prefix] setPrefixes 不可用，使用备用方案');
+      const bad = uniq.find((x) => /["'\s]/.test(x) || x.includes("="));
+      if (bad) {
+        await msg.edit({
+          text: `❌ 前缀 <code>${htmlEscape(bad)}</code> 含引号/空白/等号，无法安全写入 .env，未做任何修改`,
+          parseMode: "html",
+        });
+        return;
       }
+      const pluginManager = require("@utils/pluginManager");
+      if (typeof pluginManager.setPrefixes !== "function") {
+        await msg.edit({
+          text: "❌ setPrefixes 不可用，前缀未生效，未写入 .env",
+          parseMode: "html",
+        });
+        return;
+      }
+      pluginManager.setPrefixes(uniq);
       const value = uniq.join(" ");
       (process.env as any).MUSEGRAM_PREFIX = value;
       let persisted = true;
@@ -103,7 +108,7 @@ class PrefixPlugin extends Plugin {
       await msg.edit({
         text: `✅ 已设置前缀: ${uniq
           .map((p) => `<code>${htmlEscape(p)}</code>`)
-          .join(" • ")} ${persisted ? "(已写入 .env)" : "(.env 写入失败, 仅本次生效)"}`,
+          .join(" • ")} ${persisted ? "(已写入 .env)" : "(.env 写入失败, 仅本次生效)"}\n新主前缀用法: <code>${htmlEscape(uniq[0])}prefix</code>`,
         parseMode: "html",
       });
       await loadPlugins();

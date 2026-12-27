@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { getPrefixes } from "@utils/pluginManager";
 import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { Api } from "teleproto";
@@ -276,12 +276,45 @@ function tryParseRegex(input: string): RegExp {
   return new RegExp(trimmed);
 }
 
-async function scheduleTask(task: AcronTask) {
-  const key = makeCronKey(task.id);
-  if (task.disabled) return;
-  if (cronManager.has(key)) return;
+// 面板配置（timezone/maxRetries）真接通调度：存量 config.json 原值生效；
+// 无存量时 timezone=Asia/Shanghai（与服务器时区及原面板默认一致）、maxRetries=0（保持原不重试行为）
+type AcronPanelConfig = { timezone: string; maxRetries: number };
+let acronPanelConfig: AcronPanelConfig | null = null;
+async function loadAcronPanelConfig(force = false): Promise<AcronPanelConfig> {
+  if (acronPanelConfig && !force) return acronPanelConfig;
+  let timezone = "Asia/Shanghai";
+  let maxRetries = 0;
+  try {
+    const db = await JSONFilePreset<any>(
+      path.join(createDirectoryInAssets("acron"), "config.json"),
+      {} as any,
+    );
+    const raw = db.data || {};
+    if (typeof raw.timezone === "string" && raw.timezone) {
+      try {
+        new Intl.DateTimeFormat("en-US", { timeZone: raw.timezone });
+        timezone = raw.timezone;
+      } catch { /* 无效时区回退默认 */ }
+    }
+    if (Number.isFinite(Number(raw.maxRetries)) && raw.maxRetries !== undefined) {
+      maxRetries = Math.min(10, Math.max(0, Math.trunc(Number(raw.maxRetries))));
+    }
+  } catch { /* 配置损坏时用默认，不阻断调度 */ }
+  acronPanelConfig = { timezone, maxRetries };
+  return acronPanelConfig;
+}
+function nextRunDate(expr: string): Date | null {
+  try {
+    const tz = acronPanelConfig?.timezone;
+    const job = new (cron as any).CronJob(expr, () => {}, null, false, tz);
+    const dt = job.nextDate();
+    return dt?.toJSDate ? dt.toJSDate() : new Date(dt);
+  } catch {
+    return null;
+  }
+}
 
-  cronManager.set(key, task.cron, async () => {
+async function executeTaskOnce(task: AcronTask) {
     const db = await getDB();
     const idx = db.data.tasks.findIndex((t) => t.id === task.id);
     const now = Date.now();
@@ -442,17 +475,48 @@ async function scheduleTask(task: AcronTask) {
       }
     } catch (e: any) {
       console.error(`[acron] 任务 ${task.id} 执行失败:`, e);
-      if (idx >= 0) {
-        db.data.tasks[idx].lastRunAt = String(now);
-        db.data.tasks[idx].lastError = String(e?.message || e);
-        await db.write();
+      throw e;
+    }
+}
+
+async function scheduleTask(task: AcronTask, force = false) {
+  const key = makeCronKey(task.id);
+  if (task.disabled) return;
+  if (cronManager.has(key)) {
+    if (!force) return;
+    cronManager.del(key);
+  }
+  const cfg = await loadAcronPanelConfig();
+  cronManager.set(key, task.cron, async () => {
+    const { maxRetries } = await loadAcronPanelConfig(true);
+    let lastError: any = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        await executeTaskOnce(task);
+        return;
+      } catch (e: any) {
+        lastError = e;
+        if (attempt < maxRetries) {
+          console.error(`[acron] 任务 ${task.id} 第 ${attempt + 1} 次失败，${5 * (attempt + 1)} 秒后重试`);
+          await new Promise((r) => setTimeout(r, 5000 * (attempt + 1)));
+        }
       }
     }
-  });
+    try {
+      const db = await getDB();
+      const idx = db.data.tasks.findIndex((t) => t.id === task.id);
+      if (idx >= 0) {
+        db.data.tasks[idx].lastRunAt = String(Date.now());
+        db.data.tasks[idx].lastError = String(lastError?.message || lastError);
+        await db.write();
+      }
+    } catch { /* 记录失败不掩盖原错误 */ }
+  }, undefined, { timeZone: cfg.timezone });
 }
 
 async function bootstrapTasks() {
   try {
+    await loadAcronPanelConfig(true);
     const db = await getDB();
     for (const t of db.data.tasks) {
       // 跳过无效表达式
@@ -470,7 +534,7 @@ bootstrapTasks();
 
 const help_text = `▎说明
 
-<code>${mainPrefix}acron</code> 查看本帮助。Cron 为 6 段：秒 分 时 日 月 周，如 <code>0 0 2 * * *</code> 表示每天 2 点；时区与失败重试可在面板配置。
+<code>${mainPrefix}acron</code> 查看本帮助。Cron 为 6 段：秒 分 时 日 月 周，如 <code>0 0 2 * * *</code> 表示每天 2 点；时区与失败重试可在面板配置并真实生效（改时区立即重排；重试默认 0 次）。
 
 ▎定时复制
 
@@ -659,7 +723,7 @@ class AcronPlugin extends Plugin {
             lines.push("🔛 已启用:");
             lines.push("");
             for (const t of enabledTasks) {
-              const nextDt = cron.sendAt(t.cron);
+              await loadAcronPanelConfig(); const nextDt = nextRunDate(t.cron);
               const entityInfo = await formatEntity(
                 (t as any).chatId ?? t.chat,
               );
@@ -854,11 +918,9 @@ class AcronPlugin extends Plugin {
             t.disabled = false;
             await db.write();
             await scheduleTask(t as AcronTask);
-            const nextAt = cron.sendAt(t.cron);
+            await loadAcronPanelConfig(); const nextAt = nextRunDate(t.cron);
             await msg.edit({
-              text: `▶️ 已启用任务 <code>${id}</code>\n下次执行: ${formatDate(
-                nextAt.toJSDate(),
-              )}`,
+              text: `▶️ 已启用任务 <code>${id}</code>${nextAt ? `\n下次执行: ${formatDate(nextAt)}` : ""}`,
               parseMode: "html",
             });
           }
@@ -961,14 +1023,14 @@ class AcronPlugin extends Plugin {
             await db.write();
             await scheduleTask(task);
 
-            const nextAt = (cron as any).sendAt(cronExpr);
+            await loadAcronPanelConfig(); const nextAt = nextRunDate(cronExpr);
             const tip = [
               "✅ 已添加定时发送任务",
               `ID: <code>${id}</code>`,
               `对话: ${display}`,
               ...(task.replyTo ? [`回复: ${task.replyTo}`] : []),
               ...(task.remark ? [`备注: ${task.remark}`] : []),
-              nextAt ? `下次执行: ${formatDate(nextAt.toJSDate())}` : "",
+              nextAt ? `下次执行: ${formatDate(nextAt)}` : "",
               `复制: ${buildCopyCommand(task)}`,
             ]
               .filter(Boolean)
@@ -1003,14 +1065,14 @@ class AcronPlugin extends Plugin {
             await db.write();
             await scheduleTask(task);
 
-            const nextAt = (cron as any).sendAt(cronExpr);
+            await loadAcronPanelConfig(); const nextAt = nextRunDate(cronExpr);
             const tip = [
               "✅ 已添加定时命令任务",
               `ID: <code>${id}</code>`,
               `对话: ${display}`,
               ...(task.replyTo ? [`回复: ${task.replyTo}`] : []),
               ...(task.remark ? [`备注: ${task.remark}`] : []),
-              nextAt ? `下次执行: ${formatDate(nextAt.toJSDate())}` : "",
+              nextAt ? `下次执行: ${formatDate(nextAt)}` : "",
               `复制: ${buildCopyCommand(task)}`,
             ]
               .filter(Boolean)
@@ -1055,14 +1117,14 @@ class AcronPlugin extends Plugin {
               await db.write();
               await scheduleTask(task);
 
-              const nextAt = (cron as any).sendAt(cronExpr);
+              await loadAcronPanelConfig(); const nextAt = nextRunDate(cronExpr);
               const tip = [
                 "✅ 已添加定时复制任务",
                 `ID: <code>${id}</code>`,
                 `对话: ${display}`,
                 ...(task.replyTo ? [`回复: ${task.replyTo}`] : []),
                 ...(task.remark ? [`备注: ${task.remark}`] : []),
-                nextAt ? `下次执行: ${formatDate(nextAt.toJSDate())}` : "",
+                nextAt ? `下次执行: ${formatDate(nextAt)}` : "",
                 `复制: ${buildCopyCommand(task)}`,
               ]
                 .filter(Boolean)
@@ -1087,14 +1149,14 @@ class AcronPlugin extends Plugin {
               await db.write();
               await scheduleTask(task);
 
-              const nextAt = (cron as any).sendAt(cronExpr);
+              await loadAcronPanelConfig(); const nextAt = nextRunDate(cronExpr);
               const tip = [
                 "✅ 已添加定时转发任务",
                 `ID: <code>${id}</code>`,
                 `对话: ${display}`,
                 ...(task.replyTo ? [`回复: ${task.replyTo}`] : []),
                 ...(task.remark ? [`备注: ${task.remark}`] : []),
-                nextAt ? `下次执行: ${formatDate(nextAt.toJSDate())}` : "",
+                nextAt ? `下次执行: ${formatDate(nextAt)}` : "",
                 `复制: ${buildCopyCommand(task)}`,
               ]
                 .filter(Boolean)
@@ -1128,13 +1190,13 @@ class AcronPlugin extends Plugin {
             await db.write();
             await scheduleTask(task);
 
-            const nextAt = (cron as any).sendAt(cronExpr);
+            await loadAcronPanelConfig(); const nextAt = nextRunDate(cronExpr);
             const tip = [
               "✅ 已添加删除消息的定时任务",
               `ID: <code>${id}</code>`,
               `对话: ${display}`,
               ...(task.remark ? [`备注: ${task.remark}`] : []),
-              nextAt ? `下次执行: ${formatDate(nextAt.toJSDate())}` : "",
+              nextAt ? `下次执行: ${formatDate(nextAt)}` : "",
               `复制: ${buildCopyCommand(task)}`,
             ].join("\n");
             await msg.edit({ text: tip, parseMode: "html" });
@@ -1180,7 +1242,7 @@ class AcronPlugin extends Plugin {
             await db.write();
             await scheduleTask(task);
 
-            const nextAt = (cron as any).sendAt(cronExpr);
+            await loadAcronPanelConfig(); const nextAt = nextRunDate(cronExpr);
             const tip = [
               "✅ 已添加置顶消息的定时任务",
               `ID: <code>${id}</code>`,
@@ -1189,7 +1251,7 @@ class AcronPlugin extends Plugin {
               `通知: <code>${task.notify ? "1" : "0"}</code>`,
               `仅自己置顶: <code>${task.pmOneSide ? "1" : "0"}</code>`,
               ...(task.remark ? [`备注: ${task.remark}`] : []),
-              nextAt ? `下次执行: ${formatDate(nextAt.toJSDate())}` : "",
+              nextAt ? `下次执行: ${formatDate(nextAt)}` : "",
               `复制: ${buildCopyCommand(task)}`,
             ].join("\n");
             await msg.edit({ text: tip, parseMode: "html" });
@@ -1221,14 +1283,14 @@ class AcronPlugin extends Plugin {
             await db.write();
             await scheduleTask(task);
 
-            const nextAt = (cron as any).sendAt(cronExpr);
+            await loadAcronPanelConfig(); const nextAt = nextRunDate(cronExpr);
             const tip = [
               "✅ 已添加取消置顶的定时任务",
               `ID: <code>${id}</code>`,
               `对话: ${display}`,
               `消息ID: <code>${task.msgId}</code>`,
               ...(task.remark ? [`备注: ${task.remark}`] : []),
-              nextAt ? `下次执行: ${formatDate(nextAt.toJSDate())}` : "",
+              nextAt ? `下次执行: ${formatDate(nextAt)}` : "",
               `复制: ${buildCopyCommand(task)}`,
             ].join("\n");
             await msg.edit({ text: tip, parseMode: "html" });
@@ -1277,7 +1339,7 @@ class AcronPlugin extends Plugin {
             await db.write();
             await scheduleTask(task);
 
-            const nextAt = (cron as any).sendAt(cronExpr);
+            await loadAcronPanelConfig(); const nextAt = nextRunDate(cronExpr);
             const tip = [
               "✅ 已添加正则删除的定时任务",
               `ID: <code>${id}</code>`,
@@ -1285,7 +1347,7 @@ class AcronPlugin extends Plugin {
               `最近条数: <code>${limit}</code>`,
               `匹配: <code>${regexRaw}</code>`,
               ...(task.remark ? [`备注: ${task.remark}`] : []),
-              nextAt ? `下次执行: ${formatDate(nextAt.toJSDate())}` : "",
+              nextAt ? `下次执行: ${formatDate(nextAt)}` : "",
               `复制: ${buildCopyCommand(task)}`,
             ].join("\n");
             await msg.edit({ text: tip, parseMode: "html" });
@@ -1323,26 +1385,50 @@ class AcronPlugin extends Plugin {
                   { "value": "Pacific/Auckland", "label": "奥克兰时间 (UTC+12)" },
                   { "value": "UTC", "label": "协调世界时 (UTC+0)" }
             ],
-            "default": "Asia/Shanghai"
+            "default": "Asia/Shanghai",
+            "description": "全部定时任务的执行时区，修改后立即重排"
       },
+      { "key": "task_status", "label": "任务状态", "type": "status" },
       {
             "key": "maxRetries",
             "label": "最大重试次数",
             "type": "number",
             "min": 0,
             "max": 10,
-            "default": 3,
-            "description": "失败重试次数，0 表示不重试"
+            "default": 0,
+            "description": "失败重试次数，0 表示不重试；del/cmd 重试可能重复执行，按需开启"
       }
 ],
     getValues: async (): Promise<Record<string, unknown>> => {
-      const db = await JSONFilePreset<any>(path.join(createDirectoryInAssets("acron"), "config.json"), {} as any);
-      return db.data as Record<string, unknown>;
+      const cfg = await loadAcronPanelConfig(true);
+      const db = await getDB();
+      const enabled = db.data.tasks.filter((t) => !t.disabled);
+      const next = enabled
+        .map((t) => nextRunDate(t.cron))
+        .filter(Boolean)
+        .sort((a: any, b: any) => a - b)[0] as Date | undefined;
+      return {
+        timezone: cfg.timezone,
+        maxRetries: cfg.maxRetries,
+        task_status: `${db.data.tasks.length} 个任务（启用 ${enabled.length}）${next ? `，下次执行 ${formatDate(next)}` : ""}`,
+      };
     },
     setValues: async (patch: Record<string, unknown>): Promise<void> => {
+      const before = await loadAcronPanelConfig(true);
       const db = await JSONFilePreset<any>(path.join(createDirectoryInAssets("acron"), "config.json"), {} as any);
-      Object.assign(db.data, patch);
+      if (typeof patch.timezone === "string") db.data.timezone = patch.timezone;
+      if (patch.maxRetries !== undefined) {
+        db.data.maxRetries = Math.min(10, Math.max(0, Math.trunc(Number(patch.maxRetries) || 0)));
+      }
       await db.write();
+      const after = await loadAcronPanelConfig(true);
+      if (after.timezone !== before.timezone) {
+        // 时区变更立即重排全部启用任务
+        const tasksDb = await getDB();
+        for (const t of tasksDb.data.tasks) {
+          if (!t.disabled) await scheduleTask(t, true);
+        }
+      }
     },
   };
 }

@@ -256,6 +256,18 @@ async function handleMsgList(msg: Api.Message) {
   });
 }
 
+// 取第 n 个空白分隔 token 之后原文（原文可含空格/同名子串，不靠 indexOf 猜位置）
+function afterTokens(text: string, n: number): string {
+  const re = /\S+/g;
+  let m: RegExpExecArray | null;
+  let count = 0;
+  while ((m = re.exec(text)) !== null) {
+    count++;
+    if (count === n) return text.slice(re.lastIndex).trim();
+  }
+  return "";
+}
+
 class surePlugin extends Plugin {
   cleanup(): void {
     // 真实资源清理：清空模块级 sure 运行时缓存。
@@ -265,7 +277,7 @@ class surePlugin extends Plugin {
     sureCache.ts = 0;
   }
 
-  description: string = `赋予其他用户以 bot 身份发送白名单消息(支持重定向)的权限（给全部命令权限用 sudo）\n<code>${mainPrefix}sure add (回复目标用户的消息或带上 uid/@username)</code> - 添加用户\n<code>${mainPrefix}sure del (回复目标用户的消息或带上 uid/@username)</code> - 删除用户\n<code>${mainPrefix}sure ls</code> - 列出所有用户\n\n⚠️ 若未设置对话白名单, 所有对话中均可使用\n<code>${mainPrefix}sure chat add (在当前对话中使用 或带上 id/@name)</code> - 添加对话到白名单\n<code>${mainPrefix}sure chat del (在当前对话中使用 或带上 id/@name)</code> - 从白名单删除对话\n<code>${mainPrefix}sure chat ls/list</code> - 列出对话白名单\n\n⚠️ 需设置消息白名单方可使用\n<code>${mainPrefix}sure msg add 消息(使用原始字符串, 即可包含空格)</code> - 添加消息白名单\n⚠️ 若以 <code>_command:</code> 开头, 认为此消息是命令, 即 <code>_command:/sb</code> 可匹配 <code>/sb</code> 和 <code>/sb uid</code>. 若设置了重定向为 <code>/spam</code>, 则会自动变成 <code>/spam</code> 和 <code>/spam uid</code>\n<code>${mainPrefix}sure msg redirect ID 重定向消息(使用原始字符串, 即可包含空格)</code> - 使用消息的 ID 为消息设置重定向(设置空即为清除重定向)\n<code>${mainPrefix}sure msg del ID</code> - 使用消息的 ID 从白名单删除消息\n<code>${mainPrefix}sure msg ls/list</code> - 列出消息白名单\n\n一个典型的使用场景:\n设置 <code>_command:/sb</code> 重定向到 <code>${mainPrefix}ban</code>, 然后给普通群成员权限, 他们发送 /sb 时, 会自动调用 <code>${mainPrefix}ban</code> 命令`;
+  description: string = `赋予其他用户以 bot 身份发送白名单消息(支持重定向)的权限（给全部命令权限用 sudo）\n<code>${mainPrefix}sure add (回复目标用户的消息或带上 uid/@username)</code> - 添加用户\n<code>${mainPrefix}sure del (回复目标用户的消息或带上 uid/@username)</code> - 删除用户\n<code>${mainPrefix}sure ls</code> - 列出所有用户\n\n⚠️ 若未设置对话白名单, 所有对话中均可使用\n<code>${mainPrefix}sure chat add (在当前对话中使用 或带上 id/@name)</code> - 添加对话到白名单\n<code>${mainPrefix}sure chat del (在当前对话中使用 或带上 id/@name)</code> - 从白名单删除对话\n<code>${mainPrefix}sure chat ls</code> - 列出对话白名单\n\n⚠️ 需设置消息白名单方可使用\n<code>${mainPrefix}sure msg add 消息(使用原始字符串, 即可包含空格)</code> - 添加消息白名单\n⚠️ 若以 <code>_command:</code> 开头, 认为此消息是命令, 即 <code>_command:/sb</code> 可匹配 <code>/sb</code> 和 <code>/sb uid</code>. 若设置了重定向为 <code>/spam</code>, 则会自动变成 <code>/spam</code> 和 <code>/spam uid</code>\n<code>${mainPrefix}sure msg redirect ID 重定向消息(使用原始字符串, 即可包含空格)</code> - 使用消息的 ID 为消息设置重定向(设置空即为清除重定向)\n<code>${mainPrefix}sure msg del ID</code> - 使用消息的 ID 从白名单删除消息\n<code>${mainPrefix}sure msg ls</code> - 列出消息白名单\n\n命中后以 bot 身份重发，触发消息 5 秒后删除。\n一个典型的使用场景:\n设置 <code>_command:/sb</code> 重定向到 <code>${mainPrefix}ban</code>, 然后给普通群成员权限, 他们发送 /sb 时, 会自动调用 <code>${mainPrefix}ban</code> 命令`;
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     sure: async (msg) => {
       const parts = msg.message.trim().split(/\s+/);
@@ -288,10 +300,7 @@ class surePlugin extends Plugin {
             await msg.edit({ text: "请提供正确的消息 ID" });
             return;
           }
-          const subCommandTxt = ` ${subCommand} `;
-          const input = msg.message.substring(
-            msg.message.indexOf(subCommandTxt) + subCommandTxt.length,
-          );
+          const input = afterTokens(msg.message, 3);
           if (input) {
             await handleMsgAddDel(msg, input, subCommand);
           }
@@ -303,12 +312,7 @@ class surePlugin extends Plugin {
             await msg.edit({ text: "请提供正确的消息 ID" });
             return;
           }
-          const subCommandTxt = ` ${id} `;
-          const input = parts[4]
-            ? msg.message.substring(
-                msg.message.indexOf(subCommandTxt) + subCommandTxt.length,
-              )
-            : "";
+          const input = parts[4] ? afterTokens(msg.message, 4) : "";
           if (id) {
             await handleMsgAddDel(msg, input, "add", id);
           }
@@ -329,7 +333,7 @@ class surePlugin extends Plugin {
         return;
       }
       await msg.edit({
-        text: "未知命令, ",
+        text: `❌ 未知命令\n用法: <code>${mainPrefix}sure add|del|ls</code>、<code>${mainPrefix}sure chat add|del|ls</code>、<code>${mainPrefix}sure msg add|redirect|del|ls</code>`,
         parseMode: "html",
       });
     },
@@ -369,7 +373,10 @@ class surePlugin extends Plugin {
         replyTo:
           (msg.replyTo?.forumTopic ? msg.replyTo?.replyToTopId : undefined) ||
           msg.replyToMsgId,
-        formattingEntities: message.entities,
+        // 文本未被重定向改写时才带原实体；改写后偏移失效，明确不带
+        ...(message === msg.message && msg.entities
+          ? { formattingEntities: msg.entities }
+          : {}),
       });
       if (cmd && sudoMsg)
         await dealCommandPluginWithMessage({
@@ -378,14 +385,6 @@ class surePlugin extends Plugin {
           trigger: msg,
           isEdited: false,
         });
-      // if (cmd) {
-      //   await dealCommandPluginWithMessage({ cmd, msg });
-      // } else {
-      //   await msg.client?.sendMessage(msg.peerId, {
-      //     message,
-      //     replyTo: msg.replyToMsgId,
-      //   });
-      // }
       await msg.deleteWithDelay(5000);
     };
 }

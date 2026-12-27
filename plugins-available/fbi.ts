@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.1
+// @musegram-plugin-version: 1.0.2
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { getPrefixes } from "@utils/pluginManager";
@@ -19,6 +19,7 @@ const HELP = `🕵️ <b>FBI 跨群组追踪</b>
 • <code>${PREFIX}fbi ssv</code> — 终止所有蹲守
 • <code>${PREFIX}fbi cache</code> — 查看缓存状态；<code>cache limit [数量]</code> 设置缓存群组上限，<code>cache rebuild</code> 重建缓存
 • <code>${PREFIX}fbi help</code> — 本帮助
+• 说明：启用即缓存公开群消息（每群最多 3000 条、保留 30 天、群数上限面板可调）；蹲守默认无，须手动登记
 
 目标可为 @用户名、用户ID，或回复消息自动取被回复者。`;
 
@@ -296,10 +297,10 @@ class FbiPlugin extends Plugin {
 
     try {
       switch (sub) {
-        case "det":   return this.doDet(msg, args);
-        case "sur":   return this.doSur(msg, args);
-        case "loc":   return this.doLoc(msg, args);
-        case "obs":   return this.doObs(msg, args);
+        case "det": case "detect": return this.doDet(msg, args);
+        case "sur": case "surveil": return this.doSur(msg, args);
+        case "loc": case "locate": return this.doLoc(msg, args);
+        case "obs": case "observation": return this.doObs(msg, args);
         case "ssv":   return this.doSsv(msg);
         case "cache": return this.doCache(msg, args);
         default:      { await msg.edit({ text: HELP, parseMode: "html" }); return; }
@@ -695,11 +696,15 @@ class FbiPlugin extends Plugin {
               "min": 10,
               "max": 1000,
               "default": 300,
-              "description": "缓存的公开群组数量上限（每群最多3000条）"
-        }
+              "description": "缓存的公开群组数量上限（每群最多3000条、保留30天；启用即缓存公开群）"
+        },
+        { "key": "cache_status", "label": "缓存/蹲守状态", "type": "status" }
   ],
       getValues: async (): Promise<Record<string, unknown>> => {
-        return { cacheLimit: this.configDb?.data?.cacheLimit ?? CACHE_LIMIT_DEF };
+        return {
+          cacheLimit: this.configDb?.data?.cacheLimit ?? CACHE_LIMIT_DEF,
+          cache_status: `缓存 ${this.chatCache.size} 个公开群，蹲守 ${this.sv.size} 个目标`,
+        };
       },
       setValues: async (patch: Record<string, unknown>): Promise<void> => {
         const n = Number(patch.cacheLimit);
