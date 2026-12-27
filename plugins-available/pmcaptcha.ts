@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.3.0
+// @musegram-plugin-version: 1.4.0
 //@ts-nocheck
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
@@ -41,6 +41,7 @@ function log(level: LogLevel, message: string, data?: any) {
 enum CaptchaMode {
   MATH    = "math",     // 个位算数（纯文字）
   EMOJI   = "emoji",    // 表情验证（任意贴纸或表情 emoji 均可通过）
+  REJECT  = "direct_reject", // 直接拒绝（视为验证失败，不发验证题）
 }
 
 /** 旧模式名 sticker 兼容映射到表情验证 */
@@ -1629,6 +1630,7 @@ function modeLabel(m: CaptchaMode): string {
   return {
     [CaptchaMode.MATH]:    "个位算数验证",
     [CaptchaMode.EMOJI]:   "表情验证",
+    [CaptchaMode.REJECT]:  "直接拒绝（视为验证失败）",
   }[m] ?? m;
 }
 
@@ -1668,6 +1670,21 @@ async function sendCaptcha(client: TelegramClient, userId: number): Promise<void
   }
 
   const mode    = cfg.mode();
+  if (mode === CaptchaMode.REJECT) {
+    // 直接拒绝：不发验证题，回复拒绝说明后等同验证失败，
+    // 按失败动作开关处置（与无共同群直接拒绝路径一致）。
+    log(LogLevel.INFO, `Direct-reject stranger ${userId} (captcha mode=direct_reject)`);
+    try {
+      await client.sendMessage(peerTarget(userId), {
+        message: "该用户拒绝陌生人私聊。请您通过其他方式联系。",
+      });
+    } catch (e) { log(LogLevel.WARN, `direct-reject reply failed ${userId}`, e); }
+    const name = await getDisplayName(client, userId).catch(() => String(userId));
+    await runFailActions(client, userId);
+    rec.addFailed(userId, name, "auto_block", usernameCache.get(userId));
+    addPmLog(userId, "直接拒绝，按验证失败动作处置");
+    return;
+  }
   const timeout = cfg.timeout();
   const tries   = cfg.maxTries();
   const actions = cfg.failActions();
@@ -2990,7 +3007,7 @@ async function messageListener(message: Api.Message) {
       // 无头像/无用户名 verify 策略：强制验证，不受验证总开关影响
       await archiveChat(client, userId);
       await muteChat(client, userId);
-      addPmLog(userId, `${autoResult.forceCaptcha}，已发送验证`);
+      addPmLog(userId, cfg.mode() === CaptchaMode.REJECT ? `${autoResult.forceCaptcha}，直接拒绝` : `${autoResult.forceCaptcha}，已发送验证`);
       await sendCaptcha(client, userId);
       return;
     }
@@ -2999,7 +3016,7 @@ async function messageListener(message: Api.Message) {
     await archiveChat(client, userId);
     await muteChat(client, userId);
     if (cfg.captchaOn()) {
-      addPmLog(userId, "陌生人私聊，已发送验证");
+      addPmLog(userId, cfg.mode() === CaptchaMode.REJECT ? "陌生人私聊，直接拒绝" : "陌生人私聊，已发送验证");
       await sendCaptcha(client, userId);
     } else {
       addPmLog(userId, "陌生人私聊，静音归档（未开验证）");
@@ -3064,7 +3081,9 @@ function helpText(section?: string): string {
 • <code>${p}pmc captcha math</code>
   个位算数验证（默认，两个一位数的加/减/乘）
 • <code>${p}pmc captcha emoji</code>
-  表情验证（任意贴纸或表情 emoji 均可，sticker 为兼容别名；也可写 <code>${p}pmc captcha mode math/emoji</code>）</blockquote>
+  表情验证（任意贴纸或表情 emoji 均可，sticker 为兼容别名；也可写 <code>${p}pmc captcha mode math/emoji/direct_reject</code>）
+• <code>${p}pmc captcha direct_reject</code>
+  直接拒绝（不发验证题，视为验证失败，按失败动作开关处置）</blockquote>
 
 <b>⚙️ 参数设置：</b>
 <blockquote expandable>• <code>${p}pmc set time <秒></code>
@@ -3161,7 +3180,9 @@ function helpText(section?: string): string {
 • <code>${p}pmc captcha math</code>
   个位算数验证（默认，两个一位数的加/减/乘）
 • <code>${p}pmc captcha emoji</code>
-  表情验证（任意贴纸或表情 emoji 均可，sticker 为兼容别名；也可写 <code>${p}pmc captcha mode math/emoji</code>）</blockquote>`,
+  表情验证（任意贴纸或表情 emoji 均可，sticker 为兼容别名；也可写 <code>${p}pmc captcha mode math/emoji/direct_reject</code>）
+• <code>${p}pmc captcha direct_reject</code>
+  直接拒绝（不发验证题，视为验证失败，按失败动作开关处置）</blockquote>`,
 
     set: `<b>⚙️ 参数设置</b>
 
@@ -3454,7 +3475,7 @@ const pmcaptcha = async (message: Api.Message) => {
           break;
         }
 
-        // 直接用模式名作为三级命令（math / emoji，sticker 为兼容别名）
+        // 直接用模式名作为三级命令（math / emoji / direct_reject，sticker 为兼容别名）
         const directMode = sub ? normalizeCaptchaMode(sub) : null;
         if (directMode) {
           set(K.CAP_MODE, directMode);
@@ -3471,7 +3492,8 @@ const pmcaptcha = async (message: Api.Message) => {
               `当前模式：<b>${htmlEscape(modeLabel(current))}</b>（${codeTag(current)}）\n\n` +
               `可用模式：\n` +
               `<code>math</code>  — 个位算数验证（默认）\n` +
-              `<code>emoji</code> — 表情验证（任意贴纸或表情 emoji 均可，sticker 为兼容别名；也可写 <code>${mainPrefix}pmc captcha mode math/emoji</code>）\n\n` +
+              `<code>emoji</code> — 表情验证（任意贴纸或表情 emoji 均可，sticker 为兼容别名；也可写 <code>${mainPrefix}pmc captcha mode math/emoji/direct_reject</code>）\n` +
+              `<code>direct_reject</code> — 直接拒绝（视为验证失败）\n\n` +
               `用法：<code>${mainPrefix}pmc captcha &lt;模式&gt;</code>`
             );
             break;
@@ -3487,7 +3509,8 @@ const pmcaptcha = async (message: Api.Message) => {
           `当前模式：<b>${htmlEscape(modeLabel(cfg.mode()))}</b>\n\n` +
           `<code>${mainPrefix}pmc captcha on/off</code>           — 开关验证\n` +
           `<code>${mainPrefix}pmc captcha math</code>  — 个位算数验证\n` +
-          `<code>${mainPrefix}pmc captcha emoji</code> — 表情验证（任意贴纸或表情 emoji）\n\n` +
+          `<code>${mainPrefix}pmc captcha emoji</code> — 表情验证（任意贴纸或表情 emoji）\n` +
+          `<code>${mainPrefix}pmc captcha direct_reject</code> — 直接拒绝（视为验证失败）\n\n` +
           ``
         );
         break;
@@ -4211,7 +4234,7 @@ class PMCaptchaPlugin extends Plugin {
   panelAdapter: PanelSettingsAdapter = {
     id: "pmcaptcha",
     title: "pmcaptcha 私聊验证",
-    description: "陌生人私聊验证：禅模式（计数警告/举报拉黑）、独立防爆破批量处置、表情 / 个位算数、自动过白规则、失败与通过动作",
+    description: "陌生人私聊验证：禅模式（计数警告/举报拉黑）、独立防爆破批量处置、表情 / 个位算数 / 直接拒绝、自动过白规则、失败与通过动作",
     category: "插件配置",
     icon: "🛡️",
     getSchema: (): PanelSettingField[] => [
@@ -4228,9 +4251,10 @@ class PMCaptchaPlugin extends Plugin {
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_ENABLED, label: "启用验证", type: "boolean", description: "陌生人私聊时发送验证题" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.REJECT_BOT, label: "不接受bot私聊", type: "boolean", description: "bot 类型用户私聊回复拒绝后举报并拉黑；验证只针对人类账号，bot 不进白名单/已验证；我方主动启动或解除黑名单的 bot 获 24 小时主动豁免（到期恢复判定，我方再发消息刷新），仅放行不加白" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.NO_GROUP_REJECT, label: "无共同群直接拒绝", type: "boolean", description: "无共同群的陌生人回复拒绝说明后等同验证失败，按失败动作开关处置（屏蔽/举报/双方删除/静音/归档），不走验证；查不到共同群数时不误伤" },
-      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_MODE, label: "验证方式", type: "select", description: "只保留表情与个位算数两种", options: [
+      { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, key: K.CAP_MODE, label: "验证方式", type: "select", description: "表情、个位算数、直接拒绝三种；直接拒绝不发验证题，视为验证失败按失败动作开关处置", options: [
         { value: CaptchaMode.EMOJI, label: "表情验证（任意贴纸或表情 emoji）" },
         { value: CaptchaMode.MATH, label: "个位算数（两个一位数加/减/乘）" },
+        { value: CaptchaMode.REJECT, label: "直接拒绝（视为验证失败）" },
       ] },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, collapseWhen: { key: K.CAP_ENABLED, equals: false }, key: K.CAP_TIMEOUT, label: "验证超时（秒）", type: "number", min: 0, max: 86400, default: 30, description: "0 = 不限时" },
       { disabledWhen: { key: K.ZEN, equals: true, hint: "禅模式开启中，此功能临时失效" }, collapseWhen: { key: K.CAP_ENABLED, equals: false }, key: K.CAP_TRIES, label: "最大尝试次数", type: "number", min: 0, max: 100, default: 3, description: "0 = 不限次数" },

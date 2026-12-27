@@ -329,9 +329,9 @@
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/pic_to_sticker.ts"
   },
   "pmcaptcha": {
-    "version": "1.3.0",
+    "version": "1.4.0",
     "desc": "陌生人私聊验证，含禅模式与防爆破",
-    "sha256": "ae949c95e32a9b78345197193b65a05d654c16ec6ab779cc7704b7171a4a01f5",
+    "sha256": "9a947676da76f85f345dd2743fe6a3b495116b953f214c11197dc780579931e7",
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available/pmcaptcha.ts"
   },
