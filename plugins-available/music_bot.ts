@@ -1,5 +1,4 @@
-// @musegram-plugin-version: 1.1.0
-//@ts-nocheck
+// @musegram-plugin-version: 1.1.1
 import { getPrefixes } from "@utils/pluginManager";
 import { Plugin } from "@utils/pluginBase";
 import { Api } from "teleproto";

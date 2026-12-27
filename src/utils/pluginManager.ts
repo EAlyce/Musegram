@@ -330,7 +330,39 @@ function extractCommandNames(content: string): string[] | null {
     i++;
   }
   if (depth !== 0) return null;
-  const body = content.slice(start + 1, i);
+  // Strip comments (string/template aware) so a comment line between
+  // entries cannot poison the prev-token check below and drop the next
+  // key (music_bot .netease lazy-registration miss).
+  const rawBody = content.slice(start + 1, i);
+  let body = "";
+  {
+    let st: string | null = null;
+    let es = false;
+    for (let k = 0; k < rawBody.length; k++) {
+      const c = rawBody[k];
+      if (st) {
+        body += c;
+        if (es) es = false;
+        else if (c === "\\") es = true;
+        else if (c === st) st = null;
+        continue;
+      }
+      if (rawBody.startsWith("//", k)) {
+        const nl = rawBody.indexOf("\n", k);
+        k = (nl < 0 ? rawBody.length : nl) - 1;
+        body += " ";
+        continue;
+      }
+      if (rawBody.startsWith("/*", k)) {
+        const e = rawBody.indexOf("*/", k);
+        k = (e < 0 ? rawBody.length : e + 2) - 1;
+        body += " ";
+        continue;
+      }
+      if (c === "\"" || c === "'" || c === "`") st = c;
+      body += c;
+    }
+  }
   const keys: string[] = [];
   depth = 0;
   state = null;

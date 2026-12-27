@@ -1,5 +1,4 @@
-// @musegram-plugin-version: 1.0.2
-//@ts-nocheck
+// @musegram-plugin-version: 1.0.3
 import { Api } from "teleproto";
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
@@ -294,7 +293,7 @@ class AutoDeleteService {
       await fs.unlink(EXIT_MSG_FILE_PATH);
     } catch (error) {
       // 文件不存在时忽略错误
-      if (error.code !== 'ENOENT') {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
         console.error("[autodelcmd] 清除退出消息文件失败:", error);
       }
     }

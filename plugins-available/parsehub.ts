@@ -1,5 +1,4 @@
-// @musegram-plugin-version: 1.0.2
-//@ts-nocheck
+// @musegram-plugin-version: 1.0.3
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import { getPrefixes } from "@utils/pluginManager";

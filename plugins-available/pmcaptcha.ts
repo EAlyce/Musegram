@@ -1,12 +1,11 @@
-// @musegram-plugin-version: 1.5.0
-//@ts-nocheck
+// @musegram-plugin-version: 1.5.1
 import { Api, TelegramClient } from "teleproto";
 import path from "path";
 import fs from "fs";
 import { randomInt } from "crypto";
 import { openStore as JSONFilePreset } from "@utils/lowdbStore";
 import { createDirectoryInAssets } from "@utils/pathHelpers";
-import { Plugin, type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
+import { Plugin, type PanelSettingsAdapter, type PanelSettingField, type PluginRuntimeContext } from "@utils/pluginBase";
 import { getCurrentGeneration, tryGetCurrentGenerationContext, getGlobalClient } from "@utils/runtimeManager";
 import type { GenerationContext } from "@utils/generationContext";
 import { getPrefixes } from "@utils/pluginManager";
@@ -1363,7 +1362,7 @@ async function muteChat(client: TelegramClient, userId: number): Promise<boolean
   try {
     const peer = await resolveInputPeer(client, userId);
     await client.invoke(new Api.account.UpdateNotifySettings({
-      peer: new Api.InputNotifyPeer({ peer }),
+      peer: new Api.InputNotifyPeer({ peer }) as any,
       settings: new Api.InputPeerNotifySettings({ muteUntil: 2147483647, showPreviews: false, silent: true })
     }));
     return true;
@@ -1506,7 +1505,7 @@ async function unmuteChat(client: TelegramClient, userId: number) {
   try {
     const peer = await resolveInputPeer(client, userId);
     await client.invoke(new Api.account.UpdateNotifySettings({
-      peer: new Api.InputNotifyPeer({ peer }),
+      peer: new Api.InputNotifyPeer({ peer }) as any,
       settings: new Api.InputPeerNotifySettings({ muteUntil: 0, showPreviews: true, silent: false })
     }));
   } catch (e) { log(LogLevel.ERROR, `unmute failed ${userId}`, e); }
@@ -2587,7 +2586,7 @@ function startZenBurstSession(client: TelegramClient, ids: number[], reason: str
 function noteZenBurstArrival(client: TelegramClient, userId: number): boolean {
   if (!cfg.zenAntiburst()) return false;
   if (!zenBurstActive) {
-    const saved = savedZenBurstQueue();
+    const saved = cfg.zenBurstQueue();
     if (saved.length) {
       // 旧内部持久化队列一次性迁移进工作台，迁移后清空旧键
       set(D.ZEN_BURST_QUEUE, []);

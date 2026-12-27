@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.5.1
+// @musegram-plugin-version: 1.5.2
 import { Plugin , type PanelSettingsAdapter, type PanelSettingField } from "@utils/pluginBase";
 import path from "path";
 import Database from "better-sqlite3";
@@ -1589,8 +1589,11 @@ export class BackupManager {
     } finally {
       if (this.runningId === taskId) this.runningId = null;
     }
-    if (task.status === "paused") { wbTask.status = "paused"; return "已暂停"; }
-    if (task.status === "cancelled") { wbTask.status = "cancelled"; return "已取消"; }
+    // executeTask may have flipped status (pause/cancel) while running;
+    // read through a widened view so TS narrowing does not hide it.
+    const finalStatus: string = task.status;
+    if (finalStatus === "paused") { wbTask.status = "paused"; return "已暂停"; }
+    if (finalStatus === "cancelled") { wbTask.status = "cancelled"; return "已取消"; }
     return `已转 ${task.processedMessages}/${task.totalMessages}，失败 ${task.failedMessages}`;
   }
 
@@ -1720,7 +1723,7 @@ export class BackupManager {
           this.rateLimiter.onSuccess();
           await persistBackupProgress(taskId, task);
           if (owned.callbacks?.onProgress && task.processedMessages % 10 === 0) {
-            await owned.callbacks.onProgress(task.processedMessages, task.totalMessages).catch(() => undefined);
+            await Promise.resolve(owned.callbacks.onProgress(task.processedMessages, task.totalMessages)).catch(() => undefined);
           }
           break;
         } catch (error) {
@@ -1769,11 +1772,11 @@ export class BackupManager {
       `[SHIFT-BACKUP] 任务完成 ${taskId}: 已转 ${task.processedMessages}/${task.totalMessages} 失败 ${task.failedMessages} 条`
     );
     if (owned.callbacks?.onComplete) {
-      await owned.callbacks.onComplete({
+      await Promise.resolve(owned.callbacks.onComplete({
         totalMessages: task.totalMessages,
         processedMessages: task.processedMessages,
         failedMessages: task.failedMessages,
-      }).catch((e) => console.error(`[SHIFT-BACKUP] 完成回调失败 ${taskId}:`, e));
+      })).catch((e: unknown) => console.error(`[SHIFT-BACKUP] 完成回调失败 ${taskId}:`, e));
     }
   }
 

@@ -1,4 +1,4 @@
-// @musegram-plugin-version: 1.0.2
+// @musegram-plugin-version: 1.0.3
 import { Plugin } from "@utils/pluginBase";
 import { getGlobalClient } from "@utils/runtimeManager";
 import { Api } from "teleproto";
@@ -207,6 +207,7 @@ class GetStickersPlugin extends Plugin {
   }
   
   private async downloadStickers(client: any, msg: Api.Message, stickerSetName: string): Promise<void> {
+    const dataDir = createDirectoryInAssets("getstickers");
     let packDir: string | undefined;
     try {
       if (!stickerSetName || stickerSetName.trim() === '') {
