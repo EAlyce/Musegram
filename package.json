@@ -1,6 +1,6 @@
 {
   "name": "musegram",
-  "version": "0.26.2",
+  "version": "0.26.3",
   "description": "Musegram - Telegram userbot framework (personal fork)",
   "scripts": {
     "start": "node scripts/run-tsx.cjs ./src/index.ts",
@@ -51,7 +51,7 @@
     "sharp": "^0.35.6",
     "smartcrop-sharp": "^2.0.8",
     "telegraf": "^4.16.3",
-    "teleproto": "https://github.com/EAlyce/musegram-proto/releases/download/v1.237.0-musegram.2/teleproto-1.237.0-musegram.2.tgz",
+    "teleproto": "https://github.com/EAlyce/musegram-proto/releases/download/v1.238.0-musegram.1/teleproto-1.238.0-musegram.1.tgz",
     "tsconfig-paths": "^4.2.0"
   },
   "devDependencies": {

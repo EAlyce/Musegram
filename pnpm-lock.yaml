@@ -91,8 +91,8 @@ importers:
         specifier: ^4.16.3
         version: 4.16.3
       teleproto:
-        specifier: https://github.com/EAlyce/musegram-proto/releases/download/v1.237.0-musegram.2/teleproto-1.237.0-musegram.2.tgz
-        version: https://github.com/EAlyce/musegram-proto/releases/download/v1.237.0-musegram.2/teleproto-1.237.0-musegram.2.tgz
+        specifier: https://github.com/EAlyce/musegram-proto/releases/download/v1.238.0-musegram.1/teleproto-1.238.0-musegram.1.tgz
+        version: https://github.com/EAlyce/musegram-proto/releases/download/v1.238.0-musegram.1/teleproto-1.238.0-musegram.1.tgz
       tsconfig-paths:
         specifier: ^4.2.0
         version: 4.2.0
@@ -1504,9 +1504,9 @@ packages:
     engines: {node: ^12.20.0 || >=14.13.1}
     hasBin: true
 
-  teleproto@https://github.com/EAlyce/musegram-proto/releases/download/v1.237.0-musegram.2/teleproto-1.237.0-musegram.2.tgz:
-    resolution: {integrity: sha512-ydGP16yx1BksRoptXCmg0qt/fTMFfTNgDhRlhQpfJMnlzYQGBm/jXmVsXRjNHksHdLKJ1KE2eb8drJINeIwSzw==, tarball: https://github.com/EAlyce/musegram-proto/releases/download/v1.237.0-musegram.2/teleproto-1.237.0-musegram.2.tgz}
-    version: 1.237.0-musegram.2
+  teleproto@https://github.com/EAlyce/musegram-proto/releases/download/v1.238.0-musegram.1/teleproto-1.238.0-musegram.1.tgz:
+    resolution: {integrity: sha512-XoAlvh/L0LLDcGSHxcNlyEJkBqbReuCsnu24Gs+GBmOCSR4cg3kWoq9zw7/jn+ZtroL4+Vwhq29k/s08SPwSag==, tarball: https://github.com/EAlyce/musegram-proto/releases/download/v1.238.0-musegram.1/teleproto-1.238.0-musegram.1.tgz}
+    version: 1.238.0-musegram.1
     engines: {node: '>=18'}
 
   text-decoder@1.2.7:
@@ -3007,7 +3007,7 @@ snapshots:
       - encoding
       - supports-color
 
-  teleproto@https://github.com/EAlyce/musegram-proto/releases/download/v1.237.0-musegram.2/teleproto-1.237.0-musegram.2.tgz:
+  teleproto@https://github.com/EAlyce/musegram-proto/releases/download/v1.238.0-musegram.1/teleproto-1.238.0-musegram.1.tgz:
     dependencies:
       big-integer: 1.6.52
       buffer: 6.0.3
