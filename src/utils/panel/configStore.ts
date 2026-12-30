@@ -29,6 +29,7 @@ const DEFAULT_CONFIG: PanelConfig = {
   replyKeyboardVersion: 0,
   appTokenSecret: "",
   appTokenCreatedAt: 0,
+  fallbackTunnelEnabled: false,
 };
 
 let db: Store<PanelConfig> | null = null;

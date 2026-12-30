@@ -35,7 +35,7 @@ import {
 import { getOwnerId } from "@utils/panel/owner";
 import { isBotRunning } from "@utils/panel/botService";
 import { isHttpRunning, getHttpMeta } from "@utils/panel/httpServer";
-import { startTunnel, stopTunnel, getTunnelUrl, isTunnelRunning } from "@utils/panel/cloudflareTunnel";
+import { startTunnel, stopTunnel, getTunnelUrl, isTunnelRunning, getTunnelStatus } from "@utils/panel/cloudflareTunnel";
 import { getMenuButtonState } from "@utils/panel/menuButton";
 import { provisionPanelBot, deletePanelBot, isProvisioning } from "@utils/panel/botFather";
 import { stopPanelBot } from "@utils/panel/botService";
@@ -61,6 +61,8 @@ Bot 私聊按钮面板，自动向 @BotFather 申请专属机器人，只认主�
 <code>${mainPrefix}panel tunnel cloudflare</code> - Cloudflare 隧道
 <code>${mainPrefix}panel tunnel manual</code> - 手动公网地址
 <code>${mainPrefix}panel tunnel off</code> - 关闭隧道
+<code>${mainPrefix}panel tunnel fallback on</code> - 手动开启备选隧道 localhost.run（默认关，Cloudflare 失效时才切备）
+<code>${mainPrefix}panel tunnel fallback off</code> - 关闭备选隧道
 <code>${mainPrefix}panel port 8787</code> - 面板端口
 <code>${mainPrefix}panel bind 0.0.0.0</code> - 绑定地址
 <code>${mainPrefix}panel name 显示名</code> - 显示名
@@ -92,7 +94,8 @@ async function statusText(): Promise<string> {
     `• 开关: ${cfg.enabled ? "✅ 开" : "❌ 关"}`,
     `• Bot: ${cfg.botToken ? maskToken(cfg.botToken) : "未设置"} ${isBotRunning() ? "(运行中)" : "(未运行)"}`,
     `• HTTP: ${isHttpRunning() ? `✅ ${meta?.host}:${meta?.port}` : "❌ 未运行"}`,
-    `• Tunnel: ${cfg.tunnelMode === "cloudflare" || cfg.tunnelMode === "auto" ? (tunnelRunning ? `✅ ${tunnelUrl}` : "⏳ 启动中/自动") : cfg.tunnelMode === "manual" ? "手动模式" : "关闭"}`,
+    `• Tunnel: ${cfg.tunnelMode === "cloudflare" || cfg.tunnelMode === "auto" ? (tunnelRunning ? `✅ ${tunnelUrl}（${getTunnelStatus().kind === "fallback" ? "备选 localhost.run" : "Cloudflare"}）` : "⏳ 启动中/自动") : cfg.tunnelMode === "manual" ? "手动模式" : "关闭"}`,
+    `• 备选隧道: ${cfg.fallbackTunnelEnabled ? "✅ 已手动开启" : "❌ 关（默认）"}`,
     `• 公网: ${cfg.publicBaseUrl ? htmlEscape(cfg.publicBaseUrl) : "未设置"}`,
     `• 菜单按钮: ${menuBtnLine}`,
     `• 显示名: ${htmlEscape(cfg.displayName || "Musegram Panel")}`,
@@ -332,6 +335,39 @@ class PanelPlugin extends Plugin {
             }
             return;
           }
+          if (action === "fallback") {
+            const fbAction = (rest[1] || "status").toLowerCase();
+            if (fbAction === "on" || fbAction === "enable") {
+              await updatePanelConfig({ fallbackTunnelEnabled: true });
+              const cfg = await readPanelConfig();
+              if (cfg.enabled && !isTunnelRunning()) {
+                applyPanelRuntimeFromConfig().catch((e) => {
+                  logger.error("[panel] async fallback tunnel start failed", e);
+                });
+                await msg.edit({ text: "✅ 备选隧道已手动开启，隧道后台启动中（Cloudflare 优先，失效才切 localhost.run）", parseMode: "html" });
+              } else {
+                await msg.edit({ text: "✅ 备选隧道已手动开启（Cloudflare 失效时才切 localhost.run，切换会通知收藏夹）", parseMode: "html" });
+              }
+              return;
+            }
+            if (fbAction === "off" || fbAction === "disable") {
+              await updatePanelConfig({ fallbackTunnelEnabled: false });
+              const cfg = await readPanelConfig();
+              if (cfg.enabled) {
+                applyPanelRuntimeFromConfig().catch((e) => {
+                  logger.error("[panel] async tunnel restore failed", e);
+                });
+              }
+              await msg.edit({ text: "✅ 备选隧道已关闭（当前若在备选隧道，将切回 Cloudflare）", parseMode: "html" });
+              return;
+            }
+            const cfg = await readPanelConfig();
+            await msg.edit({
+              text: `🌐 备选隧道 localhost.run\n• 开关: <b>${cfg.fallbackTunnelEnabled ? "开" : "关（默认）"}</b>\n• 当前隧道: <b>${getTunnelStatus().kind || "无"}</b>\n<code>${mainPrefix}panel tunnel fallback on</code>\n<code>${mainPrefix}panel tunnel fallback off</code>`,
+              parseMode: "html",
+            });
+            return;
+          }
           if (action === "status" || action === "st" || !action) {
             const cfg = await readPanelConfig();
             const running = isTunnelRunning();
@@ -341,7 +377,9 @@ class PanelPlugin extends Plugin {
                 `🌐 Tunnel 状态\n` +
                 `• 模式: <b>${cfg.tunnelMode}</b>\n` +
                 `• 运行中: ${running ? "✅ 是" : "❌ 否"}\n` +
-                `• 当前 URL: ${url ? `<code>${htmlEscape(url)}</code>` : "—"}`,
+                `• 当前 URL: ${url ? `<code>${htmlEscape(url)}</code>` : "—"}\n` +
+                `• 当前类型: <b>${getTunnelStatus().kind || "无"}</b>\n` +
+                `• 备选隧道: <b>${cfg.fallbackTunnelEnabled ? "开" : "关（默认）"}</b>`,
               parseMode: "html",
             });
             return;
@@ -353,6 +391,8 @@ class PanelPlugin extends Plugin {
               `<code>${mainPrefix}panel tunnel on</code> — 启用 Cloudflare 自动隧道\n` +
               `<code>${mainPrefix}panel tunnel off</code> — 关闭隧道\n` +
               `<code>${mainPrefix}panel tunnel manual</code> — 手动模式（自有域名：先 .panel url https://你的域名，再切 manual；完整步骤见仓库 README 域名配置说明）\n` +
+              `<code>${mainPrefix}panel tunnel fallback on</code> — 手动开启备选隧道 localhost.run（默认关）\n` +
+              `<code>${mainPrefix}panel tunnel fallback off</code> — 关闭备选隧道\n` +
               `<code>${mainPrefix}panel tunnel status</code> — 查看状态`,
             parseMode: "html",
           });

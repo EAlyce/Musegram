@@ -27,6 +27,7 @@ import {
   verifySessionToken,
   isPanelAdminUser,
   generateAppTokenSecret,
+  generateSessionSecret,
   buildAppPairingToken,
   verifyAppTokenSecret,
 } from "./auth";
@@ -42,6 +43,7 @@ import * as help from "./helpService";
 import * as tools from "./pluginToolsService";
 import type { PanelSession, PanelStatusSnapshot } from "./types";
 import { getMenuButtonState } from "./menuButton";
+import { getTunnelStatus, isFallbackTunnelActive } from "./cloudflareTunnel";
 import { readMergedLog } from "@utils/logFile";
 import { listWorkbenchTasks, workbenchFloodWaitLeft, effectivePriority } from "@utils/workbench";
 import { sampleSystemResources } from "./systemResources";
@@ -413,6 +415,8 @@ async function buildStatus(manual = false): Promise<PanelStatusSnapshot> {
     resources,
     workbench,
     workbenchFloodWait: workbenchFloodWaitLeft(),
+    tunnelKind: getTunnelStatus().kind,
+    fallbackTunnelEnabled: cfg.fallbackTunnelEnabled === true,
   };
 }
 
@@ -502,6 +506,14 @@ function appAuthRecordFail(ip: string): void {
   const arr = appAuthFails.get(ip) || [];
   arr.push(Date.now());
   appAuthFails.set(ip, arr);
+}
+
+function fallbackGuard(): ApiResult | null {
+  if (!isFallbackTunnelActive()) return null;
+  return {
+    status: 403,
+    body: { error: "当前为备选隧道 localhost.run，禁止生成/轮换 App Token 与修改敏感配置；请等待 Cloudflare 隧道恢复，或发 .panel tunnel fallback off 关闭备选隧道" },
+  };
 }
 
 async function routeApi(
@@ -605,12 +617,22 @@ async function routeApi(
   if (p === "/api/app-token" && (method === "GET" || method === "POST" || method === "DELETE")) {
     const gate = await isPanelAdminUser(session.userId);
     if (!gate.isOwner) return { status: 403, body: { error: "仅 Owner 可管理 App Token" } };
+    if (method === "GET" || method === "POST") {
+      const blocked = fallbackGuard();
+      if (blocked) return blocked;
+    }
     let cfg = await readPanelConfig();
     if (method === "DELETE") {
-      cfg = await updatePanelConfig({ appTokenSecret: "", appTokenCreatedAt: 0 });
+      cfg = await updatePanelConfig({ appTokenSecret: "", appTokenCreatedAt: 0, sessionSecret: generateSessionSecret() });
       return { status: 200, body: { configured: false } };
     }
-    if (method === "POST" || !cfg.appTokenSecret) {
+    if (method === "POST") {
+      cfg = await updatePanelConfig({
+        appTokenSecret: generateAppTokenSecret(),
+        appTokenCreatedAt: Date.now(),
+        sessionSecret: generateSessionSecret(),
+      });
+    } else if (!cfg.appTokenSecret) {
       cfg = await updatePanelConfig({
         appTokenSecret: generateAppTokenSecret(),
         appTokenCreatedAt: Date.now(),
@@ -960,6 +982,8 @@ async function routeApi(
         return { status: 200, body: await tools.sshStatus() };
       }
       if (method === "POST" && p === "/api/tools/ssh/passwd") {
+        const blocked = fallbackGuard();
+        if (blocked) return blocked;
         const body = await parseJsonBody(req);
         return { status: 200, body: await tools.sshChangePassword(String(body.password || "")) };
       }
@@ -1060,6 +1084,8 @@ async function routeApi(
     return { status: 200, body: await getProviderSnapshot(id) };
   }
   if (method === "PUT" && p.startsWith("/api/settings/")) {
+    const blocked = fallbackGuard();
+    if (blocked) return blocked;
     const id = decodeURIComponent(p.slice("/api/settings/".length));
     if (!(await visibleSettingsProvider(id))) {
       return { status: 404, body: { error: `未找到设置提供者: ${id}` } };
@@ -1082,6 +1108,8 @@ async function routeApi(
     };
   }
   if (method === "POST" && p === "/api/admins") {
+    const blocked = fallbackGuard();
+    if (blocked) return blocked;
     const gate = await isPanelAdminUser(session.userId);
     if (!gate.isOwner) {
       return { status: 403, body: { error: "仅 owner 可添加管理员" } };
@@ -1092,6 +1120,8 @@ async function routeApi(
     return { status: 200, body: { admins } };
   }
   if (method === "DELETE" && p.startsWith("/api/admins/")) {
+    const blocked = fallbackGuard();
+    if (blocked) return blocked;
     const gate = await isPanelAdminUser(session.userId);
     if (!gate.isOwner) {
       return { status: 403, body: { error: "仅 owner 可删除管理员" } };
@@ -1120,6 +1150,8 @@ async function routeApi(
         tunnelUrl: cfg.tunnelUrl,
         tunnelRunning: isTunnelRunning(),
         tunnelCurrentUrl: getTunnelUrl(),
+        tunnelKind: getTunnelStatus().kind,
+        fallbackTunnelEnabled: cfg.fallbackTunnelEnabled === true,
       },
     };
   }
@@ -1129,6 +1161,14 @@ async function routeApi(
       return { status: 403, body: { error: "仅 owner 可修改 panel 配置" } };
     }
     const body = await parseJsonBody(req);
+    if (isFallbackTunnelActive()) {
+      const keys = Object.keys(body);
+      const onlyDisableFallback = keys.length === 1 && keys[0] === "fallbackTunnelEnabled" && body.fallbackTunnelEnabled === false;
+      if (!onlyDisableFallback) {
+        const blocked = fallbackGuard();
+        if (blocked) return blocked;
+      }
+    }
     if (typeof body.botToken === "string" && body.botToken.includes("••••")) {
       delete body.botToken;
     }
@@ -1151,6 +1191,8 @@ async function routeApi(
         tunnelUrl: cfg.tunnelUrl,
         tunnelRunning: isTunnelRunning(),
         tunnelCurrentUrl: getTunnelUrl(),
+        tunnelKind: getTunnelStatus().kind,
+        fallbackTunnelEnabled: cfg.fallbackTunnelEnabled === true,
       },
     };
   }

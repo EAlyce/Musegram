@@ -168,21 +168,14 @@ export async function isPanelAdminUser(userId: number): Promise<{
   return { allowed: false, isOwner: false, reason: "非 panel 管理员" };
 }
 
-/* ===== App (APK) pairing token =====
- * The panel homepage shows an AES-256-GCM wrapped pairing token:
- *   mg1.<b64url(iv)>.<b64url(ciphertext+tag)>
- * plaintext JSON: { v:1, u: publicBaseUrl, s: appTokenSecret }
- * The wrap key is derived from a fixed app constant, so the wrap is
- * obfuscation against casual exposure (screenshots/logs), not a
- * substitute for secrecy: possession of the token = owner login.
- * Real protections: HTTPS transport, 256-bit random secret,
- * owner-only generation/rotation, rotate = instant revocation,
- * per-IP rate limit on the exchange endpoint.
- */
 const APP_PAIRING_KEY = crypto
   .createHash("sha256")
   .update("musegram-app-pairing-v1")
   .digest();
+
+export function generateSessionSecret(): string {
+  return crypto.randomBytes(32).toString("hex");
+}
 
 export function generateAppTokenSecret(): string {
   return b64url(crypto.randomBytes(32));

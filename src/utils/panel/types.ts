@@ -44,6 +44,7 @@ export interface PanelConfig {
   appTokenSecret: string;
   /** When the app pairing secret was generated (ms epoch, 0 = never). */
   appTokenCreatedAt: number;
+  fallbackTunnelEnabled: boolean;
 }
 
 export type PanelFieldType =
@@ -202,6 +203,8 @@ export interface PanelStatusSnapshot {
   /** 工作台队列窗口（主页）：Running/Pending/Waiting 任务，无任务为空数组 */
   workbench?: Array<Record<string, unknown>>;
   workbenchFloodWait?: number;
+  tunnelKind: "cloudflare" | "fallback" | null;
+  fallbackTunnelEnabled: boolean;
 }
 
 export interface TpmRemotePlugin {

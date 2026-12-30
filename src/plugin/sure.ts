@@ -121,27 +121,35 @@ async function handleAddDel(
     display = buildDisplay(uid, entity, !!(reply.fromId as any)?.userId);
   }
 
+  let warn = "";
   withSureDB((db) => {
     if (action === "add") db.add(uid, display);
     else db.del(uid);
+    if (action === "add" && db.lsChats().length === 0)
+      warn = `\n⚠️ 未设置对话白名单，sure 默认拒绝所有对话。请先在目标对话执行 <code>${mainPrefix}sure chat add</code> 设置对话白名单。`;
   });
-  sureCache.ts = 0; // 失效缓存
+  sureCache.ts = 0;
 
   await msg.edit({
-    text: `已${action === "add" ? "添加" : "删除"}: ${display}`,
+    text: `已${action === "add" ? "添加" : "删除"}: ${display}${warn}`,
     parseMode: "html",
   });
-  await msg.deleteWithDelay(5000);
+  if (!warn) await msg.deleteWithDelay(5000);
 }
 
 async function handleList(msg: Api.Message) {
   const users = withSureDB((db) => db.ls());
+  const chats = withSureDB((db) => db.lsChats());
+  const warn =
+    chats.length === 0
+      ? `\n⚠️ 未设置对话白名单，sure 默认拒绝所有对话。请先在目标对话执行 <code>${mainPrefix}sure chat add</code> 设置对话白名单。`
+      : "";
   if (users.length === 0) {
-    await msg.edit({ text: "当前没有任何用户" });
+    await msg.edit({ text: `当前没有任何用户${warn}`, parseMode: "html" });
     return;
   }
   await msg.edit({
-    text: `当前用户列表：\n${users.map((u) => "- " + u.username).join("\n")}`,
+    text: `当前用户列表：\n${users.map((u) => "- " + u.username).join("\n")}${warn}`,
     parseMode: "html",
   });
 }
@@ -196,7 +204,10 @@ async function handleChatAddDel(
 async function handleChatList(msg: Api.Message) {
   const chats = withSureDB((db) => db.lsChats());
   if (chats.length === 0) {
-    await msg.edit({ text: "⚠️ 未设置对话白名单, 所有对话中均可使用" });
+    await msg.edit({
+      text: `⚠️ 未设置对话白名单，sure 默认拒绝所有对话。请先在目标对话执行 <code>${mainPrefix}sure chat add</code> 设置对话白名单。`,
+      parseMode: "html",
+    });
     return;
   }
   await msg.edit({
@@ -277,7 +288,7 @@ class surePlugin extends Plugin {
     sureCache.ts = 0;
   }
 
-  description: string = `赋予其他用户以 bot 身份发送白名单消息(支持重定向)的权限（给全部命令权限用 sudo）\n<code>${mainPrefix}sure add (回复目标用户的消息或带上 uid/@username)</code> - 添加用户\n<code>${mainPrefix}sure del (回复目标用户的消息或带上 uid/@username)</code> - 删除用户\n<code>${mainPrefix}sure ls</code> - 列出所有用户\n\n⚠️ 若未设置对话白名单, 所有对话中均可使用\n<code>${mainPrefix}sure chat add (在当前对话中使用 或带上 id/@name)</code> - 添加对话到白名单\n<code>${mainPrefix}sure chat del (在当前对话中使用 或带上 id/@name)</code> - 从白名单删除对话\n<code>${mainPrefix}sure chat ls</code> - 列出对话白名单\n\n⚠️ 需设置消息白名单方可使用\n<code>${mainPrefix}sure msg add 消息(使用原始字符串, 即可包含空格)</code> - 添加消息白名单\n⚠️ 若以 <code>_command:</code> 开头, 认为此消息是命令, 即 <code>_command:/sb</code> 可匹配 <code>/sb</code> 和 <code>/sb uid</code>. 若设置了重定向为 <code>/spam</code>, 则会自动变成 <code>/spam</code> 和 <code>/spam uid</code>\n<code>${mainPrefix}sure msg redirect ID 重定向消息(使用原始字符串, 即可包含空格)</code> - 使用消息的 ID 为消息设置重定向(设置空即为清除重定向)\n<code>${mainPrefix}sure msg del ID</code> - 使用消息的 ID 从白名单删除消息\n<code>${mainPrefix}sure msg ls</code> - 列出消息白名单\n\n命中后以 bot 身份重发，触发消息 5 秒后删除。\n一个典型的使用场景:\n设置 <code>_command:/sb</code> 重定向到 <code>${mainPrefix}ban</code>, 然后给普通群成员权限, 他们发送 /sb 时, 会自动调用 <code>${mainPrefix}ban</code> 命令`;
+  description: string = `赋予其他用户以 bot 身份发送白名单消息(支持重定向)的权限（给全部命令权限用 sudo）\n<code>${mainPrefix}sure add (回复目标用户的消息或带上 uid/@username)</code> - 添加用户\n<code>${mainPrefix}sure del (回复目标用户的消息或带上 uid/@username)</code> - 删除用户\n<code>${mainPrefix}sure ls</code> - 列出所有用户\n\n⚠️ 未设置对话白名单时默认拒绝所有对话，须先设置对话白名单\n<code>${mainPrefix}sure chat add (在当前对话中使用 或带上 id/@name)</code> - 添加对话到白名单\n<code>${mainPrefix}sure chat del (在当前对话中使用 或带上 id/@name)</code> - 从白名单删除对话\n<code>${mainPrefix}sure chat ls</code> - 列出对话白名单\n\n⚠️ 需设置消息白名单方可使用\n<code>${mainPrefix}sure msg add 消息(使用原始字符串, 即可包含空格)</code> - 添加消息白名单\n⚠️ 若以 <code>_command:</code> 开头, 认为此消息是命令, 即 <code>_command:/sb</code> 可匹配 <code>/sb</code> 和 <code>/sb uid</code>. 若设置了重定向为 <code>/spam</code>, 则会自动变成 <code>/spam</code> 和 <code>/spam uid</code>\n<code>${mainPrefix}sure msg redirect ID 重定向消息(使用原始字符串, 即可包含空格)</code> - 使用消息的 ID 为消息设置重定向(设置空即为清除重定向)\n<code>${mainPrefix}sure msg del ID</code> - 使用消息的 ID 从白名单删除消息\n<code>${mainPrefix}sure msg ls</code> - 列出消息白名单\n\n命中后以 bot 身份重发，触发消息 5 秒后删除。\n一个典型的使用场景:\n设置 <code>_command:/sb</code> 重定向到 <code>${mainPrefix}ban</code>, 然后给普通群成员权限, 他们发送 /sb 时, 会自动调用 <code>${mainPrefix}ban</code> 命令`;
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
     sure: async (msg) => {
       const parts = msg.message.trim().split(/\s+/);
@@ -347,7 +358,7 @@ class surePlugin extends Plugin {
       if (!uid || !cid) return;
       if (!getSureIds().includes(uid)) return;
       const cids = getSureCids();
-      if (cids.length > 0 && !cids.includes(cid)) return;
+      if (cids.length === 0 || !cids.includes(cid)) return;
       const msgs = getSureMsgs();
       let replacedMsg = null;
       const matchedMsg = msgs.find((m) => {

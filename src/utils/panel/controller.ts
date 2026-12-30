@@ -17,22 +17,38 @@ import {
   unregisterPluginPanelAdapters,
   syncPluginPanelAdapters,
 } from "./settingsRegistry";
-import { startTunnel, stopTunnel, getTunnelUrl, isTunnelRunning, setTunnelUrlListener } from "./cloudflareTunnel";
+import { startTunnel, stopTunnel, getTunnelUrl, isTunnelRunning, setTunnelUrlListener, getTunnelStatus } from "./cloudflareTunnel";
 
 let providersReady = false;
 let tunnelListenerReady = false;
 
-/** 隧道新地址 -> 持久化 publicBaseUrl + 重绑菜单按钮（地址变化自动更新）。 */
+let lastTunnelKind: "cloudflare" | "fallback" | null = null;
+async function notifyOwnerTunnelSwitch(text: string): Promise<void> {
+  try {
+    const { getGlobalClient } = require("@utils/runtimeManager");
+    const client = await getGlobalClient();
+    await client.sendMessage("me", { message: text });
+  } catch (e) {
+    logger.warn("[panel] tunnel switch notify failed", e);
+  }
+}
 function ensureTunnelUrlListener(): void {
   if (tunnelListenerReady) return;
   tunnelListenerReady = true;
-  setTunnelUrlListener((url) => {
+  setTunnelUrlListener((url, kind) => {
     void (async () => {
       try {
         await updatePanelConfig({ tunnelUrl: url, publicBaseUrl: url });
         const cfg = await readPanelConfig();
         if (cfg.enabled) await applyMenuButton(getTelegrafInstance(), cfg);
         logger.info(`[panel] tunnel URL updated, menu button rebound: ${url}`);
+        if (kind === "fallback" && lastTunnelKind !== "fallback") {
+          logger.warn(`[panel] fallback tunnel active: ${url}`);
+          await notifyOwnerTunnelSwitch(`⚠️ 面板已切换到备选隧道 localhost.run：${url}\n备选隧道期间禁止生成/轮换 App Token 与修改敏感配置。关闭备选：.panel tunnel fallback off`);
+        } else if (kind === "cloudflare" && lastTunnelKind === "fallback") {
+          await notifyOwnerTunnelSwitch(`✅ 面板隧道已恢复 Cloudflare：${url}`);
+        }
+        lastTunnelKind = kind;
       } catch (e) {
         logger.warn("[panel] tunnel URL rebind failed", e);
       }
@@ -134,8 +150,12 @@ export async function applyPanelRuntimeFromConfig(): Promise<{
       if (effectiveTunnel === "cloudflare") {
         // Reuse a live tunnel: restarting it changes the public URL and
         // kills the open mini-app page. Only start when not running.
-        if (isTunnelRunning() && getTunnelUrl()) {
-          logger.info(`[panel] Cloudflare Tunnel ready: ${getTunnelUrl()}`);
+        if (isTunnelRunning() && getTunnelUrl() && getTunnelStatus().kind === "fallback" && !cfg.fallbackTunnelEnabled) {
+          stopTunnel();
+          void startTunnelRobust(getHttpMeta()?.port || cfg.bindPort || 8787);
+          warnings.push("⏳ 备选隧道已关闭，Cloudflare 隧道后台启动中");
+        } else if (isTunnelRunning() && getTunnelUrl()) {
+          logger.info(`[panel] Tunnel ready (${getTunnelStatus().kind}): ${getTunnelUrl()}`);
         } else {
           // 隧道启动放后台：此前 await 隧道重试曾把全量重载拖到 80s+。
           // URL 就绪后 tunnel listener 自动持久化并重绑菜单按钮。

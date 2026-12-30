@@ -27,6 +27,7 @@ import {
   removeRegisteredSource,
   fetchAndValidateSource,
   hashContent,
+  isHighRiskPlugin,
   type PluginCatalog,
   type InstallOutcome,
 } from "@utils/pluginCatalog";
@@ -122,6 +123,7 @@ function formatInstallOutcome(outcome: InstallOutcome): string {
       `[第三方] 来源: ${outcome.sourceName}${outcome.author ? ` · 作者: ${outcome.author}` : ""}${perms}`,
     );
   }
+  if (outcome.risk === "high") lines.push(`⚠️ 高危插件（risk=high）`);
   if (outcome.warning) lines.push(`⚠️ ${outcome.warning}`);
   return lines.join("\n");
 }
@@ -346,7 +348,11 @@ async function lifecycleDelay(ms: number, label: string): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function installRemotePlugin(plugin: string, msg: Api.Message) {
+async function installRemotePlugin(
+  plugin: string,
+  msg: Api.Message,
+  confirmHighRisk = false,
+) {
   const statusMsg = await sendOrEditMessage(msg, `正在安装插件 ${plugin}...`);
   const { catalog, origin } = await getPluginCatalog();
   if (Object.keys(catalog).length === 0 && !fs.existsSync(path.join(process.cwd(), "plugins-available", `${plugin}.ts`))) {
@@ -354,7 +360,9 @@ async function installRemotePlugin(plugin: string, msg: Api.Message) {
     return;
   }
   try {
-    const outcome = await installPluginByName(plugin, catalog);
+    const outcome = await installPluginByName(plugin, catalog, {
+      confirmHighRisk,
+    });
     await recordInstalledPlugin(plugin, catalog);
     const offlineNote =
       origin === "local"
@@ -365,9 +373,12 @@ async function installRemotePlugin(plugin: string, msg: Api.Message) {
       formatInstallOutcome(outcome) + offlineNote,
     );
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
     await sendOrEditMessage(
       statusMsg,
-      error instanceof Error ? error.message : String(error),
+      isHighRiskPlugin(plugin, catalog[plugin]) && !confirmHighRisk
+        ? `⚠️ 插件 ${plugin} 为高危插件（risk=high），未安装。\n二次确认安装请再发: ${mainPrefix}tpm i ${plugin} -f`
+        : message,
     );
   }
 }
@@ -381,14 +392,26 @@ async function installAllPlugins(msg: Api.Message) {
       await sendOrEditMessage(statusMsg, "❌ 无法获取远程插件库（官方和自定义源均失败）");
       return;
     }
-    await installPluginBatch(plugins, catalog, statusMsg);
+    const skippedHighRisk = plugins.filter((name) =>
+      isHighRiskPlugin(name, catalog[name]),
+    );
+    const targets = plugins.filter(
+      (name) => !isHighRiskPlugin(name, catalog[name]),
+    );
+    await installPluginBatch(targets, catalog, statusMsg, {
+      skippedHighRisk,
+    });
   } catch (error) {
     await sendOrEditMessage(statusMsg, `❌ 批量安装失败: ${error}`);
     console.error("[TPM] 批量安装插件失败:", error);
   }
 }
 
-async function installMultiplePlugins(pluginNames: string[], msg: Api.Message) {
+async function installMultiplePlugins(
+  pluginNames: string[],
+  msg: Api.Message,
+  confirmHighRisk = false,
+) {
   if (pluginNames.length === 0) {
     await sendOrEditMessage(msg, "❌ 未提供要安装的插件名称");
     return;
@@ -402,7 +425,9 @@ async function installMultiplePlugins(pluginNames: string[], msg: Api.Message) {
       await sendOrEditMessage(statusMsg, "❌ 无法获取远程插件库");
       return;
     }
-    await installPluginBatch(pluginNames, catalog, statusMsg);
+    await installPluginBatch(pluginNames, catalog, statusMsg, {
+      confirmHighRisk,
+    });
   } catch (error) {
     await sendOrEditMessage(statusMsg, `❌ 批量安装失败: ${error}`);
     console.error("[TPM] 批量安装插件失败:", error);
@@ -413,6 +438,7 @@ async function installPluginBatch(
   pluginNames: string[],
   catalog: PluginCatalog,
   statusMsg: Api.Message,
+  opts?: { confirmHighRisk?: boolean; skippedHighRisk?: string[] },
 ): Promise<void> {
   const totalPlugins = pluginNames.length;
   let installedCount = 0;
@@ -439,7 +465,9 @@ async function installPluginBatch(
           { parseMode: "html" },
         );
       }
-      const outcome = await installPluginByName(pluginName, catalog);
+      const outcome = await installPluginByName(pluginName, catalog, {
+        confirmHighRisk: opts?.confirmHighRisk,
+      });
       await recordInstalledPlugin(pluginName, catalog);
       if (outcome.backupPath) {
         backupNotes.push(`${pluginName} [第三方] 备份: ${outcome.backupPath}`);
@@ -467,6 +495,9 @@ async function installPluginBatch(
         ? `\n• ... 还有 ${failedPlugins.length - 5} 个失败`
         : "";
     resultMsg += `\n\n❌ <b>失败列表:</b>\n• ${failedList}${moreFailures}`;
+  }
+  if (opts?.skippedHighRisk?.length) {
+    resultMsg += `\n\n⚠️ <b>已跳过高危插件（risk=high）:</b>\n• ${opts.skippedHighRisk.map(htmlEscape).join("\n• ")}\n单独安装需二次确认: <code>${mainPrefix}tpm i 插件名 -f</code>`;
   }
   if (disabledNames.length > 0) {
     resultMsg += `\n\n⏸ <b>已安装未启用（自动类，禁止默认启用）:</b>\n• ${disabledNames.slice(0, 10).map(htmlEscape).join("\n• ")}\n逐个启用: <code>${mainPrefix}tpm enable 插件名</code>`;
@@ -564,14 +595,17 @@ async function installPlugin(args: string[], msg: Api.Message) {
       await sendOrEditMessage(msg, "请回复某个插件文件或提供 tpm 包名");
     }
   } else {
-    const pluginNames = args.slice(1);
+    const confirmHighRisk = args.includes("-f") || args.includes("--force");
+    const pluginNames = args
+      .slice(1)
+      .filter((name) => name !== "-f" && name !== "--force");
 
     if (pluginNames.length === 1 && pluginNames[0] === "all") {
       await installAllPlugins(msg);
     } else if (pluginNames.length === 1) {
-      await installRemotePlugin(pluginNames[0], msg);
+      await installRemotePlugin(pluginNames[0], msg, confirmHighRisk);
     } else {
-      await installMultiplePlugins(pluginNames, msg);
+      await installMultiplePlugins(pluginNames, msg, confirmHighRisk);
     }
   }
 }
@@ -852,8 +886,13 @@ async function search(msg: Api.Message) {
         : state.localVersion
           ? ` v${state.localVersion}`
           : "";
-      const thirdPartyTag = state.thirdParty ? " [第三方]" : "";
-      pluginLines.push(`${status} ${nameTag}${thirdPartyTag}${versionTag} - ${highlightedDesc}`);
+      const thirdPartyTag = state.modified
+        ? " [已修改/第三方]"
+        : state.thirdParty
+          ? " [第三方]"
+          : "";
+      const riskTag = isHighRiskPlugin(plugin, pluginData) ? " [高危]" : "";
+      pluginLines.push(`${status} ${nameTag}${thirdPartyTag}${riskTag}${versionTag} - ${highlightedDesc}`);
       
       if (allowCodeTag) {
         entityMgr.add('code');
@@ -876,7 +915,7 @@ async function search(msg: Api.Message) {
 
     const installTip = `\n💡 <b>快捷操作:</b>\n` +
       `• <code>${mainPrefix}tpm i [名称1] [名称2 ...]</code> 安装/批量安装\n` +
-      `• <code>${mainPrefix}tpm i all</code> 全部安装\n` +
+      `• <code>${mainPrefix}tpm i all</code> 全部安装（跳过高危）\n` +
       `• <code>${mainPrefix}tpm update</code> 更新已装\n` +
       `• <code>${mainPrefix}tpm ls</code> 查看记录\n` +
       `• <code>${mainPrefix}tpm rm [名称]</code> 卸载\n` +
@@ -953,7 +992,7 @@ async function showPluginRecords(msg: Api.Message, verbose?: boolean) {
       const allowCodeTag = entityMgr.canAdd('code');
       
       const state = getPluginState(p.name, catalog);
-      const stateTag = `${state.thirdParty ? " [第三方]" : ""}${state.localVersion ? ` v${state.localVersion}` : ""}${state.hasUpdate ? ` (远程 v${state.remoteVersion}，有更新)` : ""}`;
+      const stateTag = `${state.modified ? " [已修改/第三方]" : state.thirdParty ? " [第三方]" : ""}${state.risk === "high" ? " [高危]" : ""}${state.localVersion ? ` v${state.localVersion}` : ""}${state.hasUpdate ? ` (远程 v${state.remoteVersion}，有更新)` : ""}`;
       if (verbose) {
         const updateTime = new Date(p._updatedAt).toLocaleString("zh-CN");
         const desc = p.desc ? `\n📝 ${htmlEscape(p.desc)}` : "";
@@ -983,7 +1022,12 @@ async function showPluginRecords(msg: Api.Message, verbose?: boolean) {
       const localState = getPluginState(name, catalog);
       const nameTag =
         (allowCodeTag ? codeTag(name) : htmlEscape(name)) +
-        (localState.thirdParty ? " [第三方]" : "") +
+        (localState.modified
+          ? " [已修改/第三方]"
+          : localState.thirdParty
+            ? " [第三方]"
+            : "") +
+        (localState.risk === "high" ? " [高危]" : "") +
         (localState.localVersion ? ` v${localState.localVersion}` : "");
       
       if (verbose) {
@@ -1124,7 +1168,7 @@ export async function updateAllPlugins(
           skipCount++;
           if (stateBefore.thirdParty) {
             thirdPartyLines.push(
-              `${pluginName} [第三方]${stateBefore.localVersion ? ` v${stateBefore.localVersion}` : ""}：无更高远程版本，未覆盖${force ? "" : `（强制恢复官方版: ${mainPrefix}tpm update ${pluginName} -f）`}`,
+              `${pluginName} ${stateBefore.modified ? "[已修改/第三方]" : "[第三方]"}${stateBefore.localVersion ? ` v${stateBefore.localVersion}` : ""}：未覆盖${force ? "" : `（强制恢复官方版: ${mainPrefix}tpm update ${pluginName} -f）`}`,
             );
           }
           continue;
@@ -1358,7 +1402,8 @@ class TpmPlugin extends Plugin {
 <b>⬇️ 安装插件:</b>
 • <code>${mainPrefix}tpm i [插件名]</code> (别名: <code>install</code>) - 安装单个插件
 • <code>${mainPrefix}tpm i [插件名1] [插件名2]</code> - 安装多个插件
-• <code>${mainPrefix}tpm i all</code> - 一键安装全部远程插件
+• <code>${mainPrefix}tpm i all</code> - 一键安装全部远程插件（跳过高危插件并列出）
+• <code>${mainPrefix}tpm i [高危插件名] -f</code> - 二次确认安装单个高危插件
 • <code>${mainPrefix}tpm i</code> (回复插件文件) - 安装本地插件文件
 • <code>${mainPrefix}tpm enable [插件名]</code> - 启用插件（自动监听/定时类插件安装后默认关闭，必须用此指令或面板按钮启用；内置插件同样适用）
 • <code>${mainPrefix}tpm disable [插件名]</code> - 停用插件（文件保留）

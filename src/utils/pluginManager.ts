@@ -28,7 +28,6 @@ type ClientEventBuilder = NonNullable<Parameters<MusegramRuntime["client"]["remo
 
 type MessageWithText = Api.Message & {
   text?: string;
-  savedPeerId?: unknown;
 };
 
 type MutableMessageWithText = MessageWithText & {
@@ -672,6 +671,19 @@ const pluginsReady = new Promise<void>((resolve) => {
   pluginsReadyResolve = resolve;
 });
 
+function isOwnerCommandMessage(msg: Api.Message): boolean {
+  if (msg.out) return true;
+  if (msg.fwdFrom) return false;
+  const peer = msg.peerId as any;
+  if (!peer || peer.channelId != null || peer.chatId != null) return false;
+  const peerUserId = peer.userId?.toString();
+  const meId = tryGetCurrentRuntime()?.meId;
+  if (!peerUserId || !meId || peerUserId !== String(meId)) return false;
+  const from = msg.fromId as any;
+  if (from && from.userId?.toString() !== String(meId)) return false;
+  return true;
+}
+
 /** 工作台交互指令道 handler：同进程用内存消息，重启恢复靠 payload 取回原消息。 */
 registerWorkbenchHandler("command", async (task: WorkbenchTask) => {
   await Promise.race([
@@ -690,6 +702,7 @@ registerWorkbenchHandler("command", async (task: WorkbenchTask) => {
     if (!msg) throw new Error(`原指令消息已不存在（chat=${payload.chatId} msg=${payload.msgId}）`);
     console.log(`[WORKBENCH] 恢复指令任务 ${task.id} .${payload.cmd}，已取回原消息执行`);
   }
+  if (!isOwnerCommandMessage(msg)) throw new Error(`原指令消息非主人本人发送，拒绝执行（chat=${payload.chatId} msg=${payload.msgId}）`);
   const ok = await dispatchCommandPlugin({
     cmd: String(payload.cmd),
     msg,
@@ -711,6 +724,7 @@ async function dealCommandPluginWithMessage(param: {
   trigger?: Api.Message;
 }): Promise<boolean> {
   const { cmd, msg } = param;
+  if (!isOwnerCommandMessage(msg)) return false;
   if (!getPluginEntry(cmd)) return false;
   const chatId = msg.chatId ? msg.chatId.toString() : "";
   // 编辑后重发的指令是新一次执行意图：幂等键带 editDate，避免命中已完成任务被吞
@@ -818,13 +832,11 @@ async function dealCommandPlugin(
   event: NewMessageEvent | EditedMessageEvent
 ): Promise<void> {
   const msg = event.message;
-  const savedMessage = (msg as MessageWithText).savedPeerId;
-  if (msg.out || savedMessage) {
-    const cmd = getCommandFromMessage(msg);
-    if (cmd) {
-      const isEdited = event instanceof EditedMessageEvent;
-      await dealCommandPluginWithMessage({ cmd, msg, isEdited });
-    }
+  if (!isOwnerCommandMessage(msg)) return;
+  const cmd = getCommandFromMessage(msg);
+  if (cmd) {
+    const isEdited = event instanceof EditedMessageEvent;
+    await dealCommandPluginWithMessage({ cmd, msg, isEdited });
   }
 }
 

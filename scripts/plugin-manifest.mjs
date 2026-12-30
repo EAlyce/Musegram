@@ -15,13 +15,34 @@ import fs from "fs";
 import path from "path";
 import { createHash } from "crypto";
 import { fileURLToPath } from "url";
+import { execFileSync } from "child_process";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const AVAILABLE_DIR = path.join(ROOT, "plugins-available");
 const MANIFEST_PATH = path.join(ROOT, "plugins.json");
 const README_PATH = path.join(ROOT, "README.md");
-const RAW_BASE =
-  "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins-available";
+const RAW_PREFIX = "https://raw.githubusercontent.com/EAlyce/Musegram";
+const PINNED_URL_RE =
+  /^https:\/\/raw\.githubusercontent\.com\/EAlyce\/Musegram\/([0-9a-f]{40})\/plugins-available\/([A-Za-z0-9][A-Za-z0-9_\-]*)\.ts$/;
+const HIGH_RISK_PLUGIN_NAMES = new Set([
+  "aban",
+  "acron",
+  "clean",
+  "clean_member",
+  "da",
+  "dme",
+  "exec",
+  "git",
+  "keyword",
+  "openlist",
+  "pmcaptcha",
+  "shift",
+  "speedtest",
+  "ssh",
+  "sub",
+  "warp",
+]);
+const PLUGIN_RISKS = new Set(["low", "medium", "high"]);
 const VERSION_RE = /^\/\/ @musegram-plugin-version:\s*(\d+\.\d+\.\d+)\s*$/m;
 const DEFAULT_VERSION = "1.0.0";
 
@@ -108,14 +129,89 @@ function bumpVersion(version, level) {
   return `${major}.${minor}.${patch + 1}`;
 }
 
+let cachedHead;
+function gitHead() {
+  if (cachedHead !== undefined) return cachedHead;
+  try {
+    const head = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: ROOT,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    cachedHead = /^[0-9a-f]{40}$/.test(head) ? head : null;
+  } catch {
+    cachedHead = null;
+  }
+  return cachedHead;
+}
+
+function resolvePin(oldEntry) {
+  const head = gitHead();
+  if (head) return head;
+  const match = String(oldEntry?.url || "").match(PINNED_URL_RE);
+  if (match) return match[1];
+  throw new Error("无法取得 git HEAD，拒绝生成未固定 commit 的插件 URL");
+}
+
+function warnIfPluginsDirty() {
+  try {
+    const dirty = execFileSync(
+      "git",
+      ["status", "--porcelain", "--", "plugins-available"],
+      { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+    ).trim();
+    if (dirty) {
+      console.warn(
+        "plugins-available 有未提交改动：URL 固定为当前 HEAD，先提交插件改动，再重新运行 generate 固定新 commit 后提交 plugins.json，否则下载哈希校验会拒绝",
+      );
+    }
+  } catch {}
+}
+
+function mergeHashHistory(oldEntry, version, hash) {
+  const merged = {};
+  const add = (v, hashes) => {
+    if (!/^\d+\.\d+\.\d+$/.test(v || "")) return;
+    const list = (Array.isArray(hashes) ? hashes : [hashes]).filter(
+      (x) => typeof x === "string" && /^[0-9a-f]{64}$/.test(x),
+    );
+    if (!list.length) return;
+    merged[v] = merged[v] || [];
+    for (const item of list) {
+      if (!merged[v].includes(item) && merged[v].length < 50) merged[v].push(item);
+    }
+  };
+  if (oldEntry?.hashHistory && typeof oldEntry.hashHistory === "object") {
+    for (const [v, hashes] of Object.entries(oldEntry.hashHistory)) add(v, hashes);
+  }
+  add(oldEntry?.version, oldEntry?.sha256);
+  add(version, hash);
+  const sorted = {};
+  const compare = (a, b) => {
+    const pa = a.split(".").map(Number);
+    const pb = b.split(".").map(Number);
+    return pa[0] - pb[0] || pa[1] - pb[1] || pa[2] - pb[2];
+  };
+  for (const v of Object.keys(merged).sort(compare)) sorted[v] = merged[v];
+  return sorted;
+}
+
 function buildEntry(name, content, version, oldEntry) {
   const desc = cleanDesc(oldEntry?.desc) || descFromSource(content);
+  const hash = sha256(content);
+  const risk = HIGH_RISK_PLUGIN_NAMES.has(name)
+    ? "high"
+    : PLUGIN_RISKS.has(oldEntry?.risk)
+      ? oldEntry.risk
+      : "medium";
   return {
     version,
     desc,
-    sha256: sha256(content),
+    sha256: hash,
+    risk,
+    hashHistory: mergeHashHistory(oldEntry, version, hash),
     source: "official",
-    url: `${RAW_BASE}/${name}.ts`,
+    url: `${RAW_PREFIX}/${resolvePin(oldEntry)}/plugins-available/${name}.ts`,
   };
 }
 
@@ -172,6 +268,7 @@ function generate() {
     }
     manifest[name] = buildEntry(name, content, ensured.version, old[name]);
   }
+  warnIfPluginsDirty();
   const sorted = writeManifest(manifest);
   const readmeChanged = refreshReadme(sorted);
   console.log(
@@ -203,8 +300,34 @@ function check() {
       errors.push(`${name}: sha256 mismatch (run generate or bump)`);
     if (entry.source !== "official")
       errors.push(`${name}: source must be "official", got ${entry.source}`);
-    if (entry.url !== `${RAW_BASE}/${name}.ts`)
-      errors.push(`${name}: url must be ${RAW_BASE}/${name}.ts, got ${entry.url}`);
+    if (!PLUGIN_RISKS.has(entry.risk))
+      errors.push(`${name}: risk must be low/medium/high, got ${entry.risk}`);
+    if (HIGH_RISK_PLUGIN_NAMES.has(name) && entry.risk !== "high")
+      errors.push(`${name}: high-risk plugin must have risk "high"`);
+    const history =
+      entry.hashHistory && typeof entry.hashHistory === "object"
+        ? entry.hashHistory
+        : null;
+    if (!history) {
+      errors.push(`${name}: hashHistory missing`);
+    } else {
+      for (const [v, hashes] of Object.entries(history)) {
+        if (!/^\d+\.\d+\.\d+$/.test(v))
+          errors.push(`${name}: hashHistory version ${v} is not SemVer`);
+        const list = Array.isArray(hashes) ? hashes : [hashes];
+        if (!list.length || list.some((x) => !/^[0-9a-f]{64}$/.test(x || "")))
+          errors.push(`${name}: hashHistory[${v}] must contain sha256 hashes`);
+      }
+      const current = history[entry.version];
+      const currentList = Array.isArray(current) ? current : [current];
+      if (!currentList.includes(entry.sha256))
+        errors.push(`${name}: hashHistory must include current version sha256`);
+    }
+    const pinned = String(entry.url || "").match(PINNED_URL_RE);
+    if (!pinned || pinned[2] !== name)
+      errors.push(
+        `${name}: url must pin a 40-char commit, got ${entry.url}`,
+      );
     if (typeof entry.desc !== "string") errors.push(`${name}: desc must be a string`);
   }
   for (const name of manifestNames) {
@@ -253,6 +376,7 @@ function bump(name, level = "patch") {
   content = setVersionHeader(ensured.content, nextVersion);
   fs.writeFileSync(file, content, "utf8");
   manifest[name] = buildEntry(name, content, nextVersion, manifest[name]);
+  warnIfPluginsDirty();
   const sorted = writeManifest(manifest);
   refreshReadme(sorted);
   console.log(`${name}: ${ensured.version} -> ${nextVersion} (${level}), sha256 refreshed`);

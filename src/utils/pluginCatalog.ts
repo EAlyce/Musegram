@@ -31,11 +31,45 @@ export const OFFICIAL_INDEX_URL =
   process.env.MUSEGRAM_PLUGINS_INDEX_URL ||
   "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins.json";
 
+export type PluginRisk = "low" | "medium" | "high";
+
+export const HIGH_RISK_PLUGIN_NAMES = new Set([
+  "aban",
+  "acron",
+  "clean",
+  "clean_member",
+  "da",
+  "dme",
+  "exec",
+  "git",
+  "keyword",
+  "openlist",
+  "pmcaptcha",
+  "shift",
+  "speedtest",
+  "ssh",
+  "sub",
+  "warp",
+]);
+
+export function isHighRiskPlugin(
+  name: string,
+  entry?: Pick<CatalogEntry, "risk" | "permissions"> | null,
+): boolean {
+  return (
+    entry?.risk === "high" ||
+    HIGH_RISK_PLUGIN_NAMES.has(name) ||
+    !!entry?.permissions?.some((x) => x === "exec" || x === "credentials")
+  );
+}
+
 export interface CatalogEntry {
   url: string;
   desc?: string;
   version?: string;
   sha256?: string;
+  risk?: PluginRisk;
+  hashHistory?: Record<string, string[]>;
   /** "official" for the single-repo manifest; anything else is third-party. */
   source?: string;
   /** Owning source id ("official" or a third-party source id). */
@@ -99,6 +133,8 @@ export interface PluginState {
   localVersion: string | null;
   remoteVersion: string | null;
   thirdParty: boolean;
+  modified: boolean;
+  risk?: PluginRisk;
   hasUpdate: boolean;
   inCatalog: boolean;
 }
@@ -120,6 +156,7 @@ export interface InstallOutcome {
   version: string | null;
   remoteVersion: string | null;
   thirdParty: boolean;
+  risk?: PluginRisk;
   /** Set when a third-party / locally modified copy was backed up first. */
   backupPath?: string;
   /** Non-fatal notes, e.g. legacy manifest without a hash to verify. */
@@ -287,14 +324,52 @@ export function readLocalManifest(): PluginCatalog {
   }
 }
 
-/** Refresh one entry of the local manifest after a remote download. */
+export function mergeHashHistory(
+  ...sources: Array<Record<string, string | string[]> | undefined>
+): Record<string, string[]> {
+  const merged: Record<string, string[]> = {};
+  for (const source of sources) {
+    if (!source || typeof source !== "object" || Array.isArray(source)) continue;
+    for (const [version, hashes] of Object.entries(source)) {
+      if (!SEMVER_RE.test(version)) continue;
+      const list = (Array.isArray(hashes) ? hashes : [hashes]).filter(
+        (x): x is string =>
+          typeof x === "string" && SHA256_RE.test(x.toLowerCase()),
+      );
+      if (!list.length) continue;
+      const target = merged[version] || (merged[version] = []);
+      for (const hash of list) {
+        const normalized = hash.toLowerCase();
+        if (!target.includes(normalized) && target.length < 50) {
+          target.push(normalized);
+        }
+      }
+    }
+  }
+  const sorted: Record<string, string[]> = {};
+  for (const version of Object.keys(merged).sort(compareVersions)) {
+    sorted[version] = merged[version];
+  }
+  return sorted;
+}
+
 export function syncLocalManifestEntry(name: string, entry: CatalogEntry): void {
   try {
     const manifest = readLocalManifest();
+    const previous = manifest[name];
+    const hashHistory = mergeHashHistory(
+      previous?.hashHistory,
+      entry.hashHistory,
+      entry.version && entry.sha256
+        ? { [entry.version]: [entry.sha256] }
+        : undefined,
+    );
     manifest[name] = {
       version: entry.version,
-      desc: entry.desc || manifest[name]?.desc || "",
+      desc: entry.desc || previous?.desc || "",
       sha256: entry.sha256,
+      risk: entry.risk || previous?.risk,
+      hashHistory: Object.keys(hashHistory).length ? hashHistory : undefined,
       source: entry.source || "official",
       url: entry.url,
     };
@@ -709,11 +784,10 @@ export function validateSourceManifest(
       typeof raw.sha256 === "string" && SHA256_RE.test(raw.sha256.toLowerCase())
         ? raw.sha256.toLowerCase()
         : undefined;
-    if (!sha256 && !legacy) {
-      warnings.push(`${name}: sha256 缺失或不合规，已剔除`);
+    if (!sha256) {
+      warnings.push(`${name}: sha256 缺失或不合规，已剔除，拒绝下载`);
       continue;
     }
-    if (!sha256) warnings.push(`${name}: 缺少 sha256，下载时无法校验哈希`);
     if (raw.source === "official" && !opts.official) {
       warnings.push(`${name}: 第三方条目自称 official，已改判第三方`);
     }
@@ -722,11 +796,40 @@ export function validateSourceManifest(
           (PLUGIN_PERMISSIONS as readonly string[]).includes(x),
         )
       : undefined;
+    const declaredRisk: PluginRisk | undefined = ["low", "medium", "high"].includes(
+      raw.risk,
+    )
+      ? raw.risk
+      : undefined;
+    if (raw.risk !== undefined && !declaredRisk) {
+      warnings.push(`${name}: risk 不合规，已按权限与插件名推导`);
+    }
+    const risk: PluginRisk =
+      declaredRisk === "high" ||
+      HIGH_RISK_PLUGIN_NAMES.has(name) ||
+      permissions?.some((x: string) => x === "exec" || x === "credentials")
+        ? "high"
+        : declaredRisk ||
+          (permissions?.some(
+            (x: string) => x === "telegram-admin" || x === "filesystem",
+          )
+            ? "medium"
+            : legacy
+              ? "medium"
+              : "low");
+    const hashHistory = mergeHashHistory(
+      raw.hashHistory && typeof raw.hashHistory === "object"
+        ? raw.hashHistory
+        : undefined,
+      version ? { [version]: [sha256] } : undefined,
+    );
     plugins[name] = {
       url,
       desc: cleanManifestDesc(raw.desc),
       version,
       sha256,
+      risk,
+      hashHistory: Object.keys(hashHistory).length ? hashHistory : undefined,
       source: opts.official ? "official" : "third-party",
       sourceId: meta.id,
       sourceName: meta.name,
@@ -942,51 +1045,56 @@ export function getPluginState(name: string, catalog: PluginCatalog): PluginStat
     ? classifyPluginSource(localContent)
     : { auto: false, kinds: [] as string[] };
 
+  const officialEntry =
+    !!entry && (!entry.source || entry.source === "official");
+  const knownHashes = new Set<string>();
+  if (officialEntry) {
+    if (entry.sha256) knownHashes.add(entry.sha256.toLowerCase());
+    for (const hashes of Object.values(entry.hashHistory || {})) {
+      for (const hash of hashes) knownHashes.add(hash.toLowerCase());
+    }
+  }
   let thirdParty = false;
+  let modified = false;
   if (disabledContent !== null && enabledContent === null) {
-    thirdParty = !entry || (!!entry.source && entry.source !== "official");
+    if (!entry || !officialEntry) {
+      thirdParty = true;
+    } else if (!knownHashes.has(hashContent(disabledContent))) {
+      thirdParty = true;
+      modified = true;
+    }
   }
   if (enabledContent !== null) {
-    if (!entry || (entry.source && entry.source !== "official")) {
+    if (!entry || !officialEntry) {
       thirdParty = true;
-    } else if (!matchesOfficialBody) {
-      const localHash = hashContent(enabledContent);
-      if (
-        entry.sha256 &&
-        localHash !== entry.sha256 &&
-        (!enabledVersion || compareVersions(enabledVersion, remoteVersion) === 0)
-      ) {
-        // Same version as the manifest but different content: modified.
-        thirdParty = true;
-      } else if (
-        availableContent !== null &&
-        enabledVersion &&
-        availableVersion === enabledVersion &&
-        stripHeader(enabledContent) !== stripHeader(availableContent)
-      ) {
-        // Same version as the official available copy but different body:
-        // a locally modified older version awaiting update. Back it up
-        // before the update overwrites it.
-        thirdParty = true;
-      } else if (enabledVersion) {
-        // Local manifest still records the enabled version: hash mismatch
-        // against it means the enabled copy was modified.
-        const localEntry = readLocalManifest()[name];
-        if (
-          localEntry?.version === enabledVersion &&
-          localEntry.sha256 &&
-          localHash !== localEntry.sha256
-        ) {
-          thirdParty = true;
-        }
-      }
+    } else if (
+      !matchesOfficialBody &&
+      !knownHashes.has(hashContent(enabledContent))
+    ) {
+      thirdParty = true;
+      modified = true;
+    }
+  }
+  if (
+    enabledContent === null &&
+    disabledContent === null &&
+    availableContent !== null
+  ) {
+    if (!entry) {
+      thirdParty = true;
+    } else if (
+      officialEntry &&
+      !knownHashes.has(hashContent(availableContent))
+    ) {
+      thirdParty = true;
+      modified = true;
     }
   }
 
   const hasUpdate =
     (enabledContent !== null || disabledContent !== null) &&
     !!remoteVersion &&
-    compareVersions(remoteVersion, localVersion) > 0;
+    (compareVersions(remoteVersion, localVersion) > 0 || modified);
 
   return {
     name,
@@ -998,6 +1106,8 @@ export function getPluginState(name: string, catalog: PluginCatalog): PluginStat
     localVersion,
     remoteVersion,
     thirdParty,
+    modified,
+    risk: entry?.risk || (HIGH_RISK_PLUGIN_NAMES.has(name) ? "high" : undefined),
     hasUpdate,
     inCatalog: !!entry,
   };
@@ -1046,6 +1156,9 @@ export async function downloadVerifiedPlugin(
   entry: CatalogEntry,
 ): Promise<{ content: string; warning?: string }> {
   if (!entry?.url) throw new Error(`未找到插件 ${name} 的远程资源`);
+  if (!entry.sha256 || !SHA256_RE.test(entry.sha256.toLowerCase())) {
+    throw new Error(`插件 ${name} 清单未声明有效 sha256，已拒绝下载`);
+  }
   if (!isHttpsUrl(normalizeGithubUrl(entry.url))) {
     throw new Error(`插件 ${name} 的下载地址不是合法 HTTPS 直链，已拒绝`);
   }
@@ -1056,13 +1169,10 @@ export async function downloadVerifiedPlugin(
   if (Buffer.byteLength(res.data, "utf8") > MAX_PLUGIN_FILE_BYTES) {
     throw new Error(`插件 ${name} 文件超过 ${MAX_PLUGIN_FILE_BYTES / 1024 / 1024} MB 上限，已拒绝`);
   }
-  if (entry.sha256) {
-    if (hashContent(res.data) !== entry.sha256.toLowerCase()) {
-      throw new Error(`插件 ${name} 哈希校验失败，下载内容与清单不一致，已拒绝写入`);
-    }
-    return { content: res.data };
+  if (hashContent(res.data) !== entry.sha256.toLowerCase()) {
+    throw new Error(`插件 ${name} 哈希校验失败，下载内容与清单不一致，已拒绝写入`);
   }
-  return { content: res.data, warning: "清单未声明 sha256，未校验哈希" };
+  return { content: res.data };
 }
 
 /**
@@ -1084,6 +1194,7 @@ export async function downloadVerifiedPlugin(
 export async function installPluginByName(
   name: string,
   catalog: PluginCatalog,
+  opts?: { confirmHighRisk?: boolean },
 ): Promise<InstallOutcome> {
   if (!isValidPluginName(name)) throw new Error(`非法插件名: ${name}`);
   if (isBuiltinPlugin(name)) {
@@ -1096,6 +1207,16 @@ export async function installPluginByName(
   const disabledPath = disabledPluginPath(name);
   const availablePath = availablePluginPath(name);
   const wasEnabled = state.enabled;
+  if (
+    entry &&
+    isHighRiskPlugin(name, entry) &&
+    !state.enabled &&
+    !opts?.confirmHighRisk
+  ) {
+    throw new Error(
+      `插件 ${name} 为高危插件（risk=high），未安装；单独安装需二次确认，请用 tpm i ${name} -f`,
+    );
+  }
 
   const download = async (): Promise<InstallOutcome> => {
     if (!entry?.url) throw new Error(`未找到插件 ${name} 的远程资源`);
@@ -1105,8 +1226,11 @@ export async function installPluginByName(
     // Fresh install of an auto side-effect plugin: installed, NOT enabled.
     const landDisabled = !wasEnabled && (cls.auto || state.installedDisabled);
     let backupPath: string | undefined;
-    if (state.enabled && state.thirdParty) {
-      backupPath = backupThirdPartyPlugin(name);
+    if ((state.enabled || state.installedDisabled) && state.thirdParty) {
+      backupPath = backupPluginFile(
+        name,
+        state.enabled ? enabledPath : disabledPath,
+      );
     }
     fs.writeFileSync(landDisabled ? disabledPath : enabledPath, res.data, "utf8");
     if (!landDisabled && fs.existsSync(disabledPath)) {
@@ -1134,6 +1258,7 @@ export async function installPluginByName(
       version: parseVersionHeader(res.data) || entry.version || null,
       remoteVersion: entry.version || null,
       thirdParty: !!entry.source && entry.source !== "official",
+      risk: entry.risk,
       backupPath,
       warning,
       sourceId: entry.sourceId,
@@ -1154,6 +1279,7 @@ export async function installPluginByName(
         version: state.localVersion,
         remoteVersion: state.remoteVersion,
         thirdParty: state.thirdParty,
+        risk: state.risk,
       };
     }
     const srcPath = state.installedDisabled ? disabledPath : availablePath;
@@ -1171,6 +1297,7 @@ export async function installPluginByName(
         version: state.localVersion,
         remoteVersion: state.remoteVersion,
         thirdParty: state.thirdParty,
+        risk: state.risk,
       };
     }
     fs.copyFileSync(srcPath, enabledPath);
@@ -1186,6 +1313,7 @@ export async function installPluginByName(
       version: state.localVersion,
       remoteVersion: state.remoteVersion,
       thirdParty: state.thirdParty,
+      risk: state.risk,
     };
   };
 
@@ -1207,11 +1335,15 @@ export async function installPluginByName(
       if (
         availableContent !== null &&
         parseVersionHeader(availableContent) === remoteVersion &&
-        (!entry.sha256 || hashContent(availableContent) === entry.sha256)
+        !!entry.sha256 &&
+        hashContent(availableContent) === entry.sha256
       ) {
         let backupPath: string | undefined;
-        if (state.enabled && state.thirdParty) {
-          backupPath = backupThirdPartyPlugin(name);
+        if ((state.enabled || state.installedDisabled) && state.thirdParty) {
+          backupPath = backupPluginFile(
+            name,
+            state.enabled ? enabledPath : disabledPath,
+          );
         }
         const cls = classifyPluginSource(availableContent);
         const landDisabled = !wasEnabled && (cls.auto || state.installedDisabled);
@@ -1232,12 +1364,51 @@ export async function installPluginByName(
           version: remoteVersion,
           remoteVersion,
           thirdParty: false,
+          risk: entry.risk,
           backupPath,
         };
       }
       return download();
     }
     if (cmp < 0) {
+      if (state.modified) {
+        const availableContent = readFileOrNull(availablePath);
+        if (
+          availableContent !== null &&
+          entry.sha256 &&
+          hashContent(availableContent) === entry.sha256 &&
+          (state.enabled || state.installedDisabled)
+        ) {
+          const backupPath = backupPluginFile(
+            name,
+            state.enabled ? enabledPath : disabledPath,
+          );
+          const cls = classifyPluginSource(availableContent);
+          const landDisabled =
+            !wasEnabled && (cls.auto || state.installedDisabled);
+          fs.copyFileSync(
+            availablePath,
+            landDisabled ? disabledPath : enabledPath,
+          );
+          return {
+            name,
+            action: landDisabled
+              ? "installed-disabled"
+              : state.enabled
+                ? "updated"
+                : "local",
+            enabled: !landDisabled,
+            auto: cls.auto,
+            autoKinds: cls.kinds,
+            version: remoteVersion,
+            remoteVersion,
+            thirdParty: false,
+            risk: entry.risk,
+            backupPath,
+          };
+        }
+        return download();
+      }
       if (state.enabled || state.available || state.installedDisabled) {
         return enableLocal("local-newer");
       }
@@ -1254,9 +1425,10 @@ export async function installPluginByName(
         version: state.localVersion,
         remoteVersion,
         thirdParty: false,
+        risk: entry.risk,
       };
     }
-    if (state.installedDisabled) {
+    if (state.installedDisabled && !state.modified) {
       return {
         name,
         action: "already",
@@ -1266,24 +1438,40 @@ export async function installPluginByName(
         version: state.localVersion,
         remoteVersion,
         thirdParty: state.thirdParty,
+        risk: state.risk,
       };
     }
     if (state.available) {
-      // Enabled copy is third-party at the same version: restore the
-      // official local copy, backing the third-party one up first.
-      let backupPath: string | undefined;
-      if (state.enabled && state.thirdParty) {
-        backupPath = backupThirdPartyPlugin(name);
-        fs.copyFileSync(availablePath, enabledPath);
+      const availableContent = readFileOrNull(availablePath);
+      if (
+        !availableContent ||
+        !entry.sha256 ||
+        hashContent(availableContent) !== entry.sha256
+      ) {
+        return download();
+      }
+      if ((state.enabled || state.installedDisabled) && state.thirdParty) {
+        const backupPath = backupPluginFile(
+          name,
+          state.enabled ? enabledPath : disabledPath,
+        );
+        const cls = classifyPluginSource(availableContent);
+        const landDisabled =
+          !wasEnabled && (cls.auto || state.installedDisabled);
+        fs.copyFileSync(
+          availablePath,
+          landDisabled ? disabledPath : enabledPath,
+        );
         return {
           name,
-          action: "local",
-          enabled: true,
-          auto: state.auto,
-          autoKinds: state.autoKinds,
-          version: state.localVersion,
+          action: landDisabled ? "installed-disabled" : "local",
+          enabled: !landDisabled,
+          auto: cls.auto,
+          autoKinds: cls.kinds,
+          version: remoteVersion,
           remoteVersion,
           thirdParty: false,
+          risk: entry.risk,
           backupPath,
         };
       }
@@ -1306,8 +1494,10 @@ export async function installPluginByName(
       version: state.localVersion,
       remoteVersion,
       thirdParty: state.thirdParty,
+      risk: state.risk,
     };
   }
+  if (state.modified) return download();
   if (state.available || state.installedDisabled) return enableLocal("local");
   return download();
 }
@@ -1384,11 +1574,11 @@ export async function updatePluginByName(
 
   if (entry.version && state.localVersion) {
     const cmp = compareVersions(entry.version, state.localVersion);
-    if (cmp > 0) return installPluginByName(name, catalog);
-    if (cmp === 0 && opts?.force && state.thirdParty) {
-      // Force-restore the official copy at the same version (backup first).
-      const outcome = await installPluginByName(name, catalog);
-      return outcome;
+    if (cmp > 0) {
+      return installPluginByName(name, catalog, { confirmHighRisk: true });
+    }
+    if (cmp <= 0 && opts?.force && state.thirdParty) {
+      return installPluginByName(name, catalog, { confirmHighRisk: true });
     }
     return null;
   }
@@ -1403,8 +1593,11 @@ export async function updatePluginByName(
   if (hashContent(current) === hashContent(res.data)) return null;
   if (state.thirdParty && !opts?.force) return null;
   let backupPath: string | undefined;
-  if (state.thirdParty && state.enabled) {
-    backupPath = backupThirdPartyPlugin(name);
+  if (state.thirdParty && (state.enabled || state.installedDisabled)) {
+    backupPath = backupPluginFile(
+      name,
+      state.enabled ? enabledPluginPath(name) : disabledPluginPath(name),
+    );
   }
   ensureDirs();
   fs.writeFileSync(targetPath, res.data, "utf8");
@@ -1426,6 +1619,7 @@ export async function updatePluginByName(
     version: parseVersionHeader(res.data) || entry.version || null,
     remoteVersion: entry.version || null,
     thirdParty: !!entry.source && entry.source !== "official",
+    risk: entry.risk,
     backupPath,
     warning,
     sourceId: entry.sourceId,

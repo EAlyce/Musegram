@@ -8,7 +8,9 @@
 import { spawn, ChildProcess } from "child_process";
 import fs from "fs";
 import path from "path";
+import crypto from "crypto";
 import { logger } from "@utils/logger";
+import { readPanelConfig } from "./configStore";
 
 let tunnelProc: ChildProcess | null = null;
 let capturedUrl: string | null = null;
@@ -17,7 +19,7 @@ let starting = false;
 let intentionalStop = false;
 let restartAttempts = 0;
 let restartTimeout: NodeJS.Timeout | null = null;
-let urlListener: ((url: string) => void) | null = null;
+let urlListener: ((url: string, kind: TunnelKind) => void) | null = null;
 type TunnelKind = "cloudflare" | "fallback";
 let activeKind: TunnelKind | null = null;
 let healthTimer: NodeJS.Timeout | null = null;
@@ -29,8 +31,7 @@ const HEALTH_INTERVAL_MS = 60000;
 const HEALTH_TIMEOUT_MS = 10000;
 const HEALTH_FAIL_THRESHOLD = 2;
 
-/** 隧道地址变化（含自动重启后新地址）时回调，controller 据此持久化并重绑菜单按钮。 */
-export function setTunnelUrlListener(fn: ((url: string) => void) | null): void {
+export function setTunnelUrlListener(fn: ((url: string, kind: TunnelKind) => void) | null): void {
   urlListener = fn;
 }
 const MAX_RESTART_ATTEMPTS = 10;
@@ -48,9 +49,32 @@ loadState();
 const ASSETS_DIR = path.join(process.cwd(), "assets", "panel", "cloudflared");
 const BINARY_PATH = path.join(ASSETS_DIR, "cloudflared");
 const VERSION_FILE = path.join(ASSETS_DIR, "version.txt");
-const DOWNLOAD_URL =
-  "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-" +
-  (process.arch === "arm64" ? "arm64" : "amd64");
+const CLOUDFLARED_VERSION = "2026.12.2";
+const CLOUDFLARED_SHA256: Record<string, string> = {
+  amd64: "758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2",
+  arm64: "4dcab96c353485a9b7f3919c2762f2875560553469460c821a696b6f16e2d947",
+};
+function cloudflaredSpec(): { url: string; sha256: string } {
+  const arch = process.arch === "x64" ? "amd64" : process.arch === "arm64" ? "arm64" : "";
+  const sha256 = CLOUDFLARED_SHA256[arch];
+  if (!arch || !sha256) {
+    throw new Error(`cloudflared pinned build unavailable for arch ${process.arch}`);
+  }
+  return {
+    url: `https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-${arch}`,
+    sha256,
+  };
+}
+function sha256FileSync(file: string): string {
+  return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+}
+async function fallbackTunnelEnabled(): Promise<boolean> {
+  try {
+    return (await readPanelConfig()).fallbackTunnelEnabled === true;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Kill orphaned cloudflared tunnel processes from previous bot instances.
@@ -98,6 +122,7 @@ function ensureAssetsDir(): void {
 }
 
 async function downloadCloudflared(): Promise<string> {
+  const spec = cloudflaredSpec();
   ensureAssetsDir();
   const tmpPath = BINARY_PATH + ".tmp";
 
@@ -148,49 +173,40 @@ async function downloadCloudflared(): Promise<string> {
     }
 
     const file = fs.createWriteStream(tmpPath);
-    doRequest(DOWNLOAD_URL, file);
+    doRequest(spec.url, file);
   });
 }
 
 function finishDownload(tmpPath: string, resolve: (v: string) => void, reject: (e: Error) => void): void {
-  fs.closeSync(fs.openSync(tmpPath, "r"));
+  try {
+    const actual = sha256FileSync(tmpPath);
+    if (actual !== cloudflaredSpec().sha256) {
+      fs.unlinkSync(tmpPath);
+      reject(new Error(`cloudflared ${CLOUDFLARED_VERSION} sha256 mismatch`));
+      return;
+    }
+  } catch (e) {
+    try { fs.unlinkSync(tmpPath); } catch {}
+    reject(e instanceof Error ? e : new Error(String(e)));
+    return;
+  }
   fs.chmodSync(tmpPath, 0o755);
   fs.renameSync(tmpPath, BINARY_PATH);
-  fs.writeFileSync(VERSION_FILE, new Date().toISOString());
-  logger.info("[panel-tunnel] cloudflared downloaded and ready");
+  fs.writeFileSync(VERSION_FILE, CLOUDFLARED_VERSION);
+  logger.info(`[panel-tunnel] cloudflared ${CLOUDFLARED_VERSION} downloaded, sha256 verified`);
   resolve(BINARY_PATH);
 }
 
 function getCloudflaredPath(): string {
-  // 1. Check local assets/panel/cloudflared/
-  if (fs.existsSync(BINARY_PATH)) {
-    try {
-      const { execFileSync } = require("child_process");
-      execFileSync(BINARY_PATH, ["version"], { stdio: "ignore" });
-      return BINARY_PATH;
-    } catch {
-      // Binary corrupted, will re-download
-    }
+  if (!fs.existsSync(BINARY_PATH)) return "";
+  try {
+    if (sha256FileSync(BINARY_PATH) !== cloudflaredSpec().sha256) return "";
+    const { execFileSync } = require("child_process");
+    execFileSync(BINARY_PATH, ["version"], { stdio: "ignore" });
+    return BINARY_PATH;
+  } catch {
+    return "";
   }
-
-  // 2. Check system PATH
-  const candidates = [
-    "/usr/local/bin/cloudflared",
-    "/usr/bin/cloudflared",
-    "cloudflared",
-  ];
-  for (const c of candidates) {
-    try {
-      const { execFileSync } = require("child_process");
-      execFileSync(c, ["version"], { stdio: "ignore" });
-      return c;
-    } catch {
-      continue;
-    }
-  }
-
-  // 3. Not found - will trigger auto-download
-  return "";
 }
 
 async function ensureCloudflared(): Promise<string> {
@@ -235,8 +251,6 @@ function probeTunnelHealth(url: string): Promise<boolean> {
   });
 }
 
-/** 健康探活：每 60 秒请求隧道 URL，连续失败达阈值判定失效，自动重建并切备/切主，
- *  新地址经 urlListener 持久化并重绑菜单。进程假死（不退出但不通）也靠此自愈。 */
 function startHealthMonitor(): void {
   if (healthTimer) return;
   healthTimer = setInterval(() => {
@@ -259,7 +273,7 @@ function startHealthMonitor(): void {
       healthFailures = 0;
       rebuilding = true;
       const failedKind = activeKind;
-      logger.warn(`[panel-tunnel] tunnel unhealthy, rebuilding (failed=${failedKind}, switching to ${failedKind === "cloudflare" ? "fallback" : "cloudflare"})`);
+      logger.warn(`[panel-tunnel] tunnel unhealthy, rebuilding (failed=${failedKind})`);
       suppressExitRestart = true;
       try { tunnelProc?.kill("SIGTERM"); } catch { /* ignore */ }
       tunnelProc = null;
@@ -267,8 +281,7 @@ function startHealthMonitor(): void {
       activeKind = null;
       suppressExitRestart = false;
       try {
-        // 主失效切备；备失效切主（429 冷却中 startTunnel 内部自动走备）。
-        if (failedKind === "cloudflare") await startFallbackTunnel(lastPort);
+        if (failedKind === "cloudflare" && (await fallbackTunnelEnabled())) await startFallbackTunnel(lastPort);
         else await startTunnel(lastPort);
       } catch (e) {
         logger.warn(`[panel-tunnel] rebuild failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -306,9 +319,22 @@ export async function startTunnel(port: number): Promise<string> {
   lastPort = port;
   killOrphanedCloudflared();
   if (Date.now() < rateLimitedUntil) {
-    logger.warn(`[panel-tunnel] cloudflare cooling down until ${new Date(rateLimitedUntil).toISOString()}, using fallback tunnel`);
-    try { const u = await startFallbackTunnel(port); starting=false; startHealthMonitor(); return u; }
-    catch (e) { starting=false; scheduleRestart(port, true); throw e; }
+    if (await fallbackTunnelEnabled()) {
+      logger.warn(`[panel-tunnel] cloudflare cooling down until ${new Date(rateLimitedUntil).toISOString()}, fallback tunnel enabled by owner, switching`);
+      try { const u = await startFallbackTunnel(port); starting=false; startHealthMonitor(); return u; }
+      catch (e) { starting=false; scheduleRestart(port, true); throw e; }
+    }
+    starting = false;
+    if (!restartTimeout) {
+      restartTimeout = setTimeout(() => {
+        restartTimeout = null;
+        if (!intentionalStop) {
+          startTunnel(port).catch((err) => logger.error("[panel-tunnel] Auto-restart failed:", err));
+        }
+      }, Math.max(1000, rateLimitedUntil - Date.now()));
+      restartTimeout.unref?.();
+    }
+    throw new Error(`cloudflare cooling down until ${new Date(rateLimitedUntil).toISOString()}; fallback tunnel is disabled`);
   }
   try {
     const bin = await ensureCloudflared();
@@ -320,9 +346,14 @@ export async function startTunnel(port: number): Promise<string> {
     return url;
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
-    logger.warn(`[panel-tunnel] cloudflare failed: ${msg}; trying fallback tunnel`);
-    try { const u = await startFallbackTunnel(port); starting=false; startHealthMonitor(); return u; }
-    catch (e2) { starting=false; scheduleRestart(port, /429|rate limited/i.test(msg)); throw e2; }
+    if (await fallbackTunnelEnabled()) {
+      logger.warn(`[panel-tunnel] cloudflare failed: ${msg}; fallback tunnel enabled by owner, switching`);
+      try { const u = await startFallbackTunnel(port); starting=false; startHealthMonitor(); return u; }
+      catch (e2) { starting=false; scheduleRestart(port, /429|rate limited/i.test(msg)); throw e2; }
+    }
+    starting = false;
+    scheduleRestart(port, /429|rate limited/i.test(msg));
+    throw e;
   }
 }
 
@@ -379,8 +410,9 @@ async function startTunnelOnce(bin: string, port: number): Promise<string> {
             if (url.startsWith("https://")) {
               const changed = capturedUrl !== url;
               capturedUrl = url;
+              activeKind = "cloudflare";
               if (changed && urlListener) {
-                try { urlListener(url); } catch { /* ignore */ }
+                try { urlListener(url, "cloudflare"); } catch { /* ignore */ }
               }
               logger.info(`[panel-tunnel] captured URL from ${source}: ${capturedUrl}`);
               // 无论从 data 事件还是 buffer 轮询捕获，都立即 resolve，
@@ -507,7 +539,6 @@ async function startTunnelOnce(bin: string, port: number): Promise<string> {
 }
 
 
-/** 备选免注册隧道 localhost.run（ssh -R），Cloudflare 429 时自动切换。 */
 async function startFallbackTunnel(port: number): Promise<string> {
   return new Promise((resolve, reject) => {
     const proc = spawn("ssh", ["-T","-o","StrictHostKeyChecking=no","-o","UserKnownHostsFile=/dev/null","-o","ServerAliveInterval=30","-o","ExitOnForwardFailure=yes","-R",`80:127.0.0.1:${port}`,"nokey@localhost.run"], { stdio: ["ignore","pipe","pipe"] });
@@ -521,7 +552,7 @@ async function startFallbackTunnel(port: number): Promise<string> {
         activeKind = "fallback";
         const changed = capturedUrl !== m[0];
         capturedUrl = m[0];
-        if (changed && urlListener) { try { urlListener(m[0]); } catch {} }
+        if (changed && urlListener) { try { urlListener(m[0], "fallback"); } catch {} }
         logger.info(`[panel-tunnel] fallback tunnel ready: ${m[0]}`);
         startHealthMonitor();
         resolve(m[0]);
@@ -572,6 +603,10 @@ export function getTunnelUrl(): string | null {
 
 export function isTunnelRunning(): boolean {
   return !!tunnelProc && !tunnelProc.killed && !!capturedUrl;
+}
+
+export function isFallbackTunnelActive(): boolean {
+  return activeKind === "fallback" && !!capturedUrl && !!tunnelProc && !tunnelProc.killed;
 }
 
 export function getTunnelStatus(): { running: boolean; url: string | null; kind: TunnelKind | null; lastHealthOkAt: number } {

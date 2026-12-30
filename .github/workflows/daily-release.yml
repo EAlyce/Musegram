@@ -65,5 +65,5 @@ jobs:
             git push origin HEAD:main
           fi
           node scripts/version-check.mjs "$NEW_TAG"
-          gh release create "$NEW_TAG" --title "$NEW_TAG" --notes-file /tmp/release-notes.md --target "$(git rev-parse HEAD)"
+          gh release create "$NEW_TAG" install.sh --title "$NEW_TAG" --notes-file /tmp/release-notes.md --target "$(git rev-parse HEAD)"
           echo "Released $NEW_TAG"

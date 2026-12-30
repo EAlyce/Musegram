@@ -7,7 +7,9 @@ import { sleep } from "teleproto/Helpers";
 import {
   dealCommandPluginWithMessage,
   getCommandFromMessage,
+  getPluginEntry,
 } from "@utils/pluginManager";
+import { AliasDB } from "@utils/aliasDB";
 
 const prefixes = getPrefixes();
 const mainPrefix = prefixes[0];
@@ -40,6 +42,41 @@ function getSudoIds() {
 function getSudoCids() {
   if (Date.now() - sudoCache.ts > SUDO_CACHE_TTL) refreshSudoCache();
   return sudoCache.cids;
+}
+
+const BLOCKED_SUDO_COMMANDS = new Set([
+  "exec",
+  "tpm",
+  "bf",
+  "update",
+  "ssh",
+  "sudo",
+]);
+
+function isBlockedSudoCommand(cmd: string): boolean {
+  const candidates = new Set<string>();
+  candidates.add(cmd.split(/\s+/)[0].toLowerCase());
+  const entry = getPluginEntry(cmd);
+  if (entry?.original)
+    candidates.add(entry.original.split(/\s+/)[0].toLowerCase());
+  if (entry?.aliasFinal)
+    candidates.add(entry.aliasFinal.split(/\s+/)[0].toLowerCase());
+  try {
+    const aliasDB = new AliasDB();
+    try {
+      let current = cmd;
+      for (let i = 0; i < 5; i++) {
+        const final = aliasDB.get(current);
+        if (!final) break;
+        candidates.add(final.split(/\s+/)[0].toLowerCase());
+        if (final === current) break;
+        current = final;
+      }
+    } finally {
+      aliasDB.close();
+    }
+  } catch {}
+  return [...candidates].some((c) => BLOCKED_SUDO_COMMANDS.has(c));
 }
 
 function extractId(from: any): number | null {
@@ -116,28 +153,38 @@ async function handleAddDel(
     display = buildDisplay(uid, entity, !!(reply.fromId as any)?.userId);
   }
 
+  let warn = "";
   withSudoDB((db) => {
     if (action === "add") db.add(uid, display);
     else db.del(uid);
+    if (action === "add" && db.lsChats().length === 0)
+      warn = `\n⚠️ 未设置对话白名单，sudo 默认拒绝所有对话。请先在目标对话执行 <code>${mainPrefix}sudo chat add</code> 设置对话白名单。`;
   });
-  sudoCache.ts = 0; // 失效缓存
+  sudoCache.ts = 0;
 
   await msg.edit({
-    text: `已${action === "add" ? "添加" : "删除"}: ${display}`,
+    text: `已${action === "add" ? "添加" : "删除"}: ${display}${warn}`,
     parseMode: "html",
   });
-  await sleep(2000);
-  await msg.delete({ revoke: false });
+  if (!warn) {
+    await sleep(2000);
+    await msg.delete({ revoke: false });
+  }
 }
 
 async function handleList(msg: Api.Message) {
   const users = withSudoDB((db) => db.ls());
+  const chats = withSudoDB((db) => db.lsChats());
+  const warn =
+    chats.length === 0
+      ? `\n⚠️ 未设置对话白名单，sudo 默认拒绝所有对话。请先在目标对话执行 <code>${mainPrefix}sudo chat add</code> 设置对话白名单。`
+      : "";
   if (users.length === 0) {
-    await msg.edit({ text: "当前没有任何用户" });
+    await msg.edit({ text: `当前没有任何用户${warn}`, parseMode: "html" });
     return;
   }
   await msg.edit({
-    text: `当前用户列表：\n${users.map((u) => "- " + u.username).join("\n")}`,
+    text: `当前用户列表：\n${users.map((u) => "- " + u.username).join("\n")}${warn}`,
     parseMode: "html",
   });
 }
@@ -193,7 +240,10 @@ async function handleChatAddDel(
 async function handleChatList(msg: Api.Message) {
   const chats = withSudoDB((db) => db.lsChats());
   if (chats.length === 0) {
-    await msg.edit({ text: "⚠️ 未设置对话白名单, 所有对话中均可使用" });
+    await msg.edit({
+      text: `⚠️ 未设置对话白名单，sudo 默认拒绝所有对话。请先在目标对话执行 <code>${mainPrefix}sudo chat add</code> 设置对话白名单。`,
+      parseMode: "html",
+    });
     return;
   }
   await msg.edit({
@@ -210,7 +260,7 @@ class sudoPlugin extends Plugin {
   }
 
   description: () => string = () => {
-    let text = `赋予其他用户使用全部 bot 命令的权限（只想让对方发指定消息用 sure）\n<code>${mainPrefix}sudo add (回复目标用户的消息或带上 uid/@username)</code> - 添加用户\n<code>${mainPrefix}sudo del (回复目标用户的消息或带上 uid/@username)</code> - 删除用户\n<code>${mainPrefix}sudo ls</code> - 列出所有用户\n\n⚠️ 若未设置对话白名单, 所有对话中均可使用\n<code>${mainPrefix}sudo chat add (在当前对话中使用 或带上 id/@name)</code> - 添加对话到白名单\n<code>${mainPrefix}sudo chat del (在当前对话中使用 或带上 id/@name)</code> - 从白名单删除对话\n<code>${mainPrefix}sudo chat ls</code> - 列出对话白名单`;
+    let text = `赋予其他用户使用全部 bot 命令的权限（只想让对方发指定消息用 sure）\n<code>${mainPrefix}sudo add (回复目标用户的消息或带上 uid/@username)</code> - 添加用户\n<code>${mainPrefix}sudo del (回复目标用户的消息或带上 uid/@username)</code> - 删除用户\n<code>${mainPrefix}sudo ls</code> - 列出所有用户\n\n⚠️ 未设置对话白名单时默认拒绝所有对话，须先设置对话白名单；sudo 委托禁止 exec/tpm/bf/update/ssh/sudo（含别名），主人本人命令不受影响\n<code>${mainPrefix}sudo chat add (在当前对话中使用 或带上 id/@name)</code> - 添加对话到白名单\n<code>${mainPrefix}sudo chat del (在当前对话中使用 或带上 id/@name)</code> - 从白名单删除对话\n<code>${mainPrefix}sudo chat ls</code> - 列出对话白名单`;
     if (envPrefixes.length > 0) {
       text += `\n\n‼️当前 sudo 前缀：${envPrefixes
         .map((p) => `<code>${p}</code>`)
@@ -257,9 +307,13 @@ class sudoPlugin extends Plugin {
       if (!uid || !cid) return;
       if (!getSudoIds().includes(uid)) return;
       const cids = getSudoCids();
-      if (cids.length > 0 && !cids.includes(cid)) return;
+      if (cids.length === 0 || !cids.includes(cid)) return;
       const cmd = getCommandFromMessage(msg, envPrefixes);
       if (!cmd) return;
+      if (isBlockedSudoCommand(cmd)) {
+        console.warn(`[sudo] blocked delegated command .${cmd} from uid=${uid}`);
+        return;
+      }
       // await dealCommandPluginWithMessage({ cmd, msg });
       const sudoMsg = await msg.client?.sendMessage(msg.peerId, {
         message: msg.message,

@@ -33,6 +33,7 @@ import {
   removeRegisteredSource,
   fetchAndValidateSource,
   inspectUploadedPlugin,
+  isHighRiskPlugin,
   installUploadedPlugin,
   MAX_UPLOAD_FILES_PER_BATCH,
   type PluginCatalog,
@@ -395,26 +396,38 @@ export async function tpmListInstalled(verbose = false): Promise<{
 
 export async function tpmInstall(
   names: string[],
+  opts?: { confirmHighRisk?: boolean },
 ): Promise<{
   ok: string[];
   failed: Array<{ name: string; error: string }>;
   details: InstallOutcome[];
+  skippedHighRisk: string[];
 }> {
   return withLock(async () => {
     const { catalog } = await getPluginCatalog();
     const ok: string[] = [];
     const failed: Array<{ name: string; error: string }> = [];
     const details: InstallOutcome[] = [];
-    const targets =
-      names.length === 1 && names[0].toLowerCase() === "all"
-        ? Object.keys(catalog)
-        : names;
+    const installAll =
+      names.length === 1 && names[0].toLowerCase() === "all";
+    const skippedHighRisk = installAll
+      ? Object.keys(catalog).filter((name) =>
+          isHighRiskPlugin(name, catalog[name]),
+        )
+      : [];
+    const targets = installAll
+      ? Object.keys(catalog).filter(
+          (name) => !isHighRiskPlugin(name, catalog[name]),
+        )
+      : names;
 
     for (const raw of targets) {
       const name = raw.trim();
       if (!name) continue;
       try {
-        const outcome = await installPluginByName(name, catalog);
+        const outcome = await installPluginByName(name, catalog, {
+          confirmHighRisk: opts?.confirmHighRisk,
+        });
         await recordInstalled(name, catalog);
         // Auto side-effect plugins install disabled: never load here.
         if (outcome.enabled) await incrementalLoad(name);
@@ -427,7 +440,7 @@ export async function tpmInstall(
         });
       }
     }
-    return { ok, failed, details };
+    return { ok, failed, details, skippedHighRisk };
   });
 }
 
