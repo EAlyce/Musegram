@@ -7,13 +7,13 @@ Musegram 来自于 TeleBox，是在其基础上独立维护的 Telegram userbot 
 [musegram-proto](https://github.com/EAlyce/musegram-proto)。官方功能插件
 随仓库一并下载至 `plugins-available/`，默认不启用，由用户通过 `.tpm`
 命令或面板商城按需启用。当前官方功能插件共
-<!-- PLUGIN_COUNT -->62<!-- /PLUGIN_COUNT --> 个，清单见文末「插件清单」，
+<!-- PLUGIN_COUNT -->61<!-- /PLUGIN_COUNT --> 个，清单见文末「插件清单」，
 由脚本自动生成。
 
 ## 功能概览
 
 - **插件体系**：内置插件 25 个（核心 7、系统 15、自用 3），官方功能
-  插件 <!-- PLUGIN_COUNT -->62<!-- /PLUGIN_COUNT --> 个远程可安装、更新与卸载，
+  插件 <!-- PLUGIN_COUNT -->61<!-- /PLUGIN_COUNT --> 个远程可安装、更新与卸载，
   并支持注册多个第三方插件源。
 - **默认关闭原则**：带自动副作用的插件（消息监听、定时任务、启动自动
   执行）禁止默认启用，安装后只落盘不加载，须由用户发送启用指令后生效。
@@ -307,7 +307,7 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - 安装脚本只认 `MUSEGRAM_DIR` 等新环境变量与 `~/musegram` 目录。
 - 主题导出文件只认 `musegramExport` 字段。
 
-## 插件清单（<!-- PLUGIN_COUNT -->62<!-- /PLUGIN_COUNT -->）
+## 插件清单（<!-- PLUGIN_COUNT -->61<!-- /PLUGIN_COUNT -->）
 
 以下清单由 `node scripts/plugin-manifest.mjs generate` 根据
 `plugins-available/` 与 `plugins.json` 自动生成，请勿手工编辑计数与条目。
@@ -361,7 +361,6 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - `pic_to_sticker` v1.0.3 — 把图片消息转成方形贴纸
 - `pmcaptcha` v1.5.1 — 陌生人私聊验证，含禅模式与防爆破
 - `qr` v1.0.2 — 生成二维码并解码图片中的二维码
-- `quote` v1.0.3 — 回复消息生成语录贴纸或图片
 - `rate` v1.0.2 — 加密货币与法币汇率查询及数量换算
 - `sendat` v1.0.2 — 定时/周期发送消息，可查看、暂停、恢复、删除任务
 - `shift` v1.5.3 — 消息自动转发规则、过滤筛选与定向备份（队列/断点续传）

@@ -1159,29 +1159,6 @@
     "source": "official",
     "url": "https://raw.githubusercontent.com/EAlyce/Musegram/b9273d6b1e82ad28dbab0bc6a4d047a1c23bbb1f/plugins-available/qr.ts"
   },
-  "quote": {
-    "version": "1.0.3",
-    "desc": "回复消息生成语录贴纸或图片",
-    "sha256": "ec3cd78e9263d5b60fc859551c14bd7bf392cc518673380b9f6210432e870304",
-    "risk": "medium",
-    "hashHistory": {
-      "1.0.0": [
-        "bc73e7b2b938c6a0349441ff5d30af2cf9f6da6ae968ad6e683c03762c5aac57"
-      ],
-      "1.0.1": [
-        "3b4e68869bc3665f488dc78d4adb4d2cff8b1ffcf6e490b747be6a090f1ca6e8"
-      ],
-      "1.0.2": [
-        "31caa133fbd92b33be495f4c58ae047fd9d054452040b0ffae811253b9565372",
-        "486367998119b0e1c905a4595330f5c33a0d225fc95f2b3a32c28a66cc41fbb4"
-      ],
-      "1.0.3": [
-        "ec3cd78e9263d5b60fc859551c14bd7bf392cc518673380b9f6210432e870304"
-      ]
-    },
-    "source": "official",
-    "url": "https://raw.githubusercontent.com/EAlyce/Musegram/b9273d6b1e82ad28dbab0bc6a4d047a1c23bbb1f/plugins-available/quote.ts"
-  },
   "rate": {
     "version": "1.0.2",
     "desc": "加密货币与法币汇率查询及数量换算",
