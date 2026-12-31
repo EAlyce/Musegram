@@ -193,7 +193,8 @@ async function createBackup(
       const baseName = path.basename(dir);
       const targetDir = path.join(backupDir, baseName);
 
-      copyDirRecursive(dir, targetDir);
+      if (baseName === "assets") copyConfigRecursive(dir, targetDir);
+      else copyDirRecursive(dir, targetDir);
     }
 
     // 创建tar.gz
@@ -225,6 +226,19 @@ async function createBackup(
     } catch (cleanupErr) {
       console.warn(`[bf] 临时目录清理失败: ${String(cleanupErr)}`);
     }
+  }
+}
+
+
+const CONFIG_EXTS = new Set([".json", ".jsonl", ".db", ".sqlite", ".sqlite3", ".key", ".txt", ".pub", ".yaml", ".yml", ".toml", ".ini"]);
+function copyConfigRecursive(src: string, dest: string): void {
+  fs.mkdirSync(dest, { recursive: true });
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) continue;
+    const srcPath = path.join(src, entry.name);
+    const destPath = path.join(dest, entry.name);
+    if (entry.isDirectory()) copyConfigRecursive(srcPath, destPath);
+    else if (CONFIG_EXTS.has(path.extname(entry.name).toLowerCase()) && !entry.name.includes(".bak") && !/^cache\./i.test(entry.name)) fs.copyFileSync(srcPath, destPath);
   }
 }
 
@@ -326,10 +340,9 @@ async function restoreBackup(extractPath: string): Promise<void> {
     const backupPath = path.join(backupRoot, dir);
     const savePath = path.join(currentBackupDir, dir);
 
-    // 备份当前目录
     if (fs.existsSync(currentPath)) {
       copyDirRecursive(currentPath, savePath);
-      fs.rmSync(currentPath, { recursive: true, force: true });
+      if (dir !== "assets") fs.rmSync(currentPath, { recursive: true, force: true });
     }
 
     // 恢复备份
@@ -341,7 +354,7 @@ async function restoreBackup(extractPath: string): Promise<void> {
   console.log(`恢复完成，原文件备份在: ${currentBackupDir}`);
 }
 
-const help_text = `<code>${mainPrefix}bf</code> - 标准备份（plugins + assets）
+const help_text = `<code>${mainPrefix}bf</code> - 标准备份（plugins + 插件配置）
 <code>${mainPrefix}bf all</code> - 全量备份（整个程序目录，排除 node_modules/.git/session/temp/logs）
 <code>${mainPrefix}bf set 对话ID</code> - 添加备份发送目标（持久）
 <code>${mainPrefix}bf to 对话ID</code> - 仅本次备份发送到目标对话
@@ -418,7 +431,7 @@ class BfPlugin extends Plugin {
         pickSource: "chats", description: "点选添加；移除即删除该目标，清空即只发收藏夹" },
       { key: "backup_type", label: "备份类型", type: "select", default: "standard",
         options: [
-          { value: "standard", label: "标准备份（plugins + assets）" },
+          { value: "standard", label: "标准备份（plugins + 插件配置）" },
           { value: "all", label: "全量备份（整个程序目录）" },
         ] },
       { key: "backup_now", label: "立即备份", type: "action", actionLabel: "备份",
@@ -627,7 +640,7 @@ class BfPlugin extends Plugin {
         const backupType = cmd === "all" ? "全量备份" : "标准备份";
         const contentDesc = cmd === "all" 
           ? "程序目录（排除node_modules等）"
-          : "plugins, assets";
+          : "plugins + 插件配置";
         
         const caption =
           `📦 <b>Musegram ${backupType}</b>\n\n` +
@@ -682,7 +695,7 @@ class BfPlugin extends Plugin {
         const backupTypeDisplay = cmd === "all" ? "全量备份" : "备份";
         const contentDisplay = cmd === "all" 
           ? "程序目录（排除node_modules等）"
-          : "plugins, assets";
+          : "plugins + 插件配置";
         
         await msg.edit({
           text:
