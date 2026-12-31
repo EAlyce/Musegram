@@ -12,7 +12,9 @@ function intEnv(name) {
   return Number.isFinite(v) && v > 0 ? Math.floor(v) : null;
 }
 function memoryBudget() {
-  const budgetMB = Math.max(256, intEnv('MUSEGRAM_MEMORY_MB') || 512);
+  const totalMB = Math.floor(require('os').totalmem() / 1048576);
+  const autoMB = totalMB >= 16384 ? 2048 : totalMB >= 8192 ? 1024 : totalMB >= 4096 ? 768 : 512;
+  const budgetMB = Math.max(256, intEnv('MUSEGRAM_MEMORY_MB') || autoMB);
   const heapMB = Math.max(128, intEnv('MUSEGRAM_HEAP_MB') || Math.round(budgetMB * 0.6));
   const restartMB = Math.max(heapMB + 32, Math.round(budgetMB * 0.85));
   return { budgetMB, heapMB, restartMB };

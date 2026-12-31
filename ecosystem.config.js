@@ -4,6 +4,7 @@ const budget = memoryBudget();
 const major = Number(process.versions.node.split(".")[0]);
 const nodeOptions = [
   `--max-old-space-size=${budget.heapMB}`,
+  `--max-semi-space-size=${Math.min(64, Math.max(16, Math.round(budget.heapMB / 8)))}`,
   "--expose-gc",
   // Node 22+ localStorage 文件（teleproto/store2 加载时触碰）
   ...(major >= 22
@@ -30,11 +31,12 @@ module.exports = {
       autorestart: true,
       max_restarts: 10,
       min_uptime: "10s",
-      restart_delay: 500,
+      restart_delay: 0,
       kill_timeout: 8000,
       max_memory_restart: `${budget.restartMB}M`,
       env: {
         NODE_ENV: "production",
+        UV_THREADPOOL_SIZE: String(Math.min(16, Math.max(4, require("os").cpus().length * 2))),
         NODE_OPTIONS: nodeOptions,
         // V8 编译缓存（Node 22+），加速重启/reload 的模块解析
         ...(major >= 22

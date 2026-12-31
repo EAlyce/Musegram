@@ -465,9 +465,69 @@ async function ensurePluginLoaded(record: PluginRecord): Promise<Plugin> {
   }
 }
 
+interface LazyMeta {
+  auto: boolean;
+  cmds: string[] | null;
+  description: string;
+  ignoreEdited: boolean;
+  hasPanel: boolean;
+}
+
+const LAZY_INDEX_FILE = path.join(process.cwd(), ".plugin-cache", "lazy-index.json");
+let lazyIndex: Record<string, { mtimeMs: number; size: number; meta: LazyMeta }> | null = null;
+let lazyIndexDirty = false;
+
+function loadLazyIndex(): NonNullable<typeof lazyIndex> {
+  if (lazyIndex) return lazyIndex;
+  try {
+    lazyIndex = JSON.parse(fs.readFileSync(LAZY_INDEX_FILE, "utf8"));
+  } catch {
+    lazyIndex = {};
+  }
+  return lazyIndex!;
+}
+
+function saveLazyIndex(): void {
+  if (!lazyIndexDirty || !lazyIndex) return;
+  lazyIndexDirty = false;
+  try {
+    fs.mkdirSync(path.dirname(LAZY_INDEX_FILE), { recursive: true });
+    fs.writeFileSync(LAZY_INDEX_FILE, JSON.stringify(lazyIndex), "utf8");
+  } catch { /* 缓存写失败不影响运行 */ }
+}
+
+function lazyMetaFor(pluginPath: string, pluginName: string): LazyMeta | null {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(pluginPath);
+  } catch {
+    return null;
+  }
+  const index = loadLazyIndex();
+  const hit = index[pluginPath];
+  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return hit.meta;
+  let content: string;
+  try {
+    content = fs.readFileSync(pluginPath, "utf8");
+  } catch {
+    return null;
+  }
+  const cmds = extractCommandNames(content);
+  const meta: LazyMeta = {
+    auto: isAutoPluginSource(content),
+    cmds,
+    description: cmds ? extractDescription(content, pluginName, cmds) : "",
+    ignoreEdited: !/ignoreEdited\s*=\s*false/.test(content),
+    hasPanel: /\bpanelAdapter\b/.test(content),
+  };
+  index[pluginPath] = { mtimeMs: stat.mtimeMs, size: stat.size, meta };
+  lazyIndexDirty = true;
+  return meta;
+}
+
 function makeLazyStub(
   name: string,
-  content: string,
+  meta: LazyMeta,
   cmds: string[],
   getRecord: () => PluginRecord,
 ): Plugin {
@@ -482,11 +542,11 @@ function makeLazyStub(
   }
   const stub = {
     name,
-    description: extractDescription(content, name, cmds),
+    description: meta.description,
     cmdHandlers,
-    ignoreEdited: !/ignoreEdited\s*=\s*false/.test(content),
+    ignoreEdited: meta.ignoreEdited,
   } as unknown as Plugin;
-  if (/\bpanelAdapter\b/.test(content)) {
+  if (meta.hasPanel) {
     // Settings page stays visible; opening it loads the body on demand.
     (stub as Plugin).panelAdapter = {
       id: name,
@@ -519,17 +579,11 @@ function tryRegisterLazy(
   runtime: MusegramRuntime,
   aliasList: Array<{ original: string; final: string }>,
 ): boolean {
-  let content: string;
-  try {
-    content = fs.readFileSync(pluginPath, "utf8");
-  } catch {
-    return false;
-  }
-  if (isAutoPluginSource(content)) return false;
-  const cmds = extractCommandNames(content);
-  if (!cmds) return false;
+  const meta = lazyMetaFor(pluginPath, pluginName);
+  if (!meta || meta.auto || !meta.cmds) return false;
+  const cmds = meta.cmds;
   let record: PluginRecord;
-  const stub = makeLazyStub(pluginName, content, cmds, () => record);
+  const stub = makeLazyStub(pluginName, meta, cmds, () => record);
   record = {
     plugin: stub,
     file: normalizePath(pluginPath),
@@ -1087,6 +1141,7 @@ async function loadPluginsForRuntime(runtime: MusegramRuntime) {
   try {
     migrateOfficialBuiltinBackToStore();
     await setPlugins(USER_PLUGIN_PATH, runtime);
+    saveLazyIndex();
     await setPlugins(DEFAUTL_PLUGIN_PATH, runtime);
   } finally {
     pluginLoadDepth--;

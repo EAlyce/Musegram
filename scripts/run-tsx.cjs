@@ -53,12 +53,6 @@ let existingOpts = (env.NODE_OPTIONS || '').trim();
 existingOpts = existingOpts.replace(/--max-old-space-size=\d+/g, '').trim();
 env.NODE_OPTIONS = existingOpts ? `${existingOpts} ${heapFlag} --expose-gc` : `${heapFlag} --expose-gc`;
 
-// Strip any inherited --max-semi-space-size (mtcute-specific tuning) —
-// teleproto's baseline doesn't need a 128 MB young generation, and combining
-// it with a fresh 512 MB old-space cap blew past the heap limit at startup.
-existingOpts = (env.NODE_OPTIONS || '').trim();
-existingOpts = existingOpts.replace(/--max-semi-space-size=\d+/g, '').trim();
-env.NODE_OPTIONS = existingOpts ? existingOpts : env.NODE_OPTIONS;
 
 // Use esbuild-register instead of tsx to eliminate heap waste from
 // inline source maps, CJS polyfill duplication, and source string retention.

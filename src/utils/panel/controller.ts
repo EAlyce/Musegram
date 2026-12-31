@@ -197,7 +197,7 @@ export async function applyPanelRuntimeFromConfig(): Promise<{
     // publicBaseUrl（隧道 URL 变动后），这里必须重新读取最新配置，否则
     // applyMenuButton 会继续用旧 URL 绑定按钮，导致 miniapp 入口不更新。
     const latestCfg = await readPanelConfig();
-    await applyMenuButton(getTelegrafInstance(), latestCfg);
+    void applyMenuButton(getTelegrafInstance(), latestCfg).catch(() => undefined);
 
     const meta = getHttpMeta();
     return {

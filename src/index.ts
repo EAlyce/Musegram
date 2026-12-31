@@ -1,5 +1,4 @@
 import "dotenv/config";
-import axios from "axios";
 import { logger } from "@utils/logger"; // 引入 logger 以便尽早初始化
 import { initWorkbench } from "@utils/workbench";
 import { startRuntime, shutdownRuntime } from "@utils/runtimeManager";
@@ -35,6 +34,7 @@ if (httpProxy || httpsProxy) {
     };
   };
 
+  const axios = require("axios");
   if (httpsProxy) {
     axios.defaults.proxy = parseProxy(httpsProxy);
   } else if (httpProxy) {

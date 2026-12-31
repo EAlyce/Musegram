@@ -11,7 +11,7 @@
  * Path aliases (@utils/*, etc.) are resolved by tsconfig-paths/register,
  * which must be loaded via -r BEFORE this module.
  */
-const esbuild = require('esbuild');
+let esbuild = null;
 const fs = require('node:fs');
 const path = require('node:path');
 const { register } = require('node:module');
@@ -98,6 +98,7 @@ function compileTS(module, filename) {
   // On-the-fly compilation for non-plugin files
   const source = fs.readFileSync(filename, 'utf8');
   const ext = path.extname(filename);
+  if (!esbuild) esbuild = require('esbuild');
   const result = esbuild.transformSync(source, {
     loader: ext === '.tsx' ? 'tsx' : 'ts',
     target: target,
