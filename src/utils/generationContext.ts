@@ -147,7 +147,7 @@ export class GenerationContext {
       label: options?.label ?? "disposable",
     };
 
-    if (this.lifecycleState === "disposed") {
+    if (this.lifecycleState === "disposed" || this.lifecycleState === "draining") {
       void Promise.resolve(dispose()).catch((error) => {
         console.error(`[GEN ${this.generation}] Late disposable "${entry.label}" cleanup failed:`, error);
       });

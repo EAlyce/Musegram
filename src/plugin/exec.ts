@@ -1,4 +1,4 @@
-import { execFile } from "child_process";
+import { spawn } from "child_process";
 import { Plugin, type PluginRuntimeContext } from "@utils/pluginBase";
 import { Api } from "teleproto";
 import type { GenerationContext } from "@utils/generationContext";
@@ -72,25 +72,53 @@ function runOwnedExec(command: string, lifecycle: GenerationContext): Promise<Ex
           callback();
         };
 
-        const child = lifecycle.trackChildProcess(execFile(file, args, (error, stdout, stderr) => {
-          if (error) {
-            finish(() => reject(error));
-            return;
-          }
-          finish(() => resolve({ stdout, stderr }));
+        const child = lifecycle.trackChildProcess(spawn(file, args, {
+          detached: process.platform !== "win32",
         }), {
           label: "exec:command",
         });
-
-        const onAbort = (): void => {
-          if (!child.killed && child.exitCode === null) {
+        const killTree = () => {
+          if (child.killed || child.exitCode !== null) return;
+          try {
+            if (process.platform !== "win32" && child.pid) process.kill(-child.pid, "SIGTERM");
+            else child.kill();
+          } catch {
             child.kill();
           }
+        };
+        let stdout = "";
+        let stderr = "";
+        let outputBytes = 0;
+        const onData = (target: "stdout" | "stderr") => (chunk: Buffer) => {
+          outputBytes += chunk.length;
+          if (outputBytes > 10 * 1024 * 1024) {
+            killTree();
+            finish(() => reject(new Error("命令输出超过 10 MiB 上限")));
+            return;
+          }
+          if (target === "stdout") stdout += chunk.toString();
+          else stderr += chunk.toString();
+        };
+        child.stdout?.on("data", onData("stdout"));
+        child.stderr?.on("data", onData("stderr"));
+        const timer = setTimeout(() => {
+          killTree();
+          finish(() => reject(new Error("命令执行超时（10 分钟）")));
+        }, 10 * 60 * 1000);
+        timer.unref?.();
+        child.once("close", (code) => {
+          clearTimeout(timer);
+          if (code === 0) finish(() => resolve({ stdout, stderr }));
+          else finish(() => reject(Object.assign(new Error(`命令退出码 ${code}`), { stdout, stderr })));
+        });
+
+        const onAbort = (): void => {
+          killTree();
           finish(() => reject(abortError(signal.reason)));
         };
 
         signal.addEventListener("abort", onAbort, { once: true });
-        child.once("error", (error) => finish(() => reject(error)));
+        child.once("error", (error) => { clearTimeout(timer); finish(() => reject(error)); });
 
         if (signal.aborted) {
           onAbort();

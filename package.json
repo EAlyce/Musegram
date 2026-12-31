@@ -1,6 +1,6 @@
 {
   "name": "musegram",
-  "version": "0.27.0",
+  "version": "0.27.1",
   "description": "Musegram - Telegram userbot framework (personal fork)",
   "scripts": {
     "start": "node scripts/run-tsx.cjs ./src/index.ts",
@@ -8,7 +8,8 @@
     "dev": "NODE_ENV=development node scripts/run-tsx.cjs ./src/index.ts",
     "leech:smoke": "node scripts/run-tsx.cjs ./scripts/leech-smoke.ts",
     "version:check": "node scripts/version-check.mjs",
-    "precompile": "node scripts/precompile-plugins.cjs"
+    "precompile": "node scripts/precompile-plugins.cjs",
+    "typecheck": "tsc --noEmit"
   },
   "repository": {
     "type": "git",

@@ -100,19 +100,42 @@ const PORT_RETRY_DELAY_MS = 500;
 const MAX_TUNNEL_RETRIES = 5;
 const TUNNEL_RETRY_BASE_DELAY_MS = 3000;
 
+function corsHeaders(req?: http.IncomingMessage): Record<string, string> {
+  const origin = req?.headers.origin;
+  if (!origin) return {};
+  try {
+    const url = new URL(origin);
+    const host = req?.headers.host || "";
+    const allowed =
+      url.host === host ||
+      url.hostname === "telegram.org" ||
+      url.hostname.endsWith(".telegram.org") ||
+      url.hostname === "localhost" ||
+      url.hostname === "127.0.0.1";
+    if (!allowed) return {};
+    return {
+      "Access-Control-Allow-Origin": origin,
+      "Access-Control-Allow-Headers":
+        "Content-Type, Authorization, X-Telegram-Init-Data",
+      "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS",
+      Vary: "Origin",
+    };
+  } catch {
+    return {};
+  }
+}
+
 function sendJson(
   res: http.ServerResponse,
   status: number,
   body: unknown,
+  req?: http.IncomingMessage,
 ): void {
   const data = JSON.stringify(body);
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Headers":
-      "Content-Type, Authorization, X-Telegram-Init-Data",
-    "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS",
+    ...corsHeaders(req),
   });
   res.end(data);
 }
@@ -249,7 +272,7 @@ async function handleOpenListStream(
       paths = url.searchParams.getAll("path").filter(Boolean);
     } catch (e: unknown) {
       const err = e as Error & { status?: number };
-      sendJson(res, err.status || 401, { error: err.message || "未授权" });
+      sendJson(res, err.status || 401, { error: err.message || "未授权" }, req);
       return;
     }
   }
@@ -263,7 +286,7 @@ async function handleOpenListStream(
       file.stream.destroy();
       sendJson(res, file.status >= 400 && file.status < 600 ? file.status : 502, {
         error: `${verb}失败：OpenList 返回 HTTP ${file.status}`,
-      });
+      }, req);
       return;
     }
     res.writeHead(file.status, file.headers);
@@ -276,7 +299,7 @@ async function handleOpenListStream(
   } catch (e: unknown) {
     const err = e as Error & { status?: number };
     if (!res.headersSent) {
-      sendJson(res, err.status || 500, { error: err.message || `${verb}失败` });
+      sendJson(res, err.status || 500, { error: err.message || `${verb}失败` }, req);
     } else {
       res.destroy();
     }
@@ -318,7 +341,7 @@ async function handleResultFileDownload(
     } catch { ok = false; }
   }
   const hit = ok ? tools.resolveResultFile(id) : null;
-  if (!hit) { sendJson(res, 404, { error: "文件不存在或链接已过期" }); return; }
+  if (!hit) { sendJson(res, 404, { error: "文件不存在或链接已过期" }, req); return; }
   res.writeHead(200, {
     "Content-Type": "application/octet-stream",
     "Content-Length": String(hit.size),
@@ -1310,21 +1333,29 @@ function sendStaticFile(
     return;
   }
   const gzKey = body ? `${filePath}#${etag}` : filePath;
-  let cached = gzipCache.get(gzKey);
-  if (!cached || cached.mtimeMs !== stat.mtimeMs || cached.size !== (body ? body.length : stat.size)) {
-    cached = {
-      mtimeMs: stat.mtimeMs,
-      size: body ? body.length : stat.size,
-      buf: zlib.gzipSync(body ?? fs.readFileSync(filePath)),
-    };
-    gzipCache.set(gzKey, cached);
+  const cached = gzipCache.get(gzKey);
+  const sendGz = (buf: Buffer) => {
+    res.writeHead(200, {
+      ...headers,
+      "Content-Encoding": "gzip",
+      "Content-Length": String(buf.length),
+    });
+    res.end(buf);
+  };
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === (body ? body.length : stat.size)) {
+    sendGz(cached.buf);
+    return;
   }
-  res.writeHead(200, {
-    ...headers,
-    "Content-Encoding": "gzip",
-    "Content-Length": String(cached.buf.length),
+  const raw = body ?? fs.readFileSync(filePath);
+  zlib.gzip(raw, (err, buf) => {
+    if (err) {
+      res.writeHead(200, { ...headers, "Content-Length": String(raw.length) });
+      res.end(raw);
+      return;
+    }
+    gzipCache.set(gzKey, { mtimeMs: stat.mtimeMs, size: raw.length, buf });
+    sendGz(buf);
   });
-  res.end(cached.buf);
 }
 
 /* ===== App optimistic-cache manifest =====
@@ -1431,7 +1462,7 @@ function serveStatic(
   if (!filePath || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
     // API 永不走 SPA 兜底，必须回 JSON
     if (rel === "/api" || rel.startsWith("/api/")) {
-      sendJson(res, 404, { error: `未知 API: ${rel}` });
+      sendJson(res, 404, { error: `未知 API: ${rel}` }, req);
       return;
     }
     // SPA fallback
@@ -1455,7 +1486,7 @@ async function handleTpmUpdateStream(
     await requireSession(req);
   } catch (e: unknown) {
     const err = e as Error & { status?: number };
-    sendJson(res, err.status || 401, { error: err.message || "未授权" });
+    sendJson(res, err.status || 401, { error: err.message || "未授权" }, req);
     return;
   }
 
@@ -1464,7 +1495,7 @@ async function handleTpmUpdateStream(
     "Content-Type": "text/event-stream; charset=utf-8",
     "Cache-Control": "no-cache, no-transform",
     Connection: "keep-alive",
-    "Access-Control-Allow-Origin": "*",
+    ...corsHeaders(req),
   });
   res.write("event: connected\ndata: {}\n\n");
 
@@ -1513,12 +1544,7 @@ async function handler(
     const method = (req.method || "GET").toUpperCase();
 
     if (method === "OPTIONS") {
-      res.writeHead(204, {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Headers":
-          "Content-Type, Authorization, X-Telegram-Init-Data",
-        "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS",
-      });
+      res.writeHead(204, corsHeaders(req));
       res.end();
       return;
     }
@@ -1559,7 +1585,7 @@ async function handler(
           else if (result.status >= 400) logger.warn(line);
           else logger.info(line);
         }
-        sendJson(res, result.status, result.body);
+        sendJson(res, result.status, result.body, req);
       } catch (e: unknown) {
         const err = e as Error & { status?: number };
         const status = err.status || 500;
@@ -1569,7 +1595,7 @@ async function handler(
         );
         sendJson(res, status, {
           error: err.message || "internal error",
-        });
+        }, req);
       }
       return;
     }
@@ -1585,7 +1611,7 @@ async function handler(
     try {
       sendJson(res, 500, {
         error: e instanceof Error ? e.message : "internal error",
-      });
+      }, req);
     } catch {
       res.end();
     }
@@ -1661,9 +1687,15 @@ export async function stopHttpServer(): Promise<void> {
   runningMeta = null;
   if (!s) return;
   await new Promise<void>((resolve) => {
-    s.close(() => resolve());
-    // Force close hang connections shortly
-    setTimeout(() => resolve(), 2000).unref?.();
+    const timer = setTimeout(() => {
+      s.closeAllConnections?.();
+      resolve();
+    }, 2000);
+    timer.unref?.();
+    s.close(() => {
+      clearTimeout(timer);
+      resolve();
+    });
   });
   logger.info("[panel-http] stopped");
 }

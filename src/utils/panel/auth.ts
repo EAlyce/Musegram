@@ -29,6 +29,11 @@ export function validateWebAppInitData(
   }
   try {
     const params = new URLSearchParams(initData);
+    for (const key of ["hash", "auth_date", "user"]) {
+      if (params.getAll(key).length > 1) {
+        return { ok: false, error: "initData 参数重复" };
+      }
+    }
     const hash = params.get("hash");
     if (!hash) return { ok: false, error: "initData 缺少 hash" };
 
@@ -59,8 +64,8 @@ export function validateWebAppInitData(
       return { ok: false, error: "initData 缺少 auth_date" };
     }
     const age = Math.floor(Date.now() / 1000) - authDate;
-    if (age > maxAgeSec) {
-      return { ok: false, error: "initData 已过期，请重新打开小程序" };
+    if (age < -60 || age > maxAgeSec) {
+      return { ok: false, error: "initData 时间无效或已过期，请重新打开小程序" };
     }
 
     const userRaw = params.get("user");
