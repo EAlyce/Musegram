@@ -126,7 +126,7 @@ async function isOwner(uid: number | undefined): Promise<boolean> {
 
 function mainKeyboard(baseUrl: string) {
   const rows: ReturnType<typeof Markup.button.callback>[][] = [
-    [Markup.button.callback("◉ 状态", "panel:status"), Markup.button.callback("↻ 重载插件", "panel:restart")],
+    [Markup.button.callback("◉ 状态", "panel:status"), Markup.button.callback("↻ 重启", "panel:restart")],
     [Markup.button.callback("▤ 日志", "panel:logs"), Markup.button.callback("◈ 帮助", "panel:help")],
   ];
   if (baseUrl && /^https:\/\//i.test(baseUrl)) {
@@ -144,7 +144,7 @@ function mainKeyboard(baseUrl: string) {
 // 四宫格按钮长期保留。
 function replyMenuKeyboard(baseUrl: string) {
   const rows: { text: string; web_app?: { url: string } }[][] = [
-    [{ text: "◉ 状态" }, { text: "↻ 重载插件" }],
+    [{ text: "◉ 状态" }, { text: "↻ 重启" }],
     [{ text: "▤ 日志" }, { text: "◈ 帮助" }],
   ];
   if (baseUrl && /^https:\/\//i.test(baseUrl)) {
@@ -220,7 +220,7 @@ const BOT_HELP = [
   "按钮或指令都可以：",
   "/start — 打开面板菜单",
   "/status — 状态（版本/时长/连接/CPU/内存/硬盘/Musegram 占用）",
-  "/reload — 重载插件（不掉登录，需确认）",
+  "/restart — 重启进程（PM2 自动拉起，需确认）",
   "/logs — 日志尾部",
   "/help — 本帮助",
   "",
@@ -240,7 +240,7 @@ async function notifyOwnerViaBotApi(token: string, chatId: number, text: string)
       signal: AbortSignal.timeout(15000),
     });
   } catch (e) {
-    logger.warn("[panel-bot] notify after reload failed", e);
+    logger.warn("[panel-bot] notify after restart failed", e);
   }
 }
 
@@ -301,15 +301,14 @@ function registerMenuHandlers(instance: Telegraf): void {
   textCmd("whoami", async (ctx) => {
     await ctx.reply(`userId: ${ctx.from?.id}\nrole: ${(await isOwner(ctx.from?.id)) ? "owner" : "admin"}`);
   });
-  const confirmReload = async (ctx: any) => {
-    await ctx.reply("确认重载 Musegram 插件？（只重载插件，不重启进程、不掉登录，毫秒到秒级）", {
+  const confirmRestart = async (ctx: any) => {
+    await ctx.reply("确认重启 Musegram 进程？（退出后由 PM2 拉起，期间短暂离线）", {
       ...Markup.inlineKeyboard([
-        [Markup.button.callback("✓ 确认重载", "panel:restart:confirm"), Markup.button.callback("✕ 取消", "panel:restart:cancel")],
+        [Markup.button.callback("✓ 确认重启", "panel:restart:confirm"), Markup.button.callback("✕ 取消", "panel:restart:cancel")],
       ]),
     });
   };
-  textCmd("reload", confirmReload);
-  textCmd("restart", confirmReload); // 旧名别名：实际是重载插件，不是进程重启
+  textCmd("restart", confirmRestart);
 
   // 回复键盘菜单按钮（发送的是普通文本消息）。
   const hearsCmd = (label: string, fn: (ctx: any) => Promise<void>) => {
@@ -325,13 +324,7 @@ function registerMenuHandlers(instance: Telegraf): void {
   for (const l of ["◉ 状态", "📊 状态"]) hearsCmd(l, async (ctx) => replyMenu(ctx, await statusText()));
   for (const l of ["▤ 日志", "📜 日志"]) hearsCmd(l, async (ctx) => replyMenu(ctx, logsText()));
   for (const l of ["◈ 帮助", "❓ 帮助"]) hearsCmd(l, async (ctx) => replyMenu(ctx, BOT_HELP));
-  for (const l of ["↻ 重载插件", "↻ 重启", "🔄 重启"]) hearsCmd(l, async (ctx) => {
-    await ctx.reply("确认重载 Musegram 插件？（只重载插件，不重启进程、不掉登录，毫秒到秒级）", {
-      ...Markup.inlineKeyboard([
-        [Markup.button.callback("✓ 确认重载", "panel:restart:confirm"), Markup.button.callback("✕ 取消", "panel:restart:cancel")],
-      ]),
-    });
-  });
+  hearsCmd("↻ 重启", confirmRestart);
 
   instance.action(/^panel:(.+)$/, async (ctx) => {
     try {
@@ -342,9 +335,9 @@ function registerMenuHandlers(instance: Telegraf): void {
       if (action === "logs") return replyMenu(ctx, logsText());
       if (action === "help") return replyMenu(ctx, BOT_HELP);
       if (action === "restart") {
-        await ctx.reply("确认重载 Musegram 插件？（只重载插件，不重启进程、不掉登录，毫秒到秒级）", {
+        await ctx.reply("确认重启 Musegram 进程？（退出后由 PM2 拉起，期间短暂离线）", {
           ...Markup.inlineKeyboard([
-            [Markup.button.callback("✓ 确认重载", "panel:restart:confirm"), Markup.button.callback("✕ 取消", "panel:restart:cancel")],
+            [Markup.button.callback("✓ 确认重启", "panel:restart:confirm"), Markup.button.callback("✕ 取消", "panel:restart:cancel")],
           ]),
         });
         return;
@@ -354,22 +347,8 @@ function registerMenuHandlers(instance: Telegraf): void {
         return;
       }
       if (action === "restart:confirm") {
-        const cfg = await readPanelConfig();
-        const ownerId = await getOwnerId();
-        await ctx.reply("↻ 正在重载插件（不重启进程）…");
-        const start = Date.now();
-        try {
-          const { reloadRuntime } = require("@utils/runtimeManager");
-          await reloadRuntime();
-          if (ownerId && cfg.botToken) {
-            await notifyOwnerViaBotApi(cfg.botToken, ownerId, `✓ 插件重载完成（未重启进程），耗时 ${Date.now() - start}ms`);
-          }
-        } catch (e) {
-          logger.error("[panel-bot] reload failed", e);
-          if (ownerId && cfg.botToken) {
-            await notifyOwnerViaBotApi(cfg.botToken, ownerId, `✕ 重载失败：${escapeHtml(e instanceof Error ? e.message : String(e))}`);
-          }
-        }
+        await ctx.reply("↻ 正在重启进程（PM2 自动拉起）…");
+        setTimeout(() => process.exit(0), 500);
         return;
       }
     } catch (e) {
@@ -446,7 +425,7 @@ async function launchWithRetry(instance: Telegraf, generation: number): Promise<
 const PRESET_COMMANDS = [
   { command: "start", description: "打开面板菜单" },
   { command: "status", description: "查看状态（CPU/内存/硬盘）" },
-  { command: "reload", description: "重载插件（不掉登录，需确认）" },
+  { command: "restart", description: "重启进程（需确认）" },
   { command: "logs", description: "查看日志尾部" },
   { command: "help", description: "查看帮助" },
 ] as const;
@@ -492,7 +471,7 @@ async function ensureReplyKeyboardPushed(instance: Telegraf): Promise<void> {
     if (!ownerId) return;
     await instance.telegram.sendMessage(
       ownerId,
-      "▦ 菜单已更新：点输入栏右侧四宫格按钮打开菜单（状态/重载插件/日志/帮助/打开小程序）。",
+      "▦ 菜单已更新：点输入栏右侧四宫格按钮打开菜单（状态/重启/日志/帮助/打开小程序）。",
       replyMenuKeyboard(cfg.publicBaseUrl || cfg.tunnelUrl || ""),
     );
     await updatePanelConfig({ replyKeyboardVersion: REPLY_KEYBOARD_VERSION });

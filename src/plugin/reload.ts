@@ -6,8 +6,6 @@ import { createDirectoryInTemp } from "@utils/pathHelpers";
 import fs from "fs";
 import path from "path";
 import { getGlobalClient } from "@utils/runtimeManager";
-import { reloadRuntime } from "@utils/runtimeManager";
-import { htmlEscape } from "@utils/htmlEscape";
 import {
   normalizeDeletePeer,
   restoreInputPeer,
@@ -289,68 +287,17 @@ export async function executeExit(
   process.exit(0);
 }
 
-const HELP_TEXT = `🔄 重载与重启（两回事，别混）
+const HELP_TEXT = `🔄 重启
 
-• <code>${mainPrefix}reload</code> — 重载插件：只重新加载插件代码，不重启进程、不掉登录，毫秒到秒级。改完插件/开关插件用这个。
-• <code>${mainPrefix}restart</code> — 重启进程：整个程序退出后由 PM2 拉起，秒级，期间短暂离线。改了框架/依赖、或重载解决不了时用这个。
+• <code>${mainPrefix}restart</code> — 重启进程：整个程序退出后由 PM2 拉起，秒级，期间短暂离线。
 
 内存与自动保护见 <code>${mainPrefix}memory</code>。
 `;
 
 class ReloadPlugin extends Plugin {
   description = HELP_TEXT;
-  // exit is the single hidden alias of restart (same process-restart
-  // meaning); hidden from help so only reload/restart are listed.
-  hiddenCommands = ["exit"];
 
   cmdHandlers: Record<string, (msg: Api.Message) => Promise<void>> = {
-    reload: async (msg) => {
-      const client = await getGlobalClient();
-      const statusMessage = await ensureStatusMessage(client, msg, "🔄 正在重载插件（不重启进程、不掉登录）...");
-      const targetChat =
-        resolvePersistableChatId(msg, statusMessage as Api.Message | undefined) ||
-        statusMessage?.chatId ||
-        msg.chatId ||
-        msg.peerId;
-      const targetMessageId = statusMessage?.id || msg.id;
-      try {
-        const startTime = Date.now();
-        const runtime = await reloadRuntime();
-        const loadTime = Date.now() - startTime;
-        try {
-          const { noteReloadCompleted } = require("./memory");
-          await noteReloadCompleted();
-        } catch (e) {
-          console.warn("[RELOAD] noteReloadCompleted:", e);
-        }
-        await updateReloadStatus({
-          client: runtime.client,
-          targetChat,
-          targetMessageId,
-          text: `✅ 插件重载完成（未重启进程），耗时 ${loadTime}ms`,
-          parseMode: "html",
-        });
-      } catch (error) {
-        console.error("Plugin reload failed:", error);
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        try {
-          const client = await getGlobalClient();
-          await updateReloadStatus({
-            client,
-            targetChat,
-            targetMessageId,
-            text: `❌ 插件重新加载失败\n错误信息：${htmlEscape(errorMessage)}\n请检查控制台日志获取详细信息`,
-          });
-        } catch (editError) {
-          console.error("Failed to update reload status message:", editError);
-        }
-      }
-    },
-
-    exit: async (msg) => {
-      await executeExit(msg);
-    },
-
     restart: async (msg) => {
       await executeExit(msg);
     },

@@ -54,7 +54,7 @@ export const BUILTIN_PLUGINS: BuiltinPluginInfo[] = [
   { name: "tpm", label: "插件管理器", core: true },
   { name: "prefix", label: "命令前缀", core: true },
   { name: "alias", label: "命令别名", core: true },
-  { name: "reload", label: "重载", core: true },
+  { name: "reload", label: "重启", core: true },
   { name: "update", label: "框架更新", core: true },
   // Toggleable system plugins.
   { name: "bf", label: "备份恢复", core: false },

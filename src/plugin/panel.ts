@@ -10,7 +10,7 @@
  *   .panel set <token>  手动设置 Bot Token（自动申请失败时的备用路）
  *   .panel url <https>  设置 WebApp 公网地址（小程序入口，可选）
  *   .panel tunnel ...   Cloudflare Tunnel（小程序入口，可选）
- *   .panel port/bind/name/admin/open/restart  其余原有子命令
+ *   .panel port/bind/name/admin/open  其余原有子命令
  */
 
 import { Plugin } from "@utils/pluginBase";
@@ -70,11 +70,10 @@ Bot 私聊按钮面板，自动向 @BotFather 申请专属机器人，只认主�
 <code>${mainPrefix}panel admin del [userid]</code> - 删除小程序额外管理员
 <code>${mainPrefix}panel admin list</code> - 列出小程序额外管理员
 <code>${mainPrefix}panel open</code> - 小程序入口说明
-<code>${mainPrefix}panel restart</code> - 重启面板服务（HTTP/Bot，非插件重载、非进程重启）</blockquote>
 
 <b>用法</b>
 1. 发 <code>${mainPrefix}panel</code>，Musegram 自动申请 bot 并回复链接
-2. 点开 bot 发 /start，用按钮看状态/插件/重载插件/日志；小程序入口自动生成（隧道 https 地址），点菜单按钮打开，无需域名配置
+2. 点开 bot 发 /start，用按钮看状态/插件/重启/日志；小程序入口自动生成（隧道 https 地址），点菜单按钮打开，无需域名配置
 3. 不用了发 <code>${mainPrefix}panel off</code> 停用，或 <code>${mainPrefix}panel del</code> 注销 bot`;
 
 async function statusText(): Promise<string> {
@@ -535,21 +534,6 @@ class PanelPlugin extends Plugin {
           await msg.edit({
             text:
               `✅ 在 Panel Bot 中发送 /start 或 /panel 即可打开小程序\n🔗 <code>${htmlEscape(effectiveUrl)}</code>`,
-            parseMode: "html",
-          });
-          return;
-        }
-
-        if (sub === "restart") {
-          const cfg = await readPanelConfig();
-          if (!cfg.enabled) {
-            await msg.edit({ text: "❌ Panel 未开启", parseMode: "html" });
-            return;
-          }
-          const result = await applyPanelRuntimeFromConfig();
-          await msg.edit({
-            text:
-              `✅ 面板服务已重启（HTTP/Bot）\n• HTTP: ${result.http ? "✅" : "❌"} ${result.bind || ""}\n• Bot: ${result.bot ? "✅" : "❌"}`,
             parseMode: "html",
           });
           return;

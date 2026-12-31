@@ -737,7 +737,7 @@ class MemoryPlugin extends Plugin {
         } else if (level.text.includes("偏高，需要关注")) {
           advice = busy > 0
             ? `现在有 ${busy} 个任务在跑，系统会先等任务结束再处理，尽量不打断你。`
-            : `系统会按策略自动清理；你也可以手动发 <code>${mainPrefix}reload</code> 软重载。`;
+            : `系统会按策略自动清理；你也可以手动发 <code>${mainPrefix}restart</code> 重启。`;
         } else if (level.text.includes("略高")) {
           advice = `先观察即可。若刚清理过，可发 <code>${mainPrefix}memory reset</code> 重记对比起点。`;
         }
