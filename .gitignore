@@ -1,66 +1,9 @@
-# dependencies / caches
-node_modules/
-.cache/
-.pnpm-store/
-.turbo/
-.plugin-cache/
-*.tsbuildinfo
-
-# runtime data / secrets
+/target
 config.json
 .env
-.env.*
-!.env-sample
-assets/*
-!assets/.gitkeep
-my_session/
+assets/
+temp/
 *.session
 *.session-journal
-session/
-sessions/
-
-# logs / temp / downloads / media cache
-logs/*
-!logs/.gitkeep
-temp/*
-!temp/.gitkeep
-tmp/
-downloads/
-*.log
-*.pid
-*.pid.lock
-pnpm-debug.log*
-
-# build outputs
-dist/
-build/
-out/
-coverage/
-.nyc_output/
-src/**/*.js
-!src/utils/panel/webapp/app.js
-!src/utils/panel/webapp/sw.js
-src/**/*.js.map
-
-# backups / editor
-*.bak
-*.bak-*
-*.bak.*
-*~
-*.swp
-*.swo
-.DS_Store
-.idea/
-.vscode/
-
-# pm2
-.pm2/
-
-# enabled user plugins / third-party backups (official copies live in plugins-available/)
-plugins/*.ts
-!plugins/.gitkeep
-plugins-disabled/*.ts
-!plugins-disabled/.gitkeep
-backups/
-
 .compile-cache/
+node_modules/
