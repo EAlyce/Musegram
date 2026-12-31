@@ -4,6 +4,8 @@
  */
 
 import { Telegraf, Markup } from "telegraf";
+import fs from "fs";
+import path from "path";
 import { logger } from "@utils/logger";
 import { readPanelConfig, updatePanelConfig } from "./configStore";
 import { getOwnerId } from "./owner";
@@ -97,6 +99,56 @@ function getProxyAgent(): any {
 
 export function isBotRunning(): boolean {
   return !!S.bot;
+}
+
+
+// 面板 bot 点重启后进程退出，原消息无人回写会永远停在「正在重启」。
+// 重启前把 chat/message id 与时间戳落盘，启动后编辑原消息回报耗时。
+const BOT_RESTART_FILE = path.join(process.cwd(), "temp", "exit", "bot-restart.json");
+
+function persistBotRestart(chatId: number, messageId: number): void {
+  try {
+    fs.mkdirSync(path.dirname(BOT_RESTART_FILE), { recursive: true });
+    fs.writeFileSync(BOT_RESTART_FILE, JSON.stringify({ chatId, messageId, time: Date.now() }), "utf-8");
+  } catch (e) {
+    logger.warn("[panel-bot] persist restart marker failed", e);
+  }
+}
+
+async function reportBotRestart(instance: Telegraf): Promise<void> {
+  let payload: { chatId?: number; messageId?: number; time?: number };
+  try {
+    if (!fs.existsSync(BOT_RESTART_FILE)) return;
+    payload = JSON.parse(fs.readFileSync(BOT_RESTART_FILE, "utf-8"));
+  } catch {
+    try { fs.unlinkSync(BOT_RESTART_FILE); } catch { /* ignore */ }
+    return;
+  }
+  const chatId = Number(payload.chatId);
+  const messageId = Number(payload.messageId);
+  const startedAt = Number(payload.time);
+  if (!Number.isFinite(chatId) || !Number.isFinite(messageId) || !Number.isFinite(startedAt)) {
+    try { fs.unlinkSync(BOT_RESTART_FILE); } catch { /* ignore */ }
+    return;
+  }
+  const elapsedSec = Math.max(0, (Date.now() - startedAt) / 1000);
+  const text = `✅ 重启完成，耗时 ${elapsedSec.toFixed(1)} 秒`;
+  for (const delay of [0, 1500, 3000, 6000]) {
+    if (delay) await new Promise((r) => setTimeout(r, delay));
+    try {
+      await instance.telegram.editMessageText(chatId, messageId, undefined, text);
+      try { fs.unlinkSync(BOT_RESTART_FILE); } catch { /* ignore */ }
+      logger.info(`[panel-bot] restart reported, elapsed ${elapsedSec.toFixed(1)}s`);
+      return;
+    } catch (e) {
+      if (/message is not modified/i.test(String((e as Error)?.message || e))) {
+        try { fs.unlinkSync(BOT_RESTART_FILE); } catch { /* ignore */ }
+        return;
+      }
+      logger.warn("[panel-bot] edit restart message failed, will retry", e);
+    }
+  }
+  try { fs.unlinkSync(BOT_RESTART_FILE); } catch { /* ignore */ }
 }
 
 // ---- Bot 私聊菜单（只认主人） ----
@@ -347,7 +399,8 @@ function registerMenuHandlers(instance: Telegraf): void {
         return;
       }
       if (action === "restart:confirm") {
-        await ctx.reply("↻ 正在重启进程（systemd 自动拉起）…");
+        const sent = await ctx.reply("↻ 正在重启进程（systemd 自动拉起）…");
+        persistBotRestart(sent.chat.id, sent.message_id);
         setTimeout(() => process.exit(0), 500);
         return;
       }
@@ -518,6 +571,7 @@ async function startPanelBotInternal(): Promise<void> {
   S.botTokenRunning = cfg.botToken;
   // 后台 launch+重试，不阻塞 panel apply / 插件 setup。
   S.launchPromise = launchWithRetry(instance, generation);
+  void reportBotRestart(instance);
   logger.info("[panel-bot] started");
 }
 
