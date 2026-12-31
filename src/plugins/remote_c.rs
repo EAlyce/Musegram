@@ -117,7 +117,9 @@ fn html_parse(html: &str) -> (String, Vec<tl::enums::MessageEntity>) {
                 continue;
             }
         }
-        let next = rest[1..].find('<').map(|i| i + 1).unwrap_or(rest.len());
+        // 文本段：到下一个 '<'（按 char 边界，避免中文/emoji 首字切片 panic）
+        let next = rest.char_indices().skip(1).find(|(_, c)| *c == '<')
+            .map(|(i, _)| i).unwrap_or(rest.len());
         text.push_str(&unesc(&rest[..next]));
         rest = &rest[next..];
     }
@@ -4806,6 +4808,10 @@ fn d_remove_whitelist(d: &mut Value, id: i64) {
         obj_mut(d).insert(key.into(), json!(arr));
     }
 }
+/// 防爆破豁免：白名单或已验证用户不计数、不处置。
+fn d_antiburst_exempt(d: &Value, id: i64) -> bool {
+    d_is_whitelisted(d, id) || d_is_verified(d, id)
+}
 fn d_is_verified(d: &Value, id: i64) -> bool {
     jarr(d, "verified_users").iter().any(|u| ji64(u, "id", 0) == id)
 }
@@ -5082,6 +5088,11 @@ impl PmcInner {
     /// 防爆破检查：返回 true 表示已被接管（调用方直接结束）
     fn antiburst_check(self: &Arc<Self>, ctx: &Ctx, id: i64, pref: PeerRef, cfg: &Value) -> bool {
         if !jbool(cfg, "zen_antiburst", true) { return false; }
+        // 白名单/已验证豁免：先判豁免再计数，豁免用户不进窗口/队列，
+        // 也不被防爆破批量处置（active 期间同样放行回正常流程）
+        if self.read_data(ctx, |d| d_antiburst_exempt(d, id)) {
+            return false;
+        }
         let threshold = ji64(cfg, "zen_antiburst_threshold", 100).max(100) as usize;
         let mut trigger = false;
         {
@@ -5128,6 +5139,10 @@ impl PmcInner {
                 }
             };
             let Some((id, pref)) = next else { break };
+            // 处置前复查豁免（旧队列迁移/排队期间加白者不处置）
+            if self.read_data(ctx, |d| d_antiburst_exempt(d, id)) {
+                continue;
+            }
             if !jbool(&pmc_config(ctx), "zen_antiburst", true) {
                 let mut st = self.antiburst.lock().unwrap();
                 st.queue.clear();
@@ -6271,9 +6286,15 @@ mod smoke_tests {
             let found = reg.find_command(cmd).unwrap_or_else(|| panic!("find_command({cmd}) none"));
             assert_eq!(found.name(), *who, "cmd {cmd} routed to {} want {who}", found.name());
         }
+        // 名字兜底已收紧：只有 commands 为空的插件以插件名为命令；
+        // .reload 等设计外名字不得命中（只留 .restart）
         for p in &reg.plugins {
-            assert!(reg.find_command(p.name()).is_some(), "plugin {} not findable by name", p.name());
+            if p.commands().is_empty() {
+                assert!(reg.find_command(p.name()).is_some(), "plugin {} not findable by name", p.name());
+            }
         }
+        assert!(reg.find_command("reload").is_none());
+        assert_eq!(reg.find_command("restart").unwrap().name(), "reload");
     }
     #[test]
     fn panel_schemas_valid() {
@@ -6300,6 +6321,30 @@ mod smoke_tests {
         let (_, pm) = panel_schema("pmcaptcha").unwrap();
         assert!(pm.iter().any(|f| f["key"] == "plugin_enabled"));
         assert!(pm.iter().any(|f| f["key"] == "intercept_policy"));
+    }
+
+    #[test]
+    fn pmcaptcha_antiburst_exempts_whitelist_and_verified() {
+        let d = json!({
+            "whitelist_user_ids": [111],
+            "verified_users": [{"id": 222, "name": "v"}],
+        });
+        assert!(d_antiburst_exempt(&d, 111));
+        assert!(d_antiburst_exempt(&d, 222));
+        assert!(!d_antiburst_exempt(&d, 333));
+    }
+    #[test]
+    fn html_parse_chinese_emoji_no_panic() {
+        // 中文/emoji 首字曾因 rest[1..] 切片 panic
+        let (text, entities) = html_parse("中文😀<b>粗体🎉</b>尾巴");
+        assert_eq!(text, "中文😀粗体🎉尾巴");
+        assert_eq!(entities.len(), 1);
+        let (text, _) = html_parse("😀");
+        assert_eq!(text, "😀");
+        let (text, _) = html_parse("<b>中文</b>😀<i>斜</i>");
+        assert_eq!(text, "中文😀斜");
+        let (text, _) = html_parse("a<b");
+        assert_eq!(text, "a<b");
     }
     #[test]
     fn pure_helpers() {

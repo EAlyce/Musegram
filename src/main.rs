@@ -31,7 +31,25 @@ use std::sync::Arc;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).init();
+    if std::env::args().nth(1).map(|a| a == "--version" || a == "-V").unwrap_or(false) {
+        println!("Musegram {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    // grammers message_box 的 "gap on update" 为正常 gap 恢复过程，
+    // warn 级刷屏：该模块降级到 ERROR，其余 INFO。
+    {
+        use tracing_subscriber::layer::SubscriberExt;
+        use tracing_subscriber::util::SubscriberInitExt;
+        use tracing_subscriber::Layer;
+        let layer = tracing_subscriber::fmt::layer().with_filter(
+            tracing_subscriber::filter::filter_fn(|meta| {
+                meta.level() <= &tracing::Level::INFO
+                    && !(meta.target().starts_with("grammers_session::message_box")
+                        && meta.level() > &tracing::Level::ERROR)
+            }),
+        );
+        tracing_subscriber::registry().with(layer).init();
+    }
     let root = data_dir();
     let cfg = Config::load(&root);
     // 迁移在子进程执行：rusqlite 内置 SQLite 与 grammers session 的 libsql
@@ -92,16 +110,25 @@ async fn main() -> anyhow::Result<()> {
     let me = client.get_me().await?;
     let me_id = me.id().bare_id_unchecked();
     tracing::info!("logged in as {} ({})", me.first_name().unwrap_or_default(), me_id);
+    let (sync_tx, mut sync_rx) =
+        tokio::sync::mpsc::channel::<tokio::sync::oneshot::Sender<()>>(8);
     let ctx = Ctx {
         client: client.clone(),
         store: store::Store::new(root.clone()),
         me_id,
         root: root.clone(),
         http: reqwest::Client::new(),
+        panel_sent: Arc::new(std::sync::Mutex::new(plugin::PanelSent::default())),
+        sync_tx: Some(sync_tx),
     };
     let registry = Arc::new(plugins::registry());
     tracing::info!("{} plugins loaded", registry.plugins.len());
     for p in &registry.plugins {
+        // 未启用插件不跑 on_start（core/框架插件按 builtin 开关语义）
+        if !plugin::plugin_enabled(&ctx.store, &ctx.root, p.as_ref()) {
+            tracing::info!("{} disabled, skip on_start", p.name());
+            continue;
+        }
         let (p, c) = (p.clone(), ctx.clone());
         tokio::spawn(async move { if let Err(e) = p.on_start(&c).await { tracing::warn!("{} on_start: {e}", p.name()); } });
     }
@@ -111,16 +138,24 @@ async fn main() -> anyhow::Result<()> {
         let c = ctx.clone();
         tokio::spawn(async move { panel_bot::run(c).await; });
     }
-    let prefs = prefixes(&root);
     let mut updates = client.stream_updates(updates, UpdatesConfiguration { catch_up: true }).await.map_err(|e| anyhow::anyhow!(e.to_string()))?;
     loop {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => break,
+            // .restart 等 exit 前请求同步 update state，防重放
+            ack = sync_rx.recv() => {
+                if let Some(ack) = ack {
+                    if let Err(e) = updates.sync_update_state().await {
+                        tracing::warn!("sync_update_state failed: {e}");
+                    }
+                    let _ = ack.send(());
+                }
+            }
             upd = updates.next() => {
                 let upd = upd?;
                 if let Update::NewMessage(msg) = upd {
-                    let (reg, c, prefs) = (registry.clone(), ctx.clone(), prefs.clone());
-                    tokio::spawn(async move { handle_message(reg, c, prefs, msg.into_inner()).await; });
+                    let (reg, c) = (registry.clone(), ctx.clone());
+                    tokio::spawn(async move { handle_message(reg, c, msg.into_inner()).await; });
                 }
             }
         }
@@ -131,18 +166,45 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn handle_message(reg: Arc<plugin::Registry>, ctx: Ctx, prefs: Vec<String>, msg: grammers_client::message::Message) {
+async fn handle_message(reg: Arc<plugin::Registry>, ctx: Ctx, msg: grammers_client::message::Message) {
     // 命令身份只认主人固定 ID：sender 必须是 me_id 本人（频道身份同理比对 sender_id）
     let sender = msg.sender_id().map(|p| p.bare_id_unchecked());
     let text = msg.text().to_string();
+    // 面板 run 自发指令抑制：面板已直接执行一次，主分发跳过防双执行。
+    // 仅收藏夹（peer 为主人本人）自发消息参与匹配。
+    if sender == Some(ctx.me_id)
+        && msg.peer_id().bare_id_unchecked() == ctx.me_id
+        && ctx.panel_sent.lock().unwrap().consume(&text, msg.id(), plugin::now_ms())
+    {
+        return;
+    }
     if sender == Some(ctx.me_id) {
+        // prefix 热生效：每条消息现读 .env/env（.prefix/面板改动立即生效）
+        let prefs = prefixes(&ctx.root);
+        // 最长前缀优先，避免 "." 抢在 ".." 前
+        let mut prefs = prefs;
+        prefs.sort_by_key(|p| std::cmp::Reverse(p.len()));
         for pref in &prefs {
             if let Some(rest) = text.strip_prefix(pref.as_str()) {
-                let mut parts = rest.splitn(2, char::is_whitespace);
-                let name = parts.next().unwrap_or("");
-                let args = parts.next().unwrap_or("").trim();
-                if let Some(p) = reg.find_command(name) {
-                    if let Err(e) = p.on_command(&ctx, Cmd { name, args, msg: &msg }).await {
+                // alias 分发生效：别名 -> 原命令（可多词、链式）
+                let aliases = plugin::alias_list(&ctx.store);
+                let (name, args) = plugin::resolve_alias(rest, &aliases);
+                if let Some(p) = reg.find_command(&name) {
+                    // 未启用插件命令不运行
+                    if !plugin::plugin_enabled(&ctx.store, &ctx.root, p.as_ref()) {
+                        tracing::info!("command {name} ignored: plugin {} disabled", p.name());
+                        return;
+                    }
+                    // .restart 重放去重：已处理过的同一条命令消息不再执行
+                    if name == "restart" {
+                        let chat_id = msg.peer_id().bot_api_dialog_id()
+                            .unwrap_or_else(|| msg.peer_id().bare_id_unchecked());
+                        if plugin::restart_already_processed(&ctx.root, chat_id, msg.id()) {
+                            tracing::warn!("restart replay ignored chat={chat_id} msg={}", msg.id());
+                            return;
+                        }
+                    }
+                    if let Err(e) = p.on_command(&ctx, Cmd { name: &name, args: &args, msg: &msg }).await {
                         tracing::warn!("command {name} failed: {e}");
                         let _ = ctx.reply(&msg, &format!("❌ {e}")).await;
                     }
@@ -152,6 +214,8 @@ async fn handle_message(reg: Arc<plugin::Registry>, ctx: Ctx, prefs: Vec<String>
         }
     }
     for p in &reg.plugins {
+        // 未启用插件 on_message 不运行
+        if !plugin::plugin_enabled(&ctx.store, &ctx.root, p.as_ref()) { continue; }
         let (p, c, m) = (p.clone(), ctx.clone(), msg.clone());
         tokio::spawn(async move {
             if let Err(e) = p.on_message(&c, &m).await { tracing::debug!("{} on_message: {e}", p.name()); }
@@ -178,6 +242,23 @@ mod tests {
         let data = crate::session_convert::teleproto_to_grammers(&s).unwrap();
         assert_eq!(data.home_dc, 2);
         assert_eq!(data.dc_options[&2].auth_key, Some([7u8; 256]));
+    }
+    #[test]
+    fn find_command_no_name_fallback_for_declared_commands() {
+        let reg = crate::plugins::registry();
+        // .reload 入口已删除，只留 .restart
+        assert!(reg.find_command("reload").is_none());
+        assert_eq!(reg.find_command("restart").unwrap().name(), "reload");
+        // 声明了 commands 的插件不再名字兜底
+        assert!(reg.find_command("debug").is_none());
+        assert!(reg.find_command("collectbot").is_none());
+        assert!(reg.find_command("oxost").is_none());
+        assert!(reg.find_command("sendLog").is_none());
+        assert!(reg.find_command("sendlog").is_some());
+        assert!(reg.find_command("0x0").is_some());
+        // commands 为空的远程插件以插件名为命令
+        assert!(reg.find_command("shift").is_some());
+        assert!(reg.find_command("pmcaptcha").is_some());
     }
     #[test]
     fn store_roundtrip_jsonl() {

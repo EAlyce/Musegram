@@ -2,8 +2,8 @@
 //! loglevel/ping/prefix/re/reload(.restart)/sendLog/update/watchdog/memory。
 //! 语义对齐 musegram-current/src/plugin/*.ts 原版（命令/子命令/数据路径）。
 //! 已知核心缺口（trait/Ctx 无对应接口，代码内如实报错或降级，见各处注释）：
-//! 面板 adapter、插件重载/注册表查询、alias/prefix 的即时分发生效、
-//! tracing 动态日志过滤、reloadRuntime 软重载、tpm 插件更新。
+//! 面板 adapter、插件重载/注册表查询、tracing 动态日志过滤、
+//! reloadRuntime 软重载、tpm 插件更新。alias/prefix 已由主分发即时生效。
 
 use crate::plugin::{Cmd, Ctx, Plugin};
 use async_trait::async_trait;
@@ -314,15 +314,10 @@ fn is_known_command(c: &str) -> bool { KNOWN_COMMANDS.contains(&c) }
 // 原版 AliasDB 为 SQLite assets/alias/alias.db（表 aliases(original=别名, final=原命令)）。
 // Rust 侧无 sqlite 依赖，改存 Store: assets/alias/alias.json
 // {"aliases":[{"original":别名,"final":原命令}]}；旧 .db 不自动迁移。
-// 核心分发未接 alias 表，设置后需核心接入才生效（本文件无法改 main.rs）。
+// 主分发已接 alias 表，设置后即时生效。
 
 fn alias_list(ctx: &Ctx) -> Vec<(String, String)> {
-    let v = ctx.store.get("assets/alias/alias.json");
-    v.get("aliases").and_then(|a| a.as_array()).map(|arr| {
-        arr.iter().filter_map(|r| {
-            Some((r.get("original")?.as_str()?.to_string(), r.get("final")?.as_str()?.to_string()))
-        }).collect()
-    }).unwrap_or_default()
+    crate::plugin::alias_list(&ctx.store)
 }
 fn alias_save(ctx: &Ctx, list: &[(String, String)]) -> anyhow::Result<()> {
     let arr: Vec<Value> = list.iter().map(|(o, f)| json!({"original": o, "final": f})).collect();
@@ -1191,11 +1186,9 @@ fn core_desc(c: &str) -> Option<&'static str> {
 fn alias_of(ctx: &Ctx, c: &str) -> Option<String> {
     alias_list(ctx).into_iter().find(|(_, f)| f == c).map(|(o, _)| o)
 }
-fn musegram_version(root: &Path) -> String {
-    std::fs::read_to_string(root.join("package.json")).ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .and_then(|v| v.get("version").and_then(|x| x.as_str()).map(|s| s.to_string()))
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+fn musegram_version(_root: &Path) -> String {
+    // Rust 二进制版本以编译期 Cargo 版本为准，不读旧 Node package.json
+    env!("CARGO_PKG_VERSION").to_string()
 }
 
 plugin_struct!(HelpPlugin, "help", "查看帮助信息和可用命令列表", &["help", "h"], help_cmd);
@@ -1312,7 +1305,7 @@ async fn prefix_cmd(ctx: &Ctx, cmd: Cmd<'_>) -> anyhow::Result<()> {
     let cur = prefixes(&ctx.root);
     let p = cur.first().cloned().unwrap_or_else(|| ".".into());
     let help = format!(
-        "命令前缀管理\n当前前缀: {}\n主前缀: {p}\n\n<code>{p}prefix</code> - 查看当前前缀\n<code>{p}prefix set 前缀1 前缀2 ...</code> - 整体替换前缀列表\n<code>{p}prefix add 前缀</code> - 追加一个前缀\n<code>{p}prefix del 前缀</code> - 删除一个前缀（至少保留一个）\n<code>{p}prefix help</code> - 显示说明\n前缀持久化到 .env 的 MUSEGRAM_PREFIX，重启后生效。",
+        "命令前缀管理\n当前前缀: {}\n主前缀: {p}\n\n<code>{p}prefix</code> - 查看当前前缀\n<code>{p}prefix set 前缀1 前缀2 ...</code> - 整体替换前缀列表\n<code>{p}prefix add 前缀</code> - 追加一个前缀\n<code>{p}prefix del 前缀</code> - 删除一个前缀（至少保留一个）\n<code>{p}prefix help</code> - 显示说明\n前缀持久化到 .env 的 MUSEGRAM_PREFIX，立即生效。",
         cur.join(" "));
     let args: Vec<&str> = cmd.args.split_whitespace().collect();
     if args.is_empty() {
@@ -1354,7 +1347,7 @@ async fn prefix_cmd(ctx: &Ctx, cmd: Cmd<'_>) -> anyhow::Result<()> {
         return edit_text(cmd.msg, "前缀不能包含引号、空白或等号").await;
     }
     save(ctx, &new_list)?;
-    edit_text(cmd.msg, &format!("前缀已更新: {}（重启后生效）", new_list.join(" "))).await
+    edit_text(cmd.msg, &format!("前缀已更新: {}（立即生效）", new_list.join(" "))).await
 }
 
 // ---------------------------------------------------------------- re
@@ -1773,6 +1766,13 @@ async fn reload_start(ctx: &Ctx) -> anyhow::Result<()> {
     Ok(())
 }
 async fn restart_cmd(ctx: &Ctx, cmd: Cmd<'_>) -> anyhow::Result<()> {
+    // 防重放：同一条 .restart 命令消息只执行一次
+    let chat_id = marked_id(cmd.msg.peer_id());
+    if crate::plugin::restart_already_processed(&ctx.root, chat_id, cmd.msg.id()) {
+        tracing::warn!("restart replay ignored chat={chat_id} msg={}", cmd.msg.id());
+        return Ok(());
+    }
+    crate::plugin::record_restart_processed(&ctx.root, chat_id, cmd.msg.id());
     let status = "🔄 正在重启进程（systemd 自动拉起，完成后本消息自动更新）...";
     // 编辑失败则新发状态消息，用其 id 落盘（MESSAGE_NOT_MODIFIED 视为成功）
     let mut target: Message = cmd.msg.clone();
@@ -1788,6 +1788,8 @@ async fn restart_cmd(ctx: &Ctx, cmd: Cmd<'_>) -> anyhow::Result<()> {
         }
     }
     write_exit_msg(ctx, &target, None).await?;
+    // exit 前同步 update state，防重启后 catch_up 重放本条命令
+    ctx.sync_updates().await;
     std::process::exit(0);
 }
 
@@ -1878,8 +1880,9 @@ async fn sendlog_cmd(ctx: &Ctx, cmd: Cmd<'_>) -> anyhow::Result<()> {
 }
 
 // ---------------------------------------------------------------- update
-// git pull/reset + pnpm install + exit 续编（原版流程）。
-// 插件仓自动更新 / autofix 续跑依赖 tpm 组接口，未接入时明确报错。
+// Rust 二进制更新：从 GitHub Release 下载对应架构资产，校验
+// --version 后原子替换当前可执行文件（旧版留 .bak），exit 续编。
+// 不再走 Node 时代 git pull/reset --hard + pnpm install。
 fn home_dir() -> PathBuf {
     std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("/root"))
 }
@@ -1894,63 +1897,73 @@ fn set_auto_update(enabled: bool) -> anyhow::Result<()> {
     std::fs::write(dir.join("auto_update.json"), json!({"enabled": enabled}).to_string())?;
     Ok(())
 }
-async fn git(ctx: &Ctx, args: &[&str]) -> anyhow::Result<(i32, String, String)> {
-    let mut full = vec!["-c", "user.name=Musegram Auto-Update",
-        "-c", "user.email=musegram@users.noreply.github.com"];
-    full.extend_from_slice(args);
-    run_cmd("git", &full, Some(&ctx.root), Duration::from_secs(600)).await
+fn release_asset() -> Option<&'static str> {
+    match std::env::consts::ARCH {
+        "x86_64" => Some("musegram-linux-x86_64"),
+        "aarch64" => Some("musegram-linux-aarch64"),
+        _ => None,
+    }
 }
-async fn git_remotes(ctx: &Ctx) -> Vec<String> {
-    let (_, out, _) = git(ctx, &["remote"]).await.unwrap_or((-1, String::new(), String::new()));
-    let mut remotes: Vec<String> = out.lines().map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty()).collect();
-    remotes.sort_by_key(|r| if r == "origin" { 0 } else { 1 });
-    remotes
+async fn latest_release_tag(ctx: &Ctx) -> anyhow::Result<String> {
+    let resp = ctx.http
+        .get("https://api.github.com/repos/EAlyce/Musegram/releases/latest")
+        .header("User-Agent", format!("Musegram/{}", env!("CARGO_PKG_VERSION")))
+        .header("Accept", "application/vnd.github+json")
+        .timeout(Duration::from_secs(30)).send().await?;
+    if !resp.status().is_success() {
+        anyhow::bail!("GitHub Release 查询失败: HTTP {}", resp.status());
+    }
+    let v: Value = resp.json().await?;
+    v.get("tag_name").and_then(|t| t.as_str()).map(|t| t.to_string())
+        .ok_or_else(|| anyhow::anyhow!("GitHub Release 响应缺少 tag_name"))
 }
-async fn fetch_all(ctx: &Ctx) -> anyhow::Result<String> {
-    // 逐个 remote fetch，单个失败不中断；返回首个成功 remote
-    let remotes = git_remotes(ctx).await;
-    if remotes.is_empty() { anyhow::bail!("没有 git remote"); }
-    let mut first_ok: Option<String> = None;
-    let mut errors = Vec::new();
-    for r in &remotes {
-        match git(ctx, &["fetch", r]).await {
-            Ok((0, _, _)) => { if first_ok.is_none() { first_ok = Some(r.clone()); } }
-            Ok((c, _, e)) => errors.push(format!("{r}: exit {c} {e}")),
-            Err(e) => errors.push(format!("{r}: {e}")),
+async fn do_update_flow(ctx: &Ctx, status_msg: &Message, _force: bool) -> anyhow::Result<()> {
+    let asset = release_asset()
+        .ok_or_else(|| anyhow::anyhow!("当前架构 {} 无 Release 二进制资产", std::env::consts::ARCH))?;
+    let exe = std::env::current_exe()
+        .map_err(|e| anyhow::anyhow!("无法定位当前可执行文件: {e}"))?;
+    edit_html(status_msg, "🔄 正在下载最新 Release 二进制...").await?;
+    let url = format!("https://github.com/EAlyce/Musegram/releases/latest/download/{asset}");
+    let resp = ctx.http.get(&url).timeout(Duration::from_secs(600)).send().await
+        .map_err(|e| anyhow::anyhow!("下载更新失败: {e}"))?;
+    if !resp.status().is_success() {
+        anyhow::bail!("下载更新失败: HTTP {}（{url}）", resp.status());
+    }
+    let bytes = resp.bytes().await
+        .map_err(|e| anyhow::anyhow!("下载更新读取失败: {e}"))?;
+    if bytes.len() < 1_000_000 {
+        anyhow::bail!("下载的二进制异常小（{} 字节），已中止更新", bytes.len());
+    }
+    let tmp = exe.with_extension(format!("update.tmp.{}", std::process::id()));
+    std::fs::write(&tmp, &bytes)
+        .map_err(|e| anyhow::anyhow!("写入临时文件失败（目录不可写？）: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755));
+    }
+    // 校验新二进制可运行且自报版本，校验不过不替换
+    let check = run_cmd(&tmp.to_string_lossy(), &["--version"], None, Duration::from_secs(30)).await;
+    match check {
+        Ok((0, out, _)) if out.trim().starts_with("Musegram ") => {
+            edit_html(status_msg, &format!("📦 已下载 {}，正在替换并重启...", esc(out.trim()))).await?;
+        }
+        Ok((code, out, err)) => {
+            let _ = std::fs::remove_file(&tmp);
+            anyhow::bail!("新二进制校验失败（exit {code}: {} {}），未替换", out.trim(), err.trim());
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            anyhow::bail!("新二进制校验失败: {e}，未替换");
         }
     }
-    first_ok.ok_or_else(|| anyhow::anyhow!("全部 remote fetch 失败: {}", errors.join("; ")))
-}
-async fn remote_branch(ctx: &Ctx, remote: &str) -> String {
-    for b in ["main", "master"] {
-        if let Ok((0, _, _)) = git(ctx, &["rev-parse", "--verify", &format!("{remote}/{b}")]).await {
-            return b.to_string();
-        }
-    }
-    "main".into()
-}
-async fn do_update_flow(ctx: &Ctx, status_msg: &Message, force: bool) -> anyhow::Result<()> {
-    edit_html(status_msg, "🔄 正在拉取更新...").await?;
-    let remote = fetch_all(ctx).await?;
-    let branch = remote_branch(ctx, &remote).await;
-    // package.json 有变更自动强制
-    let (_, diff, _) = git(ctx, &["diff", "--name-only", &format!("HEAD..{remote}/{branch}")])
-        .await.unwrap_or((-1, String::new(), String::new()));
-    let force = force || diff.lines().any(|l| l.trim() == "package.json");
-    if force {
-        let (code, _, err) = git(ctx, &["reset", "--hard", &format!("{remote}/{branch}")]).await?;
-        if code != 0 { anyhow::bail!("git reset 失败: {err}"); }
-    } else {
-        let (code, _, err) = git(ctx, &["pull", "--no-rebase", &remote, &branch]).await?;
-        if code != 0 { anyhow::bail!("git pull 失败: {err}"); }
-    }
-    edit_html(status_msg, "📦 正在安装依赖 (pnpm install)...").await?;
-    let (code, _, err) = run_cmd("pnpm", &["install"], Some(&ctx.root), Duration::from_secs(1800)).await
-        .map_err(|e| anyhow::anyhow!("pnpm install 执行失败（Rust 部署形态可能不适用）: {e}"))?;
-    if code != 0 { anyhow::bail!("pnpm install 失败: {err}"); }
-    edit_html(status_msg, "🔄 更新完成，正在重启进程...").await?;
+    // 旧版备份 .bak 后原子替换（同目录 rename，运行中进程不受影响）
+    let bak = exe.with_extension("bak");
+    let _ = std::fs::copy(&exe, &bak);
+    std::fs::rename(&tmp, &exe)
+        .map_err(|e| anyhow::anyhow!("替换可执行文件失败: {e}（旧版备份在 {}）", bak.display()))?;
     write_exit_msg(ctx, status_msg, Some("✅ 更新完成，耗时 {elapsedMs}ms")).await?;
+    ctx.sync_updates().await;
     std::process::exit(0);
 }
 
@@ -2009,76 +2022,25 @@ async fn update_ver(ctx: &Ctx, cmd: Cmd<'_>) -> anyhow::Result<()> {
     edit_html(cmd.msg, "🔍 正在检查版本...").await?;
     let version = musegram_version(&ctx.root);
     let mut text = format!("Musegram v{version}\n");
-    match fetch_all(ctx).await {
-        Ok(remote) => {
-            let branch = remote_branch(ctx, &remote).await;
-            let (_, out, _) = git(ctx, &["rev-list", "--count", &format!("HEAD..{remote}/{branch}")])
-                .await.unwrap_or((-1, "0".into(), String::new()));
-            let behind: i64 = out.trim().parse().unwrap_or(0);
-            text += &if behind > 0 { format!("本体: 有 {behind} 个新提交可更新\n") }
-                else { "本体: 已是最新\n".into() };
+    match latest_release_tag(ctx).await {
+        Ok(tag) => {
+            let latest = tag.trim_start_matches('v');
+            if latest == version {
+                text += "本体: 已是最新 Release\n";
+            } else {
+                text += &format!("本体: 最新 Release 为 {tag}，发 .update 更新\n");
+            }
         }
         Err(e) => text += &format!("本体: 检查失败 ({e})\n"),
     }
-    // 插件更新检查：assets/tpm/plugins.json 记录 url，github blob 转 raw 比对
-    let records = ctx.store.get("assets/tpm/plugins.json");
-    let mut checked = 0usize;
-    let mut outdated: Vec<String> = Vec::new();
-    if let Some(obj) = records.as_object() {
-        for (name, rec) in obj {
-            let Some(url) = rec.get("url").and_then(|v| v.as_str()) else { continue };
-            let raw_url = url.replace("github.com", "raw.githubusercontent.com").replace("/blob/", "/");
-            let local = ctx.root.join(format!("plugins/{name}.ts"));
-            let Ok(local_text) = std::fs::read_to_string(&local) else { continue };
-            checked += 1;
-            if let Ok(resp) = ctx.http.get(&raw_url).timeout(Duration::from_secs(10)).send().await {
-                if resp.status().is_success() {
-                    if let Ok(remote_text) = resp.text().await {
-                        if remote_text != local_text { outdated.push(name.clone()); }
-                    }
-                }
-            }
-        }
-    }
-    text += &if checked == 0 { "插件: 无可检查记录".to_string() }
-        else if outdated.is_empty() { format!("插件: {checked} 个已是最新") }
-        else { format!("插件: {} 个有更新: {}", outdated.len(), outdated.join(", ")) };
+    text += "插件: 编译内置，随主程序版本更新";
     edit_text(cmd.msg, &text).await
 }
 
 async fn update_autofix(ctx: &Ctx, cmd: Cmd<'_>) -> anyhow::Result<()> {
-    edit_html(cmd.msg, "🔧 正在执行 autofix...").await?;
-    let result: anyhow::Result<()> = async {
-        // 删除 plugins/ 中与 src/plugin/ 重名的 .ts
-        let mut removed = Vec::new();
-        let builtin_dir = ctx.root.join("src/plugin");
-        let plugins_dir = ctx.root.join("plugins");
-        if builtin_dir.exists() && plugins_dir.exists() {
-            for entry in std::fs::read_dir(&builtin_dir)? {
-                let name = entry?.file_name().to_string_lossy().to_string();
-                if name.ends_with(".ts") {
-                    let dup = plugins_dir.join(&name);
-                    if dup.exists() { std::fs::remove_file(&dup)?; removed.push(name); }
-                }
-            }
-        }
-        let remote = fetch_all(ctx).await?;
-        let (code, _, err) = git(ctx, &["reset", "--hard", &format!("{remote}/main")]).await?;
-        if code != 0 { anyhow::bail!("git reset 失败: {err}"); }
-        let dir = home_dir().join(".musegram");
-        std::fs::create_dir_all(&dir)?;
-        std::fs::write(dir.join("autofix.json"), json!({
-            "chatId": marked_id(cmd.msg.peer_id()).to_string(),
-            "msgId": cmd.msg.id(), "startTime": now_ms(), "removed": removed,
-        }).to_string())?;
-        edit_html(cmd.msg, "🔄 autofix 完成，正在重启进程...").await?;
-        write_exit_msg(ctx, cmd.msg, Some("✅ 修复成功，用时 {elapsedMs}ms")).await?;
-        std::process::exit(0);
-    }.await;
-    if let Err(e) = result {
-        edit_html(cmd.msg, &format!("❌ autofix 失败: {}", esc(&e.to_string()))).await?;
-    }
-    Ok(())
+    let _ = ctx;
+    edit_text(cmd.msg,
+        "ℹ️ Rust 版为单二进制部署，没有 Node 时代的 autofix（git reset/插件目录修复）。本体更新用 .update，重启用 .restart。").await
 }
 async fn resume_autofix(ctx: &Ctx) {
     let path = home_dir().join(".musegram/autofix.json");
@@ -2495,6 +2457,7 @@ async fn memory_start(ctx: &Ctx) -> anyhow::Result<()> {
             if streak >= hard {
                 let _ = ctx2.client.send_message(self_ref(),
                     format!("🔄 内存持续超阈值（RSS {rss:.0} MB），重启进程")).await;
+                ctx2.sync_updates().await;
                 std::process::exit(0);
             }
         }

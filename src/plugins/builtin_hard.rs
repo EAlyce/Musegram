@@ -52,64 +52,13 @@ fn prefixes(ctx: &Ctx) -> Vec<String> {
 }
 fn main_prefix(ctx: &Ctx) -> String { prefixes(ctx).into_iter().next().unwrap_or_else(|| ".".into()) }
 
-/// 内置插件分类（对齐 utils/builtinPlugins.ts）：(name,label,core,auto,self_use)
-pub const BUILTINS: &[(&str, &str, bool, bool, bool)] = &[
-    ("help", "帮助", true, false, false),
-    ("panel", "Bot 面板", true, false, false),
-    ("tpm", "插件管理器", true, false, false),
-    ("prefix", "命令前缀", true, false, false),
-    ("alias", "命令别名", true, false, false),
-    ("reload", "重启", true, false, false),
-    ("update", "框架更新", true, false, false),
-    ("bf", "备份恢复", false, false, false),
-    ("debug", "调试", false, false, false),
-    ("exec", "执行系统命令", false, false, false),
-    ("kitt", "K.I.T.T 触发器", false, true, false),
-    ("leech", "Leech 下载", false, false, false),
-    ("loglevel", "日志级别", false, false, false),
-    ("memory", "内存监控", false, true, false),
-    ("ping", "Ping", false, false, false),
-    ("re", "复读", false, false, false),
-    ("sendLog", "发送日志", false, false, false),
-    ("sudo", "Sudo 权限", false, true, false),
-    ("sure", "Sure 代发权限", false, true, false),
-    ("switch", "版本切换", false, false, false),
-    ("theme", "主题转换", false, true, false),
-    ("watchdog", "掉线看门狗", false, true, false),
-    ("collectbot", "收藏接管", false, true, true),
-    ("dig", "DNS 查询", false, false, true),
-    ("keep_online", "保活心跳", false, true, true),
-];
+/// 内置插件分类与开关统一在 crate::plugin（面板/主分发/.tpm 共用同一语义）
+pub use crate::plugin::BUILTINS;
 fn builtin_info(name: &str) -> Option<&'static (&'static str, &'static str, bool, bool, bool)> {
-    BUILTINS.iter().find(|b| b.0 == name)
+    crate::plugin::builtin_info(name)
 }
-const BUILTIN_CFG: &str = "assets/builtin/config.json";
-
 fn builtin_cfg(ctx: &Ctx) -> Value {
-    let mut v = ctx.store.get(BUILTIN_CFG);
-    if !v.is_object() { v = json!({}); }
-    // 一次性迁移（对齐原版）：已有安装且未迁移时，auto 非自用内置保持开启。
-    if v.get("autoDefaultsMigrated").and_then(|x| x.as_bool()) != Some(true) {
-        let existing = ctx.root.join("config.json").exists()
-            || std::fs::read_dir(ctx.root.join("assets"))
-                .map(|mut d| d.any(|e| e.map(|e| e.file_name() != "builtin").unwrap_or(false)))
-                .unwrap_or(false);
-        if existing {
-            let disabled: HashSet<String> = arr_strs(v.get("disabled")).into_iter().collect();
-            let mut enabled = arr_strs(v.get("enabled"));
-            for b in BUILTINS {
-                if b.3 && !b.2 && !b.4 && !disabled.contains(b.0) && !enabled.iter().any(|x| x == b.0) {
-                    enabled.push(b.0.to_string());
-                }
-            }
-            if let Some(o) = v.as_object_mut() {
-                o.insert("enabled".into(), json!(enabled));
-                o.insert("autoDefaultsMigrated".into(), json!(true));
-            }
-            let _ = ctx.store.set(BUILTIN_CFG, v.clone());
-        }
-    }
-    v
+    crate::plugin::builtin_cfg(&ctx.store, &ctx.root)
 }
 fn arr_strs(v: Option<&Value>) -> Vec<String> {
     v.and_then(|x| x.as_array())
@@ -117,32 +66,10 @@ fn arr_strs(v: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 fn builtin_enabled(ctx: &Ctx, name: &str) -> bool {
-    let Some(info) = builtin_info(name) else { return false };
-    if info.2 { return true; }
-    let cfg = builtin_cfg(ctx);
-    let disabled = arr_strs(cfg.get("disabled"));
-    let enabled = arr_strs(cfg.get("enabled"));
-    if disabled.iter().any(|x| x == name) { return false; }
-    if info.3 || info.4 { return enabled.iter().any(|x| x == name); }
-    true
+    crate::plugin::builtin_enabled(&ctx.store, &ctx.root, name)
 }
 fn set_builtin_enabled(ctx: &Ctx, name: &str, enable: bool) -> anyhow::Result<()> {
-    let info = builtin_info(name).ok_or_else(|| anyhow::anyhow!("不是内置插件: {name}"))?;
-    if info.2 { anyhow::bail!("插件 {name} 为核心内置，始终启用"); }
-    let mut cfg = builtin_cfg(ctx);
-    let mut disabled: Vec<String> = arr_strs(cfg.get("disabled")).into_iter().filter(|x| x != name).collect();
-    let mut enabled: Vec<String> = arr_strs(cfg.get("enabled")).into_iter().filter(|x| x != name).collect();
-    if enable {
-        if info.3 || info.4 { enabled.push(name.to_string()); }
-    } else if !(info.3 || info.4) {
-        disabled.push(name.to_string());
-    }
-    disabled.sort(); enabled.sort();
-    if let Some(o) = cfg.as_object_mut() {
-        o.insert("disabled".into(), json!(disabled));
-        o.insert("enabled".into(), json!(enabled));
-    }
-    ctx.store.set(BUILTIN_CFG, cfg)
+    crate::plugin::set_builtin_enabled(&ctx.store, &ctx.root, name, enable)
 }
 
 fn obj_mut(v: &mut Value) -> &mut Map<String, Value> {
@@ -1882,17 +1809,21 @@ async fn whitelist_command(
 }
 
 const SUDO_CFG: &str = "assets/sudo/sudo.json";
-const BLOCKED_SUDO: &[&str] = &["exec", "tpm", "bf", "update", "ssh", "sudo", "kitt"];
+const BLOCKED_SUDO: &[&str] = &["exec", "tpm", "bf", "update", "ssh", "sudo", "kitt",
+    "restart", "reload", "panel", "sub", "git", "openlist", "da", "warp"];
 fn sudo_blocked(ctx: &Ctx, cmd_name: &str) -> bool {
+    sudo_blocked_with_aliases(cmd_name, &crate::plugin::alias_list(&ctx.store))
+}
+/// 别名按实际数组格式 [{original:别名, final:原命令}] 解析（兼容 map 形状），
+/// 链式追踪到原命令后查黑名单，防别名绕过。
+fn sudo_blocked_with_aliases(cmd_name: &str, aliases: &[(String, String)]) -> bool {
     let mut candidates: HashSet<String> = HashSet::new();
     candidates.insert(cmd_name.to_lowercase());
-    // 别名解析（assets/alias/alias.json，兼容 {aliases:{}} 与平铺 map 两种形状）
-    let alias_cfg = ctx.store.get("assets/alias/alias.json");
-    let map = alias_cfg.get("aliases").cloned().unwrap_or(alias_cfg);
     let mut current = cmd_name.to_string();
     for _ in 0..5 {
-        let Some(final_) = map.get(&current).and_then(|v| v.as_str()) else { break };
+        let Some((_, final_)) = aliases.iter().find(|(o, _)| o == &current) else { break };
         let first = final_.split_whitespace().next().unwrap_or("").to_lowercase();
+        if first.is_empty() { break; }
         candidates.insert(first.clone());
         if first == current { break; }
         current = first;
@@ -1907,7 +1838,7 @@ impl Plugin for Sudo {
     fn commands(&self) -> &'static [&'static str] { &["sudo"] }
     fn builtin(&self) -> bool { true }
     fn help(&self) -> String {
-        "赋予其他用户使用全部 bot 命令的权限（只想让对方发指定消息用 sure）\n.sudo add (回复目标用户的消息或带上 uid/@username) - 添加用户\n.sudo del (回复目标用户的消息或带上 uid/@username) - 删除用户\n.sudo ls - 列出所有用户\n⚠️ 未设置对话白名单时默认拒绝所有对话；sudo 委托禁止 exec/tpm/bf/update/ssh/sudo/kitt（含别名）\n.sudo chat add (在当前对话中使用 或带上 id/@name) - 添加对话到白名单\n.sudo chat del - 从白名单删除对话\n.sudo chat ls - 列出对话白名单".into()
+        "赋予其他用户使用全部 bot 命令的权限（只想让对方发指定消息用 sure）\n.sudo add (回复目标用户的消息或带上 uid/@username) - 添加用户\n.sudo del (回复目标用户的消息或带上 uid/@username) - 删除用户\n.sudo ls - 列出所有用户\n⚠️ 未设置对话白名单时默认拒绝所有对话；sudo 委托禁止 exec/tpm/bf/update/ssh/sudo/kitt/restart/panel/sub/git/openlist/da/warp（含别名）\n.sudo chat add (在当前对话中使用 或带上 id/@name) - 添加对话到白名单\n.sudo chat del - 从白名单删除对话\n.sudo chat ls - 列出对话白名单".into()
     }
     async fn on_command(&self, ctx: &Ctx, cmd: Cmd<'_>) -> anyhow::Result<()> {
         if !builtin_enabled(ctx, "sudo") { return Ok(()); }
@@ -3720,7 +3651,8 @@ impl Plugin for Theme {
 
 // ───────────────────────── tpm ─────────────────────────
 // 编译内置启停三态：未安装 / 已安装未启用 / 已启用。install=安装并启用。
-// 状态：assets/tpm/state.json {installed:[],enabled:[]}；同时写兼容记录
+// 状态：assets/tpm/state.json 统一规范格式（见 crate::plugin，
+// 与面板共用同一格式互不覆盖）；同时写兼容记录
 // assets/tpm/plugins.json {name:{url:"",desc,_updatedAt}}（url 空=编译内置）。
 // 内置插件启停走 assets/builtin/config.json（core 不可关）。
 // 高危名单（原 pluginCatalog HIGH_RISK）保留：安装需 -f，i all 自动跳过。
@@ -3752,18 +3684,28 @@ const REMOTE_CATALOG: &[(&str, &str)] = &[
     ("sticker_to_pic", "贴纸转图片"), ("sub", "Sub-Store 管理"), ("sunremove", "解除封禁相关"),
     ("trace", "自动 Reaction 追踪"), ("warp", "Cloudflare WARP/WireGuard 配置"), ("weather", "天气"),
 ];
-const TPM_STATE: &str = "assets/tpm/state.json";
 const TPM_RECORDS: &str = "assets/tpm/plugins.json";
 
 fn tpm_state(ctx: &Ctx) -> Value {
-    let v = ctx.store.get(TPM_STATE);
-    if v.is_object() { v } else { json!({"installed": [], "enabled": []}) }
+    crate::plugin::tpm_state(&ctx.store)
 }
+/// 按 installed/enabled 集合落盘统一格式：集合外已记录插件记为
+/// uninstalled（显式停用，防默认启用翻回），保留 sources 与附加字段。
 fn tpm_set(ctx: &Ctx, installed: &BTreeSet<String>, enabled: &BTreeSet<String>) {
-    let _ = ctx.store.set(TPM_STATE, json!({
-        "installed": installed.iter().collect::<Vec<_>>(),
-        "enabled": enabled.iter().collect::<Vec<_>>(),
-    }));
+    let (installed, enabled) = (installed.clone(), enabled.clone());
+    let _ = crate::plugin::tpm_update(&ctx.store, |state| {
+        let recorded: Vec<String> = state["plugins"].as_object()
+            .map(|o| o.keys().cloned().collect()).unwrap_or_default();
+        for name in recorded {
+            if !installed.contains(&name) {
+                *state = crate::plugin::tpm_set_state(state.clone(), &name, "uninstalled");
+            }
+        }
+        for name in &installed {
+            let st = if enabled.contains(name) { "enabled" } else { "disabled" };
+            *state = crate::plugin::tpm_set_state(state.clone(), name, st);
+        }
+    });
 }
 fn tpm_sets(ctx: &Ctx) -> (BTreeSet<String>, BTreeSet<String>) {
     let v = tpm_state(ctx);
@@ -3773,19 +3715,19 @@ fn tpm_sets(ctx: &Ctx) -> (BTreeSet<String>, BTreeSet<String>) {
     (read("installed"), read("enabled"))
 }
 fn tpm_record_install(ctx: &Ctx, name: &str, desc: &str) {
-    let mut v = ctx.store.get(TPM_RECORDS);
-    if !v.is_object() { v = json!({}); }
-    v.as_object_mut().unwrap().insert(name.to_string(), json!({
-        "url": "", "desc": desc, "_updatedAt": now_ms(),
-    }));
-    let _ = ctx.store.set(TPM_RECORDS, v);
+    let (name, desc) = (name.to_string(), desc.to_string());
+    let _ = ctx.store.update(TPM_RECORDS, |v| {
+        if !v.is_object() { *v = json!({}); }
+        v.as_object_mut().unwrap().insert(name, json!({
+            "url": "", "desc": desc, "_updatedAt": now_ms(),
+        }));
+    });
 }
 fn tpm_record_remove(ctx: &Ctx, name: &str) {
-    let mut v = ctx.store.get(TPM_RECORDS);
-    if let Some(o) = v.as_object_mut() {
-        o.remove(name);
-        let _ = ctx.store.set(TPM_RECORDS, v);
-    }
+    let name = name.to_string();
+    let _ = ctx.store.update(TPM_RECORDS, |v| {
+        if let Some(o) = v.as_object_mut() { o.remove(&name); }
+    });
 }
 fn remote_desc(name: &str) -> Option<&'static str> {
     REMOTE_CATALOG.iter().find(|(n, _)| *n == name).map(|(_, d)| *d)
@@ -3796,10 +3738,13 @@ fn plugin_state(ctx: &Ctx, name: &str) -> &'static str {
         if b.2 { return "已启用（核心）"; }
         return if builtin_enabled(ctx, name) { "已启用（内置）" } else { "已安装未启用（内置）" };
     }
-    let (installed, enabled) = tpm_sets(ctx);
-    if enabled.contains(name) { "已启用" }
-    else if installed.contains(name) { "已安装未启用" }
-    else { "未安装" }
+    match crate::plugin::tpm_recorded_state(&tpm_state(ctx), name) {
+        Some("enabled") => "已启用",
+        Some("disabled") => "已安装未启用",
+        Some("uninstalled") => "未安装",
+        // 未记录：编译内置默认启用（与主分发/面板一致）
+        _ => "已启用（默认）",
+    }
 }
 
 struct Tpm;
@@ -3834,7 +3779,7 @@ impl Plugin for Tpm {
                     count += 1;
                     let st = plugin_state(ctx, name);
                     let icon = match st {
-                        "已启用" => "✅",
+                        "已启用" | "已启用（默认）" => "✅",
                         "已安装未启用" => "⏸️",
                         _ => "⬇️",
                     };
@@ -3948,7 +3893,7 @@ impl Plugin for Tpm {
                     ctx.edit_or_reply(cmd.msg, &format!("用法: <code>{p}tpm {sub} &lt;插件名...&gt;</code>")).await?;
                     return Ok(());
                 }
-                let (installed, mut enabled) = tpm_sets(ctx);
+                let (mut installed, mut enabled) = tpm_sets(ctx);
                 let mut lines = Vec::new();
                 for name in &names {
                     if let Some(b) = builtin_info(name) {
@@ -3964,17 +3909,16 @@ impl Plugin for Tpm {
                         lines.push(format!("❌ 未知插件: {}", code(name)));
                         continue;
                     }
+                    // 未记录插件默认启用：enable 直接记录启用，
+                    // disable 必须记录 disabled 才能真正停用
                     if enable {
-                        if !installed.contains(name) {
-                            lines.push(format!("❌ <code>{name}</code> 未安装，先 <code>{p}tpm i {name}</code>"));
-                        } else {
-                            enabled.insert(name.clone());
-                            lines.push(format!("✅ <code>{name}</code> 已启用"));
-                        }
-                    } else if enabled.remove(name) {
-                        lines.push(format!("⏸️ <code>{name}</code> 已停用（仍已安装）"));
+                        installed.insert(name.clone());
+                        enabled.insert(name.clone());
+                        lines.push(format!("✅ <code>{name}</code> 已启用"));
                     } else {
-                        lines.push(format!("ℹ️ <code>{name}</code> 本就未启用"));
+                        installed.insert(name.clone());
+                        enabled.remove(name);
+                        lines.push(format!("⏸️ <code>{name}</code> 已停用（仍已安装）"));
                     }
                 }
                 tpm_set(ctx, &installed, &enabled);
@@ -3988,26 +3932,39 @@ impl Plugin for Tpm {
                 }
                 let (mut installed, mut enabled) = tpm_sets(ctx);
                 let mut lines = Vec::new();
+                // 未记录插件默认启用，卸载须显式记录 uninstalled 才停用
+                let mut to_uninstall: Vec<String> = Vec::new();
                 if names.len() == 1 && names[0] == "all" {
-                    let n = installed.len();
-                    for name in installed.iter() { tpm_record_remove(ctx, name); }
+                    for (name, _) in REMOTE_CATALOG {
+                        to_uninstall.push(name.to_string());
+                        tpm_record_remove(ctx, name);
+                    }
                     installed.clear();
                     enabled.clear();
-                    lines.push(format!("🗑️ 已卸载全部 {n} 个插件（内置不受影响）"));
+                    lines.push(format!("🗑️ 已卸载全部 {} 个插件（内置不受影响）", to_uninstall.len()));
                 } else {
                     for name in &names {
                         if builtin_info(name).is_some() {
                             lines.push(format!("❌ <code>{name}</code> 为内置插件，不可卸载；非核心可用 <code>{p}tpm disable {name}</code>"));
-                        } else if installed.remove(name) {
+                        } else if remote_desc(name).is_some() {
+                            installed.remove(name);
                             enabled.remove(name);
+                            to_uninstall.push(name.clone());
                             tpm_record_remove(ctx, name);
                             lines.push(format!("🗑️ <code>{name}</code> 已卸载"));
                         } else {
-                            lines.push(format!("ℹ️ <code>{name}</code> 未安装"));
+                            lines.push(format!("❌ 未知插件: {}", code(name)));
                         }
                     }
                 }
                 tpm_set(ctx, &installed, &enabled);
+                if !to_uninstall.is_empty() {
+                    let _ = crate::plugin::tpm_update(&ctx.store, |state| {
+                        for name in &to_uninstall {
+                            *state = crate::plugin::tpm_set_state(state.clone(), name, "uninstalled");
+                        }
+                    });
+                }
                 send_long(ctx, cmd.msg, &lines.join("\n")).await;
             }
             "update" | "ua" | "upgrade" => {
@@ -4036,5 +3993,29 @@ impl Plugin for Tpm {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod sudo_tests {
+    use super::*;
+    #[test]
+    fn sudo_blocked_resolves_alias_array_format() {
+        // .alias 实际写入格式：aliases 数组 original=别名 final=原命令
+        let v = json!({"aliases": [
+            {"original": "e", "final": "exec"},
+            {"original": "r", "final": "restart"},
+            {"original": "x", "final": "e"},
+            {"original": "p", "final": "ping"},
+        ]});
+        let aliases = crate::plugin::parse_alias_value(&v);
+        assert!(sudo_blocked_with_aliases("e", &aliases));
+        assert!(sudo_blocked_with_aliases("r", &aliases));
+        assert!(sudo_blocked_with_aliases("x", &aliases));
+        assert!(!sudo_blocked_with_aliases("p", &aliases));
+        assert!(!sudo_blocked_with_aliases("ping", &aliases));
+        for cmd in ["restart", "panel", "sub", "git", "openlist", "da", "warp", "reload"] {
+            assert!(sudo_blocked_with_aliases(cmd, &[]), "{cmd}");
+        }
     }
 }

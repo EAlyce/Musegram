@@ -12,6 +12,7 @@
 use crate::plugin::Ctx;
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -570,9 +571,37 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+static BOT_RUNNING: AtomicBool = AtomicBool::new(false);
+/// 面板 bot 是否在长轮询（enabled 且有 token），供面板 status 真实显示。
+pub fn bot_running() -> bool {
+    BOT_RUNNING.load(Ordering::Relaxed)
+}
+/// 面板 bot 持久状态：getUpdates offset、已处理重启 updateId、
+/// setMyName 成功/退避记录。跨重启有效，防重放与 429 反复重试。
+const BOT_STATE: &str = "assets/panel/bot_state.json";
+fn token_hash(token: &str) -> String {
+    // 非安全用途的指纹（区分 token 是否变化），不存 token 原文
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in token.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+fn bot_state(ctx: &Ctx) -> Value {
+    ctx.store.get(BOT_STATE)
+}
+fn bot_state_update(ctx: &Ctx, f: impl FnOnce(&mut Value)) {
+    let _ = ctx.store.update(BOT_STATE, |v| {
+        if !v.is_object() { *v = json!({}); }
+        f(v);
+    });
+}
+
 /// 确认重启：回「正在重启」→ 落盘 temp/exit/bot-restart.json → 500ms 后
 /// exit(0) 靠 systemd 拉起（§6.1）。管理员（非 owner）同样可触发。
-async fn do_restart(ctx: &Ctx, bot: &Bot, chat_id: i64, message_id: i64) -> ! {
+async fn do_restart(ctx: &Ctx, bot: &Bot, chat_id: i64, message_id: i64,
+                    update_id: i64, next_offset: i64) {
     let mut report_message_id = message_id;
     if bot
         .edit_message(chat_id, message_id, "🔄 正在重启…", None, None)
@@ -587,12 +616,22 @@ async fn do_restart(ctx: &Ctx, bot: &Bot, chat_id: i64, message_id: i64) -> ! {
     if let Some(parent) = marker.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let payload = json!({ "chatId": chat_id, "messageId": report_message_id, "time": now_ms() });
+    let payload = json!({ "chatId": chat_id, "messageId": report_message_id,
+                          "time": now_ms(), "updateId": update_id });
     if let Err(e) = std::fs::write(&marker, payload.to_string()) {
         tracing::warn!("[PANEL-BOT] 写重启标记失败: {e}");
     }
+    // exit 前确认 getUpdates offset 并持久化：重启后不重放本次确认回调
+    let _ = bot.call("getUpdates",
+        json!({ "offset": next_offset, "timeout": 0, "limit": 1 })).await;
+    bot_state_update(ctx, |v| {
+        v["tokenHash"] = json!(token_hash(&bot.token));
+        v["offset"] = json!(next_offset);
+        v["lastRestartUpdateId"] = json!(update_id);
+    });
     tokio::time::sleep(Duration::from_millis(500)).await;
     tracing::info!("[PANEL-BOT] 按面板 bot 指令重启进程");
+    ctx.sync_updates().await;
     std::process::exit(0);
 }
 
@@ -737,7 +776,8 @@ async fn handle_message(ctx: &Ctx, bot: &Bot, cfg: &PanelCfg, msg: &Value) {
     }
 }
 
-async fn handle_callback(ctx: &Ctx, bot: &Bot, cfg: &PanelCfg, cb: &Value) {
+async fn handle_callback(ctx: &Ctx, bot: &Bot, cfg: &PanelCfg, cb: &Value,
+                         update_id: i64, next_offset: i64) {
     let callback_id = cb.get("id").and_then(|v| v.as_str()).unwrap_or("");
     let user = cb.get("from").cloned().unwrap_or(Value::Null);
     let user_id = user.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -752,7 +792,16 @@ async fn handle_callback(ctx: &Ctx, bot: &Bot, cfg: &PanelCfg, cb: &Value) {
     let (Some(chat_id), Some(message_id)) = (chat_id, message_id) else { return };
 
     match data {
-        "panel:restart:confirm" => do_restart(ctx, bot, chat_id, message_id).await,
+        "panel:restart:confirm" => {
+            // 已处理过的重启确认（重放）直接跳过
+            let last = bot_state(ctx).get("lastRestartUpdateId")
+                .and_then(|v| v.as_i64()).unwrap_or(-1);
+            if update_id > 0 && update_id <= last {
+                tracing::warn!("[PANEL-BOT] 忽略重放的重启确认 update_id={update_id}");
+                return;
+            }
+            do_restart(ctx, bot, chat_id, message_id, update_id, next_offset).await
+        }
         "panel:restart:cancel" => {
             let _ = bot
                 .edit_message(chat_id, message_id, "已取消重启。", Some(inline_keyboard(cfg)), None)
@@ -806,8 +855,37 @@ async fn apply_setup(ctx: &Ctx, bot: &Bot, cfg: &PanelCfg, raw_config: &Value) {
     if let Err(e) = bot.call("deleteWebhook", json!({ "drop_pending_updates": true })).await {
         tracing::warn!("[PANEL-BOT] deleteWebhook 失败: {e}");
     }
-    if let Err(e) = bot.call("setMyName", json!({ "name": cfg.display_name })).await {
-        tracing::warn!("[PANEL-BOT] setMyName 失败: {e}");
+    // setMyName：同名同 token 已成功跳过；429 后按 retry_after 退避，
+    // 状态持久化，重启不反复重试（Bot API 对改名限流很严）。
+    {
+        let st = bot_state(ctx);
+        let rec = st.get("setMyName").cloned().unwrap_or(Value::Null);
+        let same = rec.get("name").and_then(|v| v.as_str()) == Some(cfg.display_name.as_str())
+            && rec.get("tokenHash").and_then(|v| v.as_str()) == Some(token_hash(&bot.token).as_str());
+        let retry_after = rec.get("retryAfter").and_then(|v| v.as_i64()).unwrap_or(0);
+        if same && rec.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            tracing::debug!("[PANEL-BOT] setMyName 已同步，跳过");
+        } else if same && retry_after > now_ms() {
+            tracing::info!("[PANEL-BOT] setMyName 退避中，{} 后再试",
+                (retry_after - now_ms()) / 1000);
+        } else {
+            match bot.call("setMyName", json!({ "name": cfg.display_name })).await {
+                Ok(_) => bot_state_update(ctx, |v| {
+                    v["setMyName"] = json!({ "name": cfg.display_name,
+                        "tokenHash": token_hash(&bot.token), "ok": true, "at": now_ms() });
+                }),
+                Err(e) => {
+                    let wait_sec = e.retry_after.map(|s| s as i64)
+                        .unwrap_or(if e.code == Some(429) { 3600 } else { 300 });
+                    tracing::warn!("[PANEL-BOT] setMyName 失败（{wait_sec}s 后再试）: {e}");
+                    bot_state_update(ctx, |v| {
+                        v["setMyName"] = json!({ "name": cfg.display_name,
+                            "tokenHash": token_hash(&bot.token), "ok": false,
+                            "retryAfter": now_ms() + wait_sec * 1000 });
+                    });
+                }
+            }
+        }
     }
     let commands = bot_commands();
     for params in [
@@ -892,10 +970,12 @@ pub async fn run(ctx: Ctx) {
     loop {
         let (cfg, raw_config) = read_panel_config(&ctx.root);
         if !cfg.enabled || cfg.bot_token.is_empty() {
+            BOT_RUNNING.store(false, Ordering::Relaxed);
             applied_key = None;
             tokio::time::sleep(Duration::from_secs(5)).await;
             continue;
         }
+        BOT_RUNNING.store(true, Ordering::Relaxed);
         let bot = Bot { http: ctx.http.clone(), token: cfg.bot_token.clone() };
 
         if applied_key.as_deref() != Some(cfg.apply_key().as_str()) {
@@ -904,7 +984,12 @@ pub async fn run(ctx: Ctx) {
                 .map(|k| !k.starts_with(&format!("{}\n", cfg.bot_token)))
                 .unwrap_or(true);
             if token_changed {
-                offset = 0;
+                // 恢复持久 offset（同 token），防重启重放旧 update
+                let st = bot_state(&ctx);
+                offset = if st.get("tokenHash").and_then(|v| v.as_str())
+                    == Some(token_hash(&cfg.bot_token).as_str()) {
+                    st.get("offset").and_then(|v| v.as_i64()).unwrap_or(0)
+                } else { 0 };
             }
             apply_setup(&ctx, &bot, &cfg, &raw_config).await;
             applied_key = Some(cfg.apply_key());
@@ -929,18 +1014,26 @@ pub async fn run(ctx: Ctx) {
             Ok(Value::Array(list)) => {
                 failures = 0;
                 for update in list {
-                    if let Some(id) = update.get("update_id").and_then(|v| v.as_i64()) {
-                        offset = offset.max(id + 1);
+                    let update_id = update.get("update_id").and_then(|v| v.as_i64()).unwrap_or(0);
+                    if update_id > 0 {
+                        offset = offset.max(update_id + 1);
                     }
+                    let next_offset = offset;
                     let (ctx, bot, cfg) = (ctx.clone(), bot.clone(), cfg.clone());
                     tokio::spawn(async move {
                         if let Some(msg) = update.get("message") {
                             handle_message(&ctx, &bot, &cfg, msg).await;
                         } else if let Some(cb) = update.get("callback_query") {
-                            handle_callback(&ctx, &bot, &cfg, cb).await;
+                            handle_callback(&ctx, &bot, &cfg, cb, update_id, next_offset).await;
                         }
                     });
                 }
+                // 持久 offset（下次启动恢复，不重放）
+                let (off, hash) = (offset, token_hash(&cfg.bot_token));
+                bot_state_update(&ctx, |v| {
+                    v["tokenHash"] = json!(hash);
+                    v["offset"] = json!(off);
+                });
             }
             Ok(_) => {
                 failures = 0;

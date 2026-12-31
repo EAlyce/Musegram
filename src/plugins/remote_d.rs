@@ -96,7 +96,9 @@ fn html_parse(html: &str) -> (String, Vec<tl::enums::MessageEntity>) {
                 continue;
             }
         }
-        let next = rest[1..].find('<').map(|i| i + 1).unwrap_or(rest.len());
+        // 文本段：到下一个 '<'（按 char 边界，避免中文/emoji 首字切片 panic）
+        let next = rest.char_indices().skip(1).find(|(_, c)| *c == '<')
+            .map(|(i, _)| i).unwrap_or(rest.len());
         text.push_str(&unesc(&rest[..next]));
         rest = &rest[next..];
     }
@@ -4251,6 +4253,20 @@ async fn speedlink_cmd(ctx: &Ctx, cmd: Cmd<'_>) -> anyhow::Result<()> {
 #[cfg(test)]
 mod speedlink_tests {
     use super::*;
+
+    #[test]
+    fn html_parse_chinese_emoji_no_panic() {
+        // 中文/emoji 首字曾因 rest[1..] 切片 panic
+        let (text, entities) = html_parse("中文😀<b>粗体🎉</b>尾巴");
+        assert_eq!(text, "中文😀粗体🎉尾巴");
+        assert_eq!(entities.len(), 1);
+        let (text, _) = html_parse("😀");
+        assert_eq!(text, "😀");
+        let (text, _) = html_parse("<b>中文</b>😀<i>斜</i>");
+        assert_eq!(text, "中文😀斜");
+        let (text, _) = html_parse("a<b");
+        assert_eq!(text, "a<b");
+    }
     #[test]
     fn aes256_fips197_vector() {
         // FIPS-197 Appendix C.3

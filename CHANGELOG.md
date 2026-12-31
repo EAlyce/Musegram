@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.1
+
+- 插件启停真正生效：主分发按安装/启用状态门禁命令、on_message 与 on_start，内置插件以真实开关为准；面板与 .tpm 共用统一状态格式，互不覆盖，面板内置插件页读真实开关。
+- 面板运行指令加自发消息抑制，只执行一次；.restart 与面板 bot 重启均防重放（退出前同步更新状态、确认 offset 并记录已处理消息）。
+- pmcaptcha 防爆破先判白名单与已验证豁免，再计数处置；HTML 转义解析修复中文与 emoji 切片崩溃。
+- 别名分发与前缀热生效；sudo 黑名单补全并按实际别名格式解析；.reload 入口删除，只保留 .restart，名字兜底分发收紧。
+- 面板设置对齐插件真实配置文件与字段（alias、sudo、sendLog、update、memory），列表类型存数组；尾斜杠路由规范化、CORS 同域判定忽略端口、botRunning 为真实状态、日志可读 journal。
+- Store 并发安全：全局锁、唯一临时文件、update 原子化；.update 改为 GitHub Release 二进制下载校验替换，不再走 git 与 pnpm；setMyName 限流退避持久化，更新缺口日志降级。
+
 ## 1.1.0
 
 - 面板 API 补齐：TPM 全量更新与 SSE 进度流、插件上传安装（校验后存入待编译目录）、Sub-Store 原始 .tgz 数据恢复、sunremove 被踢用户名单与解除封禁，面板路由不再返回 501。

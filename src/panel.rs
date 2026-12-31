@@ -223,27 +223,39 @@ fn require(app: &App, headers: &HeaderMap, owner_only: bool) -> Result<(Value, S
 
 // ---------- CORS（§2.6） ----------
 
+fn authority_host(authority: &str) -> &str {
+    let authority = authority.split('/').next().unwrap_or("");
+    if let Some(rest) = authority.strip_prefix('[') {
+        // IPv6 [::1]:8787
+        return rest.split(']').next().unwrap_or("");
+    }
+    authority.split(':').next().unwrap_or("")
+}
 fn cors_allowed(headers: &HeaderMap) -> Option<String> {
     let origin = headers.get(header::ORIGIN)?.to_str().ok()?.to_string();
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
     let authority = origin.split("://").nth(1).unwrap_or("");
-    let hostname = authority.split([':', '/']).next().unwrap_or("");
-    if authority == host
+    let hostname = authority_host(authority);
+    // 同域判定只比主机名，端口不限（面板 8443/隧道转发时 Host 常不带端口）
+    if (!hostname.is_empty() && hostname.eq_ignore_ascii_case(authority_host(host)))
         || hostname == "telegram.org" || hostname.ends_with(".telegram.org")
-        || hostname == "localhost" || hostname == "127.0.0.1"
+        || hostname == "localhost" || hostname == "127.0.0.1" || hostname == "::1"
     { Some(origin) } else { None }
 }
+/// 尾斜杠规范化：/api/me/ -> /api/me，// -> /，保留 query。
+fn normalized_uri(uri: &Uri) -> Option<Uri> {
+    let path = uri.path();
+    if path.len() <= 1 || !path.ends_with('/') { return None; }
+    let trimmed = path.trim_end_matches('/');
+    let trimmed = if trimmed.is_empty() { "/" } else { trimmed };
+    let new_uri = match uri.query() {
+        Some(q) => format!("{trimmed}?{q}"),
+        None => trimmed.to_string(),
+    };
+    new_uri.parse::<Uri>().ok()
+}
 async fn cors_and_log(State(_app): State<App>, mut req: axum::extract::Request, next: Next) -> Response {
-    // 尾斜杠规范化（/api/me/ 等价 /api/me）
-    let path = req.uri().path().to_string();
-    if path.len() > 1 && path.ends_with('/') {
-        let trimmed = path.trim_end_matches('/');
-        let new_uri = match req.uri().query() {
-            Some(q) => format!("{trimmed}?{q}"),
-            None => trimmed.to_string(),
-        };
-        if let Ok(uri) = new_uri.parse::<Uri>() { *req.uri_mut() = uri; }
-    }
+    if let Some(uri) = normalized_uri(req.uri()) { *req.uri_mut() = uri; }
     let origin = cors_allowed(req.headers());
     let method = req.method().clone();
     let log_path = req.uri().path().to_string();
@@ -521,7 +533,7 @@ async fn status(State(app): State<App>, headers: HeaderMap, uri: Uri) -> Respons
     ok(json!({
         "enabled": b_of(&cfg, "enabled"),
         "botConfigured": !s_of(&cfg, "botToken").is_empty(),
-        "botRunning": false, // 面板 bot 子系统未转写
+        "botRunning": crate::panel_bot::bot_running(),
         "httpRunning": true,
         "publicBaseUrl": s_of(&cfg, "publicBaseUrl"),
         "bind": format!("{}:{}", cfg_str(&cfg, "bindHost", "127.0.0.1"),
@@ -533,7 +545,8 @@ async fn status(State(app): State<App>, headers: HeaderMap, uri: Uri) -> Respons
         "commandCount": command_count,
         "builtinCount": builtin_count,
         "prefixes": prefixes(&app.ctx.root),
-        "menuButtonBound": false, "menuButtonUrl": "",
+        "menuButtonBound": s_of(&cfg, "publicBaseUrl").starts_with("https://"),
+        "menuButtonUrl": s_of(&cfg, "publicBaseUrl"),
         "displayName": cfg_str(&cfg, "displayName", "Musegram Panel"),
         "uptimeSec": app.started.elapsed().as_secs(),
         "botUsername": s_of(&cfg, "botUsername"),
@@ -565,6 +578,33 @@ async fn logs(State(app): State<App>, headers: HeaderMap, uri: Uri) -> Response 
     }
     let mut all: Vec<(String, String)> = Vec::new();
     let mut used_file = String::new();
+    // systemd 部署日志在 journal：文件源无内容时读 journalctl
+    // （unit 名 env MUSEGRAM_JOURNAL_UNIT，默认 musegram）
+    let file_has_content = files.iter().any(|f| {
+        std::fs::metadata(f).map(|m| m.len() > 0).unwrap_or(false)
+    });
+    if !file_has_content {
+        let unit = std::env::var("MUSEGRAM_JOURNAL_UNIT")
+            .unwrap_or_else(|_| "musegram".to_string());
+        if let Ok(out) = std::process::Command::new("journalctl")
+            .args(["-u", &unit, "-n", &limit.max(300).to_string(),
+                   "--no-pager", "-o", "short-iso"])
+            .output() {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                if !text.trim().is_empty() {
+                    used_file = format!("journal:{unit}");
+                    for line in text.lines() {
+                        let upper = line.to_uppercase();
+                        let lv = if upper.contains("ERROR") { "ERROR" }
+                            else if upper.contains("WARN") { "WARN" }
+                            else if upper.contains("DEBUG") { "DEBUG" } else { "INFO" };
+                        all.push((lv.to_string(), line.to_string()));
+                    }
+                }
+            }
+        }
+    }
     for f in &files {
         if let Ok(text) = std::fs::read_to_string(f) {
             used_file = f.display().to_string();
@@ -592,31 +632,48 @@ async fn logs(State(app): State<App>, headers: HeaderMap, uri: Uri) -> Response 
 
 // ---------- TPM（编译内置三态，状态存 assets/tpm/） ----------
 //
-// Rust 版插件为编译内置：install/enable/disable/uninstall 只维护
-// assets/tpm/state.jsonl 的三态记录（未安装/已安装未启用/已启用），
-// 实际加载集合由编译期 Registry 决定，启停在下次构建/重启时由主程序按状态过滤。
+// Rust 版插件为编译内置：install/enable/disable/uninstall 维护统一
+// 三态记录（未安装/已安装未启用/已启用），主分发按状态即时门禁
+// 命令与 on_message；内置插件开关走 assets/builtin/config.json。
 
-const TPM_STATE: &str = "assets/tpm/state.json";
+/// 与 .tpm 命令共用统一规范格式（crate::plugin::normalize_tpm_state），
+/// 面板与命令互不覆盖；保存走 Store::update 原子合并。
 fn tpm_state(app: &App) -> Value {
-    let mut v = app.ctx.store.get(TPM_STATE);
-    if !v.is_object() { v = json!({}); }
-    if !v.get("plugins").map(|p| p.is_object()).unwrap_or(false) { v["plugins"] = json!({}); }
-    if !v.get("sources").map(|p| p.is_array()).unwrap_or(false) { v["sources"] = json!([]); }
-    v
+    crate::plugin::tpm_state(&app.ctx.store)
 }
 fn tpm_save(app: &App, state: &Value) -> Result<(), Response> {
-    app.ctx.store.set(TPM_STATE, state.clone()).map_err(|e| err(500, e.to_string()))?;
-    // 同步重建 assets/tpm/plugins.json 记录（旧版 installed 接口行为）
-    let _ = app.ctx.store.set("assets/tpm/plugins.json", state.clone());
+    let incoming = crate::plugin::normalize_tpm_state(state.clone());
+    crate::plugin::tpm_update(&app.ctx.store, |fresh| {
+        // 按插件名合并记录（保留并发写入的其他插件/sources），
+        // 不再整文件覆盖；也不再把 state 写进 assets/tpm/plugins.json
+        // （那是 .tpm 的 {name:{url,desc}} 记录文件）。
+        if let (Some(dst), Some(src)) = (fresh["plugins"].as_object_mut(),
+                                         incoming["plugins"].as_object()) {
+            for (name, rec) in src { dst.insert(name.clone(), rec.clone()); }
+        }
+        // sources 不在此合并（清空/增删源走 tpm_update_sources 原子写，
+        // 长耗时更新保存时不回滚期间的源变更）
+    }).map_err(|e| err(500, e.to_string()))?;
     Ok(())
 }
-/// 三态：installed / disabled(已安装未启用) / remote(未安装)。内置插件默认已安装且启用。
+fn tpm_save_sources(app: &App, sources: Value) -> Result<(), Response> {
+    crate::plugin::tpm_update(&app.ctx.store, |fresh| {
+        fresh["sources"] = sources;
+    }).map_err(|e| err(500, e.to_string()))?;
+    Ok(())
+}
+/// 三态：installed(已启用) / disabled(已安装未启用) / remote(未安装)。
+/// 内置插件读真实 builtin 开关；远程未记录默认 installed（与主分发一致）。
 fn plugin_state(app: &App, state: &Value, name: &str) -> &'static str {
-    match state["plugins"].get(name).and_then(|p| p.get("state")).and_then(|s| s.as_str()) {
-        Some("enabled") => "installed",
+    if crate::plugin::builtin_info(name).is_some() {
+        return if crate::plugin::builtin_enabled(&app.ctx.store, &app.ctx.root, name) {
+            "installed"
+        } else { "disabled" };
+    }
+    match crate::plugin::tpm_recorded_state(state, name) {
         Some("disabled") => "disabled",
         Some("uninstalled") => "remote",
-        _ => if app.registry.plugins.iter().any(|p| p.name() == name) { "installed" } else { "remote" },
+        _ => "installed",
     }
 }
 fn tpm_item(app: &App, state: &Value, p: &Arc<dyn crate::plugin::Plugin>) -> Value {
@@ -658,19 +715,24 @@ async fn tpm_search(State(app): State<App>, headers: HeaderMap, uri: Uri) -> Res
 }
 async fn tpm_builtin(State(app): State<App>, headers: HeaderMap) -> Response {
     if let Err(r) = require(&app, &headers, false) { return r; }
-    let state = tpm_state(&app);
-    let items: Vec<Value> = app.registry.plugins.iter().filter(|p| p.builtin()).map(|p| json!({
-        "name": p.name(), "label": p.name(), "desc": p.desc(), "commands": p.commands(),
-        "core": false, "selfUse": false, "auto": false,
-        "enabled": plugin_state(&app, &state, p.name()) == "installed",
-    })).collect();
+    let items: Vec<Value> = app.registry.plugins.iter().filter(|p| p.builtin()).map(|p| {
+        let info = crate::plugin::builtin_info(p.name());
+        json!({
+            "name": p.name(),
+            "label": info.map(|i| i.1).unwrap_or(p.name()),
+            "desc": p.desc(), "commands": p.commands(),
+            "core": info.map(|i| i.2).unwrap_or(false),
+            "auto": info.map(|i| i.3).unwrap_or(false),
+            "selfUse": info.map(|i| i.4).unwrap_or(false),
+            "enabled": crate::plugin::builtin_enabled(&app.ctx.store, &app.ctx.root, p.name()),
+        })
+    }).collect();
     ok(json!({"count": items.len(), "items": items}))
 }
 async fn tpm_installed(State(app): State<App>, headers: HeaderMap, uri: Uri) -> Response {
     if let Err(r) = require(&app, &headers, false) { return r; }
     let verbose = q1(&query_pairs(&uri), "verbose").as_deref() == Some("1");
     let state = tpm_state(&app);
-    let _ = tpm_save(&app, &state); // 重建 plugins.json 记录
     let items: Vec<Value> = app.registry.plugins.iter()
         .filter(|p| plugin_state(&app, &state, p.name()) != "remote")
         .map(|p| {
@@ -700,23 +762,44 @@ async fn tpm_transition(app: &App, headers: &HeaderMap, bytes: &Bytes, action: &
     } else { names };
     let (mut ok_list, mut failed, mut details) = (vec![], vec![], vec![]);
     for name in &targets {
-        if !app.registry.plugins.iter().any(|p| p.name() == name) {
+        let Some(plugin) = app.registry.plugins.iter().find(|p| p.name() == name) else {
             failed.push(json!({"name": name, "error": "插件不存在于编译内置清单（远程插件安装未转写）"}));
+            continue;
+        };
+        // 内置插件走真实 builtin 开关，不写 tpm 三态；core 不可关/卸载
+        if plugin.builtin() || crate::plugin::builtin_info(name).is_some() {
+            let info = crate::plugin::builtin_info(name);
+            if info.map(|i| i.2).unwrap_or(false) && action != "install" && action != "enable" {
+                failed.push(json!({"name": name, "error": "核心内置插件始终启用，不可停用/卸载"}));
+                continue;
+            }
+            if action == "uninstall" {
+                failed.push(json!({"name": name, "error": "内置插件不可卸载，可停用"}));
+                continue;
+            }
+            let enable = action != "disable";
+            match crate::plugin::set_builtin_enabled(&app.ctx.store, &app.ctx.root, name, enable) {
+                Ok(()) => {
+                    ok_list.push(json!(name));
+                    details.push(json!({"name": name,
+                        "state": if enable { "enabled" } else { "disabled" },
+                        "movedTo": Value::Null}));
+                }
+                Err(e) => failed.push(json!({"name": name, "error": e.to_string()})),
+            }
             continue;
         }
         let cur = plugin_state(app, &state, name);
         let next = match (action, cur) {
             ("install", _) => "enabled",
-            ("enable", "disabled") | ("enable", "installed") => "enabled",
+            // 未记录默认启用，enable 直接记录启用（不再报未安装）
+            ("enable", _) => "enabled",
             ("disable", _) => "disabled",
             ("uninstall", _) => "uninstalled",
             _ => cur,
         };
-        if action == "enable" && cur == "remote" {
-            failed.push(json!({"name": name, "error": "插件未安装"}));
-            continue;
-        }
-        state["plugins"][name] = json!({"state": next, "updatedAt": now_ms()});
+        // 保留既有附加字段（version/pendingState 等）
+        state = crate::plugin::tpm_set_state(state, name, next);
         ok_list.push(json!(name));
         details.push(json!({"name": name, "state": next,
             "movedTo": if action == "uninstall" { json!("assets/tpm/state.jsonl") } else { Value::Null }}));
@@ -785,7 +868,7 @@ async fn tpm_source_post(State(app): State<App>, headers: HeaderMap, bytes: Byte
             arr.push(entry);
         }
     }
-    if let Err(r) = tpm_save(&app, &state) { return r; }
+    if let Err(r) = tpm_save_sources(&app, state["sources"].clone()) { return r; }
     tpm_source_get(State(app), headers).await
 }
 async fn tpm_source_file(State(app): State<App>, headers: HeaderMap, Path(name): Path<String>) -> Response {
@@ -950,17 +1033,30 @@ fn result_file_path(app: &App, id: &str) -> Option<PathBuf> {
 }
 
 /// 以主人账号在收藏夹执行指令：发送指令消息后直接调插件 on_command，
-/// 再收集其后新消息文本与媒体文件。注意：主循环 update 分发可能重复执行
-/// 同一条自发指令，主程序需做 panel 自发消息抑制（见报告）。
+/// 再收集其后新消息文本与媒体文件。自发消息抑制：发送前登记内容标记、
+/// 发送后登记消息 ID，主分发命中即跳过，只执行一次。
 async fn run_command(app: &App, command: &str, args: &str) -> Result<Value, Response> {
     let plugin = app.registry.find_command(command)
         .ok_or_else(|| err(404, format!("命令 {command} 不存在")))?;
+    if !crate::plugin::plugin_enabled(&app.ctx.store, &app.ctx.root, plugin.as_ref()) {
+        return Err(err(403, format!("插件 {} 未启用", plugin.name())));
+    }
     let pref = prefixes(&app.ctx.root).into_iter().next().unwrap_or_else(|| ".".into());
     let text = if args.is_empty() { format!("{pref}{command}") } else { format!("{pref}{command} {args}") };
     let me_ref = grammers_session::types::PeerId::self_user().to_ambient_ref();
-    let sent = app.ctx.client.send_message(me_ref, text.as_str()).await
-        .map_err(|e| err(502, format!("发送指令消息失败: {e}")))?;
+    app.ctx.panel_sent.lock().unwrap().register_text(&text, crate::plugin::now_ms());
+    let sent = match app.ctx.client.send_message(me_ref, text.as_str()).await {
+        Ok(m) => m,
+        Err(e) => {
+            // 发送失败撤掉内容标记，避免误杀用户随后手发的同名命令
+            let _ = app.ctx.panel_sent.lock().unwrap()
+                .consume(&text, i32::MIN, crate::plugin::now_ms());
+            return Err(err(502, format!("发送指令消息失败: {e}")));
+        }
+    };
     let sent_id = sent.id();
+    app.ctx.panel_sent.lock().unwrap()
+        .register_id(&text, sent_id, crate::plugin::now_ms());
     let exec = plugin.on_command(&app.ctx, Cmd { name: command, args, msg: &sent });
     let exec_result = tokio::time::timeout(Duration::from_secs(600), exec).await;
     let mut result_text = String::new();
@@ -1138,13 +1234,24 @@ fn provider_schema_values(app: &App, id: &str) -> Option<(Vec<Value>, Value)> {
     let store = &app.ctx.store;
     match id {
         "builtin-plugins" => {
-            let state = tpm_state(app);
             let mut schema = vec![];
             let mut values = Map::new();
             for p in app.registry.plugins.iter().filter(|p| p.builtin()) {
-                schema.push(field(p.name(), p.name(), "boolean"));
-                values.insert(p.name().into(),
-                    json!(plugin_state(app, &state, p.name()) == "installed"));
+                let info = crate::plugin::builtin_info(p.name());
+                let label = match info {
+                    Some(i) => {
+                        let mut marks = vec![];
+                        if i.2 { marks.push("核心"); }
+                        if i.4 { marks.push("自用"); }
+                        if i.3 { marks.push("自动"); }
+                        if marks.is_empty() { i.1.to_string() }
+                        else { format!("{}（{}）", i.1, marks.join("/")) }
+                    }
+                    None => p.name().to_string(),
+                };
+                schema.push(field(p.name(), &label, "boolean"));
+                values.insert(p.name().into(), json!(
+                    crate::plugin::builtin_enabled(&app.ctx.store, &app.ctx.root, p.name())));
             }
             Some((schema, Value::Object(values)))
         }
@@ -1175,17 +1282,18 @@ fn provider_schema_values(app: &App, id: &str) -> Option<(Vec<Value>, Value)> {
                   json!({"template": s_of(&v, "template")})))
         }
         "alias" => {
-            let v = store.get("assets/panel/alias.json");
-            let entries = v.get("entries").cloned().unwrap_or(json!({}));
-            Some((vec![field("entries", "别名（JSON {原:目标}）", "textarea")],
-                  json!({"entries": serde_json::to_string_pretty(&entries).unwrap_or_default()})))
+            // 真实文件 assets/alias/alias.json（.alias 命令同文件）
+            let entries: Map<String, Value> = crate::plugin::alias_list(store)
+                .into_iter().map(|(a, t)| (a, json!(t))).collect();
+            Some((vec![field("entries", "别名（JSON {别名:原命令}）", "textarea")],
+                  json!({"entries": serde_json::to_string_pretty(&Value::Object(entries)).unwrap_or_default()})))
         }
         "sudo" => {
-            let v = store.get("assets/sudo/config.json");
+            let v = store.get("assets/sudo/sudo.json");
             let users = v.get("users").cloned().unwrap_or(json!([]));
             let chats = v.get("chats").cloned().unwrap_or(json!([]));
             let scope = if chats.as_array().map(|a| a.is_empty()).unwrap_or(true) {
-                "⚠️ 对话白名单为空，全部对话可用"
+                "⚠️ 对话白名单为空，默认拒绝所有对话"
             } else { "仅白名单对话可用" };
             Some((vec![
                 field("chatScope", "对话范围", "status"),
@@ -1280,10 +1388,10 @@ fn provider_schema_values(app: &App, id: &str) -> Option<(Vec<Value>, Value)> {
             Some((vec![
                 field("version", "当前版本", "status"),
                 field("autoEnabled", "自动更新", "boolean"),
-            ], json!({"version": VERSION, "autoEnabled": b_of(&v, "autoEnabled")})))
+            ], json!({"version": VERSION, "autoEnabled": b_of(&v, "enabled")})))
         }
         "memory" => {
-            let v = store.get("assets/health/reload/config.json");
+            let v = store.get("assets/health/config.json");
             Some((vec![
                 field("leakfixEnabled", "leakfix", "boolean"),
                 field_extra("preset", "预设", "string", json!({"pickOptions": (["safe", "normal", "aggressive"].iter()
@@ -1294,10 +1402,16 @@ fn provider_schema_values(app: &App, id: &str) -> Option<(Vec<Value>, Value)> {
                 field("silentEnabled", "静默", "boolean"),
             ], json!({
                 "leakfixEnabled": b_of(&v, "leakfixEnabled"),
-                "preset": cfg_str(&v, "preset", "normal"),
-                "memoryThreshold": v.get("memoryThreshold").cloned().unwrap_or(json!(0)),
-                "rssThreshold": v.get("rssThreshold").cloned().unwrap_or(json!(0)),
-                "runtimeGrowthThreshold": v.get("runtimeGrowthThreshold").cloned().unwrap_or(json!(0)),
+                // preset 按真实阈值反推（文件里无 preset 字段）
+                "preset": match (v.get("memoryThreshold").and_then(|x| x.as_i64()),
+                                 v.get("rssThreshold").and_then(|x| x.as_i64())) {
+                    (Some(120), Some(420)) => "safe",
+                    (Some(220), Some(768)) => "aggressive",
+                    _ => "normal",
+                },
+                "memoryThreshold": v.get("memoryThreshold").cloned().unwrap_or(json!(150)),
+                "rssThreshold": v.get("rssThreshold").cloned().unwrap_or(json!(512)),
+                "runtimeGrowthThreshold": v.get("runtimeGrowthThreshold").cloned().unwrap_or(json!(120)),
                 "silentEnabled": b_of(&v, "silentEnabled"),
             })))
         }
@@ -1311,7 +1425,7 @@ fn provider_schema_values(app: &App, id: &str) -> Option<(Vec<Value>, Value)> {
                       "taskAction": ""})))
         }
         "sendLog" => {
-            let v = store.get("assets/panel/sendlog.json");
+            let v = store.get("assets/sendlog/sendlog.json");
             let target = s_of(&v, "target");
             Some((vec![
                 field("currentTarget", "当前目标", "status"),
@@ -1367,8 +1481,28 @@ fn clean_patch(schema: &[Value], patch: &Value) -> Map<String, Value> {
                 if options.iter().any(|o| o == v) { json!(v) }
                 else if let Some(first) = options.first() { json!(first) } else { continue; }
             }
-            "string" | "textarea" | "password" | "json" | "provider-list" | "prompt-map"
-            | "tag-list" | "user-list" => {
+            "tag-list" | "user-list" => {
+                // 列表类型存数组，不存字符串：数组原样保留（截断条数），
+                // 字符串尝试按 JSON 数组解析，tag-list 再按逗号/换行切分
+                match value {
+                    Value::Array(arr) => json!(arr.iter().take(1000).cloned().collect::<Vec<_>>()),
+                    Value::String(text) => {
+                        if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(text) {
+                            json!(arr.into_iter().take(1000).collect::<Vec<_>>())
+                        } else if ty == "tag-list" {
+                            json!(text.split([',', '\n'])
+                                .map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+                                .take(1000).collect::<Vec<_>>())
+                        } else if text.trim().is_empty() {
+                            json!([])
+                        } else {
+                            continue;
+                        }
+                    }
+                    _ => continue,
+                }
+            }
+            "string" | "textarea" | "password" | "json" | "provider-list" | "prompt-map" => {
                 let s = match value { Value::String(s) => s.clone(), other => other.to_string() };
                 let max = f.and_then(|f| f.get("maxLength")).and_then(|v| v.as_u64())
                     .unwrap_or(if ty == "textarea" || ty == "provider-list" { 20000 } else { 2000 }) as usize;
@@ -1388,15 +1522,15 @@ async fn provider_apply(app: &App, id: &str, patch: Map<String, Value>) -> Resul
     let mut extra = Map::new();
     match id {
         "builtin-plugins" => {
-            let mut state = tpm_state(app);
+            // 写真实 builtin 开关（assets/builtin/config.json），core 忽略
             for (name, v) in &patch {
-                if app.registry.plugins.iter().any(|p| p.name() == name && p.builtin()) {
-                    state["plugins"][name] = json!({
-                        "state": if v.as_bool().unwrap_or(false) { "enabled" } else { "disabled" },
-                        "updatedAt": now_ms()});
+                if app.registry.plugins.iter().any(|p| p.name() == name && p.builtin())
+                    && !crate::plugin::builtin_info(name).map(|i| i.2).unwrap_or(false) {
+                    crate::plugin::set_builtin_enabled(
+                        &app.ctx.store, &app.ctx.root, name, v.as_bool().unwrap_or(false))
+                        .map_err(|e| err(500, e.to_string()))?;
                 }
             }
-            tpm_save(app, &state)?;
         }
         "panel" => {
             let mut cfg = panel_cfg(app);
@@ -1429,13 +1563,19 @@ async fn provider_apply(app: &App, id: &str, patch: Map<String, Value>) -> Resul
             if let Some(v) = get("entries").and_then(|v| v.as_str().map(|s| s.to_string())) {
                 let parsed: Value = serde_json::from_str(&v)
                     .map_err(|e| err(400, format!("别名 JSON 不合法: {e}")))?;
-                if !parsed.is_object() { return Err(err(400, "别名须为 JSON 对象")); }
-                store.set("assets/panel/alias.json", json!({"entries": parsed}))
+                let Some(obj) = parsed.as_object() else {
+                    return Err(err(400, "别名须为 JSON 对象 {别名:原命令}"));
+                };
+                // 写回 .alias 命令的实际格式 aliases 数组
+                let arr: Vec<Value> = obj.iter()
+                    .filter_map(|(a, t)| t.as_str().map(|t| json!({"original": a, "final": t})))
+                    .collect();
+                store.set("assets/alias/alias.json", json!({"aliases": arr}))
                     .map_err(|e| err(500, e.to_string()))?;
             }
         }
         "sudo" => {
-            let mut cfg = store.get("assets/sudo/config.json");
+            let mut cfg = store.get("assets/sudo/sudo.json");
             for key in ["users", "chats"] {
                 if let Some(v) = get(key).and_then(|v| v.as_str().map(|s| s.to_string())) {
                     let parsed: Value = serde_json::from_str(&v)
@@ -1443,7 +1583,7 @@ async fn provider_apply(app: &App, id: &str, patch: Map<String, Value>) -> Resul
                     cfg[key] = parsed;
                 }
             }
-            store.set("assets/sudo/config.json", cfg).map_err(|e| err(500, e.to_string()))?;
+            store.set("assets/sudo/sudo.json", cfg).map_err(|e| err(500, e.to_string()))?;
         }
         "env" => {
             let mut updates: Vec<(&str, String)> = vec![];
@@ -1470,7 +1610,7 @@ async fn provider_apply(app: &App, id: &str, patch: Map<String, Value>) -> Resul
                         "pluginCount": 0, "error": Value::Null, "warnings": []}));
                 }
             }
-            tpm_save(app, &state)?;
+            tpm_save_sources(app, state["sources"].clone())?;
         }
         "openlist" => {
             let mut cfg = openlist_cfg(app);
@@ -1555,13 +1695,33 @@ async fn provider_apply(app: &App, id: &str, patch: Map<String, Value>) -> Resul
             if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
             let mut cfg: Value = std::fs::read_to_string(&path).ok()
                 .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(json!({}));
-            if let Some(v) = get("autoEnabled") { cfg["autoEnabled"] = v; }
+            if let Some(v) = get("autoEnabled") { cfg["enabled"] = v; }
             std::fs::write(&path, cfg.to_string()).map_err(|e| err(500, e.to_string()))?;
         }
         "memory" => {
-            let mut cfg = store.get("assets/health/reload/config.json");
-            for (k, v) in &patch { cfg[k] = v.clone(); }
-            store.set("assets/health/reload/config.json", cfg).map_err(|e| err(500, e.to_string()))?;
+            // 真实文件 assets/health/config.json（.memory 命令同文件）；
+            // preset 不是插件字段，按 .memory mode 预设映射阈值
+            let mut cfg = store.get("assets/health/config.json");
+            if !cfg.is_object() { cfg = json!({}); }
+            for (k, v) in &patch {
+                if k == "preset" {
+                    let preset = match v.as_str() {
+                        Some("safe") => Some((120, 420, 80)),
+                        Some("normal") => Some((150, 512, 120)),
+                        Some("aggressive") => Some((220, 768, 180)),
+                        _ => None,
+                    };
+                    if let Some((heap, rss, growth)) = preset {
+                        cfg["memoryThreshold"] = json!(heap);
+                        cfg["rssThreshold"] = json!(rss);
+                        cfg["runtimeGrowthThreshold"] = json!(growth);
+                    }
+                } else if ["leakfixEnabled", "memoryThreshold", "rssThreshold",
+                           "runtimeGrowthThreshold", "silentEnabled"].contains(&k.as_str()) {
+                    cfg[k] = v.clone();
+                }
+            }
+            store.set("assets/health/config.json", cfg).map_err(|e| err(500, e.to_string()))?;
         }
         "kitt" => {
             if let Some(action) = get("taskAction")
@@ -1591,8 +1751,10 @@ async fn provider_apply(app: &App, id: &str, patch: Map<String, Value>) -> Resul
         }
         "sendLog" => {
             if let Some(v) = get("target") {
-                store.set("assets/panel/sendlog.json", json!({"target": v}))
-                    .map_err(|e| err(500, e.to_string()))?;
+                store.update("assets/sendlog/sendlog.json", |cfg| {
+                    if !cfg.is_object() { *cfg = json!({}); }
+                    cfg["target"] = v;
+                }).map_err(|e| err(500, e.to_string()))?;
             }
         }
         _ => {
@@ -2777,31 +2939,33 @@ async fn openlist_download(State(app): State<App>, headers: HeaderMap, uri: Uri)
 
 // ---------- 静态文件 / SPA / app-manifest ----------
 
-const EMBEDDED_INDEX: &str = r#"<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Musegram Panel</title></head>
-<body style="font-family:system-ui;margin:2rem">
-<h1>Musegram Panel</h1>
-<p>WebApp 静态资源未部署（root/assets/panel/webapp 不存在），此为内嵌最小页。API 已运行：</p>
-<pre id="h">加载中…</pre>
-<script>fetch('/api/health').then(r=>r.json()).then(j=>{
-document.getElementById('h').textContent=JSON.stringify(j,null,2)}).catch(e=>{
-document.getElementById('h').textContent=String(e)})</script>
-</body></html>"#;
+const WEBAPP_INDEX: &str = include_str!("../assets/panel/webapp/index.html");
+const WEBAPP_APP_JS: &str = include_str!("../assets/panel/webapp/app.js");
+const WEBAPP_STYLES: &str = include_str!("../assets/panel/webapp/styles.css");
+const WEBAPP_SW: &str = include_str!("../assets/panel/webapp/sw.js");
+const WEBAPP_LOGO: &[u8] = include_bytes!("../assets/panel/webapp/logo-circle.png");
 
 fn webapp_dir(app: &App) -> PathBuf { app.ctx.root.join("assets/panel/webapp") }
-fn rendered_index(app: &App) -> Vec<u8> {
-    let dir = webapp_dir(app);
-    let index = match std::fs::read_to_string(dir.join("index.html")) {
-        Ok(s) => s, Err(_) => return EMBEDDED_INDEX.as_bytes().to_vec(),
-    };
-    let sha12 = |name: &str| std::fs::read(dir.join(name))
-        .map(|b| sha256_hex(&b)[..12].to_string()).unwrap_or_default();
-    let (app_sha, css_sha) = (sha12("app.js"), sha12("styles.css"));
-    let mut html = index
-        .replace("app.js\"", &format!("app.js?v={VERSION}-{app_sha}\""))
-        .replace("styles.css\"", &format!("styles.css?v={VERSION}-{css_sha}\""));
+fn embedded_webapp(name: &str) -> Option<&'static [u8]> {
+    match name {
+        "index.html" => Some(WEBAPP_INDEX.as_bytes()),
+        "app.js" => Some(WEBAPP_APP_JS.as_bytes()),
+        "styles.css" => Some(WEBAPP_STYLES.as_bytes()),
+        "sw.js" => Some(WEBAPP_SW.as_bytes()),
+        "logo-circle.png" => Some(WEBAPP_LOGO),
+        _ => None,
+    }
+}
+fn webapp_bytes(app: &App, name: &str) -> Option<Vec<u8>> {
+    if let Some(bytes) = embedded_webapp(name) { return Some(bytes.to_vec()); }
+    std::fs::read(webapp_dir(app).join(name)).ok()
+}
+fn rendered_index() -> Vec<u8> {
+    let app_sha = sha256_hex(WEBAPP_APP_JS.as_bytes());
+    let css_sha = sha256_hex(WEBAPP_STYLES.as_bytes());
+    let mut html = WEBAPP_INDEX
+        .replace("app.js?v=__MG_SHELL__", &format!("app.js?v={VERSION}-{}", &app_sha[..12]))
+        .replace("styles.css?v=__MG_SHELL__", &format!("styles.css?v={VERSION}-{}", &css_sha[..12]));
     let meta = format!("<meta name=\"mg-shell\" content=\"{VERSION}|{app_sha}|{css_sha}\">");
     if let Some(pos) = html.find("</head>") { html.insert_str(pos, &meta); }
     else { html = format!("{meta}{html}"); }
@@ -2832,15 +2996,13 @@ fn static_response(headers: &HeaderMap, bytes: Vec<u8>, mime: &str, cache: &str)
     }
     resp
 }
-async fn app_manifest(State(app): State<App>, headers: HeaderMap) -> Response {
-    let dir = webapp_dir(&app);
+async fn app_manifest(State(_app): State<App>, headers: HeaderMap) -> Response {
     let mut files = vec![];
-    let index = rendered_index(&app);
-    files.push(json!({"path": "index.html", "size": index.len(), "sha256": sha256_hex(&index)}));
+    let index = rendered_index();
+    files.push(json!({"path": "/index.html", "size": index.len(), "sha256": sha256_hex(&index)}));
     for name in ["app.js", "styles.css", "logo-circle.png"] {
-        if let Ok(bytes) = std::fs::read(dir.join(name)) {
-            files.push(json!({"path": name, "size": bytes.len(), "sha256": sha256_hex(&bytes)}));
-        }
+        let bytes = embedded_webapp(name).unwrap_or(&[]);
+        files.push(json!({"path": format!("/{name}"), "size": bytes.len(), "sha256": sha256_hex(bytes)}));
     }
     let body = json!({"version": VERSION, "files": files}).to_string().into_bytes();
     static_response(&headers, body, "application/json", "no-cache, must-revalidate")
@@ -2848,7 +3010,6 @@ async fn app_manifest(State(app): State<App>, headers: HeaderMap) -> Response {
 async fn fallback_handler(State(app): State<App>, method: Method, headers: HeaderMap, uri: Uri) -> Response {
     let path = uri.path().to_string();
     if path.starts_with("/api") {
-        // 未知 API：404 {error, user}
         let cfg = panel_cfg(&app);
         let user = bearer(&headers).and_then(|t| verify_session(&cfg, &t))
             .map(|s| json!(s.uid)).unwrap_or(Value::Null);
@@ -2856,31 +3017,20 @@ async fn fallback_handler(State(app): State<App>, method: Method, headers: Heade
             json!({"error": format!("未知 API: {method} {path}"), "user": user}));
     }
     if path == "/logo.png" || path == "/logo-circle.png" {
-        for name in ["logo-circle.png", "musegram.png"] {
-            if let Ok(bytes) = std::fs::read(app.ctx.root.join(name)) {
-                return static_response(&headers, bytes, "image/png", "public, max-age=3600");
-            }
-        }
-        return err(404, "logo 不存在");
+        return static_response(&headers, WEBAPP_LOGO.to_vec(), "image/png", "public, max-age=3600");
     }
-    let dir = webapp_dir(&app);
     if path == "/" || path == "/index.html" {
-        return static_response(&headers, rendered_index(&app),
+        return static_response(&headers, rendered_index(),
             "text/html; charset=utf-8", "no-store");
     }
-    // webapp 目录内安全拼接（防穿越）
     let rel = path.trim_start_matches('/');
     if !rel.split('/').any(|s| s == "..") {
-        let file = dir.join(rel);
-        if file.is_file() {
-            if let Ok(bytes) = std::fs::read(&file) {
-                let cache = if rel == "sw.js" { "no-store" } else { "no-cache, must-revalidate" };
-                return static_response(&headers, bytes, mime_of(rel), cache);
-            }
+        if let Some(bytes) = webapp_bytes(&app, rel) {
+            let cache = if rel == "sw.js" { "no-store" } else { "no-cache, must-revalidate" };
+            return static_response(&headers, bytes, mime_of(rel), cache);
         }
     }
-    // SPA 兜底
-    static_response(&headers, rendered_index(&app), "text/html; charset=utf-8", "no-store")
+    static_response(&headers, rendered_index(), "text/html; charset=utf-8", "no-store")
 }
 
 // ---------- TPM 全量更新 / 上传安装（待编译等价机制） ----------
@@ -3958,7 +4108,7 @@ async fn tools_sunremove_run(State(app): State<App>, headers: HeaderMap, bytes: 
 // ---------- 路由与启动 ----------
 
 fn router(app: App) -> Router {
-    Router::new()
+    let inner = Router::new()
         // 3.1 Auth / 状态 / 日志
         .route("/api/auth/telegram", post(auth_telegram))
         .route("/api/auth/app", post(auth_app))
@@ -4031,8 +4181,12 @@ fn router(app: App) -> Router {
         .route("/app-manifest.json", get(app_manifest))
         .fallback(fallback_handler)
         .layer(axum::extract::DefaultBodyLimit::max(600 * 1024 * 1024))
-        .layer(middleware::from_fn_with_state(app.clone(), cors_and_log))
-        .with_state(app)
+        .with_state(app.clone());
+    // cors_and_log 须在内层路由匹配前改写尾斜杠 URI，故用外层
+    // Router 包裹：外层中间件先规范化，再交内层按新路径路由。
+    Router::new()
+        .fallback_service(inner)
+        .layer(middleware::from_fn_with_state(app, cors_and_log))
 }
 
 /// 启动 Panel HTTP 服务。bindHost/bindPort 读 assets/panel/config.jsonl，
@@ -4085,3 +4239,63 @@ pub async fn serve(ctx: Ctx, registry: Arc<Registry>) -> anyhow::Result<()> {
 
 // 67 条 API + OPTIONS 预检 + /app-manifest.json + 静态/SPA 均已实现，无 501。
 // TPM 更新/上传为待编译目录等价机制（动态 TS 已取消），见 tpm_update_all。
+
+#[cfg(test)]
+mod panel_fix_tests {
+    use super::*;
+    #[test]
+    fn trailing_slash_normalized() {
+        assert_eq!(normalized_uri(&"/api/me/".parse().unwrap()).unwrap().path(), "/api/me");
+        assert_eq!(normalized_uri(&"/api/settings/alias/?x=1".parse().unwrap()).unwrap().to_string(),
+                   "/api/settings/alias?x=1");
+        assert_eq!(normalized_uri(&"//".parse().unwrap()).unwrap().path(), "/");
+        assert!(normalized_uri(&"/api/me".parse().unwrap()).is_none());
+        assert!(normalized_uri(&"/".parse().unwrap()).is_none());
+    }
+    #[test]
+    fn cors_same_host_any_port() {
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, HeaderValue::from_static("panel.example.com"));
+        h.insert(header::ORIGIN, HeaderValue::from_static("https://panel.example.com:8443"));
+        assert!(cors_allowed(&h).is_some());
+        h.insert(header::ORIGIN, HeaderValue::from_static("https://evil.example.com:8443"));
+        assert!(cors_allowed(&h).is_none());
+        h.insert(header::HOST, HeaderValue::from_static("[::1]:8787"));
+        h.insert(header::ORIGIN, HeaderValue::from_static("http://[::1]:3000"));
+        assert!(cors_allowed(&h).is_some());
+    }
+    #[test]
+    fn clean_patch_lists_stay_arrays() {
+        let schema = vec![
+            field("tags", "标签", "tag-list"),
+            field("users", "用户", "user-list"),
+        ];
+        let patch = clean_patch(&schema, &json!({
+            "tags": ["a", "b"], "users": [{"id": 1, "name": "x"}],
+        }));
+        assert_eq!(patch["tags"], json!(["a", "b"]));
+        assert_eq!(patch["users"], json!([{"id": 1, "name": "x"}]));
+        let patch = clean_patch(&schema, &json!({
+            "tags": "a, b\nc", "users": "[{\"id\":2}]",
+        }));
+        assert_eq!(patch["tags"], json!(["a", "b", "c"]));
+        assert_eq!(patch["users"], json!([{"id": 2}]));
+    }
+}
+
+#[cfg(test)]
+mod webapp_tests {
+    use super::*;
+    #[test]
+    fn embedded_shell_renders_and_manifest_matches() {
+        let html = String::from_utf8(rendered_index()).unwrap();
+        assert!(!html.contains("__MG_SHELL__"));
+        assert!(html.contains(&format!("app.js?v={VERSION}-{}", &sha256_hex(WEBAPP_APP_JS.as_bytes())[..12])));
+        assert!(html.contains(&format!("styles.css?v={VERSION}-{}", &sha256_hex(WEBAPP_STYLES.as_bytes())[..12])));
+        let sig = format!("{VERSION}|{}|{}", sha256_hex(WEBAPP_APP_JS.as_bytes()), sha256_hex(WEBAPP_STYLES.as_bytes()));
+        assert!(html.contains(&format!("name=\"mg-shell\" content=\"{sig}\"")));
+        for name in ["index.html", "app.js", "styles.css", "sw.js", "logo-circle.png"] {
+            assert!(embedded_webapp(name).map(|b| !b.is_empty()).unwrap_or(false), "{name}");
+        }
+    }
+}

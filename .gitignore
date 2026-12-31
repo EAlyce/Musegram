@@ -1,7 +1,11 @@
 /target
 config.json
 .env
-assets/
+assets/*
+!assets/panel/
+assets/panel/*
+!assets/panel/webapp/
+!assets/panel/webapp/**
 temp/
 *.session
 *.session-journal
