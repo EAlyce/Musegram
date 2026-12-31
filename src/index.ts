@@ -70,7 +70,7 @@ process.on("warning", (warning: Error) => {
   console.warn("[PROCESS] Node warning:", warning);
 });
 
-// Graceful shutdown: when PM2 sends SIGTERM (or systemd, docker stop, etc.),
+// Graceful shutdown: when systemd sends SIGTERM (or docker stop, etc.),
 // trigger the runtime's dispose chain so plugins can clean up resources
 // (timers, listeners, child processes, temp files) before the process exits.
 let shutdownInProgress = false;

@@ -220,7 +220,7 @@ const BOT_HELP = [
   "按钮或指令都可以：",
   "/start — 打开面板菜单",
   "/status — 状态（版本/时长/连接/CPU/内存/硬盘/Musegram 占用）",
-  "/restart — 重启进程（PM2 自动拉起，需确认）",
+  "/restart — 重启进程（systemd 自动拉起，需确认）",
   "/logs — 日志尾部",
   "/help — 本帮助",
   "",
@@ -302,7 +302,7 @@ function registerMenuHandlers(instance: Telegraf): void {
     await ctx.reply(`userId: ${ctx.from?.id}\nrole: ${(await isOwner(ctx.from?.id)) ? "owner" : "admin"}`);
   });
   const confirmRestart = async (ctx: any) => {
-    await ctx.reply("确认重启 Musegram 进程？（退出后由 PM2 拉起，期间短暂离线）", {
+    await ctx.reply("确认重启 Musegram 进程？（退出后由 systemd 拉起，期间短暂离线）", {
       ...Markup.inlineKeyboard([
         [Markup.button.callback("✓ 确认重启", "panel:restart:confirm"), Markup.button.callback("✕ 取消", "panel:restart:cancel")],
       ]),
@@ -335,7 +335,7 @@ function registerMenuHandlers(instance: Telegraf): void {
       if (action === "logs") return replyMenu(ctx, logsText());
       if (action === "help") return replyMenu(ctx, BOT_HELP);
       if (action === "restart") {
-        await ctx.reply("确认重启 Musegram 进程？（退出后由 PM2 拉起，期间短暂离线）", {
+        await ctx.reply("确认重启 Musegram 进程？（退出后由 systemd 拉起，期间短暂离线）", {
           ...Markup.inlineKeyboard([
             [Markup.button.callback("✓ 确认重启", "panel:restart:confirm"), Markup.button.callback("✕ 取消", "panel:restart:cancel")],
           ]),
@@ -347,7 +347,7 @@ function registerMenuHandlers(instance: Telegraf): void {
         return;
       }
       if (action === "restart:confirm") {
-        await ctx.reply("↻ 正在重启进程（PM2 自动拉起）…");
+        await ctx.reply("↻ 正在重启进程（systemd 自动拉起）…");
         setTimeout(() => process.exit(0), 500);
         return;
       }
@@ -361,7 +361,7 @@ function registerMenuHandlers(instance: Telegraf): void {
 // 旧实现两个真 bug：
 // 1) start/stop 并发时两个实例同时 launch -> 409 Conflict；
 // 2) launch 失败后 bot 仍标记为运行，startPanelBot 早返回永不重试，
-//    pm2 重启后旧 getUpdates 长轮询（50s）在服务端未过期，新实例
+//    进程重启后旧 getUpdates 长轮询（50s）在服务端未过期，新实例
 //    409 后面板 bot 一直死到下次重启。
 // 现在启停走同一条串行链，launch 对 409/网络错误指数退避重试，
 // 非重试错误（401 等）清理状态，stop 用代次号取消重试。

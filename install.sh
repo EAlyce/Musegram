@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Musegram one-click install: Node 24 + pnpm + clone (single repo, includes all
 # official plugins in plugins-available/, disabled by default) + pnpm install
-# + config template + pm2
+# + config template + systemd service
 set -euo pipefail
 REPO_URL="https://github.com/EAlyce/Musegram.git"
 INSTALL_DIR="${MUSEGRAM_DIR:-$HOME/musegram}"
@@ -277,8 +277,36 @@ NODE
   if [ "$WD_RC" -eq 0 ]; then WATCHDOG_ENABLED=1; else WATCHDOG_EMAIL=""; WATCHDOG_NTFY=""; fi
 fi
 
-echo "==> Done. Start with: cd $INSTALL_DIR && pnpm start"
-echo "    Or with pm2:  pnpm add -g pm2 && pm2 start ecosystem.config.js"
+# --- systemd service (preferred supervisor) ---
+SYSTEMD_INSTALLED=0
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+  if [ "$(id -u)" -eq 0 ]; then
+    node scripts/generate-systemd-unit.cjs "$INSTALL_DIR" root > /etc/systemd/system/musegram.service
+    systemctl daemon-reload
+    systemctl enable musegram.service >/dev/null 2>&1 || true
+    SYSTEMD_INSTALLED=1
+    echo "==> systemd service installed: musegram.service (enabled at boot)"
+    echo "    Start: systemctl start musegram   Logs: journalctl -u musegram -f"
+  elif systemctl --user show-environment >/dev/null 2>&1; then
+    mkdir -p "$HOME/.config/systemd/user"
+    node scripts/generate-systemd-unit.cjs "$INSTALL_DIR" "$(id -un)" > "$HOME/.config/systemd/user/musegram.service"
+    systemctl --user daemon-reload
+    systemctl --user enable musegram.service >/dev/null 2>&1 || true
+    SYSTEMD_INSTALLED=1
+    echo "==> systemd user service installed: musegram.service (enabled at login)"
+    echo "    Start: systemctl --user start musegram   Logs: journalctl --user -u musegram -f"
+    echo "    For boot without login: loginctl enable-linger $(id -un)"
+  fi
+fi
+
+echo "==> Done."
+if [ "$SYSTEMD_INSTALLED" -eq 1 ]; then
+  echo "    Musegram is managed by systemd (Restart=always, MemoryMax per memory budget)."
+else
+  echo "    No systemd on this system: start manually with: cd $INSTALL_DIR && pnpm start"
+  echo "    (.restart exits the process; without a supervisor nothing restarts it."
+  echo "     Alternatives: Docker with --restart=always, or pm2 start ecosystem.config.js)"
+fi
 echo "    Plugins: official feature plugins are in plugins-available/ (disabled by default)."
 echo "             Install with .tpm i <name> in Telegram or the panel store; auto side-effect plugins install disabled, enable with .tpm enable <name>."
 

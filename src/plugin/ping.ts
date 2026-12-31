@@ -61,7 +61,7 @@ function parseProxyUrl(raw: string): PingProxy | null {
 
 /**
  * 解析代理：优先 config.json（与 Telegram 客户端一致），
- * 其次 PM2/进程环境变量 ALL_PROXY / HTTPS_PROXY / HTTP_PROXY。
+ * 其次 进程环境变量 ALL_PROXY / HTTPS_PROXY / HTTP_PROXY。
  */
 async function resolvePingProxy(): Promise<PingProxy | null> {
   try {
@@ -385,12 +385,12 @@ async function telegramTcpPing(
   port: number = 80,
   timeout: number = 3000
 ): Promise<number> {
-  // 与 tcpPing 相同：走 config.json / PM2 代理
+  // 与 tcpPing 相同：走 config.json 代理
   return tcpPing(hostname, port, timeout);
 }
 
 /**
- * TCP 连接测试：有代理时经 SOCKS/HTTP 代理（与 config.json / PM2 环境一致），否则直连。
+ * TCP 连接测试：有代理时经 SOCKS/HTTP 代理（与 config.json 环境一致），否则直连。
  */
 async function tcpPing(
   hostname: string,
@@ -668,7 +668,7 @@ const PING_HELP = `🏓 网络延迟测试
 <code>${mainPrefix}ping dc1</code> - 指定数据中心全套探活（dc1~dc5 任一，DNS/TCP/ICMP/HTTP/HTTPS）
 <code>${mainPrefix}ping &lt;IP/域名&gt;</code> - 目标延迟测试（同 dcN 全套探活）
 <code>${mainPrefix}ping help</code> - 本说明
-支持 IP / 域名 / dc1-dc5；可走 config/PM2 代理。`;
+支持 IP / 域名 / dc1-dc5；可走 config 代理。`;
 
 class PingPlugin extends Plugin {
 

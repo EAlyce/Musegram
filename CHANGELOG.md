@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## [0.28.0] - 2026-12-31
+
+### 进程管理迁移
+- 进程管理由 PM2 迁移到 systemd：`musegram.service` 以 Restart=always 守护，MemoryMax 按内存预算设定，开机自启，日志写入 journal（`journalctl -u musegram`），面板与机器人日志查看同步改为读取 journal，旧日志文件仍可读。
+- install.sh 自动生成并启用 systemd unit（root 为系统服务，普通用户为 user 服务）；无 systemd 环境回退手动启动说明，pm2 配置保留为备选。
+- `.restart` 仍为进程退出后由守护进程拉起，防重放逻辑不变；相关文案同步更新。
+
 ## [0.27.5] - 2026-12-31
 
 ### 性能优化

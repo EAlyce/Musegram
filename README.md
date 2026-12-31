@@ -92,8 +92,8 @@ pnpm start
 - **Telegram 协议**：musegram-proto（自有 MTProto 协议层，包名
   `teleproto`，以 GitHub Release tarball 锁定版本）
 - **数据存储**：lowdb（运行时数据位于 `assets/`，不入库）
-- **进程管理**：pm2（`ecosystem.config.js`）
-- **内存预算**：默认按 512MB 小机器口径（heap 上限 307MB、pm2 435MB 自动重启），`MUSEGRAM_MEMORY_MB` 可调总预算，`MUSEGRAM_HEAP_MB` 单独调 heap；常用懒插件启动后空闲预热（`MUSEGRAM_WARM_PLUGINS`，默认 aban/ids/openlist，空串关闭）
+- **进程管理**：systemd（`musegram.service`，install.sh 自动安装并开机自启；无 systemd 环境回退手动 `pnpm start` 或 pm2 `ecosystem.config.js`）
+- **内存预算**：默认按 512MB 小机器口径（heap 上限 307MB、systemd MemoryMax 435MB），`MUSEGRAM_MEMORY_MB` 可调总预算，`MUSEGRAM_HEAP_MB` 单独调 heap；常用懒插件启动后空闲预热（`MUSEGRAM_WARM_PLUGINS`，默认 aban/ids/openlist，空串关闭）
 - **原生模块**：sharp、canvas、better-sqlite3；更换 Node 大版本时
   须执行 `pnpm rebuild` 或重装依赖
 
@@ -302,8 +302,8 @@ Musegram 已完成更名，以下旧名称兼容全部移除，升级前请按�
 - 插件文件头只认 `@musegram-plugin-version`，清单字段只认
   `minMusegramVersion`；第三方插件源须按新格式更新。
 - 状态目录只认 `~/.musegram` 与 `~/.musegram-switch`，不再迁移旧目录。
-- 备份包只认 `musegram_backup`，日志只认 `logs/musegram.log` 与
-  pm2 进程名 `musegram`。
+- 备份包只认 `musegram_backup`；日志在 systemd 下走 journal
+  （`journalctl -u musegram`），旧 `logs/musegram.log` 仍可读。
 - 安装脚本只认 `MUSEGRAM_DIR` 等新环境变量与 `~/musegram` 目录。
 - 主题导出文件只认 `musegramExport` 字段。
 

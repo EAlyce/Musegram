@@ -1,14 +1,15 @@
 /**
- * Merged single-stream log access (PagerMaid-style: one log file).
+ * Merged single-stream log access (PagerMaid-style: one log page).
  *
- * Runtime writes stdout+stderr into one file via pm2 `log_file`
- * (logs/musegram.log). Older installs split out.log/error.log; when the
- * merged file does not exist yet we merge the legacy pair by their pm2
- * timestamp prefix so viewers still see one chronological page.
+ * Under systemd stdout+stderr go to the journal (journalctl -u musegram);
+ * panel/bot viewers read it back from there. Older installs wrote
+ * logs/musegram.log (or split out.log/error.log); those files are still
+ * read as a fallback so viewers see one chronological page either way.
  */
 import fs from "fs";
 import path from "path";
 import zlib from "zlib";
+import { execFileSync } from "child_process";
 
 export type LogLevelName = "DEBUG" | "INFO" | "WARN" | "ERROR" | "OTHER";
 export interface LogLine { level: LogLevelName; text: string }
@@ -73,9 +74,31 @@ export function readMergedLog(opts: { limit?: number; level?: string; query?: st
   const merged = mergedLogPath();
   let file = "musegram.log";
   let lines: LogLine[] = [];
-  // 轮转文件一并读：pm2-logrotate 每 1MB 轮转，只读当前文件会让
+  // 轮转文件一并读：旧版日志轮转后，只读当前文件会让
   // 面板/导出看不到刚轮转走的未读日志。按文件名时间序拼接尾部，
   // 总量封顶约 4MB，含 .gz 压缩轮转。
+  // systemd: journal is the live log; the file below is legacy history.
+  if (process.env.INVOCATION_ID) {
+    for (const args of [["-u", "musegram"], ["--user", "-u", "musegram"]]) {
+      try {
+        const raw = execFileSync("journalctl", [...args, "--no-pager", "-o", "cat", "-n", "3000"], {
+          encoding: "utf8", timeout: 5000, maxBuffer: 8 * 1024 * 1024,
+        });
+        if (raw.trim()) {
+          const lines = toLines(raw);
+          const counts: Record<LogLevelName, number> = { DEBUG: 0, INFO: 0, WARN: 0, ERROR: 0, OTHER: 0 };
+          for (const l of lines) counts[l.level]++;
+          const level = (opts.level || "ALL").toUpperCase();
+          const q = (opts.query || "").trim().toLowerCase();
+          let filtered = lines;
+          if (level !== "ALL") filtered = filtered.filter((l) => l.level === level);
+          if (q) filtered = filtered.filter((l) => l.text.toLowerCase().includes(q));
+          const limit = Math.min(Math.max(opts.limit || 300, 1), 1000);
+          return { file: "journalctl -u musegram", lines: filtered.slice(-limit), counts };
+        }
+      } catch { /* try next scope, then file fallback */ }
+    }
+  }
   const rotated = (() => {
     try {
       return fs.readdirSync(dir)

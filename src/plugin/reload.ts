@@ -221,7 +221,7 @@ export async function executeExit(
     parseMode?: "html" | "markdown";
   }
 ) {
-  const pendingText = options?.pendingText ?? "🔄 正在重启进程（PM2 自动拉起，约几秒，期间短暂离线）...";
+  const pendingText = options?.pendingText ?? "🔄 正在重启进程（systemd 自动拉起，约几秒，期间短暂离线）...";
   // Reuse the run's status message when provided (update flow keeps ONE
   // message for the whole cycle); otherwise edit the command message itself.
   const target = options?.statusMessage ?? msg;
@@ -289,7 +289,7 @@ export async function executeExit(
 
 const HELP_TEXT = `🔄 重启
 
-• <code>${mainPrefix}restart</code> — 重启进程：整个程序退出后由 PM2 拉起，秒级，期间短暂离线。
+• <code>${mainPrefix}restart</code> — 重启进程：整个程序退出后由 systemd 拉起，秒级，期间短暂离线。
 
 内存与自动保护见 <code>${mainPrefix}memory</code>。
 `;

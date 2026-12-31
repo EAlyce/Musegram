@@ -161,7 +161,7 @@ const fn = async (msg: Api.Message) => {
 
     if (!outLog && !errLog) {
       await msg.edit({
-        text: "❌ 未找到日志文件\n\n已检查路径:\n• ./logs/musegram.log（合并日志）\n• $PM2_LOG_DIR/musegram-out.log / musegram-error.log（如已设置）\n• ~/.pm2/logs/musegram-out.log / musegram-error.log / musegram-err.log\n• /var/log/musegram/out.log / error.log\n\n建议:\n• 检查PM2进程状态\n• 确认日志文件路径",
+        text: "❌ 未找到日志文件\n\n已检查路径:\n• ./logs/musegram.log（合并日志）\n• $PM2_LOG_DIR/musegram-out.log / musegram-error.log（如已设置）\n• ~/.pm2/logs/musegram-out.log / musegram-error.log / musegram-err.log\n• /var/log/musegram/out.log / error.log\n\n建议:\n• 检查 systemd 服务状态（systemctl status musegram）\n• 确认日志文件路径",
       });
       return;
     }
@@ -241,7 +241,7 @@ const fn = async (msg: Api.Message) => {
     await msg.edit({
       text: `❌ 日志发送失败\n\n错误信息: ${
         errorMsg || "未知错误"
-      }\n\n可能的解决方案:\n• 检查文件权限\n• 确认PM2进程状态\n• 重启 Musegram 服务`,
+      }\n\n可能的解决方案:\n• 检查文件权限\n• 确认 systemd 服务状态（systemctl status musegram）\n• 重启 Musegram 服务`,
     });
   }
 };

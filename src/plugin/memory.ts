@@ -430,7 +430,7 @@ async function healthMonitorTask() {
       await notifyMe(
         `⚠️ <b>准备重启程序</b>\n\n` +
           `清理和软重载后内存还是偏高，马上整进程重启。\n` +
-          `不用慌：PM2 会自动再拉起 Musegram。\n` +
+          `不用慌：systemd 会自动再拉起 Musegram。\n` +
           `• 程序内存：<code>${after.heapUsed.toFixed(2)} MB</code>\n` +
           `• 总占用：<code>${after.rss.toFixed(2)} MB</code>`,
         config.silentEnabled,
@@ -443,7 +443,7 @@ async function healthMonitorTask() {
       if (!reloaded) {
         if (overThresholdStreak >= hardNeed) {
           await notifyMe(
-            `⚠️ <b>软重载失败，准备重启</b>\n\n自动整理没成功，将直接重启程序（PM2 会自动拉起）。`,
+            `⚠️ <b>软重载失败，准备重启</b>\n\n自动整理没成功，将直接重启程序（systemd 会自动拉起）。`,
             config.silentEnabled,
           );
           config.lastActionAt = Date.now();
@@ -610,7 +610,7 @@ const HELP_TEXT = `🧠 <b>Memory · 内存守护 & 系统状态</b>
 1. 大约每 10 分钟检查一次
 2. 要连续好几次都偏高才动手（避免误报）
 3. 如果你正在跑任务，会先等一等，尽量不打断
-4. 处理顺序：先尝试清理 → 再软重载 → 实在不行才整进程重启（PM2 会自动拉起）
+4. 处理顺序：先尝试清理 → 再软重载 → 实在不行才整进程重启（systemd 会自动拉起）
 5. 版本切换 / 正在重载时，不会乱动
 
 💡 不知道从哪开始？先发 <code>${mainPrefix}memory on</code>，再发 <code>${mainPrefix}memory protect</code> 看一眼就行。`;
@@ -1267,8 +1267,8 @@ Scan Time: ${scanTime}ms
 
   private async getInitSystem(): Promise<string> {
     try {
-      if (process.env.PM2_HOME || process.env.pm_id !== undefined) {
-        return "pm2";
+      if (process.env.INVOCATION_ID) {
+        return "systemd";
       }
       if (fs.existsSync("/run/systemd/system")) {
         const version = this.safeExec("systemctl --version | head -1").trim();
