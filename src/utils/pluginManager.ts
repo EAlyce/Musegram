@@ -703,6 +703,16 @@ registerWorkbenchHandler("command", async (task: WorkbenchTask) => {
     console.log(`[WORKBENCH] 恢复指令任务 ${task.id} .${payload.cmd}，已取回原消息执行`);
   }
   if (!isOwnerCommandMessage(msg)) throw new Error(`原指令消息非主人本人发送，拒绝执行（chat=${payload.chatId} msg=${payload.msgId}）`);
+  if (!pending) {
+    // 重启恢复的指令：退出进程类指令（restart/exit 及其别名）绝不重放，
+    // 否则每次启动都再次重启形成循环。原指令已在上个进程执行过。
+    const entry = getPluginEntry(String(payload.cmd));
+    const canonical = (entry?.aliasFinal || entry?.original || String(payload.cmd)).split(/\s+/)[0];
+    if (canonical === "restart" || canonical === "exit") {
+      console.warn(`[WORKBENCH] 恢复指令 .${payload.cmd} 为进程重启指令，跳过重放`);
+      return `指令 .${payload.cmd} 已在重启前执行，不重放`;
+    }
+  }
   const ok = await dispatchCommandPlugin({
     cmd: String(payload.cmd),
     msg,

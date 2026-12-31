@@ -235,6 +235,11 @@ export async function executeExit(
   try {
     result = await target.edit(editOpts);
   } catch (editError) {
+    if (/MESSAGE_NOT_MODIFIED/i.test(String((editError as any)?.message || editError))) {
+      // 状态文案已是目标内容（重复调用/重放）：视为成功，绝不降级新发，
+      // 否则每次重复执行都多刷一条重启消息。
+      result = target;
+    } else {
     // Forwarded command messages can't be edited by this account — degrade:
     // the other candidate message, then a fresh message so restart still reports.
     console.warn("[RELOAD] 状态消息编辑失败，降级处理:", editError);
@@ -251,6 +256,7 @@ export async function executeExit(
         message: pendingText,
         ...(options?.parseMode ? { parseMode: options.parseMode } : {}),
       })) as Api.Message;
+    }
     }
   }
   const messageId =

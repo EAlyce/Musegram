@@ -89,17 +89,27 @@ async function ensureStore(): Promise<Store<WorkbenchData>> {
       const s = await openStore<WorkbenchData>(file, { tasks: {}, floodWaitUntil: 0 });
       store = s;
       floodWaitUntil = Number(s.data.floodWaitUntil) || 0;
-      // 进程重启恢复：running 视为中断，改回 queued 等 handler 重新执行
+      // 进程重启恢复：running 视为中断。已用尽尝试次数的任务不再重放：
+      // 交互指令 maxAttempts=1，.restart 这类退出进程的指令执行中途
+      // 进程必然退出，若无条件改回排队，重启后会再次执行并再次退出，
+      // 形成无限重启循环。尝试次数未用尽的才改回 queued 重新执行。
       let recovered = 0;
       for (const task of Object.values(s.data.tasks || {})) {
         if (task.status === "running") {
-          task.status = "queued";
           task.updatedAt = new Date().toISOString();
-          recovered++;
-          console.warn(`[WORKBENCH] 恢复中断任务 ${task.id} (${task.lane}/${task.kind} ${task.label})，改回排队`);
+          if ((task.attempts || 0) >= Math.max(1, task.maxAttempts || 1)) {
+            task.status = "failed";
+            task.completedAt = task.updatedAt;
+            task.error = "进程重启时任务已中断且尝试次数用尽，不再重放";
+            console.warn(`[WORKBENCH] 中断任务 ${task.id} (${task.lane}/${task.kind} ${task.label}) 已尝试 ${task.attempts}/${task.maxAttempts} 次，标记失败不再重放`);
+          } else {
+            task.status = "queued";
+            recovered++;
+            console.warn(`[WORKBENCH] 恢复中断任务 ${task.id} (${task.lane}/${task.kind} ${task.label})，改回排队`);
+          }
         }
       }
-      if (recovered) await s.write();
+      await s.write();
       prune(s);
       console.log(
         `[WORKBENCH] 队列就绪：排队 ${Object.values(s.data.tasks).filter((t) => t.status === "queued").length} 个，恢复 ${recovered} 个`
