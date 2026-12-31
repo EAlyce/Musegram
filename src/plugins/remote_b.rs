@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use grammers_client::media::Attribute;
 use grammers_client::message::{InputMessage, Message};
 use grammers_client::session::types::{PeerId, PeerKind, PeerRef};
-use grammers_client::tl::{self, enums, functions, types};
+use grammers_client::tl::{enums, functions, types};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -223,6 +223,7 @@ fn chat_name(c: &enums::Chat) -> (String, Option<String>) {
         _ => (String::new(), None),
     }
 }
+#[allow(dead_code)]
 struct FullPeer {
     name: String,
     username: Option<String>,
@@ -243,7 +244,7 @@ async fn full_peer(ctx: &Ctx, r: PeerRef) -> anyhow::Result<FullPeer> {
         PeerKind::Chat => {
             let enums::messages::ChatFull::Full(res) =
                 ctx.client.invoke(&functions::messages::GetFullChat { chat_id: bare }).await?;
-            let c = res.chats.iter().find(|c| chat_name(c).0.len() > 0).or(res.chats.first())
+            let c = res.chats.iter().find(|c| !chat_name(c).0.is_empty()).or(res.chats.first())
                 .ok_or_else(|| anyhow::anyhow!("找不到群组"))?;
             let (name, username) = chat_name(c);
             Ok(FullPeer { name, username, photo: chat_photo_dc(c), broadcast: false })
@@ -452,7 +453,7 @@ impl Convert {
             }
         }
         let reply = replied(msg).await;
-        let doc = reply.as_ref().and_then(|r| doc_of(r));
+        let doc = reply.as_ref().and_then(doc_of);
         let (reply, doc) = match (reply, doc) {
             (Some(r), Some(d)) => (r, d),
             _ => {
@@ -1359,9 +1360,8 @@ impl Dme {
                         if ctx.client.edit_message(r, i.id, im).await.is_ok() { edited = true; }
                     }
                 }
-            } else if !i.has_media && i.text != "占位符" {
-                if ctx.client.edit_message(r, i.id, "占位符").await.is_ok() { edited = true; }
-            }
+            } else if !i.has_media && i.text != "占位符"
+                && ctx.client.edit_message(r, i.id, "占位符").await.is_ok() { edited = true; }
         }
         if edited { tokio::time::sleep(Duration::from_millis(1000)).await; }
     }
@@ -1975,10 +1975,72 @@ impl Plugin for Encode {
 }
 
 // ================= fbi =================
+// RSS 优化：内存只保留紧凑索引 (id, sender, date)（24B/条，300 群×3000 条≈22MB），
+// 消息正文分片落盘 assets/fbi/cache/<chat_key>.jsonl（首行 header，其后每行
+// id\tsender\tdate\t<JSON 转义正文>，新到旧），det 命中时才惰性读该群分片取正文；
+// 落盘只重写脏群分片（旧实现每 10 秒全量序列化所有群的 JSON Value 常驻+重写）。
+// 旧单文件 assets/fbi/cache.jsonl 首次加载时一次性迁移成分片，旧文件保留不删。
+#[derive(Clone, Copy)]
+struct FbiMsg { id: i32, sender: i64, date: i64 }
+struct FbiChat {
+    username: Option<String>,
+    title: String,
+    msgs: Vec<FbiMsg>, // 新到旧，每群 ≤3000、保留 30 天（与原版一致）
+}
+const FBI_MAX_PER_CHAT: usize = 3000;
+const FBI_KEEP_SECS: i64 = 30 * 24 * 3600;
+fn fbi_line(id: i32, sender: i64, date: i64, text: &str) -> String {
+    format!("{id}\t{sender}\t{date}\t{}", serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into()))
+}
+fn fbi_parse_index_line(line: &str) -> Option<FbiMsg> {
+    let mut it = line.splitn(4, '\t');
+    Some(FbiMsg {
+        id: it.next()?.parse().ok()?,
+        sender: it.next()?.parse().ok()?,
+        date: it.next()?.parse().ok()?,
+    })
+}
+fn fbi_line_text(line: &str) -> Option<String> {
+    let raw = line.splitn(4, '\t').nth(3)?;
+    serde_json::from_str(raw).ok()
+}
+/// det 扫描：每群取最新一条目标消息（msgs 新到旧，首个命中即该群最新），跨群取 date 最大。
+fn fbi_scan_det(cache: &HashMap<String, FbiChat>, tid: &str) -> Option<(String, FbiMsg)> {
+    let target: i64 = tid.parse().ok()?;
+    let mut best: Option<(String, FbiMsg)> = None;
+    for (peer, chat) in cache {
+        if let Some(m) = chat.msgs.iter().find(|m| m.sender == target) {
+            if best.as_ref().map(|(_, b)| m.date > b.date).unwrap_or(true) {
+                best = Some((peer.clone(), *m));
+            }
+        }
+    }
+    best
+}
+/// loc 扫描：目标消息最多的群，返回 (peer, 条数, 最新一条 id)。
+fn fbi_scan_loc(cache: &HashMap<String, FbiChat>, tid: &str) -> Option<(String, usize, i32)> {
+    let target: i64 = tid.parse().ok()?;
+    let mut best: Option<(String, usize, i32)> = None;
+    for (peer, chat) in cache {
+        let mut cnt = 0usize;
+        let mut latest = 0i32;
+        for m in &chat.msgs {
+            if m.sender == target {
+                cnt += 1;
+                if latest == 0 { latest = m.id; }
+            }
+        }
+        if cnt > 0 && best.as_ref().map(|(_, c, _)| cnt > *c).unwrap_or(true) {
+            best = Some((peer.clone(), cnt, latest));
+        }
+    }
+    best
+}
 #[derive(Default)]
 struct Fbi {
-    // chat_key -> {username,title,msgs:[{id,senderId,date,text}]}
-    cache: Mutex<Option<HashMap<String, Value>>>,
+    cache: Mutex<Option<HashMap<String, FbiChat>>>,
+    // 尚未落盘的新消息行（按群），persist 后清空；量级为 10 秒节流窗口内的消息数
+    pending: Mutex<HashMap<String, Vec<String>>>,
     non_public: Mutex<HashSet<String>>,
     building: AtomicBool,
     last_persist: Mutex<i64>,
@@ -1987,16 +2049,70 @@ const FBI_HELP: &str = "🕵️ FBI 跨群组追踪\n\n• .fbi det（detect） 
 const FBI_DB: &str = "assets/fbi/db.json";
 const FBI_CACHE: &str = "assets/fbi/cache.json";
 impl Fbi {
+    fn shard_dir(ctx: &Ctx) -> PathBuf { ctx.root.join("assets/fbi/cache") }
+    fn shard_path(ctx: &Ctx, key: &str) -> PathBuf { Self::shard_dir(ctx).join(format!("{key}.jsonl")) }
     fn ensure_cache(&self, ctx: &Ctx) {
         let mut c = self.cache.lock().unwrap();
-        if c.is_none() {
+        if c.is_some() { return; }
+        let mut map: HashMap<String, FbiChat> = HashMap::new();
+        let dir = Self::shard_dir(ctx);
+        let mut loaded_shards = false;
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for entry in rd.flatten() {
+                let path = entry.path();
+                if path.extension().map(|e| e != "jsonl").unwrap_or(true) { continue; }
+                let Some(key) = path.file_stem().and_then(|s| s.to_str()).map(|s| s.to_string()) else { continue };
+                let Ok(text) = std::fs::read_to_string(&path) else { continue };
+                let mut lines = text.lines();
+                let header: Value = lines.next().and_then(|l| serde_json::from_str(l).ok()).unwrap_or(Value::Null);
+                let msgs: Vec<FbiMsg> = lines.filter_map(fbi_parse_index_line).take(FBI_MAX_PER_CHAT).collect();
+                map.insert(key, FbiChat {
+                    username: header.get("username").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                    title: header.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    msgs,
+                });
+                loaded_shards = true;
+            }
+        }
+        if !loaded_shards {
+            // 一次性迁移旧单文件 cache.jsonl：建索引并写分片，旧文件保留不删
             let v = ctx.store.get(FBI_CACHE);
-            let map = v.get("cache").and_then(|x| x.as_object())
-                .map(|o| o.iter().map(|(k, val)| (k.clone(), val.clone())).collect())
-                .unwrap_or_default();
-            *c = Some(map);
+            if let Some(obj) = v.get("cache").and_then(|x| x.as_object()) {
+                for (key, chat) in obj {
+                    let username = chat.get("username").and_then(|x| x.as_str()).map(|s| s.to_string());
+                    let title = chat.get("title").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    let mut msgs = Vec::new();
+                    let mut lines = Vec::new();
+                    if let Some(arr) = chat.get("msgs").and_then(|x| x.as_array()) {
+                        for m in arr.iter().take(FBI_MAX_PER_CHAT) {
+                            let (id, sender, date) = (
+                                m.get("id").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
+                                m.get("senderId").and_then(|x| x.as_i64()).unwrap_or(0),
+                                m.get("date").and_then(|x| x.as_i64()).unwrap_or(0),
+                            );
+                            msgs.push(FbiMsg { id, sender, date });
+                            lines.push(fbi_line(id, sender, date, m.get("text").and_then(|x| x.as_str()).unwrap_or("")));
+                        }
+                    }
+                    Self::write_shard(ctx, key, &username, &title, &lines);
+                    map.insert(key.clone(), FbiChat { username, title, msgs });
+                }
+            }
+        }
+        *c = Some(map);
+    }
+    fn write_shard(ctx: &Ctx, key: &str, username: &Option<String>, title: &str, lines: &[String]) {
+        let path = Self::shard_path(ctx, key);
+        if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
+        let mut out = json!({"username": username, "title": title}).to_string();
+        out.push('\n');
+        for l in lines.iter().take(FBI_MAX_PER_CHAT) { out.push_str(l); out.push('\n'); }
+        let tmp = path.with_extension("jsonl.tmp");
+        if std::fs::write(&tmp, out).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+            chmod600(&path);
         }
     }
+    /// 只重写脏群分片：pending 新行 + 旧分片行，套 30 天/3000 条上限后落盘。
     fn persist_cache(&self, ctx: &Ctx, force: bool) {
         let now = now_ms();
         {
@@ -2004,12 +2120,41 @@ impl Fbi {
             if !force && now - *last < 10_000 { return; }
             *last = now;
         }
-        let c = self.cache.lock().unwrap();
-        if let Some(map) = c.as_ref() {
-            let obj: serde_json::Map<String, Value> = map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            let _ = ctx.store.set(FBI_CACHE, json!({"cache": obj}));
-            chmod600(&ctx.root.join("assets/fbi/cache.jsonl"));
+        let pending: HashMap<String, Vec<String>> = {
+            let mut p = self.pending.lock().unwrap();
+            std::mem::take(&mut *p)
+        };
+        if pending.is_empty() { return; }
+        let cutoff = now / 1000 - FBI_KEEP_SECS;
+        let cache = self.cache.lock().unwrap();
+        for (key, new_lines) in pending {
+            let Some(chat) = cache.as_ref().and_then(|c| c.get(&key)) else { continue };
+            let mut lines: Vec<String> = new_lines;
+            if let Ok(old) = std::fs::read_to_string(Self::shard_path(ctx, &key)) {
+                lines.extend(old.lines().skip(1).map(|s| s.to_string()));
+            }
+            lines.retain(|l| fbi_parse_index_line(l).map(|m| m.date > cutoff).unwrap_or(false));
+            lines.truncate(FBI_MAX_PER_CHAT);
+            Self::write_shard(ctx, &key, &chat.username, &chat.title, &lines);
         }
+    }
+    /// 惰性取正文：先查未落盘 pending，再读该群分片。
+    fn msg_text(&self, ctx: &Ctx, key: &str, id: i32) -> String {
+        if let Some(lines) = self.pending.lock().unwrap().get(key) {
+            for l in lines {
+                if fbi_parse_index_line(l).map(|m| m.id) == Some(id) {
+                    if let Some(t) = fbi_line_text(l) { return t; }
+                }
+            }
+        }
+        if let Ok(text) = std::fs::read_to_string(Self::shard_path(ctx, key)) {
+            for l in text.lines().skip(1) {
+                if fbi_parse_index_line(l).map(|m| m.id) == Some(id) {
+                    if let Some(t) = fbi_line_text(l) { return t; }
+                }
+            }
+        }
+        String::new()
     }
     fn cache_limit(&self, ctx: &Ctx) -> i64 {
         ctx.store.get(FBI_DB).get("cacheLimit").and_then(|v| v.as_i64()).unwrap_or(300).clamp(10, 1000)
@@ -2090,8 +2235,6 @@ impl Fbi {
                 // offset 取最后一个 dialog 的 top message
                 if let Some(enums::Dialog::Dialog(d)) = dialogs.last() {
                     offset_id = d.top_message;
-                    // PeerRef 无 From<&Peer>；从同页 chats/users 取带 access_hash 的引用，
-                    // 找不到才退 ambient（基础群无 hash 本就够用）。
                     offset_peer = match &d.peer {
                         enums::Peer::User(p) => users.iter()
                             .find(|u| matches!(u, enums::User::User(t) if t.id == p.user_id))
@@ -2109,9 +2252,10 @@ impl Fbi {
             groups.truncate(limit);
             let mut count = 0;
             for (key, r, username, title) in groups {
-                let mut msgs: Vec<Value> = Vec::new();
+                let mut msgs: Vec<FbiMsg> = Vec::new();
+                let mut lines: Vec<String> = Vec::new();
                 let mut offset = 0;
-                while msgs.len() < 3000 {
+                while msgs.len() < FBI_MAX_PER_CHAT {
                     let res = ctx.client.invoke(&functions::messages::GetHistory {
                         peer: r.into(), offset_id: offset, offset_date: 0, add_offset: 0,
                         limit: 100, max_id: 0, min_id: 0, hash: 0,
@@ -2122,17 +2266,20 @@ impl Fbi {
                     if infos.is_empty() { break; }
                     offset = infos.last().unwrap().id;
                     for i in infos {
-                        msgs.push(json!({"id": i.id, "senderId": i.sender.unwrap_or(0), "date": i.date, "text": i.text}));
-                        if msgs.len() >= 3000 { break; }
+                        let sender = i.sender.unwrap_or(0);
+                        msgs.push(FbiMsg { id: i.id, sender, date: i.date as i64 });
+                        lines.push(fbi_line(i.id, sender, i.date as i64, &i.text));
+                        if msgs.len() >= FBI_MAX_PER_CHAT { break; }
                     }
                 }
+                Self::write_shard(ctx, &key, &Some(username.clone()), &title, &lines);
+                self.pending.lock().unwrap().remove(&key);
                 self.cache.lock().unwrap().get_or_insert_with(HashMap::new)
-                    .insert(key, json!({"username": username, "title": title, "msgs": msgs}));
+                    .insert(key, FbiChat { username: Some(username), title, msgs });
                 count += 1;
                 // 原版每群随机延时 1-10 秒防限流
                 tokio::time::sleep(Duration::from_millis(1000 + rand::random::<u64>() % 9000)).await;
             }
-            self.persist_cache(ctx, true);
             anyhow::Ok(count)
         }.await;
         self.building.store(false, Ordering::SeqCst);
@@ -2165,36 +2312,19 @@ impl Plugin for Fbi {
                     ed(msg, &format!("🔍 正在搜索嫌疑人 {name} 的蛛丝马迹...")).await;
                     let found = {
                         let cache = self.cache.lock().unwrap();
-                        let mut best: Option<(String, Value)> = None;
-                        if let Some(map) = cache.as_ref() {
-                            for (peer, chat) in map {
-                                if let Some(msgs) = chat.get("msgs").and_then(|v| v.as_array()) {
-                                    for m in msgs {
-                                        if m.get("senderId").and_then(|v| v.as_i64()).map(|i| i.to_string()).as_deref() == Some(&tid) {
-                                            let date = m.get("date").and_then(|v| v.as_i64()).unwrap_or(0);
-                                            if best.as_ref().map(|(_, b)| date > b.get("date").and_then(|v| v.as_i64()).unwrap_or(0)).unwrap_or(true) {
-                                                best = Some((peer.clone(), m.clone()));
-                                            }
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        best
+                        cache.as_ref().and_then(|map| fbi_scan_det(map, &tid))
                     };
                     let _ = msg.delete().await;
                     match found {
                         None => { let _ = msg.reply(format!("🤦‍♀ 暂时没发现 {name} 有作案嫌疑。")).await; }
                         Some((peer, m)) => {
                             let username = self.cache.lock().unwrap().as_ref()
-                                .and_then(|c| c.get(&peer)).and_then(|chat| chat.get("username")).and_then(|v| v.as_str()).map(|s| s.to_string());
-                            let mid = m.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
-                            let text = trunc(m.get("text").and_then(|v| v.as_str()).unwrap_or(""), 50);
+                                .and_then(|c| c.get(&peer)).and_then(|chat| chat.username.clone());
+                            let text = trunc(&self.msg_text(ctx, &peer, m.id), 50);
                             let text = if text.is_empty() { "[媒体消息]".into() } else { text };
                             let link = match username {
-                                Some(un) => format!("https://t.me/{un}/{mid}"),
-                                None => format!("https://t.me/c/{}/{mid}", peer.trim_start_matches("-100")),
+                                Some(un) => format!("https://t.me/{un}/{}", m.id),
+                                None => format!("https://t.me/c/{}/{}", peer.trim_start_matches("-100"), m.id),
                             };
                             let _ = msg.reply(format!("👀 发现嫌疑人 {name} 的作案现场：\n\n{text}\n{link}\n\n要想人不知除非己莫为。")).await;
                         }
@@ -2213,7 +2343,7 @@ impl Plugin for Fbi {
                                 let in_cache = {
                                     let cache = self.cache.lock().unwrap();
                                     cache.as_ref().and_then(|map| map.iter()
-                                        .find(|(_, c)| c.get("username").and_then(|v| v.as_str()).map(|u| u.to_lowercase()) == Some(gn.clone()))
+                                        .find(|(_, c)| c.username.as_deref().map(|u| u.to_lowercase()) == Some(gn.clone()))
                                         .map(|(k, _)| k.clone()))
                                 };
                                 match in_cache {
@@ -2265,25 +2395,7 @@ impl Plugin for Fbi {
                     ed(msg, &format!("🧭 正在摸排嫌疑人 {name} 的窝点...")).await;
                     let best = {
                         let cache = self.cache.lock().unwrap();
-                        let mut best: Option<(String, usize, i64)> = None;
-                        if let Some(map) = cache.as_ref() {
-                            for (peer, chat) in map {
-                                let mut cnt = 0usize;
-                                let mut latest = 0i64;
-                                if let Some(msgs) = chat.get("msgs").and_then(|v| v.as_array()) {
-                                    for m in msgs {
-                                        if m.get("senderId").and_then(|v| v.as_i64()).map(|i| i.to_string()).as_deref() == Some(&tid) {
-                                            cnt += 1;
-                                            if latest == 0 { latest = m.get("id").and_then(|v| v.as_i64()).unwrap_or(0); }
-                                        }
-                                    }
-                                }
-                                if cnt > 0 && best.as_ref().map(|(_, c, _)| cnt > *c).unwrap_or(true) {
-                                    best = Some((peer.clone(), cnt, latest));
-                                }
-                            }
-                        }
-                        best
+                        cache.as_ref().and_then(|map| fbi_scan_loc(map, &tid))
                     };
                     let _ = msg.delete().await;
                     match best {
@@ -2291,9 +2403,10 @@ impl Plugin for Fbi {
                         Some((peer, _, mid)) => {
                             let (username, title) = {
                                 let cache = self.cache.lock().unwrap();
-                                let chat = cache.as_ref().and_then(|c| c.get(&peer)).cloned().unwrap_or(Value::Null);
-                                (chat.get("username").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                                 chat.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string())
+                                match cache.as_ref().and_then(|c| c.get(&peer)) {
+                                    Some(chat) => (chat.username.clone(), chat.title.clone()),
+                                    None => (None, String::new()),
+                                }
                             };
                             let link = match username {
                                 Some(un) => format!("https://t.me/{un}/{mid}"),
@@ -2336,7 +2449,9 @@ impl Plugin for Fbi {
                         }
                     } else if csub == "rebuild" {
                         ed(msg, "🔄 正在重建缓存，可能需要几分钟...").await;
-                        self.cache.lock().unwrap().as_mut().map(|c| c.clear());
+                        if let Some(c) = self.cache.lock().unwrap().as_mut() { c.clear() }
+                        self.pending.lock().unwrap().clear();
+                        let _ = std::fs::remove_dir_all(Self::shard_dir(ctx));
                         let n = self.build_cache(ctx).await?;
                         ed(msg, &format!("✅ 缓存重建完成，共缓存 {n} 个群组。")).await;
                     } else {
@@ -2365,13 +2480,21 @@ impl Plugin for Fbi {
             match full_peer(ctx, r).await {
                 Ok(full) if full.username.is_some() => {
                     let cap = self.cache_limit(ctx) as usize;
-                    let mut cache = self.cache.lock().unwrap();
-                    let map = cache.get_or_insert_with(HashMap::new);
-                    while map.len() >= cap {
-                        let k = map.keys().next().cloned().unwrap();
-                        map.remove(&k);
+                    let mut evicted: Vec<String> = Vec::new();
+                    {
+                        let mut cache = self.cache.lock().unwrap();
+                        let map = cache.get_or_insert_with(HashMap::new);
+                        while map.len() >= cap {
+                            let k = map.keys().next().cloned().unwrap();
+                            map.remove(&k);
+                            evicted.push(k);
+                        }
+                        map.insert(key.clone(), FbiChat { username: full.username, title: full.name, msgs: Vec::new() });
                     }
-                    map.insert(key.clone(), json!({"username": full.username, "title": full.name, "msgs": []}));
+                    for k in evicted {
+                        self.pending.lock().unwrap().remove(&k);
+                        let _ = std::fs::remove_file(Self::shard_path(ctx, &k));
+                    }
                 }
                 _ => {
                     let mut np = self.non_public.lock().unwrap();
@@ -2383,18 +2506,19 @@ impl Plugin for Fbi {
         {
             let mut cache = self.cache.lock().unwrap();
             if let Some(chat) = cache.as_mut().and_then(|c| c.get_mut(&key)) {
-                if let Some(msgs) = chat.get_mut("msgs").and_then(|v| v.as_array_mut()) {
-                    msgs.insert(0, json!({
-                        "id": msg.id(), "senderId": sender_bare(msg).unwrap_or(0),
-                        "date": msg_date(msg), "text": msg.text(),
-                    }));
-                    let cutoff = (now_ms() / 1000) as i64 - 30 * 24 * 3600;
-                    msgs.retain(|m| m.get("date").and_then(|v| v.as_i64()).unwrap_or(0) > cutoff);
-                    msgs.truncate(3000);
-                }
+                let (id, sender, date) = (msg.id(), sender_bare(msg).unwrap_or(0), msg_date(msg) as i64);
+                chat.msgs.insert(0, FbiMsg { id, sender, date });
+                let cutoff = now_ms() / 1000 - FBI_KEEP_SECS;
+                chat.msgs.retain(|m| m.date > cutoff);
+                chat.msgs.truncate(FBI_MAX_PER_CHAT);
+                drop(cache);
+                self.pending.lock().unwrap().entry(key.clone()).or_default()
+                    .insert(0, fbi_line(id, sender, date, msg.text()));
             }
         }
-        self.persist_cache(ctx, false);
+        // pending 过大时不等节流窗口，强制落盘防内存堆积
+        let pending_total: usize = self.pending.lock().unwrap().values().map(|v| v.len()).sum();
+        self.persist_cache(ctx, pending_total > 5000);
         // 2) 蹲守
         let Some(sid) = sender_bare(msg) else { return Ok(()) };
         let mut sv = self.surveillance(ctx);
@@ -2409,7 +2533,7 @@ impl Plugin for Fbi {
         // 仅公开群触发
         let username = {
             let cache = self.cache.lock().unwrap();
-            cache.as_ref().and_then(|c| c.get(&key)).and_then(|chat| chat.get("username")).and_then(|v| v.as_str()).map(|s| s.to_string())
+            cache.as_ref().and_then(|c| c.get(&key)).and_then(|chat| chat.username.clone())
         };
         let username = match username {
             Some(u) => Some(u),
@@ -2467,7 +2591,7 @@ impl GetStickers {
             return Ok(());
         }
         let reply = replied(msg).await;
-        let sticker = reply.as_ref().and_then(|r| doc_of(r)).or_else(|| doc_of(msg));
+        let sticker = reply.as_ref().and_then(doc_of).or_else(|| doc_of(msg));
         let Some(sticker) = sticker else {
             ed(msg, "请回复一张贴纸。").await;
             return Ok(());
@@ -2641,9 +2765,8 @@ impl Plugin for Gif {
             if let Ok(rd) = std::fs::read_dir(&dir) {
                 for e in rd.flatten() {
                     let name = e.file_name().to_string_lossy().to_string();
-                    if name.starts_with("input_") || name.starts_with("sticker_") {
-                        if std::fs::remove_file(e.path()).is_ok() { n += 1; }
-                    }
+                    if (name.starts_with("input_") || name.starts_with("sticker_"))
+                        && std::fs::remove_file(e.path()).is_ok() { n += 1; }
                 }
             }
             ed(msg, &format!("✅ 已清理 {n} 个临时文件。")).await;
@@ -2755,6 +2878,7 @@ fn git_set(ctx: &Ctx, patch: &[(&str, &str)]) {
     let _ = ctx.store.set(GIT_DB, db);
     chmod600(&ctx.root.join("assets/git/config.jsonl"));
 }
+#[allow(dead_code)]
 struct GhResp { status: u16, data: Value, scopes: String }
 async fn gh(ctx: &Ctx, method: &str, path: &str, query: &[(&str, String)], body: Option<Value>) -> anyhow::Result<GhResp> {
     let base = {
@@ -3163,7 +3287,7 @@ impl Plugin for Git {
                 "gitactions" => {
                     let base = parse_repo(a(0).map(|s| s.as_str()).unwrap_or(""))?;
                     let data = gh(ctx, "GET", &format!("{base}/actions/runs"), &[("per_page", "15".into())], None).await?.data;
-                    let list = data.get("workflow_runs").map(|v| jarr(v)).unwrap_or_default();
+                    let list = data.get("workflow_runs").map(jarr).unwrap_or_default();
                     if list.is_empty() {
                         git_reply(msg, "ℹ️ 没有 Actions 运行记录。").await;
                     } else {
@@ -3202,7 +3326,7 @@ impl Plugin for Git {
                     if argv.is_empty() { anyhow::bail!("用法：gitsearch <关键词>"); }
                     let data = gh(ctx, "GET", "/search/repositories",
                         &[("q", argv.join(" ")), ("per_page", "15".into()), ("sort", "stars".into())], None).await?.data;
-                    let list = data.get("items").map(|v| jarr(v)).unwrap_or_default();
+                    let list = data.get("items").map(jarr).unwrap_or_default();
                     if list.is_empty() {
                         git_reply(msg, "ℹ️ 没搜到仓库。").await;
                     } else {
@@ -3288,7 +3412,7 @@ impl Plugin for Git {
         if let Err(e) = r {
             let s = e.to_string();
             // 去掉内部状态码前缀
-            let s = if s.starts_with('[') { s.splitn(2, "] ").nth(1).unwrap_or(&s).to_string() } else { s };
+            let s = if s.starts_with('[') { s.split_once("] ").map(|x| x.1).unwrap_or(&s).to_string() } else { s };
             ed(msg, &format!("❌ 操作失败: {s}")).await;
         }
         Ok(())
@@ -3652,5 +3776,122 @@ impl Plugin for Gt {
             }
         }
         Ok(())
+    }
+}
+
+// ================= 面板 adapter schema（对齐原版 panelAdapter.getSchema） =================
+/// (插件 id, 面板标题, schema JSON 数组)。panel.rs 通用透传目前返回空 schema，
+/// 接入方式：provider_schema_values 默认分支先查本表（remote_a/b/c 依次），
+/// values 以 panel_defaults 为底合并 assets/<id>/panel_config.json；
+/// 写入仍走通用透传，真实配置文件映射见交付报告对账表。
+#[allow(dead_code)] // panel.rs 接入前暂未引用，见交付报告
+pub const PANEL_SCHEMAS: &[(&str, &str, &str)] = &[
+    ("convert", "convert 视频转 MP3", r#"[{"key":"key_status","label":"Gemini API Key","type":"status"},{"key":"api_key","label":"设置 API Key","type":"password","description":"留空不改；清空用下方清除按钮或命令 apikey clear"},{"key":"model","label":"Gemini 模型","type":"string","placeholder":"点选模型","pickManualLabel":"手动输入模型名…","pickOptions":[{"value":"gemini-1.5-flash-latest","label":"gemini-1.5-flash-latest（默认）"}]},{"key":"clear_key","label":"清除 API Key","type":"action","actionLabel":"清除"}]"#),
+    ("eat", "eat 头像表情包", r#"[{"key":"status","label":"表情配置","type":"status"},{"key":"source","label":"配置来源","type":"status"},{"key":"refresh","label":"刷新配置","type":"action","description":"重新拉取默认配置（与 eat set 同一内存配置）","actionLabel":"刷新"}]"#),
+    ("eatgif", "eatgif 头像动图表情", r#"[{"key":"status","label":"表情配置","type":"status"},{"key":"cache","label":"本地缓存","type":"status"},{"key":"clear","label":"清缓存并刷新配置","type":"action","description":"删除 assets/eatgif 缓存并重新拉取配置；生成中不可用","actionLabel":"清理"}]"#),
+    ("fbi", "fbi", r#"[{"key":"cacheLimit","label":"缓存限制 (条)","type":"number","description":"缓存的公开群组数量上限（每群最多3000条、保留30天；启用即缓存公开群）","min":10,"max":1000,"default":300},{"key":"cache_status","label":"缓存/蹲守状态","type":"status"}]"#),
+    ("gif", "gif", r#"[{"key":"maxFileSize","label":"最大文件大小 (MB)","type":"number","description":"允许转换的最大文件大小","min":1,"max":50,"default":50},{"key":"maxDuration","label":"最大时长 (秒)","type":"number","description":"视频/动图的最大时长","min":1,"max":60,"default":10},{"key":"maxWidth","label":"最大宽度","type":"number","description":"输出贴纸的最大宽度","min":100,"max":1920,"default":512},{"key":"maxHeight","label":"最大高度","type":"number","description":"输出贴纸的最大高度","min":100,"max":1920,"default":512},{"key":"quality","label":"质量 (1-31)","type":"number","description":"值越小质量越好，1=最佳","min":1,"max":31,"default":15}]"#),
+    ("git", "git GitHub 管理", r#"[{"key":"status","label":"配置状态","type":"status"},{"key":"check","label":"检测可用性","type":"action","description":"实测 Token/API：账号、权限、限额、延迟","actionLabel":"检测"},{"key":"account","label":"账号","type":"status"},{"key":"scopes","label":"权限范围","type":"status"},{"key":"rate","label":"API 限额","type":"status"},{"key":"latency","label":"延迟","type":"status"},{"key":"repos","label":"仓库","type":"status"},{"key":"repoList","label":"可写仓库列表","type":"textarea","description":"检测后刷新，最近更新在前","readonly":true},{"key":"defaultRepo","label":"默认仓库","type":"string","description":"快捷操作的目标仓库，点选可写仓库；列表为空先点上方检测","placeholder":"点选仓库（先点检测刷新）","pickManualLabel":"手动输入 owner/repo…"},{"key":"quickPrs","label":"PR 列表","type":"action","actionLabel":"查看"},{"key":"quickIssues","label":"Issue 列表","type":"action","actionLabel":"查看"},{"key":"quickReleases","label":"Release 列表","type":"action","actionLabel":"查看"},{"key":"quickActions","label":"Actions 状态","type":"action","actionLabel":"查看"},{"key":"quickResult","label":"快捷结果","type":"textarea","readonly":true},{"key":"deleteRepo","label":"删除仓库","type":"action","description":"彻底删除自己管理员的仓库，需 Token 有 delete_repo 权限；列表为空先点检测","actionLabel":"删除"},{"key":"gistList","label":"Gist 列表","type":"action","description":"刷新 Gist 列表，结果在快捷结果","actionLabel":"查看"},{"key":"gistPick","label":"选择 Gist","type":"string","description":"查看/编辑的目标 Gist","placeholder":"点选 Gist（先点 Gist 列表刷新）","pickManualLabel":"手动输入 Gist id…"},{"key":"gistView","label":"查看 Gist","type":"action","description":"内容载入下方编辑区，结果在快捷结果","actionLabel":"查看"},{"key":"gistFilename","label":"Gist 文件名","type":"string","placeholder":"note.md"},{"key":"gistDesc","label":"Gist 描述","type":"string"},{"key":"gistContent","label":"Gist 内容","type":"textarea","maxLength":100000},{"key":"gistPublic","label":"Gist 公开","type":"boolean","description":"创建时生效；关闭为私有"},{"key":"gistCreate","label":"创建 Gist","type":"action","actionLabel":"创建"},{"key":"gistEdit","label":"保存编辑","type":"action","description":"把上方文件名/描述/内容写入所选 Gist","actionLabel":"保存"},{"key":"gistDelete","label":"删除 Gist","type":"action","description":"列表为空先点 Gist 列表刷新","actionLabel":"删除"},{"key":"username","label":"用户名","type":"string","description":"GitHub 用户名"},{"key":"token","label":"Access Token","type":"password","description":"GitHub 个人访问令牌"},{"key":"baseUrl","label":"Git API 地址","type":"string","description":"GitHub 用 https://api.github.com","placeholder":"https://api.github.com","pickManualLabel":"手动输入企业版地址…","default":"https://api.github.com","pickOptions":[{"value":"https://api.github.com","label":"GitHub 官方"}]}]"#),
+    ("goodnight", "goodnight 早晚安统计", r#"[{"key":"enabled_groups","label":"已开启的群","type":"status"},{"key":"known_groups","label":"已记录的群","type":"status"}]"#),
+    ("google", "google 搜索", r#"[{"key":"firecrawl","label":"Firecrawl 回退","type":"boolean","description":"直抓被拦时回退第三方 Firecrawl（查询词会发送给它）；关闭后被拦只报错","default":true},{"key":"defaultLimit","label":"默认条数","type":"select","description":"命令带 -n 时以命令为准","options":[{"value":"3","label":"3 条"},{"value":"5","label":"5 条"},{"value":"8","label":"8 条"},{"value":"10","label":"10 条"},{"value":"15","label":"15 条"}]}]"#),
+];
+#[allow(dead_code)]
+pub fn panel_schema(id: &str) -> Option<(&'static str, Vec<Value>)> {
+    PANEL_SCHEMAS.iter().find(|(n, _, _)| *n == id).map(|(_, title, raw)| {
+        (*title, serde_json::from_str(raw).unwrap_or_default())
+    })
+}
+/// schema 中声明的默认值（values 兜底，避免面板空白）。
+#[allow(dead_code)]
+pub fn panel_defaults(id: &str) -> Value {
+    let mut out = serde_json::Map::new();
+    if let Some((_, fields)) = panel_schema(id) {
+        for f in fields {
+            if let (Some(k), Some(v)) = (f.get("key").and_then(|x| x.as_str()), f.get("default")) {
+                out.insert(k.to_string(), v.clone());
+            }
+        }
+    }
+    Value::Object(out)
+}
+#[cfg(test)]
+mod smoke_tests {
+    use super::*;
+    use std::collections::HashSet;
+    #[test]
+    fn group_registry_integrity() {
+        let ps = plugins();
+        assert_eq!(ps.len(), 16);
+        let mut names = HashSet::new();
+        let mut cmds = HashSet::new();
+        for p in &ps {
+            assert!(!p.name().is_empty());
+            assert!(names.insert(p.name()), "dup plugin {}", p.name());
+            assert!(!p.help().trim().is_empty(), "{} help empty", p.name());
+            for c in p.commands() {
+                assert!(!c.is_empty() && !c.starts_with('.') && !c.contains(char::is_whitespace), "bad cmd {c}");
+                assert!(cmds.insert(*c), "dup cmd {c}");
+            }
+            if let Some(a) = p.alias() {
+                assert_ne!(a, p.name());
+                assert!(cmds.insert(a), "dup alias {a}");
+            }
+        }
+    }
+    #[test]
+    fn panel_schemas_valid() {
+        let known = ["string", "textarea", "password", "number", "boolean", "select",
+            "status", "section", "action", "tag-list", "user-list", "json", "provider-list", "prompt-map"];
+        assert_eq!(PANEL_SCHEMAS.len(), 8);
+        for (id, title, _) in PANEL_SCHEMAS {
+            assert!(!title.is_empty());
+            let (_, fields) = panel_schema(id).unwrap_or_else(|| panic!("no schema {id}"));
+            assert!(!fields.is_empty(), "{id} schema empty");
+            let mut keys = HashSet::new();
+            for f in &fields {
+                let k = f["key"].as_str().unwrap_or("");
+                assert!(!k.is_empty() && keys.insert(k.to_string()), "{id} dup/empty key {k}");
+                assert!(known.contains(&f["type"].as_str().unwrap_or("")), "{id}.{k} unknown type {}", f["type"]);
+                assert!(!f["label"].as_str().unwrap_or("").is_empty(), "{id}.{k} label empty");
+                if f["type"] == "select" {
+                    assert!(f["options"].as_array().map(|a| !a.is_empty()).unwrap_or(false), "{id}.{k} select no options");
+                }
+            }
+            assert!(panel_defaults(id).is_object());
+        }
+        // fbi cacheLimit 默认 300 与命令侧 clamp(10,1000) 对齐
+        assert_eq!(panel_defaults("fbi")["cacheLimit"], json!(300));
+    }
+    #[test]
+    fn fbi_shard_line_roundtrip() {
+        let line = fbi_line(42, 777, 1_700_000_000, "hi\tthere\n\"quoted\" 中文");
+        let m = fbi_parse_index_line(&line).unwrap();
+        assert_eq!((m.id, m.sender, m.date), (42, 777, 1_700_000_000));
+        assert_eq!(fbi_line_text(&line).unwrap(), "hi\tthere\n\"quoted\" 中文");
+        assert!(fbi_parse_index_line("garbage").is_none());
+        assert_eq!(std::mem::size_of::<FbiMsg>(), 24);
+    }
+    #[test]
+    fn fbi_det_loc_scan() {
+        let mut cache: HashMap<String, FbiChat> = HashMap::new();
+        let chat = |msgs: Vec<(i32, i64, i64)>| FbiChat {
+            username: Some("g".into()), title: "G".into(),
+            msgs: msgs.into_iter().map(|(id, sender, date)| FbiMsg { id, sender, date }).collect(),
+        };
+        // 新到旧：群1 目标最新 date=300，群2 目标最新 date=200 但条数多
+        cache.insert("-1001".into(), chat(vec![(9, 5, 300), (8, 6, 290), (7, 5, 100)]));
+        cache.insert("-1002".into(), chat(vec![(9, 5, 200), (8, 5, 190), (7, 5, 180)]));
+        let (peer, m) = fbi_scan_det(&cache, "5").unwrap();
+        assert_eq!((peer.as_str(), m.id, m.date), ("-1001", 9, 300));
+        let (peer, cnt, latest) = fbi_scan_loc(&cache, "5").unwrap();
+        assert_eq!((peer.as_str(), cnt, latest), ("-1002", 3, 9));
+        assert!(fbi_scan_det(&cache, "999").is_none());
+        assert!(fbi_scan_loc(&cache, "notanid").is_none());
+    }
+    #[test]
+    fn pure_helpers() {
+        assert_eq!(args_vec("a  b\tc"), vec!["a", "b", "c"]);
+        assert_eq!(trunc("abcdef", 3), "abc...");
+        assert_eq!(trunc("ab", 3), "ab");
     }
 }

@@ -15,8 +15,7 @@ use grammers_client::tl;
 use grammers_session::types::{PeerId, PeerKind, PeerRef};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -173,7 +172,6 @@ fn prefixes(ctx: &Ctx) -> Vec<String> {
     }
     vec![".".to_string()]
 }
-fn main_prefix(ctx: &Ctx) -> String { prefixes(ctx).into_iter().next().unwrap_or_else(|| ".".into()) }
 
 fn marked_of(id: PeerId) -> i64 {
     id.bot_api_dialog_id().unwrap_or_else(|| match id.kind() {
@@ -512,10 +510,6 @@ fn jarr_i64(v: &Value, key: &str) -> Vec<i64> {
 }
 fn jarr_str(v: &Value, key: &str) -> Vec<String> {
     jarr(v, key).iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()
-}
-fn fmt_ts(ts_s: i64) -> String {
-    chrono::DateTime::from_timestamp(ts_s + 8 * 3600, 0)
-        .map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default()
 }
 fn fmt_ts_min(ts_s: i64) -> String {
     chrono::DateTime::from_timestamp(ts_s + 8 * 3600, 0)
@@ -917,7 +911,7 @@ impl Plugin for Ids {
             }
             Peer::Group(g) => {
                 let mega = g.is_megagroup();
-                out.push_str(&format!("{} <b>{}</b>\n", if mega { "👥" } else { "👥" },
+                out.push_str(&format!("{} <b>{}</b>\n", "👥",
                     esc(g.title().unwrap_or(""))));
                 out.push_str(&format!("类型：{}\n用户名：{uname_line}\nID：<code>{marked}</code>\n",
                     if mega { "超级群组" } else { "普通群组" }));
@@ -1833,17 +1827,14 @@ impl Lottery {
         for (uid, prize, widx) in to_send {
             let pref = peer_ref_from_marked(uid).unwrap_or_else(self_ref);
             let text = format!("🎉 恭喜你在抽奖「{title}」中中奖！\n奖品：{prize}");
-            match ctx.client.send_message(pref, text.as_str()).await {
-                Ok(_) => {
-                    let mut d = lottery_data(ctx);
-                    let mut ws = jarr(&d, "winners");
-                    if let Some(w) = ws.get_mut(widx) {
-                        obj_mut(w).insert("status".into(), json!("sent"));
-                    }
-                    obj_mut(&mut d).insert("winners".into(), json!(ws));
-                    lottery_save(ctx, d);
+            if ctx.client.send_message(pref, text.as_str()).await.is_ok() {
+                let mut d = lottery_data(ctx);
+                let mut ws = jarr(&d, "winners");
+                if let Some(w) = ws.get_mut(widx) {
+                    obj_mut(w).insert("status".into(), json!("sent"));
                 }
-                Err(_) => {}
+                obj_mut(&mut d).insert("winners".into(), json!(ws));
+                lottery_save(ctx, d);
             }
         }
         let text = format!("🎰 <b>{}</b> 开奖结果（参与 {} 人）\n{}",
@@ -2333,7 +2324,7 @@ fn name_data(ctx: &Ctx) -> Value {
     v
 }
 fn name_save(ctx: &Ctx, v: Value) { let _ = ctx.store.set(NAME_PATH, v); }
-fn name_user<'a>(data: &'a Value, uid: i64) -> Option<Value> {
+fn name_user(data: &Value, uid: i64) -> Option<Value> {
     data.get("users")?.get(uid.to_string()).cloned()
 }
 fn name_put_user(data: &mut Value, uid: i64, user: Value) {
@@ -3454,14 +3445,9 @@ impl MusicBot {
         for _ in 0..rounds {
             tokio::time::sleep(Duration::from_millis(700)).await;
             let mut iter = ctx.client.iter_messages(bot_ref).limit(20);
-            loop {
-                match iter.next().await {
-                    Ok(Some(m)) => {
+            while let Ok(Some(m)) = iter.next().await {
                         if m.id() <= after_id { break; }
                         if !m.outgoing() && m.media().is_some() { return Some(m); }
-                    }
-                    _ => break,
-                }
             }
         }
         None
@@ -3503,7 +3489,7 @@ impl MusicBot {
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
             if ctx.client.send_message(bot_ref, send_text).await.is_err() {
-                let raw = send_text.splitn(2, ' ').nth(1).unwrap_or(send_text);
+                let raw = send_text.split_once(' ').map(|x| x.1).unwrap_or(send_text);
                 ctx.client.send_message(bot_ref, raw).await
                     .map_err(|e| friendly_err(&e.to_string()))?;
             }
@@ -3514,9 +3500,7 @@ impl MusicBot {
         for _ in 0..15 {
             tokio::time::sleep(Duration::from_millis(700)).await;
             let mut iter = ctx.client.iter_messages(bot_ref).limit(20);
-            loop {
-                match iter.next().await {
-                    Ok(Some(m)) => {
+            while let Ok(Some(m)) = iter.next().await {
                         if m.id() <= baseline { break; }
                         if m.outgoing() || m.date().as_second() < start_ts - 5 { continue; }
                         if m.media().is_some() && media_msg.is_none() {
@@ -3525,9 +3509,6 @@ impl MusicBot {
                         if matches!(&m.raw, tl::enums::Message::Message(r) if r.reply_markup.is_some()) && button_msg.is_none() {
                             button_msg = Some(m);
                         }
-                    }
-                    _ => break,
-                }
             }
             if button_msg.is_some() || media_msg.is_some() { break; }
         }
@@ -3747,7 +3728,7 @@ impl Plugin for OpenList {
                 let filename = match &media {
                     Media::Photo(_) => format!("photo_{stamp}.jpg"),
                     Media::Document(d) => d.name()
-                        .map(|n| sanitize_filename(n))
+                        .map(sanitize_filename)
                         .filter(|n| !n.is_empty())
                         .unwrap_or_else(|| {
                             let ext = match d.mime_type().unwrap_or("") {
@@ -3760,7 +3741,7 @@ impl Plugin for OpenList {
                             format!("file_{stamp}.{ext}")
                         }),
                     Media::Sticker(s) => s.document.name()
-                        .map(|n| sanitize_filename(n))
+                        .map(sanitize_filename)
                         .filter(|n| !n.is_empty())
                         .unwrap_or_else(|| format!("sticker_{stamp}.webp")),
                     _ => format!("media_{stamp}"),
@@ -4158,10 +4139,10 @@ impl Plugin for Oxost {
             return edit_html(cmd.msg, "❌ 文件为空或超过 100MB").await;
         }
         let filename = match &media {
-            Media::Document(d) => d.name().map(|n| sanitize_filename(n))
+            Media::Document(d) => d.name().map(sanitize_filename)
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| "file.bin".into()),
-            Media::Sticker(s) => s.document.name().map(|n| sanitize_filename(n))
+            Media::Sticker(s) => s.document.name().map(sanitize_filename)
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| "sticker.webp".into()),
             Media::Photo(_) => {
@@ -4622,16 +4603,11 @@ impl Plugin for PicToSticker {
                 let mut iter = ctx.client.iter_messages(chat_ref)
                     .offset_id(reply.id() + 20).limit(40);
                 let mut found: Vec<Message> = Vec::new();
-                loop {
-                    match iter.next().await {
-                        Ok(Some(m)) => {
+                while let Ok(Some(m)) = iter.next().await {
                             if m.grouped_id() == Some(gid)
                                 && matches!(m.media(), Some(Media::Photo(_))) {
                                 found.push(m);
                             }
-                        }
-                        _ => break,
-                    }
                 }
                 if !found.is_empty() {
                     found.sort_by_key(|m| m.id());
@@ -4899,6 +4875,7 @@ fn d_mark_initiated(d: &mut Value, id: i64) {
     obj_mut(d).insert("initiated_bot_ids".into(), json!(arr));
 }
 
+#[allow(dead_code)]
 struct CaptchaState {
     mode: String,
     answer: String,
@@ -4975,7 +4952,7 @@ impl PmcInner {
             self.report_once(ctx, pref, id).await;
         }
         if actions.iter().any(|a| a == "block") {
-            tg_block(ctx, pref).await;
+            let _ = tg_block(ctx, pref).await;
         }
         if actions.iter().any(|a| a == "delete") {
             tg_delete_history(ctx, pref).await;
@@ -5086,30 +5063,20 @@ impl PmcInner {
     async fn history_has_outgoing(&self, ctx: &Ctx, pref: PeerRef,
         exclude_id: i32, within_secs: Option<i64>) -> bool {
         let mut iter = ctx.client.iter_messages(pref).limit(50);
-        loop {
-            match iter.next().await {
-                Ok(Some(m)) => {
+        while let Ok(Some(m)) = iter.next().await {
                     if m.id() == exclude_id { continue; }
                     if m.outgoing() && sender_bare(&m) == Some(ctx.me_id) {
                         if let Some(w) = within_secs {
                             if now_s() - m.date().as_second() <= w { return true; }
                         } else { return true; }
                     }
-                }
-                _ => break,
-            }
         }
         false
     }
     async fn history_count(&self, ctx: &Ctx, pref: PeerRef, exclude_id: i32) -> usize {
         let mut iter = ctx.client.iter_messages(pref).limit(1001);
         let mut n = 0;
-        loop {
-            match iter.next().await {
-                Ok(Some(m)) => { if m.id() != exclude_id { n += 1; } }
-                _ => break,
-            }
-        }
+        while let Ok(Some(m)) = iter.next().await { if m.id() != exclude_id { n += 1; } }
         n
     }
     /// 防爆破检查：返回 true 表示已被接管（调用方直接结束）
@@ -5170,7 +5137,7 @@ impl PmcInner {
             // 归档 -> 举报 -> 屏蔽 -> 删除历史，逐步重试
             tg_archive(ctx, pref, true).await;
             self.report_once(ctx, pref, id).await;
-            tg_block(ctx, pref).await;
+            let _ = tg_block(ctx, pref).await;
             tg_delete_history(ctx, pref).await;
             self.update_data(ctx, |d| {
                 d_add_failed(d, id, "", "", "auto_block");
@@ -5340,7 +5307,7 @@ impl Plugin for PmCaptcha {
             }
             let _ = ctx.client.send_message(pref, "该用户不接受机器人私聊。").await;
             inner.report_once(ctx, pref, sender).await;
-            tg_block(ctx, pref).await;
+            let _ = tg_block(ctx, pref).await;
             inner.update_data(ctx, |d| {
                 d_add_failed(d, sender, &name, &username, "auto_block");
                 d_pm_log(d, sender, &name, &username, "bot 私聊已拦截");
@@ -5393,7 +5360,7 @@ impl Plugin for PmCaptcha {
                 let _ = ctx.client.send_message(pref,
                     "您已被屏蔽，请勿再发送私聊消息。").await;
                 inner.report_once(ctx, pref, sender).await;
-                tg_block(ctx, pref).await;
+                let _ = tg_block(ctx, pref).await;
                 inner.update_data(ctx, |d| {
                     let counts: Vec<Value> = jarr(d, "zen_counts").into_iter().map(|mut c| {
                         if ji64(&c, "id", 0) == sender {
@@ -5603,6 +5570,7 @@ impl Plugin for PmCaptcha {
 }
 
 impl PmCaptcha {
+    #[allow(clippy::too_many_arguments)]
     async fn handle_captcha_reply(&self, ctx: &Ctx, msg: &Message, pref: PeerRef,
         sender: i64, name: &str, username: &str, cfg: &Value) -> anyhow::Result<()> {
         let inner = &self.inner;
@@ -6070,8 +6038,8 @@ impl PmCaptcha {
                     obj_mut(c).insert("captcha_prompt".into(), json!(text));
                 });
                 edit_html(msg, if text.is_empty() {
-                    "✅ 自定义提示已清除".into()
-                } else { "✅ 自定义提示已设置".into() }).await
+                    "✅ 自定义提示已清除"
+                } else { "✅ 自定义提示已设置" }).await
             }
             "fail" => {
                 let mut actions: Vec<String> = Vec::new();
@@ -6218,5 +6186,126 @@ impl PmCaptcha {
             "" => edit_html(msg, PMC_HELP).await,
             other => edit_html(msg, &format!("❌ 未知或已移除的设置项：{}", esc(other))).await,
         }
+    }
+}
+
+// ================= 面板 adapter schema（对齐原版 panelAdapter.getSchema） =================
+/// (插件 id, 面板标题, schema JSON 数组)。panel.rs 通用透传目前返回空 schema，
+/// 接入方式：provider_schema_values 默认分支先查本表（remote_a/b/c 依次），
+/// values 以 panel_defaults 为底合并 assets/<id>/panel_config.json；
+/// 写入仍走通用透传，真实配置文件映射见交付报告对账表。
+#[allow(dead_code)] // panel.rs 接入前暂未引用，见交付报告
+pub const PANEL_SCHEMAS: &[(&str, &str, &str)] = &[
+    ("keyword", "keyword 关键词回复", r#"[{"key":"task_count","label":"关键词任务","type":"status"},{"key":"chat_count","label":"覆盖聊天","type":"status"},{"key":"alias_count","label":"继承关系","type":"status"},{"key":"enabled","label":"启用关键词回复","type":"boolean"},{"key":"cooldown_sec","label":"同一用户触发冷却（秒）","type":"number","description":"同一任务对同一用户在此间隔内只触发一次","min":0,"max":3600},{"key":"task_list","label":"任务列表（只读）","type":"textarea","description":"每行 ID · 聊天ID · 关键词 · 动作；增删任务请在聊天内用命令","maxLength":10000,"readonly":true}]"#),
+    ("lottery", "lottery 群组抽奖", r#"[{"key":"active","label":"进行中活动","type":"status"},{"key":"warehouses","label":"奖品仓库","type":"status"},{"key":"pending","label":"待领取中奖","type":"status"}]"#),
+    ("mode", "mode 消息模式", r#"[{"key":"chat_mode_count","label":"已单独设置模式的会话","type":"status"},{"key":"chat_modes","label":"各会话模式","type":"textarea","description":"会话 ID = 模式，只读展示","readonly":true},{"key":"chat_pick","label":"选择会话","type":"string","description":"先选会话，再在下方选模式并点应用","placeholder":"点选会话","pickManualLabel":"手动输入会话ID…"},{"key":"chat_mode","label":"该会话模式","type":"select","options":[{"value":"off","label":"关闭（回退全局）"},{"value":"del","label":"删除线"},{"value":"bold","label":"加粗"},{"value":"italic","label":"斜体"},{"value":"underline","label":"下划线"},{"value":"mask","label":"遮罩"},{"value":"all","label":"全格式"}]},{"key":"apply_chat_mode","label":"应用会话模式","type":"action","description":"把所选模式写入所选会话，与会话内 mode 命令等价","actionLabel":"应用"},{"key":"global_mode","label":"全局模式","type":"select","options":[{"value":"off","label":"关闭"},{"value":"del","label":"删除线"},{"value":"bold","label":"加粗"},{"value":"italic","label":"斜体"},{"value":"underline","label":"下划线"},{"value":"mask","label":"遮罩"},{"value":"all","label":"全格式"}]},{"key":"whitelist","label":"白名单会话","type":"tag-list","description":"只填数字会话 ID；非空时仅这些会话启用"},{"key":"blacklist","label":"黑名单会话","type":"tag-list","description":"只填数字会话 ID；这些会话禁用"}]"#),
+    ("music", "music", r#"[{"key":"api_key","label":"Gemini API Key","type":"password","description":"留空或保持脱敏值表示不修改"},{"key":"cookie","label":"YouTube Cookie","type":"password","description":"留空或保持脱敏值表示不修改"},{"key":"proxy","label":"代理地址","type":"string","description":"如 socks5://127.0.0.1:1080，留空直连"},{"key":"base_url","label":"Gemini Base URL","type":"string","description":"须为 https（本机可用 http）","pickManualLabel":"手动输入中转地址…","pickOptions":[{"value":"https://generativelanguage.googleapis.com","label":"Google 官方"},{"value":"","label":"默认（留空）"}]},{"key":"model","label":"Gemini 模型","type":"string","placeholder":"点选模型","pickManualLabel":"手动输入模型名…","pickOptions":[{"value":"gemini-2.5-flash","label":"gemini-2.5-flash"},{"value":"gemini-2.5-pro","label":"gemini-2.5-pro"},{"value":"gemini-2.0-flash","label":"gemini-2.0-flash"},{"value":"","label":"默认（留空）"}]},{"key":"quality","label":"音频质量","type":"select","options":[{"value":"","label":"自动(最佳可用)"},{"value":"128k","label":"128k"},{"value":"192k","label":"192k"},{"value":"256k","label":"256k"},{"value":"320k","label":"320k"}]}]"#),
+    ("name", "name 自动昵称", r#"[{"key":"status","label":"运行状态","type":"status"},{"key":"enabled_users","label":"启用用户","type":"status"},{"key":"is_enabled","label":"自动更新（每分钟）","type":"boolean","description":"开启立即按预览更新一次；关闭恢复原始昵称并停止"},{"key":"mode","label":"显示模式","type":"select","description":"文案在下方随机文案中维护并按顺序循环；只显示文案时请同时关掉下方显示时间","default":"time","options":[{"value":"time","label":"昵称 + 时间"},{"value":"text","label":"昵称 + 文案"},{"value":"both","label":"昵称 + 文案 + 时间"}]},{"key":"show_time","label":"显示时间","type":"boolean","description":"关掉后 time/both 模式也不显示时间"},{"key":"show_clock_emoji","label":"时钟表情","type":"boolean","description":"按当前小时显示对应钟面"},{"key":"show_timezone","label":"显示时区","type":"boolean"},{"key":"timezone","label":"时区","type":"string","description":"时间与时区显示按此时区计算","placeholder":"Asia/Shanghai","pickManualLabel":"手动输入 IANA 时区…"},{"key":"timezone_format","label":"时区格式","type":"select","default":"GMT","options":[{"value":"GMT","label":"GMT+8"},{"value":"UTC","label":"UTC+8"},{"value":"SIMP","label":"缩写（如 CST）"},{"value":"offset","label":"纯偏移 +08:00"},{"value":"custom","label":"自定义文字"}]},{"key":"timezone_custom","label":"时区自定义文字","type":"string","description":"时区格式选「自定义文字」时显示","placeholder":"北京时间","maxLength":32},{"key":"text_style","label":"文字样式","type":"select","description":"作用于时间/文案等动态内容，不改变昵称本身","default":"normal","options":[{"value":"normal","label":"普通 123abc"},{"value":"italic","label":"斜体 𝟏𝟐𝟑𝐚𝐛𝐜"},{"value":"double","label":"双线 𝟙𝟚𝟛𝕒𝕓𝕔"},{"value":"sans","label":"无衬线 𝟭𝟮𝟯𝗮𝗯𝗰"},{"value":"mono","label":"等宽 𝟷𝟸𝟹𝚊𝚋𝚌"},{"value":"outline","label":"空心 𝟣𝟤𝟥𝖺𝖻𝖼"}]},{"key":"display_order","label":"显示顺序","type":"string","description":"点选常用顺序；顺序只排先后，显示与否由上方模式与开关决定","placeholder":"name,time","pickManualLabel":"手动输入顺序…"},{"key":"weather_enabled","label":"显示天气","type":"boolean","description":"需先选择天气地点，天气每 30 分钟刷新"},{"key":"weather_location","label":"天气地点","type":"string","description":"选好地点自动开启天气显示；清空则关闭","placeholder":"点选城市","pickManualLabel":"手动输入城市…"},{"key":"original_first_name","label":"原始昵称（名）","type":"string","description":"动态内容的拼接基准，关闭自动更新时恢复为此名","placeholder":"当前账号名","maxLength":64},{"key":"original_last_name","label":"原始昵称（姓）","type":"string","description":"姓氏不参与动态拼接，保持不变","placeholder":"可留空","maxLength":64},{"key":"texts","label":"随机文案（每行一条）","type":"textarea","description":"点下方常用文案可快速添加；在 text/both 模式下按顺序循环，最多 100 条、每条 50 字","maxLength":5000},{"key":"save_current","label":"保存当前昵称为原始昵称","type":"action","actionLabel":"保存"},{"key":"update_now","label":"立即更新一次昵称","type":"action","actionLabel":"立即更新"},{"key":"reset_name","label":"恢复原始昵称并停止","type":"action","actionLabel":"恢复"}]"#),
+    ("parsehub", "parsehub", r#"[{"key":"initialized","label":"已初始化","type":"status"},{"key":"ignoredUpToId","label":"忽略消息 ID","type":"status"},{"key":"busy","label":"解析任务","type":"status"},{"key":"resetState","label":"重置状态","type":"action","description":"一次性动作：清空状态文件，下次使用重新初始化","actionLabel":"重置"}]"#),
+    ("pic_to_sticker", "pic_to_sticker", r#"[{"key":"defaultEmoji","label":"默认表情","type":"string","description":"贴纸默认使用的表情","default":"🙂"},{"key":"quality","label":"质量","type":"number","description":"图片质量，值越高画质越好","min":1,"max":100,"default":90},{"key":"format","label":"格式","type":"select","description":"贴纸输出格式","options":[{"value":"webp","label":"WebP"},{"value":"png","label":"PNG"}]},{"key":"size","label":"尺寸","type":"number","description":"贴纸边长（像素）","min":256,"max":512,"default":512},{"key":"background","label":"背景色","type":"select","description":"贴纸背景（与命令 config bg 一致）","default":"transparent","options":[{"value":"transparent","label":"透明"},{"value":"white","label":"白色"},{"value":"black","label":"黑色"}]},{"key":"autoDelete","label":"自动删除命令消息","type":"boolean","description":"转换后自动删除 pts 命令消息（不删除原图）；新装默认关闭","default":false},{"key":"compressionLevel","label":"压缩级别","type":"number","description":"压缩级别 0~9：PNG 为压缩等级，WebP 为压缩努力程度","min":0,"max":9,"default":6}]"#),
+    ("pmcaptcha", "pmcaptcha 私聊验证", r#"[{"key":"plugin_enabled","label":"启用插件","type":"boolean","description":"关闭时验证设置保留，下次启用自动恢复"},{"key":"pm_log_users","label":"最近私聊日志","type":"user-list","description":"最近私聊记录：头像 / 昵称 / 用户名 / ID / 时间 / 处置结果；无头像显示 Musegram 图标；点刷新实时拉取并强制检测无头像成员头像（绕过失败缓存重试，回报检测/命中/仍缺失数）"},{"key":"section_pass","label":"放行层","type":"section","description":"白名单 / 已验证 / 主动启动 bot 24 小时豁免 / 历史对话自动加白，命中直接放行；全部拒绝档下本层失效（bot 豁免不变）"},{"key":"whitelist_users","label":"白名单列表","type":"user-list","description":"白名单与已验证用户合并显示（标注来源，仅人类账号，bot 记录自动清理）：头像 / 昵称 / 用户名 / ID / 时间 / 来源；无头像显示 Musegram 图标；点刷新实时探测账号状态（是否已被屏蔽/已注销/用户名变更）并强制检测无头像成员头像，回报检测/变化数，点 × 移除同时删白名单与已验证记录，一键清空同口径批量删除，下次私聊重新走验证"},{"key":"auto_initiative","label":"主动发出的消息加白","type":"boolean","description":"我方主动发出消息时，人类账号对方自动加入白名单放行（bot 不加白）"},{"key":"auto_history_whitelist","label":"有历史对话加白","type":"boolean","description":"历史对话中存在我方发出的消息（主动发过/聊过）时，人类账号自动加入白名单放行（bot 仅放行不加白）"},{"key":"auto_history_count","label":"聊天记录过白阈值","type":"number","description":"历史消息数达到该值自动通过；-1 = 禁用","min":-1,"max":1000,"default":-1},{"key":"auto_groups_in_common","label":"共同群过白阈值","type":"number","description":"共同群达到该值自动通过；-1 = 禁用","min":-1,"max":10000,"default":-1},{"key":"auto_whitelist_words","label":"白名单关键词","type":"tag-list","description":"首条消息包含任一关键词自动通过"},{"key":"section_policy","label":"拦截策略层","type":"section","description":"拦截强度三档：正常验证 / 无共同群拒绝 / 全部拒绝（原禅模式，含白名单）；防爆破独立开关，超阈值期间临时全部拒绝接管并经工作台队列限速批量处置"},{"key":"intercept_policy","label":"拦截强度","type":"select","description":"正常验证：陌生人走验证层；无共同群拒绝：无共同群陌生人回复拒绝后按失败动作处置，有共同群走验证；全部拒绝：原禅模式，覆盖白名单等全部放行规则（bot 豁免不变），静音归档并回复，离开该档清零计数","options":[{"value":"normal","label":"正常验证"},{"value":"no_common_group","label":"无共同群拒绝"},{"value":"reject_all","label":"全部拒绝（禅模式）"}]},{"key":"zen_escalation","label":"全部拒绝计数升级","type":"boolean","description":"仅全部拒绝档生效：按用户累计自动回复条数，超过警告阈值发警告，超过拉黑阈值举报骚扰并拉黑并提示"},{"key":"zen_warn_after","label":"全部拒绝警告阈值（条）","type":"number","description":"自动回复超过该条数发出警告","min":1,"max":1000,"default":10},{"key":"zen_block_after","label":"全部拒绝拉黑阈值（条）","type":"number","description":"自动回复超过该条数举报骚扰并拉黑；必须大于警告阈值","min":2,"max":1000,"default":20},{"key":"zen_reset_hours","label":"全部拒绝计数重置（小时）","type":"number","description":"无新消息超过该时长计数重置；0 = 不自动重置","min":0,"max":8760,"default":24},{"key":"zen_reset_counts","label":"立即清零全部拒绝计数","type":"boolean","description":"打开即清零全部用户计数并自动复位"},{"key":"zen_antiburst","label":"防爆破","type":"boolean","description":"独立开关：30 秒内私聊用户数达到触发起点时临时全部拒绝接管，逐一归档→举报→拉黑→双方删除，经工作台 long 道队列串行限速（面板工作台可见/可取消），遇 FLOOD_WAIT 全局闸门等待不丢任务"},{"key":"zen_antiburst_threshold","label":"防爆破触发起点（30 秒内用户数）","type":"number","description":"30 秒内同时私聊的不同用户数达到该值触发防爆破；最低 100","min":100,"max":10000,"default":100},{"key":"reject_bot_users","label":"不接受bot私聊","type":"boolean","description":"bot 类型用户私聊回复拒绝后举报并拉黑；验证只针对人类账号，bot 不进白名单/已验证；我方主动启动或解除黑名单的 bot 获 24 小时主动豁免（到期恢复判定，我方再发消息刷新），仅放行不加白"},{"key":"auto_blacklist_words","label":"黑名单关键词","type":"tag-list","description":"首条消息包含任一关键词自动拦截并执行失败动作"},{"key":"auto_premium","label":"Premium 用户策略","type":"select","description":"对 Telegram Premium 用户的判断方式","options":[{"value":"none","label":"无（不做特殊处理）"},{"value":"allow","label":"允许（Premium 自动通过）"},{"value":"ban","label":"封禁（拒绝 Premium）"},{"value":"only","label":"仅限（仅允许 Premium）"}]},{"key":"auto_no_avatar","label":"无头像用户策略","type":"select","description":"对无头像人类账号的处置（独立配置，紧随 Premium 策略判定、同级处置；拒绝拉黑等同验证失败走失败动作链含双方删除；与无用户名同命中取最严 ban > verify > allow；已凭白名单/已验证/历史对话等放行者不受影响）","options":[{"value":"none","label":"无（不做特殊处理）"},{"value":"allow","label":"放行（无头像自动通过）"},{"value":"verify","label":"验证（无头像强制验证）"},{"value":"ban","label":"拒绝拉黑（拒绝无头像）"}]},{"key":"auto_no_username","label":"无用户名用户策略","type":"select","description":"对无用户名人类账号的处置（独立配置，口径同无头像；拒绝拉黑等同验证失败走失败动作链含双方删除；主用户名或收藏用户名任一存在即算有用户名）","options":[{"value":"none","label":"无（不做特殊处理）"},{"value":"allow","label":"放行（无用户名自动通过）"},{"value":"verify","label":"验证（无用户名强制验证）"},{"value":"ban","label":"拒绝拉黑（拒绝无用户名）"}]},{"key":"section_captcha","label":"验证层","type":"section","description":"只留表情 / 算数题型与超时、次数；直接拒绝已并入拦截策略层"},{"key":"captcha_enabled","label":"启用验证","type":"boolean","description":"陌生人私聊时发送验证题"},{"key":"captcha_mode","label":"验证方式","type":"select","description":"表情、个位算数两种","options":[{"value":"emoji","label":"表情验证（任意贴纸或表情 emoji）"},{"value":"math","label":"个位算数（两个一位数加/减/乘）"}]},{"key":"captcha_timeout","label":"验证超时（秒）","type":"number","description":"0 = 不限时","min":0,"max":86400,"default":30},{"key":"captcha_max_tries","label":"最大尝试次数","type":"number","description":"0 = 不限次数","min":0,"max":100,"default":3},{"key":"captcha_prompt","label":"自定义验证提示","type":"textarea","description":"留空恢复默认；{question} 为题目/表情验证提示占位符"},{"key":"section_actions","label":"处置层","type":"section","description":"验证失败动作五开关独立配置；通过动作与黑名单列表"},{"key":"fail_block","label":"失败动作：屏蔽","type":"boolean","description":"验证失败/超时后屏蔽用户"},{"key":"fail_report","label":"失败动作：举报","type":"boolean","description":"举报陌生人骚扰诈骗（固定顺序：举报→拉黑→删对话）"},{"key":"fail_delete","label":"失败动作：删除对话","type":"boolean","description":"双方删除全部消息并完全删除对话框"},{"key":"fail_mute","label":"失败动作：永久静音","type":"boolean","description":"默认已静音，此开关为额外确认执行"},{"key":"fail_archive","label":"失败动作：归档","type":"boolean","description":"默认已归档，此开关为额外确认执行"},{"key":"pass_unmute","label":"通过动作：取消静音","type":"boolean","description":"验证通过后取消静音"},{"key":"pass_unarchive","label":"通过动作：取消归档","type":"boolean","description":"验证通过后取消归档"},{"key":"pass_wl","label":"通过动作：加入白名单","type":"boolean","description":"验证通过后加入白名单，下次免验证"},{"key":"blacklist_users","label":"黑名单列表","type":"user-list","description":"被拦截/拉黑用户（bot 账号标注 bot 并保留拉黑）：头像 / 昵称 / 用户名 / ID / 时间 / 原因；无头像显示 Musegram 图标；点刷新实时拉取 Telegram 被屏蔽用户列表与本地合并核对（标注已屏蔽/实际未屏蔽/已注销，Telegram 已屏蔽但本地无记录的合并显示）并强制检测头像，点 × 移除并解除拉黑，一键清空同口径批量执行；解除黑名单的 bot 自动获 24 小时主动豁免并静音归档（回复不被再次拦截形成循环），人类账号仍按原验证逻辑；刷新发现外部已解除屏蔽的 bot 同样豁免静音归档"}]"#),
+];
+#[allow(dead_code)]
+pub fn panel_schema(id: &str) -> Option<(&'static str, Vec<Value>)> {
+    PANEL_SCHEMAS.iter().find(|(n, _, _)| *n == id).map(|(_, title, raw)| {
+        (*title, serde_json::from_str(raw).unwrap_or_default())
+    })
+}
+/// schema 中声明的默认值（values 兜底，避免面板空白）。
+#[allow(dead_code)]
+pub fn panel_defaults(id: &str) -> Value {
+    let mut out = serde_json::Map::new();
+    if let Some((_, fields)) = panel_schema(id) {
+        for f in fields {
+            if let (Some(k), Some(v)) = (f.get("key").and_then(|x| x.as_str()), f.get("default")) {
+                out.insert(k.to_string(), v.clone());
+            }
+        }
+    }
+    Value::Object(out)
+}
+#[cfg(test)]
+mod smoke_tests {
+    use super::*;
+    use std::collections::{HashMap, HashSet};
+    #[test]
+    fn group_registry_integrity() {
+        let ps = plugins();
+        assert_eq!(ps.len(), 15);
+        let mut names = HashSet::new();
+        let mut cmds = HashSet::new();
+        for p in &ps {
+            assert!(!p.name().is_empty());
+            assert!(names.insert(p.name()), "dup plugin {}", p.name());
+            assert!(!p.help().trim().is_empty(), "{} help empty", p.name());
+            for c in p.commands() {
+                assert!(!c.is_empty() && !c.starts_with('.') && !c.contains(char::is_whitespace), "bad cmd {c}");
+                assert!(cmds.insert(*c), "dup cmd {c}");
+            }
+            if let Some(a) = p.alias() {
+                assert_ne!(a, p.name());
+                assert!(cmds.insert(a), "dup alias {a}");
+            }
+        }
+    }
+    /// 全量冒烟：86 插件、命令/别名全局不重复、find_command 命中属主、help 非空。
+    /// 真机项（需 Telegram 登录态/网络/ffmpeg 等）不在此覆盖，见交付报告清单。
+    #[test]
+    fn full_registry_86_smoke() {
+        let reg = crate::plugins::registry();
+        assert_eq!(reg.plugins.len(), 86, "names: {:?}", reg.names());
+        let mut names = HashSet::new();
+        let mut owner: HashMap<&str, &str> = HashMap::new();
+        for p in &reg.plugins {
+            assert!(names.insert(p.name()), "dup plugin {}", p.name());
+            assert!(!p.help().trim().is_empty(), "{} help empty", p.name());
+            for c in p.commands() {
+                assert!(owner.insert(c, p.name()).is_none(), "cmd {c} claimed by {} and {}", owner[c], p.name());
+            }
+            if let Some(a) = p.alias() {
+                assert!(owner.insert(a, p.name()).is_none(), "alias {a} dup");
+            }
+        }
+        assert!(owner.len() >= 100, "command count suspiciously low: {}", owner.len());
+        for (cmd, who) in &owner {
+            let found = reg.find_command(cmd).unwrap_or_else(|| panic!("find_command({cmd}) none"));
+            assert_eq!(found.name(), *who, "cmd {cmd} routed to {} want {who}", found.name());
+        }
+        for p in &reg.plugins {
+            assert!(reg.find_command(p.name()).is_some(), "plugin {} not findable by name", p.name());
+        }
+    }
+    #[test]
+    fn panel_schemas_valid() {
+        let known = ["string", "textarea", "password", "number", "boolean", "select",
+            "status", "section", "action", "tag-list", "user-list", "json", "provider-list", "prompt-map"];
+        assert_eq!(PANEL_SCHEMAS.len(), 8);
+        for (id, title, _) in PANEL_SCHEMAS {
+            assert!(!title.is_empty());
+            let (_, fields) = panel_schema(id).unwrap_or_else(|| panic!("no schema {id}"));
+            assert!(!fields.is_empty(), "{id} schema empty");
+            let mut keys = HashSet::new();
+            for f in &fields {
+                let k = f["key"].as_str().unwrap_or("");
+                assert!(!k.is_empty() && keys.insert(k.to_string()), "{id} dup/empty key {k}");
+                assert!(known.contains(&f["type"].as_str().unwrap_or("")), "{id}.{k} unknown type {}", f["type"]);
+                assert!(!f["label"].as_str().unwrap_or("").is_empty(), "{id}.{k} label empty");
+                if f["type"] == "select" {
+                    assert!(f["options"].as_array().map(|a| !a.is_empty()).unwrap_or(false), "{id}.{k} select no options");
+                }
+            }
+            assert!(panel_defaults(id).is_object());
+        }
+        // pmcaptcha 39 字段含 K.* 常量键解析结果
+        let (_, pm) = panel_schema("pmcaptcha").unwrap();
+        assert!(pm.iter().any(|f| f["key"] == "plugin_enabled"));
+        assert!(pm.iter().any(|f| f["key"] == "intercept_policy"));
+    }
+    #[test]
+    fn pure_helpers() {
+        assert_eq!(esc("<a>&"), "&lt;a&gt;&amp;");
+        assert_eq!(unesc("&lt;a&gt;&amp;"), "<a>&");
+        assert_eq!(utf16_len("a😀"), 3);
+        assert_eq!(trunc_plain("abcdef", 3), "abc");
     }
 }

@@ -599,539 +599,510 @@ impl Plugin for CollectBot {
 }
 
 // ───────────────────────── kitt ─────────────────────────
-// 规则存储与原版一致；JS 执行为简单表达式子集（见 eval_expr），
-// 子集外语法明确报错并跳过该任务，不假装执行。
+// 规则存储与原版一致（三行式：备注/匹配逻辑/执行逻辑）；JS 执行走
+// crate::kitt_js（QuickJS 沙箱），语义对齐原版 exec() 上下文：
+// msg/chat/sender/trigger/reply/client/_/axios/formatEntity/sleep/
+// dayjs/run/Api/isEdited。本文件只负责把 grammers 对象转成 JSON 输入、
+// 并实现宿主 op（msg.reply/edit/delete、client.sendMessage/getEntity/
+// getMe、run、formatEntity、http）。isEdited 恒 false：核心分发目前
+// 不监听编辑消息（main.rs 只处理 NewMessage），需核心补编辑事件后传入。
 
 const KITT_CFG: &str = "assets/kitt/kitt_config.json";
 
-#[derive(Clone, Debug, PartialEq)]
-enum Val { Null, Bool(bool), Num(f64), Str(String), Arr(Vec<Val>) }
-impl Val {
-    fn truthy(&self) -> bool {
-        match self {
-            Val::Null => false,
-            Val::Bool(b) => *b,
-            Val::Num(n) => *n != 0.0 && !n.is_nan(),
-            Val::Str(s) => !s.is_empty(),
-            Val::Arr(_) => true,
-        }
-    }
-    fn to_string_js(&self) -> String {
-        match self {
-            Val::Null => "null".into(),
-            Val::Bool(b) => b.to_string(),
-            Val::Num(n) => if n.fract() == 0.0 { format!("{}", *n as i64) } else { n.to_string() },
-            Val::Str(s) => s.clone(),
-            Val::Arr(a) => a.iter().map(|v| v.to_string_js()).collect::<Vec<_>>().join(","),
-        }
+fn peer_kind_str(id: grammers_session::types::PeerId) -> &'static str {
+    use grammers_session::types::PeerKind;
+    match id.kind() {
+        PeerKind::User => "User",
+        PeerKind::Chat => "Chat",
+        PeerKind::Channel => "Channel",
     }
 }
 
-struct KittEnv {
-    text: String,
-    msg_id: i64,
-    outgoing: bool,
-    peer_id: i64,
-    sender_id: i64,
-    sender_name: String,
-    sender_username: Option<String>,
-    chat_name: String,
-    reply_text: Option<String>,
-}
-impl KittEnv {
-    fn from_msg(msg: &Message) -> Self {
-        let (username, name) = match msg.sender() {
-            Some(Peer::User(u)) => (u.username().map(|s| s.to_string()), u.full_name()),
-            Some(p) => (None, p.name().unwrap_or_default().to_string()),
-            None => (None, String::new()),
-        };
-        Self {
-            text: msg.text().to_string(),
-            msg_id: msg.id() as i64,
-            outgoing: msg.outgoing(),
-            peer_id: peer_bare(msg).unwrap_or(0),
-            sender_id: sender_bare(msg).unwrap_or(0),
-            sender_name: name,
-            sender_username: username,
-            chat_name: msg.peer().map(|p| p.name().unwrap_or_default().to_string()).unwrap_or_default(),
-            reply_text: None,
-        }
-    }
-    fn lookup(&self, path: &[String]) -> Result<Val, String> {
-        let joined = path.join(".");
-        Ok(match joined.as_str() {
-            "msg.text" | "msg.message" => Val::Str(self.text.clone()),
-            "msg.id" => Val::Num(self.msg_id as f64),
-            "msg.out" | "msg.outgoing" => Val::Bool(self.outgoing),
-            "msg.chatId" | "msg.peerId" | "chat.id" => Val::Num(self.peer_id as f64),
-            "msg.senderId" | "sender.id" => Val::Num(self.sender_id as f64),
-            "sender.username" | "msg.sender.username" => self.sender_username.clone().map(Val::Str).unwrap_or(Val::Null),
-            "sender.firstName" | "sender.name" | "msg.sender.firstName" => Val::Str(self.sender_name.clone()),
-            "chat.title" | "chat.name" => Val::Str(self.chat_name.clone()),
-            "msg.fwdFrom" | "msg.forward" => Val::Null, // grammers 高层 API 未暴露转发头，按无转发处理
-            "isEdited" => Val::Bool(false),
-            "reply.text" | "reply.message" => self.reply_text.clone().map(Val::Str).unwrap_or(Val::Null),
-            "undefined" | "null" => Val::Null,
-            "true" => Val::Bool(true),
-            "false" => Val::Bool(false),
-            _ => return Err(format!("不支持的标识符: {joined}（kitt Rust 子集）")),
-        })
+/// teleproto Peer 对象形态：{className:'PeerChannel', channelId: bigint}
+fn peer_obj_json(id: grammers_session::types::PeerId) -> Value {
+    let bare = id.bare_id_unchecked().to_string();
+    match peer_kind_str(id) {
+        "User" => json!({"className": "PeerUser", "userId": bare}),
+        "Chat" => json!({"className": "PeerChat", "chatId": bare}),
+        _ => json!({"className": "PeerChannel", "channelId": bare}),
     }
 }
 
-struct ExprParser<'a> {
-    chars: Vec<char>,
-    pos: usize,
-    env: &'a KittEnv,
+fn entity_json(peer: &Peer) -> Value {
+    let id = peer.id();
+    let mut v = json!({
+        "id": id.bare_id_unchecked().to_string(),
+        "markedId": id.bot_api_dialog_id_unchecked().to_string(),
+        "username": peer.username(),
+        "usernames": peer.usernames(),
+    });
+    let o = obj_mut(&mut v);
+    match peer {
+        Peer::User(u) => {
+            o.insert("className".into(), json!("User"));
+            o.insert("firstName".into(), json!(u.first_name()));
+            o.insert("lastName".into(), json!(u.last_name()));
+            o.insert("bot".into(), json!(u.is_bot()));
+            o.insert("self".into(), json!(u.is_self()));
+            o.insert("verified".into(), json!(u.verified()));
+            o.insert("deleted".into(), json!(u.deleted()));
+            o.insert("contact".into(), json!(u.contact()));
+            o.insert("mutualContact".into(), json!(u.mutual_contact()));
+            o.insert("scam".into(), json!(u.scam()));
+            o.insert("phone".into(), json!(u.phone()));
+            o.insert("langCode".into(), json!(u.lang_code()));
+        }
+        Peer::Group(g) => {
+            // teleproto: 普通群 Api.Chat，超级群 Api.Channel(megagroup=true)
+            o.insert("className".into(), json!(if g.is_megagroup() { "Channel" } else { "Chat" }));
+            o.insert("title".into(), json!(g.title()));
+            o.insert("megagroup".into(), json!(g.is_megagroup()));
+            o.insert("broadcast".into(), json!(false));
+        }
+        Peer::Channel(c) => {
+            o.insert("className".into(), json!("Channel"));
+            o.insert("title".into(), json!(c.title()));
+            o.insert("broadcast".into(), json!(true));
+            o.insert("megagroup".into(), json!(false));
+        }
+        Peer::Community(c) => {
+            o.insert("className".into(), json!("Channel"));
+            o.insert("title".into(), json!(c.title()));
+        }
+    }
+    v
 }
-impl<'a> ExprParser<'a> {
-    fn new(src: &str, env: &'a KittEnv) -> Self {
-        Self { chars: src.chars().collect(), pos: 0, env }
+
+fn msg_json(msg: &Message) -> Value {
+    let peer_id = msg.peer_id();
+    let sender_id = msg.sender_id();
+    let fwd = msg.forward_header().map(|h| match h {
+        tl::enums::MessageFwdHeader::Header(h) => json!({
+            "className": "MessageFwdHeader",
+            "date": h.date,
+            "fromId": h.from_id.as_ref().map(|p| peer_obj_json(grammers_session::types::PeerId::from(p))),
+            "fromName": h.from_name,
+            "channelPost": h.channel_post,
+            "postAuthor": h.post_author,
+        }),
+    });
+    json!({
+        "id": msg.id(),
+        "message": msg.text(),
+        "out": msg.outgoing(),
+        "mentioned": msg.mentioned(),
+        "silent": msg.silent(),
+        "pinned": msg.pinned(),
+        "post": msg.post(),
+        "date": msg.date().as_second(),
+        "editDate": msg.edit_date().map(|d| d.as_second()),
+        "views": msg.view_count(),
+        "forwards": msg.forward_count(),
+        "replies": msg.reply_count().map(|c| json!({"replies": c})),
+        "replyToMsgId": msg.reply_to_message_id(),
+        "chatId": peer_id.bot_api_dialog_id_unchecked().to_string(),
+        "senderId": sender_id.map(|p| p.bot_api_dialog_id_unchecked().to_string()),
+        "peerId": peer_obj_json(peer_id),
+        "fromId": sender_id.map(peer_obj_json),
+        "fwdFrom": fwd,
+        "viaBotId": msg.via_bot_id().map(|i| i.to_string()),
+        "groupedId": msg.grouped_id().map(|i| i.to_string()),
+        "postAuthor": msg.post_author(),
+        "media": msg.media().map(|_| json!({"className": "MessageMedia"})),
+        "entities": [],
+    })
+}
+
+async fn kitt_input(ctx: &Ctx, msg: &Message) -> crate::kitt_js::KittInput {
+    let reply = if msg.reply_to_message_id().is_some() {
+        get_reply_msg(ctx, msg).await.map(|m| msg_json(&m)).unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+    crate::kitt_js::KittInput {
+        msg: msg_json(msg),
+        chat: msg.peer().map(entity_json).unwrap_or(Value::Null),
+        sender: msg.sender().map(entity_json).unwrap_or(Value::Null),
+        reply,
+        trigger: Value::Null,
+        is_edited: false,
     }
-    fn skip_ws(&mut self) { while self.pos < self.chars.len() && self.chars[self.pos].is_whitespace() { self.pos += 1; } }
-    fn peek(&mut self) -> Option<char> { self.skip_ws(); self.chars.get(self.pos).copied() }
-    fn eat(&mut self, s: &str) -> bool {
-        self.skip_ws();
-        let sc: Vec<char> = s.chars().collect();
-        if self.chars.len() - self.pos >= sc.len() && self.chars[self.pos..self.pos + sc.len()] == sc[..] {
-            // 避免把 === 吃成 == 后残留、把 && 吃成 & 等
-            self.pos += sc.len();
-            true
-        } else { false }
-    }
-    fn expect(&mut self, s: &str) -> Result<(), String> {
-        if self.eat(s) { Ok(()) } else { Err(format!("期望 {s}，位置 {}", self.pos)) }
-    }
-    fn parse(&mut self) -> Result<Val, String> {
-        let v = self.parse_ternary()?;
-        self.skip_ws();
-        if self.pos < self.chars.len() {
-            return Err(format!("不支持的语法，残留: {}", self.chars[self.pos..].iter().collect::<String>()));
+}
+
+// ── parseMode: html / markdown -> entities（grammers html feature 未开）──
+
+fn kitt_unesc(s: &str) -> String {
+    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
+        .replace("&#39;", "'").replace("&amp;", "&")
+}
+fn utf16_len(s: &str) -> i32 { s.encode_utf16().count() as i32 }
+
+/// 极简 HTML -> (纯文本, entities)：b/strong/i/em/u/s/strike/code/pre/
+/// blockquote/a href/br/spoiler（与 builtin_core 的 html_parse 同口径）。
+fn kitt_html_parse(html: &str) -> (String, Vec<tl::enums::MessageEntity>) {
+    let mut text = String::new();
+    let mut entities: Vec<tl::enums::MessageEntity> = Vec::new();
+    let mut stack: Vec<(String, i32, Option<String>)> = Vec::new();
+    let mut rest = html;
+    while !rest.is_empty() {
+        if let Some(stripped) = rest.strip_prefix('<') {
+            if let Some(end) = stripped.find('>') {
+                let tag_raw = &stripped[..end];
+                rest = &stripped[end + 1..];
+                let closing = tag_raw.starts_with('/');
+                let body = tag_raw.trim_start_matches('/').trim();
+                let name = body.split_whitespace().next().unwrap_or("").to_lowercase();
+                if name == "br" {
+                    if !closing { text.push('\n'); }
+                    continue;
+                }
+                if !closing {
+                    let href = if name == "a" {
+                        body.split("href=").nth(1).map(|v| {
+                            let v = v.trim();
+                            let v = v.strip_prefix('"').or_else(|| v.strip_prefix('\'')).unwrap_or(v);
+                            kitt_unesc(v.split(['"', '\'', ' ']).next().unwrap_or(""))
+                        })
+                    } else { None };
+                    stack.push((name, utf16_len(&text), href));
+                } else if let Some(pos) = stack.iter().rposition(|(t, _, _)| t == &name) {
+                    let (tag, offset, href) = stack.remove(pos);
+                    let length = utf16_len(&text) - offset;
+                    if length > 0 {
+                        let e: Option<tl::enums::MessageEntity> = match tag.as_str() {
+                            "b" | "strong" => Some(tl::types::MessageEntityBold { offset, length }.into()),
+                            "i" | "em" => Some(tl::types::MessageEntityItalic { offset, length }.into()),
+                            "u" => Some(tl::types::MessageEntityUnderline { offset, length }.into()),
+                            "s" | "strike" | "del" => Some(tl::types::MessageEntityStrike { offset, length }.into()),
+                            "code" => Some(tl::types::MessageEntityCode { offset, length }.into()),
+                            "pre" => Some(tl::types::MessageEntityPre { offset, length, language: String::new() }.into()),
+                            "blockquote" => Some(tl::types::MessageEntityBlockquote { collapsed: false, offset, length }.into()),
+                            "spoiler" => Some(tl::types::MessageEntitySpoiler { offset, length }.into()),
+                            "a" => href.map(|url| tl::types::MessageEntityTextUrl { offset, length, url }.into()),
+                            _ => None,
+                        };
+                        if let Some(e) = e { entities.push(e); }
+                    }
+                }
+                continue;
+            }
         }
-        Ok(v)
+        let next = rest.char_indices().skip(1).find(|(_, c)| *c == '<')
+            .map(|(i, _)| i).unwrap_or(rest.len());
+        text.push_str(&kitt_unesc(&rest[..next]));
+        rest = &rest[next..];
     }
-    fn parse_ternary(&mut self) -> Result<Val, String> {
-        let cond = self.parse_or()?;
-        if self.eat("?") && !self.eat(".") {
-            let a = self.parse_ternary()?;
-            self.expect(":")?;
-            let b = self.parse_ternary()?;
-            return Ok(if cond.truthy() { a } else { b });
+    (text, entities)
+}
+
+/// 极简 markdown（teleproto 口径）：**bold** __italic__ `code` ```pre```
+/// ~~strike~~ [text](url)。不支持嵌套。
+fn kitt_md_parse(md: &str) -> (String, Vec<tl::enums::MessageEntity>) {
+    let mut text = String::new();
+    let mut entities: Vec<tl::enums::MessageEntity> = Vec::new();
+    let mut rest = md;
+    let marks: &[(&str, &str)] = &[
+        ("```", "pre"), ("**", "bold"), ("__", "italic"), ("~~", "strike"), ("`", "code"),
+    ];
+    while !rest.is_empty() {
+        // [text](url)
+        if rest.starts_with('[') {
+            if let Some(close) = rest.find("](") {
+                if let Some(end) = rest[close + 2..].find(')') {
+                    let label = &rest[1..close];
+                    let url = &rest[close + 2..close + 2 + end];
+                    let offset = utf16_len(&text);
+                    text.push_str(label);
+                    entities.push(tl::types::MessageEntityTextUrl {
+                        offset, length: utf16_len(label), url: url.to_string(),
+                    }.into());
+                    rest = &rest[close + 2 + end + 1..];
+                    continue;
+                }
+            }
         }
-        Ok(cond)
-    }
-    fn parse_or(&mut self) -> Result<Val, String> {
-        let mut v = self.parse_and()?;
-        while self.eat("||") {
-            let r = self.parse_and()?;
-            v = if v.truthy() { v } else { r };
+        let mut matched = false;
+        for (mark, kind) in marks {
+            if let Some(after) = rest.strip_prefix(mark) {
+                if let Some(end) = after.find(mark) {
+                    let inner = &after[..end];
+                    if !inner.is_empty() {
+                        let offset = utf16_len(&text);
+                        text.push_str(inner);
+                        let length = utf16_len(inner);
+                        let e: tl::enums::MessageEntity = match *kind {
+                            "bold" => tl::types::MessageEntityBold { offset, length }.into(),
+                            "italic" => tl::types::MessageEntityItalic { offset, length }.into(),
+                            "strike" => tl::types::MessageEntityStrike { offset, length }.into(),
+                            "pre" => tl::types::MessageEntityPre { offset, length, language: String::new() }.into(),
+                            _ => tl::types::MessageEntityCode { offset, length }.into(),
+                        };
+                        entities.push(e);
+                        rest = &after[end + mark.len()..];
+                        matched = true;
+                        break;
+                    }
+                }
+            }
         }
-        Ok(v)
+        if matched { continue; }
+        let mut chars = rest.chars();
+        let c = chars.next().unwrap();
+        text.push(c);
+        rest = chars.as_str();
     }
-    fn parse_and(&mut self) -> Result<Val, String> {
-        let mut v = self.parse_cmp()?;
-        while self.eat("&&") {
-            let r = self.parse_cmp()?;
-            v = if v.truthy() { r } else { v };
+    (text, entities)
+}
+
+fn kitt_input_message(arg: &Value) -> InputMessage {
+    let text = arg.get("text").and_then(|v| v.as_str()).unwrap_or("");
+    let parse_mode = arg.get("parseMode").and_then(|v| v.as_str()).unwrap_or("");
+    let (plain, entities) = match parse_mode {
+        "html" => kitt_html_parse(text),
+        "md" | "markdown" => kitt_md_parse(text),
+        _ => (text.to_string(), Vec::new()),
+    };
+    let mut m = InputMessage::new().text(plain).fmt_entities(entities);
+    if arg.get("silent").and_then(|v| v.as_bool()) == Some(true) {
+        m = m.silent(true);
+    }
+    if arg.get("linkPreview").and_then(|v| v.as_bool()) == Some(false) {
+        m = m.link_preview(false);
+    }
+    if let Some(reply_to) = arg.get("replyTo").and_then(|v| v.as_i64()) {
+        m = m.reply_to(Some(reply_to as i32));
+    }
+    m
+}
+
+/// JS 侧 target（null=当前对话 / "@name" / marked id 字符串或数字 /
+/// {id, className, username}）-> PeerRef。
+async fn kitt_resolve_peer(ctx: &Ctx, msg: &Message, target: &Value) -> Result<PeerRef, String> {
+    use grammers_session::types::PeerId;
+    match target {
+        Value::Null => peer_ref_of(ctx, msg).await.ok_or_else(|| "无法解析当前对话 peer".to_string()),
+        Value::String(s) => {
+            let s = s.trim();
+            if let Ok(marked) = s.parse::<i64>() {
+                return PeerId::from_bot_api_dialog_id(marked)
+                    .map(|id| id.to_ambient_ref())
+                    .ok_or_else(|| format!("无效的对话 id: {s}"));
+            }
+            match resolve_username(ctx, s).await {
+                Some((_, _, pref)) => Ok(pref),
+                None => Err(format!("无法获取 {s} 的 entity")),
+            }
         }
-        Ok(v)
+        Value::Number(n) => {
+            let marked = n.as_i64().ok_or_else(|| "无效的对话 id".to_string())?;
+            PeerId::from_bot_api_dialog_id(marked)
+                .map(|id| id.to_ambient_ref())
+                .ok_or_else(|| format!("无效的对话 id: {marked}"))
+        }
+        Value::Object(o) => {
+            if let Some(username) = o.get("username").and_then(|v| v.as_str()) {
+                if let Some((_, _, pref)) = resolve_username(ctx, username).await {
+                    return Ok(pref);
+                }
+            }
+            let id_str = o.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let bare: i64 = id_str.parse().map_err(|_| "target 缺少有效 id/username".to_string())?;
+            let class = o.get("className").and_then(|v| v.as_str()).unwrap_or("");
+            // entity.id 为 bare；按 className 还原 PeerId，缺省按 marked id 试。
+            let pid = match class {
+                "User" | "PeerUser" => PeerId::user(bare),
+                "Chat" | "PeerChat" => PeerId::chat(bare),
+                "Channel" | "PeerChannel" => PeerId::channel(bare),
+                _ => PeerId::from_bot_api_dialog_id(bare),
+            };
+            pid.map(|id| id.to_ambient_ref())
+                .ok_or_else(|| format!("无效的对话 id: {bare}"))
+        }
+        _ => Err("无效的 target".to_string()),
     }
-    fn parse_cmp(&mut self) -> Result<Val, String> {
-        let mut v = self.parse_add()?;
-        loop {
-            let op = if self.eat("===") { "===" } else if self.eat("!==") { "!==" }
-                else if self.eat("==") { "==" } else if self.eat("!=") { "!=" }
-                else if self.eat(">=") { ">=" } else if self.eat("<=") { "<=" }
-                else if self.eat(">") { ">" } else if self.eat("<") { "<" } else { break };
-            let r = self.parse_add()?;
-            v = Val::Bool(match op {
-                "===" | "==" => val_eq(&v, &r),
-                "!==" | "!=" => !val_eq(&v, &r),
-                ">" => val_num(&v) > val_num(&r),
-                "<" => val_num(&v) < val_num(&r),
-                ">=" => val_num(&v) >= val_num(&r),
-                _ => val_num(&v) <= val_num(&r),
+}
+
+/// 对齐原版 formatEntity：返回 {id, entity, display}。
+async fn kitt_format_entity(ctx: &Ctx, msg: &Message, arg: &Value) -> Result<Value, String> {
+    let target = arg.get("target").cloned().unwrap_or(Value::Null);
+    let mention = arg.get("mention").and_then(|v| v.as_bool()).unwrap_or(false);
+    let throw = arg.get("throwErrorIfFailed").and_then(|v| v.as_bool()).unwrap_or(false);
+    if target.is_null() {
+        return Err("无效的目标".to_string());
+    }
+    // 已是 entity 对象（msg.sender/chat）：直接用其字段，不再请求。
+    let entity: Option<Value> = if target.get("className").is_some()
+        && (target.get("firstName").is_some() || target.get("title").is_some()
+            || target.get("username").is_some())
+    {
+        Some(target.clone())
+    } else {
+        let resolved = async {
+            let pref = kitt_resolve_peer(ctx, msg, &target).await?;
+            let peer = ctx.client.resolve_peer(pref).await
+                .map_err(|e| format!("无法获取 entity: {e}"))?;
+            Ok::<Value, String>(entity_json(&peer))
+        }.await;
+        match resolved {
+            Ok(v) => Some(v),
+            Err(e) => {
+                if throw {
+                    return Err(format!("无法获取 {} 的 entity: {e}",
+                        target.as_str().unwrap_or("target")));
+                }
+                None
+            }
+        }
+    };
+    let mut parts: Vec<String> = Vec::new();
+    let mut id_out: Value = Value::Null;
+    if let Some(e) = &entity {
+        if let Some(t) = e.get("title").and_then(|v| v.as_str()) { parts.push(esc(t)); }
+        if let Some(t) = e.get("firstName").and_then(|v| v.as_str()) { parts.push(esc(t)); }
+        if let Some(t) = e.get("lastName").and_then(|v| v.as_str()) { parts.push(esc(t)); }
+        if let Some(u) = e.get("username").and_then(|v| v.as_str()) {
+            parts.push(if mention { esc(&format!("@{u}")) } else { code(&format!("@{u}")) });
+        }
+        if let Some(id) = e.get("id").and_then(|v| v.as_str()) {
+            id_out = json!(id);
+            let is_user = e.get("className").and_then(|v| v.as_str()) == Some("User");
+            parts.push(if is_user {
+                format!("<a href=\"tg://user?id={id}\">{id}</a>")
+            } else {
+                format!("<a href=\"https://t.me/c/{id}\">{id}</a>")
             });
         }
-        Ok(v)
+    } else if let Some(s) = target.as_str() {
+        parts.push(code(s));
     }
-    fn parse_add(&mut self) -> Result<Val, String> {
-        let mut v = self.parse_mul()?;
-        loop {
-            if self.eat("+") {
-                let r = self.parse_mul()?;
-                v = match (&v, &r) {
-                    (Val::Str(_), _) | (_, Val::Str(_)) => Val::Str(format!("{}{}", v.to_string_js(), r.to_string_js())),
-                    _ => Val::Num(val_num(&v) + val_num(&r)),
-                };
-            } else if self.eat("-") {
-                let r = self.parse_mul()?;
-                v = Val::Num(val_num(&v) - val_num(&r));
-            } else { break; }
-        }
-        Ok(v)
-    }
-    fn parse_mul(&mut self) -> Result<Val, String> {
-        let mut v = self.parse_unary()?;
-        loop {
-            if self.eat("*") { let r = self.parse_unary()?; v = Val::Num(val_num(&v) * val_num(&r)); }
-            else if self.eat("/") { let r = self.parse_unary()?; v = Val::Num(val_num(&v) / val_num(&r)); }
-            else if self.eat("%") { let r = self.parse_unary()?; v = Val::Num(val_num(&v) % val_num(&r)); }
-            else { break; }
-        }
-        Ok(v)
-    }
-    fn parse_unary(&mut self) -> Result<Val, String> {
-        if self.eat("!") { return Ok(Val::Bool(!self.parse_unary()?.truthy())); }
-        if self.eat("-") { return Ok(Val::Num(-val_num(&self.parse_unary()?))); }
-        if self.eat("await") { return self.parse_unary(); }
-        self.parse_postfix()
-    }
-    fn parse_postfix(&mut self) -> Result<Val, String> {
-        let mut v = self.parse_primary()?;
-        loop {
-            // 方法调用 .includes/.startsWith/.endsWith/.toString/.length
-            let save = self.pos;
-            if self.eat(".") || self.eat("?.") {
-                let name = self.parse_ident()?;
-                match name.as_str() {
-                    "length" => {
-                        v = Val::Num(match &v {
-                            Val::Str(s) => s.chars().count() as f64,
-                            Val::Arr(a) => a.len() as f64,
-                            _ => return Err("length 仅支持字符串/数组".into()),
-                        });
-                        continue;
-                    }
-                    "includes" | "startsWith" | "endsWith" | "toString" | "trim" | "toLowerCase" | "toUpperCase" => {
-                        self.expect("(")?;
-                        let arg = if self.peek() == Some(')') { Val::Null } else { self.parse_ternary()? };
-                        self.expect(")")?;
-                        v = match name.as_str() {
-                            "includes" => Val::Bool(match &v {
-                                Val::Arr(a) => a.iter().any(|x| val_eq(x, &arg)),
-                                Val::Str(s) => s.contains(&arg.to_string_js()),
-                                _ => false,
-                            }),
-                            "startsWith" => Val::Bool(v.to_string_js().starts_with(&arg.to_string_js())),
-                            "endsWith" => Val::Bool(v.to_string_js().ends_with(&arg.to_string_js())),
-                            "trim" => Val::Str(v.to_string_js().trim().to_string()),
-                            "toLowerCase" => Val::Str(v.to_string_js().to_lowercase()),
-                            "toUpperCase" => Val::Str(v.to_string_js().to_uppercase()),
-                            _ => Val::Str(v.to_string_js()),
-                        };
-                        continue;
-                    }
-                    _ => { self.pos = save; break; }
-                }
-            } else { break; }
-        }
-        Ok(v)
-    }
-    fn parse_ident(&mut self) -> Result<String, String> {
-        self.skip_ws();
-        let start = self.pos;
-        while self.pos < self.chars.len()
-            && (self.chars[self.pos].is_alphanumeric() || self.chars[self.pos] == '_' || self.chars[self.pos] == '$') {
-            self.pos += 1;
-        }
-        if start == self.pos { return Err(format!("期望标识符，位置 {}", self.pos)); }
-        Ok(self.chars[start..self.pos].iter().collect())
-    }
-    fn parse_string(&mut self, quote: char) -> Result<Val, String> {
-        // 当前字符为引号
-        self.pos += 1;
-        let mut out = String::new();
-        while self.pos < self.chars.len() {
-            let c = self.chars[self.pos];
-            if c == '\\' && self.pos + 1 < self.chars.len() {
-                let n = self.chars[self.pos + 1];
-                out.push(match n { 'n' => '\n', 't' => '\t', 'r' => '\r', other => other });
-                self.pos += 2;
-                continue;
-            }
-            if quote == '`' && c == '$' && self.chars.get(self.pos + 1) == Some(&'{') {
-                self.pos += 2;
-                let v = self.parse_ternary()?;
-                self.expect("}")?;
-                out.push_str(&v.to_string_js());
-                continue;
-            }
-            if c == quote { self.pos += 1; return Ok(Val::Str(out)); }
-            out.push(c);
-            self.pos += 1;
-        }
-        Err("字符串未闭合".into())
-    }
-    fn parse_primary(&mut self) -> Result<Val, String> {
-        self.skip_ws();
-        let Some(c) = self.chars.get(self.pos).copied() else { return Err("表达式意外结束".into()) };
-        if c == '(' {
-            self.pos += 1;
-            let v = self.parse_ternary()?;
-            self.expect(")")?;
-            return Ok(v);
-        }
-        if c == '[' {
-            self.pos += 1;
-            let mut items = Vec::new();
-            if self.peek() != Some(']') {
-                loop {
-                    items.push(self.parse_ternary()?);
-                    if !self.eat(",") { break; }
-                }
-            }
-            self.expect("]")?;
-            return Ok(Val::Arr(items));
-        }
-        if c == '\'' || c == '"' || c == '`' {
-            return self.parse_string(c);
-        }
-        if c.is_ascii_digit() || (c == '.' && self.chars.get(self.pos + 1).map(|x| x.is_ascii_digit()).unwrap_or(false)) {
-            let start = self.pos;
-            while self.pos < self.chars.len()
-                && (self.chars[self.pos].is_ascii_digit() || self.chars[self.pos] == '.') {
-                self.pos += 1;
-            }
-            let s: String = self.chars[start..self.pos].iter().collect();
-            return s.parse::<f64>().map(Val::Num).map_err(|_| format!("数字解析失败: {s}"));
-        }
-        if c == '/' {
-            return Err("正则字面量不在 kitt Rust 子集内".into());
-        }
-        // 标识符路径 / 特殊函数
-        let first = self.parse_ident()?;
-        if first == "dayjs" {
-            self.expect("(")?; self.expect(")")?;
-            self.expect(".")?;
-            let m = self.parse_ident()?;
-            self.expect("(")?; self.expect(")")?;
-            let tz = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
-            let now = chrono::Utc::now().with_timezone(&tz);
-            use chrono::{Datelike, Timelike};
-            return Ok(Val::Num(match m.as_str() {
-                "day" => now.weekday().num_days_from_sunday() as f64,
-                "hour" => now.hour() as f64,
-                "minute" => now.minute() as f64,
-                "date" => now.day() as f64,
-                "month" => (now.month() - 1) as f64,
-                "year" => now.year() as f64,
-                _ => return Err(format!("dayjs().{m}() 不在子集内")),
-            }));
-        }
-        if first == "Date" {
-            self.expect(".")?;
-            let m = self.parse_ident()?;
-            if m == "now" {
-                self.expect("(")?; self.expect(")")?;
-                return Ok(Val::Num(now_ms() as f64));
-            }
-            return Err(format!("Date.{m} 不在子集内"));
-        }
-        if first == "formatEntity" {
-            // (await formatEntity(msg.sender)).display 的内层；display 在 postfix 外处理不了，
-            // 这里直接返回展示字符串，.display 由调用方剥离（见 eval_expr 预处理）
-            self.expect("(")?;
-            let _ = self.parse_ternary()?;
-            self.expect(")")?;
-            return Ok(Val::Str(format!("{} <a href=\"tg://user?id={}\">{}</a>",
-                esc(&self.env.sender_name), self.env.sender_id, self.env.sender_id)));
-        }
-        let mut path = vec![first];
-        loop {
-            let save = self.pos;
-            if self.eat("?.") || self.eat(".") {
-                match self.parse_ident() {
-                    Ok(name) => {
-                        // 方法名交给 postfix
-                        if ["includes", "startsWith", "endsWith", "toString", "length", "trim", "toLowerCase", "toUpperCase"].contains(&name.as_str()) {
-                            self.pos = save;
-                            break;
-                        }
-                        path.push(name);
-                    }
-                    Err(_) => { self.pos = save; break; }
-                }
-            } else { break; }
-        }
-        self.env.lookup(&path)
-    }
-}
-fn val_eq(a: &Val, b: &Val) -> bool {
-    match (a, b) {
-        (Val::Num(x), Val::Str(s)) | (Val::Str(s), Val::Num(x)) => s.parse::<f64>().map(|y| *x == y).unwrap_or(false),
-        _ => a == b,
-    }
-}
-fn val_num(v: &Val) -> f64 {
-    match v {
-        Val::Num(n) => *n,
-        Val::Bool(b) => if *b { 1.0 } else { 0.0 },
-        Val::Str(s) => s.parse().unwrap_or(f64::NAN),
-        _ => f64::NAN,
-    }
-}
-fn eval_expr(src: &str, env: &KittEnv) -> Result<Val, String> {
-    let mut s = src.trim().trim_end_matches(';').trim().to_string();
-    if let Some(rest) = s.strip_prefix("return ") { s = rest.trim().to_string(); }
-    // (await formatEntity(x)).display -> formatEntity(x)
-    s = s.replace("(await formatEntity(", "formatEntity(").replace(")).display", ")");
-    ExprParser::new(&s, env).parse()
+    Ok(json!({
+        "id": id_out,
+        "entity": entity.unwrap_or(Value::Null),
+        "display": parts.join(" ").trim(),
+    }))
 }
 
-/// 按分号切语句（尊重引号/模板/括号层级）
-fn split_stmts(src: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut quote: Option<char> = None;
-    let mut depth = 0i32;
-    let mut chars = src.chars().peekable();
-    while let Some(c) = chars.next() {
-        if let Some(q) = quote {
-            cur.push(c);
-            if c == '\\' { if let Some(n) = chars.next() { cur.push(n); } }
-            else if c == q { quote = None; }
-            continue;
-        }
-        match c {
-            '\'' | '"' | '`' => { quote = Some(c); cur.push(c); }
-            '(' | '[' | '{' => { depth += 1; cur.push(c); }
-            ')' | ']' | '}' => { depth -= 1; cur.push(c); }
-            ';' if depth <= 0 => { out.push(std::mem::take(&mut cur)); }
-            _ => cur.push(c),
-        }
-    }
-    if !cur.trim().is_empty() { out.push(cur); }
-    out.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+struct KittHostImpl {
+    ctx: Ctx,
+    msg: Message,
 }
 
-/// 提取 call(...) 的第一个参数原文（对象字面量取 message/text 字段表达式）
-fn first_arg(stmt: &str) -> Option<String> {
-    let open = stmt.find('(')?;
-    let mut depth = 0i32;
-    let mut quote: Option<char> = None;
-    let mut chars = stmt[open..].char_indices();
-    let mut end = None;
-    while let Some((i, c)) = chars.next() {
-        if let Some(q) = quote {
-            if c == '\\' { let _ = chars.next(); }
-            else if c == q { quote = None; }
-            continue;
-        }
-        match c {
-            '\'' | '"' | '`' => quote = Some(c),
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => { depth -= 1; if depth == 0 { end = Some(open + i); break; } }
-            _ => {}
-        }
-    }
-    let inner = &stmt[open + 1..end?];
-    let inner = inner.trim();
-    if inner.starts_with('{') {
-        for key in ["message:", "text:"] {
-            if let Some(pos) = inner.find(key) {
-                let rest = inner[pos + key.len()..].trim();
-                // 取到顶层逗号或结尾 }
-                let mut d = 0i32;
-                let mut q: Option<char> = None;
-                for (i, c) in rest.char_indices() {
-                    if let Some(qq) = q {
-                        if c == qq { q = None; }
-                        continue;
-                    }
-                    match c {
-                        '\'' | '"' | '`' => q = Some(c),
-                        '(' | '[' | '{' => d += 1,
-                        ')' | ']' => d -= 1,
-                        '}' if d == 0 => return Some(rest[..i].trim().to_string()),
-                        ',' if d == 0 => return Some(rest[..i].trim().to_string()),
-                        _ => {}
-                    }
-                }
-                return Some(rest.trim_end_matches('}').trim().to_string());
+#[async_trait]
+impl crate::kitt_js::KittHost for KittHostImpl {
+    async fn call(&self, op: &str, arg: Value) -> Result<Value, String> {
+        let ctx = &self.ctx;
+        let msg = &self.msg;
+        match op {
+            "msg.reply" => {
+                let sent = msg.reply(kitt_input_message(&arg)).await
+                    .map_err(|e| e.to_string())?;
+                Ok(msg_json(&sent))
             }
-        }
-        return None;
-    }
-    // 顶层逗号前
-    let mut d = 0i32;
-    let mut q: Option<char> = None;
-    for (i, c) in inner.char_indices() {
-        if let Some(qq) = q { if c == qq { q = None; } continue; }
-        match c {
-            '\'' | '"' | '`' => q = Some(c),
-            '(' | '[' | '{' => d += 1,
-            ')' | ']' | '}' => d -= 1,
-            ',' if d == 0 => return Some(inner[..i].trim().to_string()),
-            _ => {}
-        }
-    }
-    Some(inner.to_string())
-}
-
-async fn kitt_exec_action(ctx: &Ctx, msg: &Message, env: &KittEnv, action: &str) -> Result<(), String> {
-    for raw in split_stmts(action) {
-        let mut stmt = raw.trim().to_string();
-        // try { ... } catch (e) {} 剥壳（内部失败忽略，与原版语义一致）
-        let mut ignore_err = false;
-        if stmt.starts_with("try") {
-            if let (Some(a), Some(b)) = (stmt.find('{'), stmt.rfind('}')) {
-                // 取第一个 {...} 块
-                let mut d = 0i32;
-                let mut end = b;
-                for (i, c) in stmt[a..].char_indices() {
-                    match c { '{' => d += 1, '}' => { d -= 1; if d == 0 { end = a + i; break; } } _ => {} }
-                }
-                stmt = stmt[a + 1..end].trim().to_string();
-                ignore_err = true;
-                // 块内可能多语句，递归
-                let r = Box::pin(kitt_exec_action(ctx, msg, env, &stmt)).await;
-                if r.is_err() && !ignore_err { return r; }
-                continue;
+            "msg.respond" => {
+                let sent = msg.respond(kitt_input_message(&arg)).await
+                    .map_err(|e| e.to_string())?;
+                Ok(msg_json(&sent))
             }
-        }
-        let s = stmt.trim_start_matches("await ").trim();
-        let result: Result<(), String> = async {
-            if s.starts_with("msg.reply") || s.starts_with("msg.respond") {
-                let arg = first_arg(s).ok_or("msg.reply 参数解析失败")?;
-                let text = eval_expr(&arg, env)?.to_string_js();
-                msg.reply(text.as_str()).await.map_err(|e| e.to_string())?;
-            } else if s.starts_with("msg.edit") {
-                let arg = first_arg(s).ok_or("msg.edit 参数解析失败")?;
-                let text = eval_expr(&arg, env)?.to_string_js();
-                msg.edit(text.as_str()).await.map_err(|e| e.to_string())?;
-            } else if s.starts_with("msg.delete") {
+            "msg.edit" => {
+                msg.edit(kitt_input_message(&arg)).await.map_err(|e| e.to_string())?;
+                Ok(json!(true))
+            }
+            "msg.delete" => {
                 msg.delete().await.map_err(|e| e.to_string())?;
-            } else if s.starts_with("run(") || s.starts_with("run (") {
-                let arg = first_arg(s).ok_or("run 参数解析失败")?;
-                let text = eval_expr(&arg, env)?.to_string_js();
-                send_own(ctx, msg, &text).await.map_err(|e| e.to_string())?;
-            } else if s.starts_with("sleep(") {
-                let arg = first_arg(s).ok_or("sleep 参数解析失败")?;
-                let ms = val_num(&eval_expr(&arg, env)?).max(0.0) as u64;
-                tokio::time::sleep(std::time::Duration::from_millis(ms.min(60_000))).await;
-            } else if s.is_empty() {
-            } else {
-                return Err(format!("不支持的执行语句（kitt Rust 子集）: {}", &s[..s.len().min(80)]));
+                Ok(json!(true))
             }
-            Ok(())
-        }.await;
-        if let Err(e) = result {
-            if !ignore_err { return Err(e); }
+            "msg.pin" => { msg.pin().await.map_err(|e| e.to_string())?; Ok(json!(true)) }
+            "msg.unpin" => { msg.unpin().await.map_err(|e| e.to_string())?; Ok(json!(true)) }
+            "msg.markAsRead" => {
+                msg.mark_as_read().await.map_err(|e| e.to_string())?;
+                Ok(json!(true))
+            }
+            "client.sendMessage" => {
+                let target = arg.get("peer").cloned().unwrap_or(Value::Null);
+                let pref = kitt_resolve_peer(ctx, msg, &target).await?;
+                let sent = ctx.client.send_message(pref, kitt_input_message(&arg)).await
+                    .map_err(|e| e.to_string())?;
+                Ok(msg_json(&sent))
+            }
+            "client.getEntity" => {
+                let target = arg.get("target").cloned().unwrap_or(Value::Null);
+                let pref = kitt_resolve_peer(ctx, msg, &target).await?;
+                let peer = ctx.client.resolve_peer(pref).await
+                    .map_err(|e| format!("无法获取 entity: {e}"))?;
+                Ok(entity_json(&peer))
+            }
+            "client.getMe" => {
+                let me = ctx.client.get_me().await.map_err(|e| e.to_string())?;
+                Ok(entity_json(&Peer::User(me)))
+            }
+            "run" => {
+                // 与旧子集一致：以主人身份在同一对话重发，核心按主人 ID 分发命令。
+                let text = arg.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                send_own(ctx, msg, text).await.map_err(|e| e.to_string())?;
+                Ok(json!(true))
+            }
+            "formatEntity" => kitt_format_entity(ctx, msg, &arg).await,
+            "http" => kitt_http(ctx, &arg).await,
+            _ => Err(format!("不支持的 kitt 宿主操作: {op}")),
         }
     }
-    Ok(())
+}
+
+/// axios/fetch 的 http 通道：reqwest 执行，响应体上限 4MiB。
+async fn kitt_http(ctx: &Ctx, arg: &Value) -> Result<Value, String> {
+    use base64::Engine as _;
+    let method = arg.get("method").and_then(|v| v.as_str()).unwrap_or("GET");
+    let url = arg.get("url").and_then(|v| v.as_str()).unwrap_or("");
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(format!("axios: 不支持的 URL: {url}"));
+    }
+    let method = reqwest::Method::from_bytes(method.as_bytes())
+        .map_err(|_| format!("axios: 不支持的方法: {method}"))?;
+    let mut req = ctx.http.request(method, url);
+    if let Some(headers) = arg.get("headers").and_then(|v| v.as_object()) {
+        for (k, v) in headers {
+            if let Some(v) = v.as_str() {
+                req = req.header(k.as_str(), v);
+            }
+        }
+    }
+    if let Some(data) = arg.get("data").and_then(|v| v.as_str()) {
+        req = req.body(data.to_string());
+    }
+    let timeout_ms = arg.get("timeoutMs").and_then(|v| v.as_u64()).unwrap_or(0);
+    if timeout_ms > 0 {
+        req = req.timeout(std::time::Duration::from_millis(timeout_ms.min(120_000)));
+    }
+    let resp = req.send().await.map_err(|e| format!("axios: 请求失败: {e}"))?;
+    let status = resp.status();
+    let mut headers = serde_json::Map::new();
+    for (k, v) in resp.headers() {
+        if let Ok(v) = v.to_str() {
+            headers.insert(k.as_str().to_lowercase(), json!(v));
+        }
+    }
+    let bytes = resp.bytes().await.map_err(|e| format!("axios: 读取响应失败: {e}"))?;
+    if bytes.len() > 4 * 1024 * 1024 {
+        return Err("axios: 响应体超过 4MiB 上限".to_string());
+    }
+    Ok(json!({
+        "status": status.as_u16(),
+        "statusText": status.canonical_reason().unwrap_or(""),
+        "headers": headers,
+        "data": String::from_utf8_lossy(&bytes),
+        "dataBase64": base64::engine::general_purpose::STANDARD.encode(&bytes),
+    }))
 }
 
 struct Kitt;
 #[async_trait]
 impl Plugin for Kitt {
     fn name(&self) -> &'static str { "kitt" }
-    fn desc(&self) -> &'static str { "K.I.T.T 高级触发器：JS 匹配 -> 执行（Rust 子集）" }
+    fn desc(&self) -> &'static str { "K.I.T.T 高级触发器：JS 匹配 -> 执行" }
     fn commands(&self) -> &'static [&'static str] { &["kitt"] }
     fn builtin(&self) -> bool { true }
     fn help(&self) -> String {
-        ".kitt add [备注] - 添加任务（新任务默认禁用；三行式：备注/匹配逻辑/执行逻辑）\n.kitt ls [-v] - 列出任务\n.kitt rm [id] - 移除\n.kitt on [id] - 启用\n.kitt off [id] - 禁用\n注：Rust 版 JS 为表达式子集（msg.text/sender.username/chatId、includes/startsWith、dayjs().day()、&&/||/=== 等；执行支持 msg.reply/edit/delete、run、sleep、formatEntity），子集外语法明确报错跳过".into()
+        ".kitt add [备注] - 添加任务（新任务默认禁用；三行式：备注/匹配逻辑/执行逻辑）\n.kitt ls [-v] - 列出任务\n.kitt rm [id] - 移除\n.kitt on [id] - 启用\n.kitt off [id] - 禁用\n匹配/执行均为 JavaScript（async 函数体，可 return/await；可用 msg/chat/sender/reply/client/_/axios/formatEntity/sleep/dayjs/run/Api/isEdited；沙箱无 fs/process，匹配 10s/执行 60s 超时）".into()
     }
     async fn on_command(&self, ctx: &Ctx, cmd: Cmd<'_>) -> anyhow::Result<()> {
         if !builtin_enabled(ctx, "kitt") { return Ok(()); }
@@ -1222,23 +1193,30 @@ impl Plugin for Kitt {
         let db = ctx.store.get(KITT_CFG);
         let tasks = get_arr(&db, "tasks");
         if tasks.is_empty() { return Ok(()); }
-        let mut env = KittEnv::from_msg(msg);
-        if msg.reply_to_message_id().is_some() {
-            env.reply_text = get_reply_msg(ctx, msg).await.map(|m| m.text().to_string());
-        }
+        let input = kitt_input(ctx, msg).await;
+        let host: Arc<dyn crate::kitt_js::KittHost> = Arc::new(KittHostImpl {
+            ctx: ctx.clone(),
+            msg: msg.clone(),
+        });
         for t in &tasks {
             if t.get("status").and_then(|v| v.as_str()) == Some("0") { continue; }
             let id = t.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let remark = t.get("remark").and_then(|v| v.as_str()).unwrap_or("");
             let match_src = t.get("match").and_then(|v| v.as_str()).unwrap_or("");
             let action_src = t.get("action").and_then(|v| v.as_str()).unwrap_or("");
-            match eval_expr(match_src, &env) {
-                Ok(v) if v.truthy() => {
-                    if let Err(e) = kitt_exec_action(ctx, msg, &env, action_src).await {
-                        eprintln!("[KITT] 任务 {id} 执行时出错: {e}");
+            match crate::kitt_js::run_kitt_js(
+                host.clone(), &input, match_src, &crate::kitt_js::KittLimits::match_phase(),
+            ).await {
+                Ok(out) if out.truthy => {
+                    eprintln!("[KITT] 任务 {id} {remark} 匹配成功");
+                    if let Err(e) = crate::kitt_js::run_kitt_js(
+                        host.clone(), &input, action_src, &crate::kitt_js::KittLimits::action_phase(),
+                    ).await {
+                        eprintln!("[KITT] 任务 {id} {remark} 执行时出错: {e}");
                     }
                 }
                 Ok(_) => {}
-                Err(e) => eprintln!("[KITT] 任务 {id} 匹配时出错: {e}"),
+                Err(e) => eprintln!("[KITT] 任务 {id} {remark} 匹配时出错: {e}"),
             }
         }
         Ok(())
@@ -2123,6 +2101,672 @@ impl Plugin for Sure {
 }
 
 // ───────────────────────── switch ─────────────────────────
+// Rust(grammers) → TypeScript(teleproto) 真实切换，对齐旧版语义
+// (src/plugin/switch.ts + versionSwitch{State,Paths,Progress,Controller}.ts)：
+// 状态目录 ~/.musegram-switch（state.json/progress.json/in-progress.lock/
+// controller.log，schema 与旧版一致，target="teleproto"，TS 版上线后由其
+// runtimeManager 读 pendingNotification 编辑本条消息报完成）；TS 版目录按
+// 旧版 flat 布局解析（env MUSEGRAM_TELEPROTO_ROOT → paths.json 缓存 →
+// 同级 Musegram/musegram/musegram-classic → /root/musegram，生产布局）；
+// 启动方式与旧 pm2StartEdition 一致（pm2 名 musegram、cwd=TS 根、
+// bash -lc 'exec node scripts/run-tsx.cjs ./src/index.ts'、512M、
+// restart-delay 5000、NODE_OPTIONS 清 V8 调优）。
+// 单活（AUTH_KEY_DUPLICATED 防护）：切换由 setsid/systemd-run 脱离本进程
+// 树的延迟脚本执行——先停 Rust 的托管（systemd unit / pm2 进程 / 本进程
+// 本身）并等 pid 真死，才 pm2 拉起 TS；停不掉则中止、绝不双开；TS 起不
+// 来（60s 未 online）则停 TS 并回滚拉起 Rust。session 注入顺序：
+// grammers sqlite 反转 StringSession（当前 auth key，最权威）→ Rust
+// config.json.session → TS config.json 已有 session；都没有则拒绝切换。
+
+fn sw_home() -> PathBuf {
+    if let Ok(v) = std::env::var("MUSEGRAM_SWITCH_HOME") {
+        if !v.trim().is_empty() { return PathBuf::from(v.trim()); }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/root".into());
+    PathBuf::from(home).join(".musegram-switch")
+}
+fn sw_atomic_write(path: &Path, content: &str, mode: u32) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    std::fs::write(&tmp, content)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode));
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+fn sw_read_json(path: &Path) -> Option<Value> {
+    std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok())
+}
+fn sw_default_state() -> Value {
+    json!({
+        "schemaVersion": 1, "activeVersion": null,
+        "sessions": {"teleproto": {"kind": "native"}, "mtcute": {"kind": "native"}},
+        "pendingTransaction": null, "pendingLogin": null,
+        "pendingNotification": null, "stagedSecrets": {}
+    })
+}
+fn sw_load_state(home: &Path) -> Value {
+    let mut v = sw_read_json(&home.join("state.json")).unwrap_or_else(sw_default_state);
+    if !v.is_object() { v = sw_default_state(); }
+    let d = sw_default_state();
+    let o = v.as_object_mut().unwrap();
+    for (k, dv) in d.as_object().unwrap() {
+        o.entry(k.clone()).or_insert_with(|| dv.clone());
+    }
+    // 旧版 isState 只认 teleproto/mtcute；Rust 不在枚举内，activeVersion
+    // 写 null（TS 侧 loadSwitchState 不会因我们写 "rust" 而抛错）。
+    if !matches!(o.get("activeVersion"), Some(Value::Null))
+        && !matches!(o.get("activeVersion").and_then(|x| x.as_str()),
+                     Some("teleproto") | Some("mtcute"))
+    {
+        o.insert("activeVersion".into(), Value::Null);
+    }
+    v
+}
+fn sw_is_teleproto_repo(dir: &Path) -> bool {
+    // 对齐 detectEdition：package.json + scripts/run-tsx.cjs + teleproto 依赖
+    if !dir.join("scripts/run-tsx.cjs").is_file() { return false; }
+    let Some(pkg) = sw_read_json(&dir.join("package.json")) else { return false };
+    let has = |k: &str| pkg.get(k).and_then(|d| d.get("teleproto")).is_some();
+    has("dependencies") || has("devDependencies")
+}
+fn sw_has_node_modules(dir: &Path) -> bool {
+    // 对齐 hasUsableNodeModules：至少一个真实包目录
+    let Ok(rd) = std::fs::read_dir(dir.join("node_modules")) else { return false };
+    rd.flatten().any(|e| {
+        let n = e.file_name().to_string_lossy().to_string();
+        !n.starts_with('.') && e.path().is_dir()
+    })
+}
+fn sw_resolve_ts_root(ctx: &Ctx) -> Result<PathBuf, String> {
+    if let Ok(v) = std::env::var("MUSEGRAM_TELEPROTO_ROOT") {
+        let v = v.trim().to_string();
+        if !v.is_empty() {
+            let p = PathBuf::from(&v);
+            if sw_is_teleproto_repo(&p) { return Ok(p); }
+            return Err(format!("MUSEGRAM_TELEPROTO_ROOT={v} 不是有效的 teleproto 仓库"));
+        }
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(cached) = sw_read_json(&sw_home().join("paths.json"))
+        .and_then(|v| v.get("teleproto").and_then(|x| x.as_str()).map(|s| s.to_string()))
+    {
+        candidates.push(PathBuf::from(cached));
+    }
+    candidates.push(ctx.root.clone()); // Rust 二进制与 TS 同目录（生产 /root/musegram）
+    if let Some(parent) = ctx.root.parent() {
+        for n in ["Musegram", "musegram", "musegram-classic", "musegram-teleproto"] {
+            candidates.push(parent.join(n));
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        candidates.push(PathBuf::from(&home).join("musegram"));
+        candidates.push(PathBuf::from(&home).join("Musegram"));
+    }
+    candidates.push(PathBuf::from("/root/musegram"));
+    candidates.push(PathBuf::from("/root/Musegram"));
+    let mut seen: Vec<PathBuf> = Vec::new();
+    for c in candidates {
+        let key = c.canonicalize().unwrap_or_else(|_| c.clone());
+        if seen.contains(&key) { continue; }
+        seen.push(key);
+        if sw_is_teleproto_repo(&c) { return Ok(c); }
+    }
+    Err("未找到 TypeScript(teleproto) 版目录（查过 MUSEGRAM_TELEPROTO_ROOT、\
+         ~/.musegram-switch/paths.json、当前目录及同级 Musegram/musegram/\
+         musegram-classic、/root/musegram）；请先部署 TS 版或设置 \
+         MUSEGRAM_TELEPROTO_ROOT".into())
+}
+fn sw_config_session(dir: &Path) -> Option<String> {
+    sw_read_json(&dir.join("config.json"))
+        .and_then(|v| v.get("session").and_then(|s| s.as_str()).map(|s| s.trim().to_string()))
+        .filter(|s| s.len() > 10)
+}
+/// grammers musegram.session(sqlite) → teleproto StringSession（GramJS 布局：
+/// "1"+b64(dc:u8‖addr_len:i16be‖addr‖port:i16be‖auth_key:256)）。
+/// 无 rusqlite 依赖，经 python3 sqlite3 内省表结构找 256 字节 auth_key
+/// （与 remote_a/b 的 sqlite 先例同法）；key 只经管道回本进程，不落日志。
+async fn sw_session_from_sqlite(ctx: &Ctx) -> Option<String> {
+    let db = ctx.root.join("musegram.session");
+    if !db.is_file() || !sw_which("python3") { return None; }
+    let script = r#"
+import sqlite3,sys,json
+con=sqlite3.connect('file:%s?mode=ro'%sys.argv[1],uri=True)
+tables=[r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+home=None; found=[]
+for t in tables:
+    cols=[r[1] for r in con.execute('PRAGMA table_info("%s")'%t)]
+    try: rows=con.execute('SELECT * FROM "%s" LIMIT 64'%t).fetchall()
+    except Exception: continue
+    for row in rows:
+        d=dict(zip(cols,row))
+        for k,v in d.items():
+            if k.lower() in ('home_dc','home_dc_id') and isinstance(v,int): home=v
+        for k,v in d.items():
+            if isinstance(v,(bytes,bytearray)) and len(v)==256:
+                dc=None; ip=None
+                for kk,vv in d.items():
+                    if kk.lower() in ('dc_id','dc','id') and isinstance(vv,int) and 1<=vv<=5: dc=vv
+                    if isinstance(vv,str) and vv.count('.')==3 and all(p.isdigit() for p in vv.split('.')): ip=vv
+                found.append({'dc':dc,'ip':ip,'key':bytes(v).hex()})
+pick=None
+for f in found:
+    if home is not None and f['dc']==home: pick=f;break
+if pick is None and found: pick=found[0]
+if pick:
+    if pick['dc'] is None: pick['dc']=home
+    print(json.dumps(pick))
+"#;
+    let out = tokio::process::Command::new("python3")
+        .args(["-c", script]).arg(&db).output().await.ok()?;
+    if !out.status.success() { return None; }
+    let v: Value = serde_json::from_slice(&out.stdout).ok()?;
+    let dc = v.get("dc").and_then(|x| x.as_i64())?;
+    if !(1..=5).contains(&dc) { return None; }
+    let key_hex = v.get("key").and_then(|x| x.as_str())?;
+    let key: Vec<u8> = (0..key_hex.len()).step_by(2)
+        .filter_map(|i| u8::from_str_radix(key_hex.get(i..i + 2)?, 16).ok()).collect();
+    if key.len() != 256 { return None; }
+    let ip = v.get("ip").and_then(|x| x.as_str()).map(|s| s.to_string())
+        .unwrap_or_else(|| match dc {
+            1 => "149.154.175.53", 2 => "149.154.167.51", 3 => "149.154.175.100",
+            4 => "149.154.167.91", _ => "91.108.56.130",
+        }.into());
+    let mut raw: Vec<u8> = vec![dc as u8];
+    raw.extend_from_slice(&(ip.len() as i16).to_be_bytes());
+    raw.extend_from_slice(ip.as_bytes());
+    raw.extend_from_slice(&443i16.to_be_bytes());
+    raw.extend_from_slice(&key);
+    use base64::Engine as _;
+    Some(format!("1{}", base64::engine::general_purpose::STANDARD.encode(raw)))
+}
+fn sw_which(prog: &str) -> bool {
+    if prog.contains('/') { return Path::new(prog).exists(); }
+    std::env::var_os("PATH").map(|p| std::env::split_paths(&p)
+        .any(|d| d.join(prog).is_file())).unwrap_or(false)
+}
+async fn sw_run(prog: &str, args: &[&str], secs: u64) -> Option<(i32, String)> {
+    let out = tokio::time::timeout(std::time::Duration::from_secs(secs),
+        tokio::process::Command::new(prog).args(args).output()).await.ok()?.ok()?;
+    Some((out.status.code().unwrap_or(-1),
+          String::from_utf8_lossy(&out.stdout).to_string()))
+}
+async fn sw_pm2_list() -> Vec<Value> {
+    if !sw_which("pm2") { return Vec::new(); }
+    match sw_run("pm2", &["jlist"], 15).await {
+        Some((0, out)) => {
+            let start = out.find('[').unwrap_or(0);
+            serde_json::from_str::<Value>(&out[start..]).ok()
+                .and_then(|v| v.as_array().cloned()).unwrap_or_default()
+        }
+        _ => Vec::new(),
+    }
+}
+fn sw_pm2_field<'a>(p: &'a Value, k: &str) -> &'a str {
+    p.get("pm2_env").and_then(|e| e.get(k)).and_then(|v| v.as_str()).unwrap_or("")
+}
+fn sw_pm2_online(p: &Value) -> bool {
+    sw_pm2_field(p, "status") == "online"
+        && p.get("pid").and_then(|v| v.as_i64()).unwrap_or(0) > 0
+}
+fn sw_in_progress(home: &Path) -> bool {
+    // 对齐 isSwitchInProgress：lock 或未完成 progress 在 40 分钟内
+    let fresh = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok()
+        .and_then(|t| t.elapsed().ok())
+        .map(|e| e.as_secs() < 40 * 60).unwrap_or(false);
+    if fresh(&home.join("in-progress.lock")) { return true; }
+    if let Some(snap) = sw_read_json(&home.join("progress.json")) {
+        let done = snap.get("done").and_then(|v| v.as_bool()).unwrap_or(false);
+        let failed = snap.get("failed").and_then(|v| v.as_bool()).unwrap_or(false);
+        if !done && !failed && fresh(&home.join("progress.json")) { return true; }
+    }
+    false
+}
+fn sw_progress_text(phase: &str) -> (String, bool, bool) {
+    // (text, done, failed)；步骤与旧版 DEFAULT_SWITCH_STEPS 同序子集
+    let steps: [(&str, &str); 6] = [
+        ("layout", "准备目标版本（下载/依赖）"), ("convert", "转换 session（无需重新登录）"),
+        ("configs", "合并插件配置"), ("stop", "停止当前版本"),
+        ("start", "启动目标版本"), ("ready", "等待目标版本上线"),
+    ];
+    let cur = match phase {
+        "prepare" => 0, "stop" => 3, "start" => 4, "ready" => 5,
+        "done" => 6, "failed" => 4, _ => 0,
+    };
+    let mut lines = vec![
+        if phase == "failed" { "❌ 切换失败".to_string() } else { "🔄 正在切换".into() },
+        String::new(),
+        "🦀 Musegram (Rust/grammers)  →  🟦 Musegram (TypeScript/teleproto)".into(),
+        String::new(),
+    ];
+    for (i, (_, title)) in steps.iter().enumerate() {
+        let icon = if phase == "done" || i < cur { "✅" }
+            else if i == cur && phase == "failed" { "❌" }
+            else if i == cur { "⏳" } else { "⬜" };
+        lines.push(format!("{icon} {title}"));
+    }
+    match phase {
+        "done" => lines.push("\n目标版本已上线，正在完成最终通知…".into()),
+        "failed" => lines.push("\n错误：切换未完成，已尝试回滚 Rust 版；详情见 ~/.musegram-switch/controller.log".into()),
+        _ => lines.push("\n进度实时更新；完成后本条消息会显示结果。".into()),
+    }
+    (lines.join("\n"), phase == "done", phase == "failed")
+}
+fn sw_write_progress(home: &Path, phase: &str) -> anyhow::Result<()> {
+    let (text, done, failed) = sw_progress_text(phase);
+    let snap = json!({
+        "source": "teleproto", "target": "teleproto",
+        "steps": [], "failed": failed, "done": done,
+        "text": text, "updatedAt": now_ms(),
+        "rustSource": true, "phase": phase,
+    });
+    sw_atomic_write(&home.join("progress.json"),
+                    &serde_json::to_string_pretty(&snap)?, 0o600)
+}
+fn sw_sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+/// 托管形态：systemd unit / pm2 进程名 / 无托管（手动前台）。
+enum SwSupervision { Systemd(String), Pm2(String), Manual }
+impl SwSupervision {
+    fn label(&self) -> String {
+        match self {
+            SwSupervision::Systemd(u) => format!("systemd unit {u}"),
+            SwSupervision::Pm2(n) => format!("pm2 进程 {n}"),
+            SwSupervision::Manual => "无托管（手动启动）".into(),
+        }
+    }
+}
+async fn sw_detect_supervision(ctx: &Ctx, pm2: &[Value]) -> SwSupervision {
+    let unit = std::env::var("MUSEGRAM_SYSTEMD_UNIT")
+        .unwrap_or_else(|_| "musegram".into());
+    let unit_file = format!("/etc/systemd/system/{unit}.service");
+    let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if std::env::var_os("INVOCATION_ID").is_some() && Path::new(&unit_file).exists() {
+        return SwSupervision::Systemd(unit);
+    }
+    if Path::new(&unit_file).exists() && sw_which("systemctl") {
+        let body = std::fs::read_to_string(&unit_file).unwrap_or_default();
+        let ours = (!exe.is_empty() && body.contains(&exe))
+            || body.contains(&format!("MUSEGRAM_HOME={}", ctx.root.display()))
+            || body.contains(&format!("WorkingDirectory={}", ctx.root.display()));
+        if ours {
+            if let Some((0, out)) = sw_run("systemctl", &["is-active", &unit], 10).await {
+                if out.trim() == "active" { return SwSupervision::Systemd(unit); }
+            }
+        }
+    }
+    let my_pid = std::process::id() as i64;
+    for p in pm2 {
+        if p.get("pid").and_then(|v| v.as_i64()) == Some(my_pid) {
+            if let Some(name) = p.get("name").and_then(|v| v.as_str()) {
+                return SwSupervision::Pm2(name.to_string());
+            }
+        }
+    }
+    if std::env::var_os("pm_id").is_some() {
+        if let Ok(name) = std::env::var("name") {
+            if !name.is_empty() { return SwSupervision::Pm2(name); }
+        }
+    }
+    SwSupervision::Manual
+}
+fn sw_helper_script(
+    home: &Path, ts_root: &Path, ctx: &Ctx, sup: &SwSupervision,
+) -> String {
+    let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| ctx.root.join("musegram").to_string_lossy().to_string());
+    let (stop_rust, rollback_rust) = match sup {
+        SwSupervision::Systemd(u) => (
+            format!("systemctl stop {} || true", sw_sh_quote(u)),
+            format!("systemctl start {} || true", sw_sh_quote(u)),
+        ),
+        SwSupervision::Pm2(n) => (
+            format!("pm2 stop {} >/dev/null 2>&1 || true", sw_sh_quote(n)),
+            format!("pm2 start {} --name musegram-rust --cwd {} >/dev/null 2>&1 || true",
+                    sw_sh_quote(&exe), sw_sh_quote(&ctx.root.to_string_lossy())),
+        ),
+        SwSupervision::Manual => (
+            ":".into(),
+            format!("cd {} && MUSEGRAM_HOME={} setsid {} >>{}/rust-rollback.log 2>&1 < /dev/null &",
+                    sw_sh_quote(&ctx.root.to_string_lossy()),
+                    sw_sh_quote(&ctx.root.to_string_lossy()),
+                    sw_sh_quote(&exe), sw_sh_quote(&home.to_string_lossy())),
+        ),
+    };
+    format!(r#"#!/bin/bash
+# Musegram switch helper: Rust -> TypeScript(teleproto). Generated by .switch go.
+# Single-live: TS is started only after the Rust pid is confirmed dead.
+set -u
+HOME_SW={home}
+TS_ROOT={ts}
+RUST_PID={pid}
+RUST_EXE_NAME={exe_name}
+exec >>"$HOME_SW/controller.log" 2>&1
+echo "==== switch rust -> teleproto @ $(date -Is) helper pid=$$ rust pid=$RUST_PID ===="
+phase() {{ cp "$HOME_SW/phases/$1.json" "$HOME_SW/progress.json" 2>/dev/null || true; }}
+state_set() {{ python3 - "$HOME_SW/state.json" "$1" "$2" <<'PY' 2>/dev/null || true
+import json,sys,os
+p,k,v=sys.argv[1],sys.argv[2],sys.argv[3]
+try: s=json.load(open(p))
+except Exception: s={{}}
+s[k]=None if v=='null' else v
+tmp=p+'.tmp'
+open(tmp,'w').write(json.dumps(s,indent=2)+'\n'); os.chmod(tmp,0o600); os.rename(tmp,p)
+PY
+}}
+cleanup_lock() {{ rm -f "$HOME_SW/in-progress.lock"; }}
+fail() {{
+  echo "[helper] FAIL: $1"
+  phase failed
+  state_set pendingTransaction null
+  state_set pendingNotification null
+  cleanup_lock
+  exit 1
+}}
+sleep 1
+phase stop
+echo "[helper] stopping Rust supervision"
+{stop_rust}
+alive() {{
+  [ -d "/proc/$RUST_PID" ] || return 1
+  # pid reuse guard: cmdline must still look like our binary
+  tr '\0' ' ' < "/proc/$RUST_PID/cmdline" 2>/dev/null | grep -q "$RUST_EXE_NAME" || return 1
+  return 0
+}}
+for i in $(seq 1 30); do alive || break; sleep 1; done
+if alive; then kill -TERM "$RUST_PID" 2>/dev/null || true; fi
+for i in $(seq 1 10); do alive || break; sleep 1; done
+if alive; then kill -KILL "$RUST_PID" 2>/dev/null || true; fi
+for i in $(seq 1 5); do alive || break; sleep 1; done
+if alive; then fail "Rust 进程停不掉，中止切换以防双开（TS 未启动）"; fi
+echo "[helper] Rust pid $RUST_PID dead; starting TS via pm2"
+phase start
+pm2 delete musegram >/dev/null 2>&1 || true
+pm2 delete Musegram >/dev/null 2>&1 || true
+# sanitize NODE_OPTIONS like pm2StartEdition (strip peer V8 tuning)
+NODE_OPTIONS="$(printf '%s' "${{NODE_OPTIONS:-}}" | sed -E 's/--max-old-space-size=[0-9]+//g; s/--max-semi-space-size=[0-9]+//g; s/--localstorage-file=[^ ]+//g')"
+export NODE_OPTIONS
+if ! pm2 start bash --name musegram --cwd "$TS_ROOT" --time --max-memory-restart 512M --restart-delay 5000 -- -lc 'exec node scripts/run-tsx.cjs ./src/index.ts'; then
+  echo "[helper] pm2 start TS failed; rolling back Rust"
+  {rollback_rust}
+  fail "pm2 启动 TS 版失败，已回滚 Rust"
+fi
+phase ready
+online=0
+for i in $(seq 1 30); do
+  sleep 2
+  if pm2 jlist 2>/dev/null | python3 -c 'import json,sys
+try: lst=json.load(sys.stdin)
+except Exception: sys.exit(1)
+sys.exit(0 if any(p.get("name")=="musegram" and p.get("pm2_env",{{}}).get("status")=="online" and p.get("pid",0)>0 for p in lst) else 1)' 2>/dev/null; then
+    online=1; break
+  fi
+done
+if [ "$online" != 1 ]; then
+  echo "[helper] TS not online in 60s; stopping TS and rolling back Rust"
+  pm2 stop musegram >/dev/null 2>&1 || true
+  pm2 delete musegram >/dev/null 2>&1 || true
+  {rollback_rust}
+  fail "TS 版 60s 未上线，已回滚 Rust"
+fi
+echo "[helper] TS online"
+state_set activeVersion teleproto
+state_set pendingTransaction null
+phase done
+cleanup_lock
+echo "[helper] switch complete"
+"#,
+        home = sw_sh_quote(&home.to_string_lossy()),
+        ts = sw_sh_quote(&ts_root.to_string_lossy()),
+        pid = std::process::id(),
+        exe_name = sw_sh_quote(&Path::new(&exe).file_name()
+            .map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "musegram".into())),
+        stop_rust = stop_rust,
+        rollback_rust = rollback_rust,
+    )
+}
+async fn sw_status(ctx: &Ctx, p: &str) -> String {
+    let home = sw_home();
+    let state = sw_load_state(&home);
+    let ts = sw_resolve_ts_root(ctx);
+    let pm2 = sw_pm2_list().await;
+    let sup = sw_detect_supervision(ctx, &pm2).await;
+    let mut lines = vec![
+        "📊 版本状态".to_string(), String::new(),
+        "当前运行： 🦀 Musegram (Rust/grammers)".into(),
+        "另一边： 🟦 Musegram (TypeScript/teleproto)".into(),
+        format!("Rust 目录：{}", ctx.root.display()),
+        format!("Rust 托管：{}（pid {}）", sup.label(), std::process::id()),
+    ];
+    match &ts {
+        Ok(root) => {
+            lines.push(format!("TS 目录：{}", root.display()));
+            lines.push(format!("TS 依赖：{}", if sw_has_node_modules(root) {
+                "node_modules 已就绪" } else { "⚠️ node_modules 缺失/为空，go 会拒绝" }));
+            lines.push(format!("TS session：{}", if sw_config_session(root).is_some() {
+                "config.json 已有" } else { "config.json 无（go 时从 Rust session 注入）" }));
+        }
+        Err(e) => lines.push(format!("TS 目录：❌ {e}")),
+    }
+    lines.push(format!("Rust session：{}",
+        if ctx.root.join("musegram.session").is_file() { "musegram.session 存在" }
+        else if sw_config_session(&ctx.root).is_some() { "config.json 已有" }
+        else { "⚠️ 未找到" }));
+    let musegram_pm2: Vec<String> = pm2.iter()
+        .filter(|x| x.get("name").and_then(|v| v.as_str())
+            .map(|n| n.to_lowercase().contains("musegram")).unwrap_or(false))
+        .map(|x| format!("{}={} pid={} cwd={}",
+            x.get("name").and_then(|v| v.as_str()).unwrap_or("?"),
+            sw_pm2_field(x, "status"),
+            x.get("pid").and_then(|v| v.as_i64()).unwrap_or(0),
+            sw_pm2_field(x, "pm_cwd")))
+        .collect();
+    lines.push(format!("pm2：{}", if !sw_which("pm2") { "未安装".into() }
+        else if musegram_pm2.is_empty() { "无 musegram 进程".into() }
+        else { musegram_pm2.join("；") }));
+    if let Some(av) = state.get("activeVersion").and_then(|v| v.as_str()) {
+        lines.push(format!("上次切换到：{av}"));
+    }
+    if state.get("pendingNotification").map(|v| !v.is_null()).unwrap_or(false) {
+        lines.push("待完成通知：有（目标版上线后编辑原消息）".into());
+    }
+    if sw_in_progress(&home) {
+        lines.push("⚠️ 切换进行中（in-progress.lock/progress 未完成）".into());
+    }
+    if std::env::var("MUSEGRAM_SWITCH_DRY_RUN").ok().as_deref() == Some("1") {
+        lines.push("MUSEGRAM_SWITCH_DRY_RUN=1：go 只报计划不真切".into());
+    }
+    lines.push(String::new());
+    lines.push(format!("切过去：<code>{p}switch go</code>"));
+    lines.join("\n")
+}
+async fn sw_go(ctx: &Ctx, cmd: Cmd<'_>, p: &str) -> anyhow::Result<()> {
+    let home = sw_home();
+    let fail = |msg: String| {
+        let ctx2 = ctx.clone();
+        let m = cmd.msg.clone();
+        async move { ctx2.edit_or_reply(&m, &msg).await }
+    };
+    if sw_in_progress(&home) {
+        return fail("⚠️ 版本切换已在进行中，请等待完成后再试。".into()).await;
+    }
+    let chat_id = cmd.msg.peer_id().bot_api_dialog_id()
+        .unwrap_or_else(|| cmd.msg.peer_id().bare_id_unchecked());
+    if chat_id == 0 || chat_id.abs() == 777000 {
+        return fail("❌ 无法识别当前对话，请在私聊中对账号发 switch go 重试。".into()).await;
+    }
+    let ts_root = match sw_resolve_ts_root(ctx) {
+        Ok(r) => r,
+        Err(e) => return fail(format!("❌ 无法启动切换\n\n{e}")).await,
+    };
+    if !sw_has_node_modules(&ts_root) {
+        return fail(format!(
+            "❌ TS 版依赖未就绪：{} 缺 node_modules。\n先在该目录 pnpm install 再 switch go（Rust 侧不自动下载/装依赖）。",
+            ts_root.display())).await;
+    }
+    if !sw_which("pm2") || !sw_which("node") {
+        return fail("❌ 未找到 pm2/node，无法按旧版方式拉起 TS 版。".into()).await;
+    }
+    let pm2 = sw_pm2_list().await;
+    // 防双开：TS 已在 pm2 online（同名或同 cwd）则拒绝
+    for proc in &pm2 {
+        let name = proc.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let cwd = sw_pm2_field(proc, "pm_cwd");
+        if sw_pm2_online(proc)
+            && (name == "musegram" || name == "Musegram"
+                || Path::new(cwd) == ts_root.as_path())
+            && proc.get("pid").and_then(|v| v.as_i64()) != Some(std::process::id() as i64)
+        {
+            return fail(format!(
+                "❌ TS 版似乎已在运行（pm2 {name} pid={} cwd={cwd}），拒绝切换以防同一 session 双开。\n先确认并停掉它再 switch go。",
+                proc.get("pid").and_then(|v| v.as_i64()).unwrap_or(0))).await;
+        }
+    }
+    // session 来源（不回显值）
+    let (session, session_src) = match sw_session_from_sqlite(ctx).await {
+        Some(s) => (Some(s), "grammers musegram.session 反转"),
+        None => match sw_config_session(&ctx.root) {
+            Some(s) => (Some(s), "Rust config.json.session"),
+            None => match sw_config_session(&ts_root) {
+                Some(s) => (Some(s), "TS config.json 已有 session"),
+                None => (None, "无"),
+            },
+        },
+    };
+    let Some(session) = session else {
+        return fail(format!(
+            "❌ 当前没有可用的 session\n\nRust musegram.session、Rust/TS config.json 均无可注入的 session。请先正常登录当前版本，再发 <code>{p}switch go</code>。")).await;
+    };
+    let sup = sw_detect_supervision(ctx, &pm2).await;
+    if std::env::var("MUSEGRAM_SWITCH_DRY_RUN").ok().as_deref() == Some("1") {
+        return fail(format!(
+            "🧪 switch dry-run（未执行）\n\nTS 目录：{}\nSession 来源：{session_src}\nRust 托管：{}\n计划：写 ~/.musegram-switch/state.json(pendingNotification→teleproto) → setsid/systemd-run 延迟脚本停 Rust 并确认 pid 死 → pm2 start bash --name musegram --cwd {} --max-memory-restart 512M -- -lc 'exec node scripts/run-tsx.cjs ./src/index.ts' → 60s 未 online 回滚 Rust。",
+            ts_root.display(), sup.label(), ts_root.display())).await;
+    }
+    // 注入 session 到 TS config.json（合并保留其它字段，覆盖前备份）
+    let ts_cfg_path = ts_root.join("config.json");
+    let mut ts_cfg = sw_read_json(&ts_cfg_path).unwrap_or_else(|| json!({}));
+    if !ts_cfg.is_object() { ts_cfg = json!({}); }
+    let need_inject = ts_cfg.get("session").and_then(|v| v.as_str())
+        .map(|s| s.trim() != session).unwrap_or(true);
+    if need_inject || ts_cfg.get("api_id").is_none() || ts_cfg.get("api_hash").is_none() {
+        if ts_cfg_path.is_file() {
+            let bak_dir = home.join("backups");
+            let _ = std::fs::create_dir_all(&bak_dir);
+            let bak = bak_dir.join(format!("config-teleproto-{}.json", now_ms()));
+            if std::fs::copy(&ts_cfg_path, &bak).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&bak,
+                        std::fs::Permissions::from_mode(0o600));
+                }
+            }
+        }
+        let o = ts_cfg.as_object_mut().unwrap();
+        o.insert("session".into(), json!(session));
+        if let Some(rust_cfg) = sw_read_json(&ctx.root.join("config.json")) {
+            for k in ["api_id", "api_hash"] {
+                if o.get(k).is_none() {
+                    if let Some(v) = rust_cfg.get(k) { o.insert(k.into(), v.clone()); }
+                }
+            }
+        }
+        if let Err(e) = sw_atomic_write(&ts_cfg_path,
+            &serde_json::to_string_pretty(&ts_cfg)?, 0o600) {
+            return fail(format!("❌ 写入 TS config.json 失败，未切换：{e}")).await;
+        }
+    }
+    // 状态文件（旧 schema）+ lock + 各阶段 progress 快照 + helper 脚本
+    std::fs::create_dir_all(home.join("phases"))?;
+    let mut state = sw_load_state(&home);
+    {
+        let o = state.as_object_mut().unwrap();
+        o.insert("pendingNotification".into(), json!({
+            "chatId": chat_id, "msgId": cmd.msg.id(), "target": "teleproto",
+            "summary": "由 Rust(grammers) 版 switch go 切换",
+        }));
+        o.insert("pendingLogin".into(), Value::Null);
+        o.insert("stagedSecrets".into(), json!({}));
+        o.insert("pendingTransaction".into(),
+                 json!(format!("rust->teleproto-{}", now_ms())));
+    }
+    sw_atomic_write(&home.join("state.json"),
+                    &serde_json::to_string_pretty(&state)?, 0o600)?;
+    sw_atomic_write(&home.join("in-progress.lock"),
+        &serde_json::to_string_pretty(&json!({
+            "source": "rust", "target": "teleproto", "reason": "plugin-go",
+            "pid": std::process::id(), "startedAt": now_ms(),
+        }))?, 0o600)?;
+    for phase in ["prepare", "stop", "start", "ready", "done", "failed"] {
+        let (text, done, failed) = sw_progress_text(phase);
+        let snap = json!({
+            "source": "teleproto", "target": "teleproto", "steps": [],
+            "failed": failed, "done": done, "text": text,
+            "updatedAt": now_ms(), "rustSource": true, "phase": phase,
+        });
+        sw_atomic_write(&home.join(format!("phases/{phase}.json")),
+                        &serde_json::to_string_pretty(&snap)?, 0o600)?;
+    }
+    sw_write_progress(&home, "prepare")?;
+    let script_path = home.join("switch-to-teleproto.sh");
+    sw_atomic_write(&script_path, &sw_helper_script(&home, &ts_root, ctx, &sup), 0o700)?;
+    // 编辑进度消息（helper 停 Rust 前留 1s；完成后 TS 版编辑本条报完成）
+    let (text, _, _) = sw_progress_text("prepare");
+    let _ = ctx.edit_or_reply(cmd.msg, &format!(
+        "{text}\n\nSession 来源：{session_src}；TS 目录：{}；Rust 托管：{}",
+        ts_root.display(), sup.label())).await;
+    // 脱离本进程树拉起 helper：systemd 托管时优先 systemd-run（独立 unit，
+    // systemctl stop 本 unit 不会连带杀 helper），否则 setsid。
+    let log = std::fs::OpenOptions::new().create(true).append(true)
+        .open(home.join("controller.log"))?;
+    let mut spawned = false;
+    if matches!(sup, SwSupervision::Systemd(_)) && sw_which("systemd-run") {
+        let unit = format!("musegram-switch-{}", std::process::id());
+        spawned = std::process::Command::new("systemd-run")
+            .args(["--no-block", "--collect", &format!("--unit={unit}"),
+                   "/bin/bash"])
+            .arg(&script_path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn().is_ok();
+    }
+    if !spawned {
+        let setsid = ["/usr/bin/setsid", "/bin/setsid"].iter()
+            .find(|p| Path::new(p).exists()).map(|s| s.to_string());
+        let mut c = match &setsid {
+            Some(s) => {
+                let mut c = std::process::Command::new(s);
+                c.arg("/bin/bash").arg(&script_path);
+                c
+            }
+            None => {
+                let mut c = std::process::Command::new("/bin/bash");
+                c.arg(&script_path);
+                c
+            }
+        };
+        spawned = c.stdin(std::process::Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn().is_ok();
+    }
+    if !spawned {
+        let _ = std::fs::remove_file(home.join("in-progress.lock"));
+        let _ = sw_write_progress(&home, "failed");
+        return fail("❌ 无法启动切换脚本（systemd-run/setsid 均失败），Rust 版继续运行，未切换。".into()).await;
+    }
+    // helper 将停掉本进程；此处直接返回，不自杀（避免 systemd Restart 抢跑双开）
+    Ok(())
+}
 
 struct Switch;
 #[async_trait]
@@ -2141,18 +2785,13 @@ impl Plugin for Switch {
         match sub.as_str() {
             "" | "help" => {
                 ctx.edit_or_reply(cmd.msg, &format!(
-                    "🔄 版本切换\n\n在 Musegram (Rust/grammers) 和 Musegram (TypeScript/teleproto) 之间切换。\n\n1. <code>{p}switch go</code> - 切到另一个版本\n2. <code>{p}switch status</code> - 查看状态\n\n再切回来：再发一次 <code>{p}switch go</code> 即可。")).await?;
+                    "🔄 版本切换\n\n在 Musegram (Rust/grammers) 和 Musegram (TypeScript/teleproto) 之间切换。\nsession 直接转换，不用重新登录。\nTS 版默认在同级目录或 /root/musegram（可用 MUSEGRAM_TELEPROTO_ROOT 指定）。\n\n1. <code>{p}switch go</code> - 切到另一个版本（停 Rust → pm2 拉起 TS，单活防双开）\n2. <code>{p}switch status</code> - 查看状态\n\n再切回来：在 TS 版再发一次 <code>{p}switch go</code> 即可。")).await?;
             }
             "status" => {
-                ctx.edit_or_reply(cmd.msg, &format!(
-                    "📊 版本状态\n\n当前运行： 🦀 Musegram (Rust/grammers)\n另一边： 🟦 Musegram (TypeScript/teleproto)\n\n切过去：<code>{p}switch go</code>")).await?;
+                let text = sw_status(ctx, &p).await;
+                ctx.edit_or_reply(cmd.msg, &text).await?;
             }
-            "go" => {
-                // 原版靠 TS 侧 versionSwitchController（session 互转+同步插件+拉起目标版本）；
-                // Rust 版无该控制器，明确报错，不假装切换。session 单活约束见 docs/grammers.md。
-                ctx.edit_or_reply(cmd.msg,
-                    "❌ Rust 版未实现 .switch go 自动切换（无 versionSwitchController）。\n手动切换：先停 Rust 版，再启动 TypeScript 版（同一 session 不能两处同时在线，否则 AUTH_KEY_DUPLICATED 作废）。").await?;
-            }
+            "go" => sw_go(ctx, cmd, &p).await?,
             other => {
                 ctx.edit_or_reply(cmd.msg, &format!("不知道 {} 是什么命令。\n\n{}", code(other), self.help())).await?;
             }
@@ -3121,7 +3760,7 @@ fn tpm_state(ctx: &Ctx) -> Value {
     if v.is_object() { v } else { json!({"installed": [], "enabled": []}) }
 }
 fn tpm_set(ctx: &Ctx, installed: &BTreeSet<String>, enabled: &BTreeSet<String>) {
-    ctx.store.set(TPM_STATE, json!({
+    let _ = ctx.store.set(TPM_STATE, json!({
         "installed": installed.iter().collect::<Vec<_>>(),
         "enabled": enabled.iter().collect::<Vec<_>>(),
     }));
@@ -3139,13 +3778,13 @@ fn tpm_record_install(ctx: &Ctx, name: &str, desc: &str) {
     v.as_object_mut().unwrap().insert(name.to_string(), json!({
         "url": "", "desc": desc, "_updatedAt": now_ms(),
     }));
-    ctx.store.set(TPM_RECORDS, v);
+    let _ = ctx.store.set(TPM_RECORDS, v);
 }
 fn tpm_record_remove(ctx: &Ctx, name: &str) {
     let mut v = ctx.store.get(TPM_RECORDS);
     if let Some(o) = v.as_object_mut() {
         o.remove(name);
-        ctx.store.set(TPM_RECORDS, v);
+        let _ = ctx.store.set(TPM_RECORDS, v);
     }
 }
 fn remote_desc(name: &str) -> Option<&'static str> {

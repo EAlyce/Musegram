@@ -129,15 +129,15 @@ fn html_parse(html: &str) -> (String, Vec<enums::MessageEntity>) {
                                 "blockquote" => Some(types::MessageEntityBlockquote { collapsed: false, offset, length }.into()),
                                 "blockquote-expandable" => Some(types::MessageEntityBlockquote { collapsed: true, offset, length }.into()),
                                 "spoiler" => Some(types::MessageEntitySpoiler { offset, length }.into()),
-                                "a" => href.and_then(|url| {
+                                "a" => href.map(|url| {
                                     if let Some(id) = url.strip_prefix("tg://user?id=")
                                         .and_then(|v| v.parse::<i64>().ok()) {
-                                        Some(types::InputMessageEntityMentionName {
+                                        types::InputMessageEntityMentionName {
                                             offset, length,
                                             user_id: types::InputUser { user_id: id, access_hash: 0 }.into(),
-                                        }.into())
+                                        }.into()
                                     } else {
-                                        Some(types::MessageEntityTextUrl { offset, length, url }.into())
+                                        types::MessageEntityTextUrl { offset, length, url }.into()
                                     }
                                 }),
                                 _ => None,
@@ -227,12 +227,6 @@ fn err_code(s: &str) -> String {
 }
 
 fn marked_of(id: PeerId) -> i64 { id.bot_api_dialog_id().unwrap_or_else(|| id.bare_id_unchecked()) }
-fn chat_key(msg: &Message) -> String { marked_of(msg.peer_id()).to_string() }
-fn sender_bare(msg: &Message) -> Option<i64> {
-    msg.sender_id().and_then(|p| p.bare_id()).or_else(|| {
-        if msg.outgoing() { None } else { None }
-    })
-}
 fn raw_msg(msg: &Message) -> Option<&types::Message> {
     match &msg.raw { enums::Message::Message(m) => Some(m), _ => None }
 }
@@ -365,6 +359,7 @@ fn uinfo_of(u: &enums::User) -> Option<UInfo> {
     })
 }
 #[derive(Clone, Default)]
+#[allow(dead_code)]
 struct CInfo {
     marked: i64, bare: i64, kind: &'static str, // chat | channel
     title: String, username: Option<String>,
@@ -415,6 +410,7 @@ fn cinfo_of(c: &enums::Chat) -> Option<CInfo> {
         _ => None,
     }
 }
+#[allow(dead_code)]
 impl CInfo {
     fn peer_ref(&self) -> PeerRef { ref_from_marked(self.marked, self.access_hash).unwrap_or_else(self_ref) }
     fn is_group(&self) -> bool { self.kind == "chat" || self.megagroup }
@@ -455,6 +451,7 @@ async fn fetch_user_info(ctx: &Ctx, r: PeerRef) -> Result<UInfo, String> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Role { Creator, Admin, Member, Banned, Left }
 #[derive(Clone)]
+#[allow(dead_code)]
 struct Part {
     user_id: Option<i64>,      // 频道封禁对象可能是频道/群，此时 None
     peer_marked: i64,
@@ -524,6 +521,7 @@ fn part_of_chat(p: &enums::ChatParticipant) -> Part {
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
 enum PartFilter { Recent, Admins, Banned, Kicked }
 fn tl_filter(f: PartFilter) -> enums::ChannelParticipantsFilter {
     match f {
@@ -611,6 +609,7 @@ async fn fetch_participant(ctx: &Ctx, chat: PeerRef, user: PeerRef) -> Result<Op
 }
 
 #[derive(Clone)]
+#[allow(dead_code)]
 struct Dlg {
     marked: i64, bare: i64, kind: PeerKind, title: String, username: Option<String>,
     broadcast: bool, megagroup: bool, bot: bool, deleted: bool,
@@ -693,6 +692,7 @@ async fn fetch_all_dialogs(ctx: &Ctx) -> Vec<Dlg> {
 }
 
 #[derive(Clone, Default)]
+#[allow(dead_code)]
 struct RawMsg {
     id: i32, out: bool, sender: Option<i64>, date: i32, text: String,
     has_media: bool, is_sticker: bool, audio: Option<(bool, i32, String)>, // (voice, duration, mime)
@@ -861,7 +861,7 @@ async fn edit_banned(ctx: &Ctx, chat: PeerRef, user: PeerRef, rights: enums::Cha
                 if attempt == 1 {
                     if let Some(w) = flood_wait_secs(&msg) {
                         if w <= 8 {
-                            sleep_ms(((w + 1) * 1000) as u64).await;
+                            sleep_ms((w + 1) * 1000).await;
                             continue;
                         }
                     }
@@ -888,7 +888,7 @@ async fn delete_chat_user(ctx: &Ctx, chat: PeerRef, user: PeerRef) -> Result<(),
                 if attempt == 1 {
                     if let Some(w) = flood_wait_secs(&msg) {
                         if w <= 8 {
-                            sleep_ms(((w + 1) * 1000) as u64).await;
+                            sleep_ms((w + 1) * 1000).await;
                             continue;
                         }
                     }
@@ -1011,7 +1011,7 @@ impl Aban {
                     );
                     let mut r = obj_of(Some(&root));
                     r.insert("cache".into(), Value::Object(c));
-                    ctx.store.set("assets/aban/aban_cache.json", Value::Object(r));
+                    let _ = ctx.store.set("assets/aban/aban_cache.json", Value::Object(r));
                 }
             }
         }
@@ -1097,7 +1097,6 @@ impl Aban {
             return Err("获取对话列表失败".into());
         }
         {
-            let dlgs = dlgs;
                 let groups: Vec<Dlg> = dlgs
                     .into_iter()
                     .filter(|d| d.kind != PeerKind::User)
@@ -1127,7 +1126,7 @@ impl Aban {
                 );
                 let mut r = obj_of(Some(&root));
                 r.insert("cache".into(), Value::Object(c));
-                ctx.store.set("assets/aban/aban_cache.json", Value::Object(r));
+                let _ = ctx.store.set("assets/aban/aban_cache.json", Value::Object(r));
                 Ok(groups)
         }
     }
@@ -1408,7 +1407,7 @@ impl Aban {
         let mut reason_text = String::new();
         if fail > 0 {
             let mut v: Vec<(String, usize)> = reasons.into_iter().collect();
-            v.sort_by(|a, b| b.1.cmp(&a.1));
+            v.sort_by_key(|x| std::cmp::Reverse(x.1));
             let top: Vec<String> = v.iter().take(3).map(|(k, n)| format!("{k}×{n}")).collect();
             reason_text = format!("\n失败原因：{}", esc(&top.join("，")));
         }
@@ -1436,7 +1435,7 @@ impl Plugin for Aban {
     fn commands(&self) -> &'static [&'static str] {
         &["aban", "kick", "ban", "unban", "mute", "unmute", "sb", "unsb", "refresh"]
     }
-    fn help(&self) -> String { ABAN_HELP.replace("<code>.", "<code>.") }
+    fn help(&self) -> String { ABAN_HELP.to_string() }
     async fn on_command(&self, ctx: &Ctx, cmd: Cmd<'_>) -> anyhow::Result<()> {
         let msg = cmd.msg;
         if cmd.name == "aban" {
@@ -1559,12 +1558,12 @@ impl Aff {
                 affs.push(legacy);
             }
             obj.insert("affs".into(), Value::Array(affs.clone()));
-            ctx.store.set("assets/aff/data.json", Value::Object(obj));
+            let _ = ctx.store.set("assets/aff/data.json", Value::Object(obj));
         }
         affs
     }
     fn save(&self, ctx: &Ctx, affs: &[Value]) {
-        ctx.store
+        let _ = ctx.store
             .set("assets/aff/data.json", json!({"affs": affs}));
     }
     async fn send_one(&self, ctx: &Ctx, msg: &Message, entry: &Value) {
@@ -1605,7 +1604,7 @@ impl Plugin for Aff {
             }
             Some("list") => {
                 let page: usize = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1).max(1);
-                let total_pages = ((affs.len() + 49) / 50).max(1);
+                let total_pages = affs.len().div_ceil(50).max(1);
                 let page = page.min(total_pages);
                 let start = (page - 1) * 50;
                 let mut lines = vec![format!("📌 常用语列表（第 {page}/{total_pages} 页，共 {} 条）", affs.len())];
@@ -1688,11 +1687,11 @@ impl Plugin for AnnualReport {
         // stats
         let root = ctx.store.get("assets/annualreport/stats.json");
         let mut obj = obj_of(Some(&root));
-        let start_time = v_i64(obj.get("startTime")).unwrap_or_else(|| now_ms());
+        let start_time = v_i64(obj.get("startTime")).unwrap_or_else(now_ms);
         let count = v_i64(obj.get("reportCount")).unwrap_or(0) + 1;
         obj.insert("startTime".into(), json!(start_time));
         obj.insert("reportCount".into(), json!(count));
-        ctx.store.set("assets/annualreport/stats.json", Value::Object(obj));
+        let _ = ctx.store.set("assets/annualreport/stats.json", Value::Object(obj));
         // 年份：1 月用上一年
         let (y, mo, ..) = sh_parts(now_s());
         let year = if mo == 1 { y - 1 } else { y };
@@ -2557,7 +2556,7 @@ impl AdminBoard {
             );
         }
         obj.insert("lockedSeats".into(), Value::Object(seats));
-        ctx.store.set("assets/admin_board/seat_locks.json", Value::Object(obj));
+        let _ = ctx.store.set("assets/admin_board/seat_locks.json", Value::Object(obj));
     }
 
     async fn stats(
@@ -2638,7 +2637,7 @@ impl AdminBoard {
         }
         let mut root_obj = obj_of(Some(&cache_root));
         root_obj.insert("values".into(), Value::Object(values));
-        ctx.store.set("assets/admin_board/avg_cache.json", Value::Object(root_obj));
+        let _ = ctx.store.set("assets/admin_board/avg_cache.json", Value::Object(root_obj));
         stats.sort_by(|a, b| {
             b.avg
                 .partial_cmp(&a.avg)
@@ -2952,7 +2951,7 @@ impl Plugin for AdminBoard {
                 let removed = before - values.len();
                 let mut obj = obj_of(Some(&root));
                 obj.insert("values".into(), Value::Object(values));
-                ctx.store.set("assets/admin_board/avg_cache.json", Value::Object(obj));
+                let _ = ctx.store.set("assets/admin_board/avg_cache.json", Value::Object(obj));
                 edit_html(ctx, msg, &format!("✅ 已清除该群 {removed} 条活跃缓存（锁定席位不受影响）")).await;
             }
             _ => edit_html(ctx, msg, ADMIN_BOARD_HELP).await,
@@ -3543,6 +3542,7 @@ impl Plugin for CleanMember {
 }
 
 impl CleanMember {
+    #[allow(clippy::too_many_arguments)]
     async fn run(
         &self,
         ctx: &Ctx,
@@ -3902,7 +3902,7 @@ impl Autodel {
             .unwrap_or(false);
         if !ok {
             // 无 python3 时降级 Store JSON（不与原 SQLite 兼容，如实降级）
-            ctx.store.set(
+            let _ = ctx.store.set(
                 "assets/autodel/autodel.json",
                 json!({"settings": map}),
             );
@@ -4189,6 +4189,7 @@ impl AutodelCmd {
         recs.push(json!({"cid": cid, "mid": mid, "timestamp": now_ms()}));
         self.save_exit_records(ctx, &recs);
     }
+    #[allow(dead_code)]
     fn remove_exit_record(&self, ctx: &Ctx, cid: i64, mid: i32) {
         let mut recs = self.exit_records(ctx);
         recs.retain(|r| !(v_i64(r.get("cid")) == Some(cid) && v_i64(r.get("mid")) == Some(mid as i64)));
@@ -4445,8 +4446,8 @@ impl Plugin for AutodelCmd {
                             return Ok(());
                         }
                     }
-                    if params.is_empty() && r.parameters.is_empty() && r.exact == exact {
-                        if r.delay != delay || r.delete_response != resp {
+                    if params.is_empty() && r.parameters.is_empty() && r.exact == exact
+                        && (r.delay != delay || r.delete_response != resp) {
                             edit_html(
                                 ctx,
                                 msg,
@@ -4458,7 +4459,6 @@ impl Plugin for AutodelCmd {
                             .await;
                             return Ok(());
                         }
-                    }
                 }
                 // 合并同命令/延迟/响应/精确且带参数的规则
                 if !params.is_empty() {
@@ -4562,6 +4562,7 @@ impl Plugin for AutodelCmd {
 
 // ============================================================ autorepeat
 #[derive(Default)]
+#[allow(clippy::type_complexity)]
 struct Autorepeat {
     state: Mutex<HashMap<i64, Vec<(String, i64, i64)>>>, // group -> (text, sender, ts)
     started: AtomicBool,
@@ -4581,7 +4582,7 @@ impl Autorepeat {
         obj_of(Some(&v))
     }
     fn save(&self, ctx: &Ctx, obj: &Map<String, Value>) {
-        ctx.store
+        let _ = ctx.store
             .set("assets/autorepeat/autorepeat.json", Value::Object(obj.clone()));
     }
     fn settings(&self, obj: &Map<String, Value>) -> (Vec<i64>, i64) {
@@ -4638,7 +4639,7 @@ impl Autorepeat {
                 Some(enums::MessageFwdHeader::Header(h)) => h
                     .from_id
                     .as_ref()
-                    .map(|p| PeerId::from(p)),
+                    .map(PeerId::from),
                 _ => None,
             });
             match fwd_peer {
@@ -4682,7 +4683,7 @@ impl Plugin for Autorepeat {
                 if v_str(obj.get("last_day_check")).as_deref() != Some(today.as_str()) {
                     obj.insert("daily_history".into(), json!({}));
                     obj.insert("last_day_check".into(), json!(today));
-                    ctx2.store
+                    let _ = ctx2.store
                         .set("assets/autorepeat/autorepeat.json", Value::Object(obj));
                 }
             }
@@ -4853,7 +4854,7 @@ impl Plugin for Autorepeat {
             }
             Some("list") => {
                 let page: usize = toks.get(1).and_then(|s| s.parse().ok()).unwrap_or(1).max(1);
-                let total_pages = ((groups.len() + 19) / 20).max(1);
+                let total_pages = groups.len().div_ceil(20).max(1);
                 let page = page.min(total_pages);
                 let dlgs = fetch_all_dialogs(ctx).await;
                 let titles: HashMap<i64, String> =
@@ -4898,6 +4899,7 @@ impl Plugin for Autorepeat {
 
 // ============================================================ acron
 #[derive(Default)]
+#[allow(dead_code)]
 struct Acron {
     started: AtomicBool,
     last_fired: Mutex<HashMap<String, i64>>,
@@ -5174,7 +5176,7 @@ impl Acron {
         (seq, tasks)
     }
     fn save(&self, ctx: &Ctx, seq: &str, tasks: &[Value]) {
-        ctx.store.set(
+        let _ = ctx.store.set(
             "assets/acron/acron_config.json",
             json!({"seq": seq, "tasks": tasks}),
         );
@@ -5244,7 +5246,7 @@ impl Acron {
                     .as_ref()
                     .and_then(|r| r.entities.clone())
                     .unwrap_or_default();
-                if let Some(media) = src.media() {
+                if src.media().is_some() {
                     let dir = ctx.root.join("temp/acron");
                     let _ = std::fs::create_dir_all(&dir);
                     let path = dir.join(format!("copy_{}_{}", now_ms(), rand_u64() % 100000));
@@ -5683,8 +5685,8 @@ impl Plugin for Acron {
                         None
                     }
                 };
-                let mut remark: Option<String> = None;
-                match sub {
+                
+                let remark: Option<String> = match sub {
                     "send" => {
                         let Ok(Some(r)) = msg.get_reply().await else {
                             edit_html(ctx, msg, "❌ 请回复一条文本消息创建定时发送").await;
@@ -5705,7 +5707,7 @@ impl Plugin for Acron {
                                 task.insert("entities".into(), Value::Array(arr));
                             }
                         }
-                        remark = remark_from(0);
+                        remark_from(0)
                     }
                     "cmd" => {
                         let body: Vec<&str> = cmd.args.lines().skip(1).collect();
@@ -5715,7 +5717,7 @@ impl Plugin for Acron {
                             return Ok(());
                         }
                         task.insert("message".into(), json!(command_line));
-                        remark = remark_from(0);
+                        remark_from(0)
                     }
                     "copy" | "forward" => {
                         let Ok(Some(r)) = msg.get_reply().await else {
@@ -5727,7 +5729,7 @@ impl Plugin for Acron {
                             json!(marked_of(r.peer_id()).to_string()),
                         );
                         task.insert("fromMsgId".into(), json!(r.id()));
-                        remark = remark_from(0);
+                        remark_from(0)
                     }
                     "del" | "unpin" => {
                         let Some(mid) = rest.first().and_then(|s| s.parse::<i64>().ok()) else {
@@ -5735,7 +5737,7 @@ impl Plugin for Acron {
                             return Ok(());
                         };
                         task.insert("msgId".into(), json!(mid));
-                        remark = remark_from(1);
+                        remark_from(1)
                     }
                     "del_re" => {
                         let (Some(limit), Some(pattern)) = (
@@ -5751,7 +5753,7 @@ impl Plugin for Acron {
                         }
                         task.insert("limit".into(), json!(limit));
                         task.insert("regex".into(), json!(pattern));
-                        remark = remark_from(2);
+                        remark_from(2)
                     }
                     "pin" => {
                         let parse_bool = |s: Option<&&str>| {
@@ -5764,10 +5766,10 @@ impl Plugin for Acron {
                         task.insert("msgId".into(), json!(mid));
                         task.insert("notify".into(), json!(parse_bool(rest.get(1))));
                         task.insert("pmOneSide".into(), json!(parse_bool(rest.get(2))));
-                        remark = remark_from(3);
+                        remark_from(3)
                     }
                     _ => unreachable!(),
-                }
+                };
                 if let Some(r) = remark {
                     if !r.is_empty() {
                         task.insert("remark".into(), json!(r));
@@ -6510,5 +6512,100 @@ impl Plugin for Checkin {
             _ => edit_html(ctx, msg, CHECKIN_HELP).await,
         }
         Ok(())
+    }
+}
+
+// ================= 面板 adapter schema（对齐原版 panelAdapter.getSchema） =================
+/// (插件 id, 面板标题, schema JSON 数组)。panel.rs 通用透传目前返回空 schema，
+/// 接入方式：provider_schema_values 默认分支先查本表（remote_a/b/c 依次），
+/// values 以 panel_defaults 为底合并 assets/<id>/panel_config.json；
+/// 写入仍走通用透传，真实配置文件映射见交付报告对账表。
+#[allow(dead_code)] // panel.rs 接入前暂未引用，见交付报告
+pub const PANEL_SCHEMAS: &[(&str, &str, &str)] = &[
+    ("aban", "aban 封禁管理", r#"[{"key":"managed_groups","label":"有封禁权的群组（缓存）","type":"status","description":"只读状态；用 .refresh 刷新"},{"key":"message_auto_delete","label":"结果消息自动删除（秒）","type":"string","description":"新装默认 0（关）；存量保留原值","placeholder":"点选秒数","pickManualLabel":"手动输入秒数（0-3600）…","pickOptions":[{"value":"0","label":"0"},{"value":"10","label":"10"},{"value":"30","label":"30"},{"value":"60","label":"60"},{"value":"300","label":"300"}]},{"key":"help_auto_delete","label":"帮助消息自动删除（秒）","type":"string","description":"新装默认 0（关）；存量保留原值","placeholder":"点选秒数","pickManualLabel":"手动输入秒数（0-3600）…","pickOptions":[{"value":"0","label":"0"},{"value":"10","label":"10"},{"value":"30","label":"30"},{"value":"60","label":"60"},{"value":"300","label":"300"}]},{"key":"batch_concurrency","label":"批量操作并发","type":"string","description":"跨群封禁/解封与目标解析并发，过高易触发 FLOOD","placeholder":"点选并发","pickManualLabel":"手动输入并发（1-16）…","pickOptions":[{"value":"1","label":"1"},{"value":"2","label":"2"},{"value":"4","label":"4"},{"value":"8","label":"8"},{"value":"16","label":"16"}]}]"#),
+    ("acron", "acron", r#"[{"key":"timezone","label":"时区","type":"select","description":"全部定时任务的执行时区，修改后立即重排","default":"Asia/Shanghai","options":[{"value":"Asia/Shanghai","label":"中国标准时间 (UTC+8)"},{"value":"Asia/Tokyo","label":"日本标准时间 (UTC+9)"},{"value":"Asia/Singapore","label":"新加坡时间 (UTC+8)"},{"value":"America/New_York","label":"东部时间 (UTC-5)"},{"value":"America/Los_Angeles","label":"太平洋时间 (UTC-8)"},{"value":"Europe/London","label":"伦敦时间 (UTC+0)"},{"value":"Europe/Berlin","label":"柏林时间 (UTC+1)"},{"value":"Australia/Sydney","label":"悉尼时间 (UTC+10)"},{"value":"Pacific/Auckland","label":"奥克兰时间 (UTC+12)"},{"value":"UTC","label":"协调世界时 (UTC+0)"}]},{"key":"task_status","label":"任务状态","type":"status"},{"key":"maxRetries","label":"最大重试次数","type":"number","description":"失败重试次数，0 表示不重试；del/cmd 重试可能重复执行，按需开启","min":0,"max":10,"default":0}]"#),
+    ("admin_board", "admin_board 管理员席位", r#"[{"key":"lock_status","label":"已锁定席位","type":"status"},{"key":"cache_status","label":"周日均缓存","type":"status"},{"key":"lock_list","label":"锁定名单（只读）","type":"textarea","description":"每行 对话ID: 用户ID 列表；与命令 lock/unlock 写同一 seat_locks","maxLength":10000,"readonly":true},{"key":"lock_chat","label":"目标群组","type":"string","description":"锁定/解锁作用的群组","placeholder":"点选群组","pickManualLabel":"手动输入对话 ID / @用户名…"},{"key":"lock_user","label":"目标用户","type":"string","description":"要锁定或解锁席位的管理员","placeholder":"点选用户","pickManualLabel":"手动输入用户 ID / @用户名…"},{"key":"lock_add","label":"锁定席位","type":"action","actionLabel":"锁定"},{"key":"lock_remove","label":"解锁席位","type":"action","actionLabel":"解锁"}]"#),
+    ("aff", "aff 推广信息", r#"[{"key":"count","label":"已保存条目","type":"status"},{"key":"list","label":"条目列表（只读）","type":"textarea","maxLength":10000,"readonly":true},{"key":"send","label":"发送到收藏夹","type":"action","actionLabel":"发送"},{"key":"remove","label":"删除条目","type":"action","actionLabel":"删除"}]"#),
+    ("atadmins", "atadmins 召唤管理员", r#"[{"key":"usage","label":"召唤方式","type":"status","description":"在目标群内发送命令，可附带自定义消息"},{"key":"default_message","label":"默认召唤消息","type":"string","maxLength":200},{"key":"delete_command","label":"发送后删除命令消息","type":"boolean","description":"新装默认关；存量保留原值"},{"key":"delete_delay_sec","label":"删除延迟（秒）","type":"string","placeholder":"点选","pickManualLabel":"手动输入秒数（0-60）…","pickOptions":[{"value":"0","label":"0"},{"value":"3","label":"3"},{"value":"5","label":"5"},{"value":"10","label":"10"},{"value":"30","label":"30"}]},{"key":"chunk_max_count","label":"每条最多人数","type":"string","description":"与 atall 的区别：atadmins 只召唤管理员，atall 召唤全员","placeholder":"点选","pickManualLabel":"手动输入人数（1-100）…","pickOptions":[{"value":"10","label":"10"},{"value":"25","label":"25"},{"value":"50","label":"50"},{"value":"100","label":"100"}]},{"key":"chunk_max_length","label":"单条最大字符","type":"string","placeholder":"点选","pickManualLabel":"手动输入字符数（500-4000）…","pickOptions":[{"value":"1000","label":"1000"},{"value":"2000","label":"2000"},{"value":"3500","label":"3500"},{"value":"4000","label":"4000"}]},{"key":"send_interval_ms","label":"分条发送间隔（毫秒）","type":"string","placeholder":"点选","pickManualLabel":"手动输入毫秒（0-5000）…","pickOptions":[{"value":"0","label":"0"},{"value":"500","label":"500"},{"value":"800","label":"800"},{"value":"1500","label":"1500"},{"value":"3000","label":"3000"}]}]"#),
+    ("atall", "atall @所有人", r#"[{"key":"usage","label":"召唤方式","type":"status","description":"在目标群内发送命令，面板不直接召唤"},{"key":"header","label":"消息标题","type":"string","maxLength":100},{"key":"skip_bots","label":"跳过机器人","type":"boolean"},{"key":"split_length","label":"单条最大字符","type":"string","placeholder":"点选","pickManualLabel":"手动输入字符数（500-4000）…","pickOptions":[{"value":"1000","label":"1000"},{"value":"2000","label":"2000"},{"value":"3500","label":"3500"},{"value":"4000","label":"4000"}]},{"key":"send_interval_ms","label":"分条发送间隔（毫秒）","type":"string","placeholder":"点选","pickManualLabel":"手动输入毫秒（0-5000）…","pickOptions":[{"value":"0","label":"0"},{"value":"500","label":"500"},{"value":"1000","label":"1000"},{"value":"2000","label":"2000"}]}]"#),
+    ("autodel", "autodel 定时删除", r#"[{"key":"global_status","label":"全局设置","type":"status"},{"key":"chat_count","label":"已单独配置的聊天","type":"status"},{"key":"global_seconds","label":"全局自动删除（秒）","type":"string","description":"0=取消全局；开启时最少 5 秒，只删自己发送的消息","placeholder":"点选秒数","pickManualLabel":"手动输入秒数（0 或 5-604800）…","pickOptions":[{"value":"0","label":"0"},{"value":"30","label":"30"},{"value":"300","label":"300"},{"value":"3600","label":"3600"},{"value":"86400","label":"86400"}]},{"key":"chat_list","label":"各聊天设置（只读）","type":"textarea","description":"每行 聊天ID：秒数","maxLength":10000,"readonly":true},{"key":"chat_pick","label":"单个聊天","type":"string","description":"与下方秒数配合，点应用写入该聊天设置（覆盖全局）","placeholder":"点选聊天","pickManualLabel":"手动输入聊天 ID…"},{"key":"chat_seconds","label":"该聊天自动删除（秒）","type":"string","placeholder":"点选秒数","pickManualLabel":"手动输入秒数（0 或 5-604800）…","pickOptions":[{"value":"0","label":"0"},{"value":"30","label":"30"},{"value":"300","label":"300"},{"value":"3600","label":"3600"},{"value":"86400","label":"86400"}]},{"key":"chat_apply","label":"应用到该聊天","type":"action","actionLabel":"应用"}]"#),
+    ("autodelcmd", "autodelcmd 自动删除命令消息", r#"[{"key":"enabled","label":"启用自动删除","type":"boolean","description":"默认关闭；开启后按下方生效规则延迟删除命令消息"},{"key":"rule_status","label":"规则","type":"status"},{"key":"rule_list","label":"规则列表（只读）","type":"textarea","maxLength":10000,"readonly":true},{"key":"rule_toggle","label":"启停单条规则","type":"action","actionLabel":"启停"},{"key":"rule_remove","label":"删除单条规则","type":"action","actionLabel":"删除"}]"#),
+    ("autorepeat", "autorepeat 自动复读", r#"[{"key":"enabled_count","label":"已开启自动复读的群组","type":"status"},{"key":"time_window","label":"触发时间窗口（秒）","type":"string","placeholder":"点选秒数","pickManualLabel":"手动输入秒数（1-86400）…","pickOptions":[{"value":"60","label":"60"},{"value":"180","label":"180"},{"value":"300","label":"300"},{"value":"600","label":"600"},{"value":"1800","label":"1800"}]},{"key":"min_users","label":"触发最少人数","type":"string","description":"窗口内不同用户发完全相同内容达到此人数才复读","placeholder":"点选人数","pickManualLabel":"手动输入人数（1-1000）…","pickOptions":[{"value":"2","label":"2"},{"value":"3","label":"3"},{"value":"5","label":"5"},{"value":"8","label":"8"},{"value":"10","label":"10"}]},{"key":"enabled_groups","label":"已开启群组","type":"tag-list","description":"点选择添加群组；移除即关闭该群，清空即全部关闭"},{"key":"message_auto_delete","label":"结果消息自动删除（秒）","type":"string","description":"新装默认 0（关）；存量保留原值","placeholder":"点选秒数","pickManualLabel":"手动输入秒数（0-3600）…","pickOptions":[{"value":"0","label":"0"},{"value":"10","label":"10"},{"value":"30","label":"30"},{"value":"60","label":"60"},{"value":"300","label":"300"}]}]"#),
+    ("checkin", "checkin", r#"[{"key":"runTime","label":"开始时间","type":"string","description":"每日执行时间（上海时间），点选或手动输入","placeholder":"10:00","pickManualLabel":"手动输入 HH:MM…","default":"10:00","pickOptions":[{"value":"00:00","label":"00:00"},{"value":"00:30","label":"00:30"},{"value":"01:00","label":"01:00"},{"value":"01:30","label":"01:30"},{"value":"02:00","label":"02:00"},{"value":"02:30","label":"02:30"},{"value":"03:00","label":"03:00"},{"value":"03:30","label":"03:30"},{"value":"04:00","label":"04:00"},{"value":"04:30","label":"04:30"},{"value":"05:00","label":"05:00"},{"value":"05:30","label":"05:30"},{"value":"06:00","label":"06:00"},{"value":"06:30","label":"06:30"},{"value":"07:00","label":"07:00"},{"value":"07:30","label":"07:30"},{"value":"08:00","label":"08:00"},{"value":"08:30","label":"08:30"},{"value":"09:00","label":"09:00"},{"value":"09:30","label":"09:30"},{"value":"10:00","label":"10:00"},{"value":"10:30","label":"10:30"},{"value":"11:00","label":"11:00"},{"value":"11:30","label":"11:30"},{"value":"12:00","label":"12:00"},{"value":"12:30","label":"12:30"},{"value":"13:00","label":"13:00"},{"value":"13:30","label":"13:30"},{"value":"14:00","label":"14:00"},{"value":"14:30","label":"14:30"},{"value":"15:00","label":"15:00"},{"value":"15:30","label":"15:30"},{"value":"16:00","label":"16:00"},{"value":"16:30","label":"16:30"},{"value":"17:00","label":"17:00"},{"value":"17:30","label":"17:30"},{"value":"18:00","label":"18:00"},{"value":"18:30","label":"18:30"},{"value":"19:00","label":"19:00"},{"value":"19:30","label":"19:30"},{"value":"20:00","label":"20:00"},{"value":"20:30","label":"20:30"},{"value":"21:00","label":"21:00"},{"value":"21:30","label":"21:30"},{"value":"22:00","label":"22:00"},{"value":"22:30","label":"22:30"},{"value":"23:00","label":"23:00"},{"value":"23:30","label":"23:30"}]},{"key":"runTimeEnd","label":"结束时间","type":"string","description":"选了后在开始和结束之间随机执行，早于开始时间表示跨天","placeholder":"不填=固定时间","pickManualLabel":"手动输入 HH:MM…","pickOptions":[{"value":"","label":"不填（固定时间）"},{"value":"00:00","label":"00:00"},{"value":"00:30","label":"00:30"},{"value":"01:00","label":"01:00"},{"value":"01:30","label":"01:30"},{"value":"02:00","label":"02:00"},{"value":"02:30","label":"02:30"},{"value":"03:00","label":"03:00"},{"value":"03:30","label":"03:30"},{"value":"04:00","label":"04:00"},{"value":"04:30","label":"04:30"},{"value":"05:00","label":"05:00"},{"value":"05:30","label":"05:30"},{"value":"06:00","label":"06:00"},{"value":"06:30","label":"06:30"},{"value":"07:00","label":"07:00"},{"value":"07:30","label":"07:30"},{"value":"08:00","label":"08:00"},{"value":"08:30","label":"08:30"},{"value":"09:00","label":"09:00"},{"value":"09:30","label":"09:30"},{"value":"10:00","label":"10:00"},{"value":"10:30","label":"10:30"},{"value":"11:00","label":"11:00"},{"value":"11:30","label":"11:30"},{"value":"12:00","label":"12:00"},{"value":"12:30","label":"12:30"},{"value":"13:00","label":"13:00"},{"value":"13:30","label":"13:30"},{"value":"14:00","label":"14:00"},{"value":"14:30","label":"14:30"},{"value":"15:00","label":"15:00"},{"value":"15:30","label":"15:30"},{"value":"16:00","label":"16:00"},{"value":"16:30","label":"16:30"},{"value":"17:00","label":"17:00"},{"value":"17:30","label":"17:30"},{"value":"18:00","label":"18:00"},{"value":"18:30","label":"18:30"},{"value":"19:00","label":"19:00"},{"value":"19:30","label":"19:30"},{"value":"20:00","label":"20:00"},{"value":"20:30","label":"20:30"},{"value":"21:00","label":"21:00"},{"value":"21:30","label":"21:30"},{"value":"22:00","label":"22:00"},{"value":"22:30","label":"22:30"},{"value":"23:00","label":"23:00"},{"value":"23:30","label":"23:30"}]},{"key":"randomDelay","label":"额外随机延迟（分钟）","type":"number","description":"在计划时刻后再随机等待 0~N 分钟","min":0,"default":0},{"key":"logChat","label":"日志聊天","type":"string","description":"未配置 Bot 推送时，汇总由账号发到这里","placeholder":"点选对话","pickManualLabel":"手动输入 @用户名 / ID…"},{"key":"botToken","label":"Bot Token","type":"password","description":"可选，用 Bot 推送签到汇总"},{"key":"pushChatId","label":"Bot 推送对话","type":"string","description":"配合 Bot Token 使用","placeholder":"点选对话","pickManualLabel":"手动输入 Chat ID…"},{"key":"target_status","label":"签到目标","type":"status"},{"key":"target_list","label":"目标列表（只读）","type":"textarea","maxLength":10000,"readonly":true},{"key":"target_toggle","label":"启停目标","type":"action","actionLabel":"启停"},{"key":"target_test","label":"测试目标","type":"action","actionLabel":"测试"},{"key":"target_remove","label":"删除目标","type":"action","actionLabel":"删除"},{"key":"new_id","label":"新目标 ID","type":"string","placeholder":"如 storm"},{"key":"new_name","label":"新目标名称","type":"string","placeholder":"如 Storm签到"},{"key":"new_target","label":"新目标对话","type":"string","placeholder":"点选对话","pickManualLabel":"手动输入 @机器人 / 群组 ID…"},{"key":"new_command","label":"新目标签到命令","type":"string","placeholder":"如 /sign"},{"key":"new_matcher","label":"新目标按钮（可选）","type":"string","placeholder":"data:回调 或 text:按钮文字"},{"key":"target_add","label":"添加目标（默认启用）","type":"action","description":"添加即默认启用，将在每日窗口内自动签到","actionLabel":"添加"},{"key":"targets","label":"签到目标（高级 JSON 兜底）","type":"textarea","description":"JSON 数组，每项包含 id、name、target、command，可选 callbackData 或 buttonText，以及 enabled；日常增删启停用上方点选"}]"#),
+    ("clean_member", "clean_member 成员清理", r#"[{"key":"running","label":"正在运行的清理任务","type":"status"},{"key":"reports","label":"历史报告文件","type":"status"},{"key":"scan_batch_size","label":"每批扫描人数","type":"number","min":50,"max":500},{"key":"remove_interval_ms","label":"移出间隔（毫秒）","type":"number","description":"每移出一人后的等待，另加 0~500 毫秒随机","min":0,"max":10000},{"key":"unban_wait_ms","label":"移出后解封等待（毫秒）","type":"number","description":"移出后等多久再解封，另加 0~1000 毫秒随机","min":0,"max":15000},{"key":"flood_max_wait_sec","label":"限流最大等待（秒）","type":"number","description":"FLOOD_WAIT 超过此值记为失败，不挂死任务","min":0,"max":600}]"#),
+];
+#[allow(dead_code)]
+pub fn panel_schema(id: &str) -> Option<(&'static str, Vec<Value>)> {
+    PANEL_SCHEMAS.iter().find(|(n, _, _)| *n == id).map(|(_, title, raw)| {
+        (*title, serde_json::from_str(raw).unwrap_or_default())
+    })
+}
+/// schema 中声明的默认值（values 兜底，避免面板空白）。
+#[allow(dead_code)]
+pub fn panel_defaults(id: &str) -> Value {
+    let mut out = serde_json::Map::new();
+    if let Some((_, fields)) = panel_schema(id) {
+        for f in fields {
+            if let (Some(k), Some(v)) = (f.get("key").and_then(|x| x.as_str()), f.get("default")) {
+                out.insert(k.to_string(), v.clone());
+            }
+        }
+    }
+    Value::Object(out)
+}
+#[cfg(test)]
+mod smoke_tests {
+    use super::*;
+    use std::collections::HashSet;
+    #[test]
+    fn group_registry_integrity() {
+        let ps = plugins();
+        assert_eq!(ps.len(), 16);
+        let mut names = HashSet::new();
+        let mut cmds = HashSet::new();
+        for p in &ps {
+            assert!(!p.name().is_empty());
+            assert!(names.insert(p.name()), "dup plugin {}", p.name());
+            assert!(!p.help().trim().is_empty(), "{} help empty", p.name());
+            for c in p.commands() {
+                assert!(!c.is_empty() && !c.starts_with('.') && !c.contains(char::is_whitespace), "bad cmd {c}");
+                assert!(cmds.insert(*c), "dup cmd {c}");
+            }
+            if let Some(a) = p.alias() {
+                assert_ne!(a, p.name());
+                assert!(cmds.insert(a), "dup alias {a}");
+            }
+        }
+    }
+    #[test]
+    fn panel_schemas_valid() {
+        let known = ["string", "textarea", "password", "number", "boolean", "select",
+            "status", "section", "action", "tag-list", "user-list", "json", "provider-list", "prompt-map"];
+        assert_eq!(PANEL_SCHEMAS.len(), 11);
+        for (id, title, _) in PANEL_SCHEMAS {
+            assert!(!title.is_empty());
+            let (_, fields) = panel_schema(id).unwrap_or_else(|| panic!("no schema {id}"));
+            assert!(!fields.is_empty(), "{id} schema empty");
+            let mut keys = HashSet::new();
+            for f in &fields {
+                let k = f["key"].as_str().unwrap_or("");
+                assert!(!k.is_empty() && keys.insert(k.to_string()), "{id} dup/empty key {k}");
+                assert!(known.contains(&f["type"].as_str().unwrap_or("")), "{id}.{k} unknown type {}", f["type"]);
+                assert!(!f["label"].as_str().unwrap_or("").is_empty(), "{id}.{k} label empty");
+                if f["type"] == "select" {
+                    assert!(f["options"].as_array().map(|a| !a.is_empty()).unwrap_or(false), "{id}.{k} select no options");
+                }
+            }
+            assert!(panel_defaults(id).is_object());
+        }
+        assert!(panel_schema("no_such_plugin").is_none());
+    }
+    #[test]
+    fn pure_helpers() {
+        assert_eq!(esc("<a>&"), "&lt;a&gt;&amp;");
+        assert_eq!(unesc("&lt;a&gt;&amp;"), "<a>&");
+        assert_eq!(utf16_len("a😀"), 3);
+        assert_eq!(trunc_chars("abcdef", 3), "abc...");
+        assert!(now_ms() > 0);
     }
 }

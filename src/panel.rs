@@ -3,7 +3,7 @@
 //! 兼容要点：session token 两段 HMAC、initData 校验、app 配对串 mg1 AES-256-GCM、
 //! OpenList/结果文件签名串、错误形状 `{error}`、CORS 规则，均按盘点文档逐字复刻。
 //! 配置读 `assets/panel/config.json`（Store 自动映射到 config.jsonl）。
-//! 未实现路由返回明确 501 JSON，不假装成功（见文件末尾 not_implemented 列表注释）。
+//! 动态 TS 插件已取消：TPM 更新/上传走待编译目录等价机制（见 tpm_update_all 注释），文案如实说明不假装热装。
 
 use crate::config::prefixes;
 use crate::plugin::{Cmd, Ctx, Registry};
@@ -47,6 +47,8 @@ struct App {
     ol_login_cache: Arc<Mutex<HashMap<String, (String, i64)>>>,
     /// entities 缓存：(时刻, items)
     entities_cache: Arc<Mutex<Option<(Instant, Vec<Value>)>>>,
+    /// TPM 更新/上传单飞锁（旧 withLock 语义）
+    tpm_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 // ---------- 基础工具 ----------
@@ -84,9 +86,6 @@ fn json_resp(status: StatusCode, body: Value) -> Response {
 fn ok(body: Value) -> Response { json_resp(StatusCode::OK, body) }
 fn err(status: u16, msg: impl Into<String>) -> Response {
     json_resp(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), json!({"error": msg.into()}))
-}
-fn err501(what: &str) -> Response {
-    err(501, format!("未实现：{what}（Rust 版尚未转写此功能）"))
 }
 
 /// 解析 JSON body：必须是对象，默认上限 2MB（limit 可调）。
@@ -794,33 +793,53 @@ async fn tpm_source_file(State(app): State<App>, headers: HeaderMap, Path(name):
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
         return err(400, "插件名不合法");
     }
-    let path = app.ctx.root.join(format!("plugins/{name}.ts"));
-    match std::fs::read_to_string(&path) {
-        Ok(content) => ok(json!({"name": name, "size": content.len(), "content": content})),
-        Err(_) => err(404, "插件源码不存在（Rust 版为编译内置，无 .ts 源码）"),
+    // 已启用目录优先，其次待编译/待编译禁用目录（上传与更新落点）
+    for rel in [format!("plugins/{name}.ts"),
+                format!("{PENDING_DIR}/{name}.ts"),
+                format!("{PENDING_DISABLED_DIR}/{name}.ts")] {
+        if let Ok(content) = std::fs::read_to_string(app.ctx.root.join(&rel)) {
+            return ok(json!({"name": name, "size": content.len(), "content": content}));
+        }
     }
+    err(404, "插件源码不存在（Rust 版为编译内置，待编译目录中也无此源码）")
 }
 async fn tpm_upload_inspect(State(app): State<App>, headers: HeaderMap, bytes: Bytes) -> Response {
     if let Err(r) = require(&app, &headers, false) { return r; }
     let body = match body_obj(&bytes, 120 * 1024 * 1024) { Ok(v) => v, Err(r) => return r };
-    let files = body.get("files").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    if files.len() > 50 { return err(400, "单次最多 50 个文件"); }
-    let mut seen: Vec<String> = Vec::new();
-    let items: Vec<Value> = files.iter().map(|f| {
-        let file_name = s_of(f, "fileName").to_string();
-        let content = s_of(f, "content");
-        let name = file_name.trim_end_matches(".ts").trim_end_matches(".js").to_string();
-        let dup = seen.contains(&name);
-        seen.push(name.clone());
-        let conflict = app.registry.plugins.iter().any(|p| p.name() == name);
-        json!({
-            "fileName": file_name, "name": name, "size": content.len(),
-            "installable": !dup && content.len() <= 2 * 1024 * 1024,
-            "duplicate": dup, "conflictWithOfficial": conflict,
-            "auto": content.contains("listenMessageHandler") || content.contains("cronTasks"),
-            "error": if dup { json!("批内重名") } else { Value::Null },
-        })
-    }).collect();
+    let files = match normalize_upload_files(&body) { Ok(f) => f, Err(r) => return r };
+    // 与安装共用同一候选检测（形态/版本/命令/auto/冲突），清单拉取失败不阻断检测
+    let catalog = fetch_catalog(&app, 10).await;
+    let state = tpm_state(&app);
+    let mut seen_names: Vec<(String, String)> = Vec::new();
+    let mut seen_cmds: Vec<(String, String)> = Vec::new();
+    let mut items: Vec<Value> = Vec::new();
+    for (file_name, content) in &files {
+        let mut cand = inspect_upload(&app, &state, &catalog, file_name, content);
+        let mut duplicate = false;
+        if !cand.name.is_empty() {
+            if let Some((_, first)) = seen_names.iter().find(|(n, _)| *n == cand.name) {
+                duplicate = true;
+                cand.installable = false;
+                cand.lands_disabled = None;
+                cand.reasons.push(format!(
+                    "本批内与 {first} 重名（同为插件 {}），仅保留第一个可装", cand.name));
+            } else {
+                seen_names.push((cand.name.clone(), cand.file_name.clone()));
+            }
+        }
+        for cmd in cand.commands.clone() {
+            if let Some((_, owner)) = seen_cmds.iter().find(|(c, _)| *c == cmd) {
+                if *owner != cand.name {
+                    cand.conflicts.push(format!("命令 .{cmd} 与本批插件 {owner} 冲突"));
+                }
+            } else {
+                seen_cmds.push((cmd, cand.name.clone()));
+            }
+        }
+        let mut item = cand.to_json();
+        item["duplicate"] = json!(duplicate);
+        items.push(item);
+    }
     let installable = items.iter().filter(|i| b_of(i, "installable")).count();
     ok(json!({"count": items.len(), "installable": installable, "items": items}))
 }
@@ -967,7 +986,7 @@ async fn run_command(app: &App, command: &str, args: &str) -> Result<Value, Resp
         if round == 2 {
             for m in medias {
                 if let Some(media) = m.media() {
-                    let id = format!("{:x}{}", now_ms(), &hex_encode(&rand_bytes(4)));
+                    let id = format!("{:x}{}", now_ms(), hex_encode(&rand_bytes(4)));
                     let name = format!("file-{}", m.id());
                     let path = results_dir(app).join(format!("{id}__{name}"));
                     if app.ctx.client.download_media(&media, &path).await.is_ok() {
@@ -1067,6 +1086,54 @@ fn env_set(app: &App, updates: &[(&str, String)]) -> anyhow::Result<()> {
 }
 
 /// provider 的 schema 与当前 values（secret 已脱敏）。
+
+/// 插件 adapter 真实配置文件映射（面板改动落到插件实际读取的文件）。
+fn adapter_target(id: &str) -> Option<(String, Option<&'static str>)> {
+    let (path, sub): (&str, Option<&str>) = match id {
+        "aban" => ("assets/aban/aban_cache.json", Some("panel_config")),
+        "acron" => ("assets/acron/config.json", None),
+        "clean_member" => ("assets/clean_member/clean_member_cache.json", Some("panel_config")),
+        "fbi" => ("assets/fbi/db.json", None),
+        "gif" => ("assets/gif/config.json", None),
+        "google" => ("assets/google/config.json", None),
+        "git" => ("assets/git/config.json", None),
+        "pic_to_sticker" => ("assets/pic_to_sticker/config.json", None),
+        "keyword" => ("assets/keyword/keyword.json", None),
+        "mode" => ("assets/mode/config.json", None),
+        "music" => ("assets/music/music_config.json", None),
+        "name" => ("assets/name/name.json", None),
+        "pmcaptcha" => ("assets/pmcaptcha/pmcaptcha_config.json", None),
+        "checkin" => ("assets/checkin/checkin_config.json", None),
+        _ => return None,
+    };
+    Some((path.to_string(), sub))
+}
+
+/// 从插件组 schema 表取 schema + defaults，并叠加真实配置文件现值。
+fn adapter_schema_values(app: &App, id: &str) -> (Vec<Value>, Value) {
+    use crate::plugins::{remote_a, remote_b, remote_c};
+    let found = remote_a::panel_schema(id)
+        .map(|(_, s)| (s, remote_a::panel_defaults(id)))
+        .or_else(|| remote_b::panel_schema(id).map(|(_, s)| (s, remote_b::panel_defaults(id))))
+        .or_else(|| remote_c::panel_schema(id).map(|(_, s)| (s, remote_c::panel_defaults(id))));
+    let (schema, mut values) = found.unwrap_or((vec![], json!({})));
+    if !values.is_object() { values = json!({}); }
+    if let Some((path, subkey)) = adapter_target(id) {
+        let real = app.ctx.store.get(&path);
+        let src = match subkey { Some(sk) => real.get(sk).cloned(), None => Some(real) };
+        if let (Some(dst), Some(src)) = (values.as_object_mut(), src.as_ref().and_then(|v| v.as_object())) {
+            for f in &schema {
+                let k = s_of(f, "key");
+                let rk = if id == "music" && !k.starts_with("music_") {
+                    format!("music_{k}")
+                } else { k.to_string() };
+                if let Some(v) = src.get(&rk) { dst.insert(k.to_string(), v.clone()); }
+            }
+        }
+    }
+    (schema, values)
+}
+
 fn provider_schema_values(app: &App, id: &str) -> Option<(Vec<Value>, Value)> {
     let store = &app.ctx.store;
     match id {
@@ -1254,10 +1321,15 @@ fn provider_schema_values(app: &App, id: &str) -> Option<(Vec<Value>, Value)> {
                       "target": target})))
         }
         _ => {
-            // 插件 adapter：值存 assets/<id>/panel_config.json，通用透传
+            // 插件 adapter：schema 来自各插件组 PANEL_SCHEMAS，值以 defaults 为底
+            // 合并真实配置文件（adapter_target）与 panel_config 透传文件。
             if app.registry.plugins.iter().any(|p| p.name() == id) {
-                let v = store.get(&format!("assets/{id}/panel_config.json"));
-                Some((vec![], if v.is_object() { v } else { json!({}) }))
+                let (schema, mut values) = adapter_schema_values(app, id);
+                let pc = store.get(&format!("assets/{id}/panel_config.json"));
+                if let (Some(dst), Some(src)) = (values.as_object_mut(), pc.as_object()) {
+                    for (k, v) in src { dst.insert(k.clone(), v.clone()); }
+                }
+                Some((schema, values))
             } else { None }
         }
     }
@@ -1524,12 +1596,30 @@ async fn provider_apply(app: &App, id: &str, patch: Map<String, Value>) -> Resul
             }
         }
         _ => {
-            // 插件 adapter 通用透传
+            // 插件 adapter：写入真实配置文件（adapter_target 映射）并镜像 panel_config
             let rel = format!("assets/{id}/panel_config.json");
             let mut cfg = store.get(&rel);
             if !cfg.is_object() { cfg = json!({}); }
             for (k, v) in &patch { cfg[k] = v.clone(); }
             store.set(&rel, cfg).map_err(|e| err(500, e.to_string()))?;
+            if let Some((path, subkey)) = adapter_target(id) {
+                let mut real = store.get(&path);
+                if !real.is_object() { real = json!({}); }
+                let target = match subkey {
+                    Some(sk) => {
+                        if !real[sk].is_object() { real[sk] = json!({}); }
+                        &mut real[sk]
+                    }
+                    None => &mut real,
+                };
+                for (k, v) in &patch {
+                    let key = if id == "music" && !k.starts_with("music_") {
+                        format!("music_{k}")
+                    } else { k.clone() };
+                    target[key] = v.clone();
+                }
+                store.set(&path, real).map_err(|e| err(500, e.to_string()))?;
+            }
         }
     }
     Ok(Value::Object(extra))
@@ -2793,15 +2883,1077 @@ async fn fallback_handler(State(app): State<App>, method: Method, headers: Heade
     static_response(&headers, rendered_index(&app), "text/html; charset=utf-8", "no-store")
 }
 
-// ---------- 未实现路由（明确 501，不假装） ----------
+// ---------- TPM 全量更新 / 上传安装（待编译等价机制） ----------
+//
+// Rust 版插件为编译内置，动态 TS 运行时已取消。旧 Node 语义中「下载/上传
+// .ts 到 plugins/ 并热加载」在此等价为：同等校验（形态/版本/命令冲突/
+// auto 分类/覆盖备份/SHA-256）后把源码存入待编译目录
+// （plugins-pending/，auto 或已禁用落 plugins-pending-disabled/），
+// 记录进 assets/tpm/state.jsonl，下次构建/发版转写编译后生效；当前运行
+// 的编译版本不变，返回文案（details[].warning 与顶层 note）如实说明，
+// 不假装已热装。更新与上传共用单飞锁（旧 withLock 语义）。
 
-async fn ni_tpm_update() -> Response { err501("TPM 全量更新（远程目录同步未转写，插件为编译内置）") }
-async fn ni_tpm_update_stream() -> Response { err501("TPM 更新 SSE 进度流") }
-async fn ni_tpm_upload_install() -> Response {
-    err501("TPM 上传安装（.ts 插件运行时未转写，编译内置插件无法热装）")
+const PENDING_DIR: &str = "plugins-pending";
+const PENDING_DISABLED_DIR: &str = "plugins-pending-disabled";
+const PENDING_NOTE: &str = "Rust 版插件为编译内置：源码已校验并存入待编译目录，下次构建/发版时转写编译后生效；当前运行版本不变，未热加载";
+const MAX_PLUGIN_BYTES: usize = 2 * 1024 * 1024;
+const OFFICIAL_INDEX_URL: &str =
+    "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins.json";
+
+fn valid_plugin_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().next().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false)
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
-async fn ni_sub_restore() -> Response { err501("Sub-Store 数据恢复（原始 .tgz 流）") }
-async fn ni_sunremove() -> Response { err501("sunremove 工具（被踢用户名单/解除封禁）") }
+fn pending_path(app: &App, name: &str, disabled: bool) -> PathBuf {
+    app.ctx.root.join(if disabled { PENDING_DISABLED_DIR } else { PENDING_DIR })
+        .join(format!("{name}.ts"))
+}
+fn write_atomic(path: &FsPath, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
+    let tmp = PathBuf::from(format!("{}.tmp-{}-{}", path.display(), std::process::id(), now_ms()));
+    std::fs::write(&tmp, bytes)?;
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(e) => { let _ = std::fs::remove_file(&tmp); Err(e) }
+    }
+}
+/// 覆盖前备份到 backups/third-party/<name>.<ts>.ts，返回相对路径。
+fn backup_pending(app: &App, name: &str, src: &FsPath) -> Option<String> {
+    if !src.is_file() { return None; }
+    let dir = app.ctx.root.join("backups/third-party");
+    std::fs::create_dir_all(&dir).ok()?;
+    let mut dest = dir.join(format!("{name}.{}.ts", now_ms()));
+    let mut n = 1;
+    while dest.exists() {
+        dest = dir.join(format!("{name}.{}.{n}.ts", now_ms()));
+        n += 1;
+    }
+    std::fs::copy(src, &dest).ok()?;
+    Some(format!("backups/third-party/{}", dest.file_name()?.to_string_lossy()))
+}
+fn parse_version_header(content: &str) -> Option<String> {
+    for line in content.lines() {
+        if let Some(rest) = line.trim().strip_prefix("// @musegram-plugin-version:") {
+            let v = rest.trim();
+            if v.split('.').count() == 3 && v.chars().all(|c| c.is_ascii_digit() || c == '.') {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+fn cmp_version(a: &str, b: &str) -> i32 {
+    let pa: Vec<i64> = a.split('.').map(|x| x.parse().unwrap_or(0)).collect();
+    let pb: Vec<i64> = b.split('.').map(|x| x.parse().unwrap_or(0)).collect();
+    for i in 0..3 {
+        let d = pa.get(i).copied().unwrap_or(0) - pb.get(i).copied().unwrap_or(0);
+        if d != 0 { return d.signum() as i32; }
+    }
+    0
+}
+fn is_plugin_source(content: &str) -> bool {
+    content.contains("cmdHandlers")
+        && (content.contains("extends Plugin") || content.contains("export default"))
+}
+/// auto 副作用分类（对齐旧 classifyPluginSource：监听/定时/启动自动执行）。
+fn classify_auto(content: &str) -> Vec<&'static str> {
+    let mut kinds: Vec<&'static str> = Vec::new();
+    if content.replace("listenMessageHandlerIgnoreEdited", "").contains("listenMessageHandler") {
+        kinds.push("监听");
+    }
+    let cron = content.lines().any(|l| {
+        let t = l.trim_start();
+        t.starts_with("cronTasks") && t[9..].trim_start().starts_with(['?', ':', '='])
+    }) || ["cronManager", "node-cron", "scheduleJob", "setInterval("]
+        .iter().any(|k| content.contains(k));
+    if cron { kinds.push("定时"); }
+    if content.lines().any(|l| {
+        let t = l.trim_start();
+        t.starts_with("setup(") || t.starts_with("async setup(")
+    }) {
+        kinds.push("启动自动执行");
+    }
+    kinds
+}
+/// 从源码提取命令名（cmdHandlers 对象键 + cmdHandlers["x"]= 注册），
+/// 仅供冲突检测/展示，编译期注册表才是权威。
+fn extract_commands(content: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let push = |out: &mut Vec<String>, name: &str| {
+        let name = name.trim().trim_matches(['"', '\'', '`']);
+        if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            && !out.iter().any(|x| x == name) && out.len() < 100 {
+            out.push(name.to_string());
+        }
+    };
+    let mut rest = content;
+    while let Some(i) = rest.find("cmdHandlers[") {
+        rest = &rest[i + 12..];
+        let t = rest.trim_start();
+        if let Some(q) = t.chars().next().filter(|c| ['"', '\'', '`'].contains(c)) {
+            if let Some(end) = t[1..].find(q) { push(&mut out, &t[1..1 + end]); }
+        }
+    }
+    if let Some(i) = content.find("cmdHandlers") {
+        if let Some(open_rel) = content[i..].find('{') {
+            let body_start = i + open_rel + 1;
+            let bytes = content.as_bytes();
+            let (mut depth, mut quote, mut esc) = (1i32, 0u8, false);
+            let mut end = content.len();
+            for j in body_start..bytes.len() {
+                let c = bytes[j];
+                if quote != 0 {
+                    if esc { esc = false; } else if c == b'\\' { esc = true; }
+                    else if c == quote { quote = 0; }
+                    continue;
+                }
+                match c {
+                    b'"' | b'\'' | b'`' => quote = c,
+                    b'{' | b'[' | b'(' => depth += 1,
+                    b'}' | b']' | b')' => { depth -= 1; if depth == 0 { end = j; break; } }
+                    _ => {}
+                }
+            }
+            // 顶层逗号切分，取每段键名（name: / "name": / name() {}）
+            let body = &content[body_start..end];
+            let (mut d, mut q, mut e2, mut seg_start) = (0i32, 0u8, false, 0usize);
+            let bb = body.as_bytes();
+            let mut segments: Vec<&str> = Vec::new();
+            for j in 0..bb.len() {
+                let c = bb[j];
+                if q != 0 {
+                    if e2 { e2 = false; } else if c == b'\\' { e2 = true; }
+                    else if c == q { q = 0; }
+                    continue;
+                }
+                match c {
+                    b'"' | b'\'' | b'`' => q = c,
+                    b'{' | b'[' | b'(' => d += 1,
+                    b'}' | b']' | b')' => d -= 1,
+                    b',' if d == 0 => { segments.push(&body[seg_start..j]); seg_start = j + 1; }
+                    _ => {}
+                }
+            }
+            segments.push(&body[seg_start..]);
+            for seg in segments {
+                // 方法简写 async qux() {} 取末词；键值对取冒号前
+                let key = seg.split([':', '(']).next().unwrap_or("")
+                    .trim().rsplit(char::is_whitespace).next().unwrap_or("");
+                // 值含冒号的段键名在冒号前；无冒号且非方法简写视为表达式，跳过
+                if seg.contains(':') || seg.contains('(') { push(&mut out, key); }
+            }
+        }
+    }
+    out
+}
+fn desc_from_source(content: &str) -> String {
+    let head: String = content.chars().take(20000).collect();
+    for marker in ["description:", "description =", "description="] {
+        if let Some(i) = head.find(marker) {
+            let rest = head[i + marker.len()..].trim_start();
+            if let Some(q) = rest.chars().next().filter(|c| ['`', '"', '\''].contains(c)) {
+                if let Some(end) = rest[1..].find(q) {
+                    let raw = &rest[1..1 + end];
+                    let cleaned = raw.replace("\\n", "\n");
+                    let first = cleaned.lines()
+                        .map(|x| x.trim()).find(|x| !x.is_empty()).unwrap_or("");
+                    return first.chars().take(120).collect();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+#[derive(Clone)]
+struct CatalogEntry {
+    url: String,
+    version: Option<String>,
+    sha256: Option<String>,
+    desc: String,
+    risk: Option<String>,
+    author: Option<String>,
+    permissions: Vec<String>,
+    source_id: String,
+    source_name: String,
+    third_party: bool,
+}
+fn https_ok(url: &str) -> bool {
+    if let Some(rest) = url.strip_prefix("https://") {
+        !rest.is_empty() && !rest.contains('@')
+    } else if let Some(rest) = url.strip_prefix("http://") {
+        rest.starts_with("localhost") || rest.starts_with("127.0.0.1")
+    } else { false }
+}
+/// github.com/owner/repo[/branch] -> raw plugins.json；blob 链接 -> raw 文件。
+fn github_index_url(url: &str) -> String {
+    let Some(rest) = url.strip_prefix("https://github.com/") else { return url.to_string() };
+    let parts: Vec<&str> = rest.trim_end_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() >= 5 && parts[2] == "blob" {
+        return format!("https://raw.githubusercontent.com/{}/{}/{}/{}",
+            parts[0], parts[1], parts[3], parts[4..].join("/"));
+    }
+    if parts.len() >= 2 {
+        let branch = if parts.len() >= 3 && parts[2] != "blob" && parts[2] != "tree" {
+            parts[2]
+        } else { "main" };
+        // 已是具体文件路径（带扩展名）时不改写
+        if parts.last().map(|s| s.contains('.')).unwrap_or(false) && parts.len() > 2 {
+            return url.to_string();
+        }
+        return format!("https://raw.githubusercontent.com/{}/{}/{branch}/plugins.json",
+            parts[0], parts[1]);
+    }
+    url.to_string()
+}
+fn parse_manifest(v: &Value, source_id: &str, source_name: &str, third_party: bool,
+                  out: &mut HashMap<String, CatalogEntry>) {
+    // 信封 {plugins:{...}|[...]} 或旧扁平 map
+    let node = v.get("plugins").filter(|p| p.is_object() || p.is_array()).unwrap_or(v);
+    let add = |name: &str, e: &Value, out: &mut HashMap<String, CatalogEntry>| {
+        if !valid_plugin_name(name) || out.len() >= 500 && !out.contains_key(name) { return; }
+        let url = s_of(e, "url").to_string();
+        if !https_ok(&url) { return; }
+        let version = e.get("version").and_then(|x| x.as_str())
+            .filter(|s| s.split('.').count() == 3
+                && s.chars().all(|c| c.is_ascii_digit() || c == '.'))
+            .map(|s| s.to_string());
+        let sha256 = e.get("sha256").and_then(|x| x.as_str())
+            .map(|s| s.to_lowercase())
+            .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()));
+        out.insert(name.to_string(), CatalogEntry {
+            url, version, sha256,
+            desc: s_of(e, "desc").to_string(),
+            risk: e.get("risk").and_then(|x| x.as_str()).map(|s| s.to_string()),
+            author: e.get("author").and_then(|x| x.as_str()).map(|s| s.to_string()),
+            permissions: e.get("permissions").and_then(|x| x.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default(),
+            source_id: source_id.to_string(),
+            source_name: source_name.to_string(),
+            third_party,
+        });
+    };
+    if let Some(obj) = node.as_object() {
+        for (name, e) in obj { if e.is_object() { add(name, e, out); } }
+    } else if let Some(arr) = node.as_array() {
+        for e in arr { add(s_of(e, "name"), e, out); }
+    }
+}
+async fn fetch_manifest(app: &App, url: &str, timeout_secs: u64) -> Option<Value> {
+    let index = github_index_url(url);
+    let bust = if index.contains('?') { format!("&t={}", now_ms()) } else { format!("?t={}", now_ms()) };
+    let resp = app.ctx.http.get(format!("{index}{bust}"))
+        .header(header::USER_AGENT, format!("Musegram/{VERSION} TPM"))
+        .timeout(Duration::from_secs(timeout_secs)).send().await.ok()?;
+    if !resp.status().is_success() { return None; }
+    let bytes = resp.bytes().await.ok()?;
+    if bytes.len() > 16 * 1024 * 1024 { return None; }
+    serde_json::from_slice(&bytes).ok()
+}
+/// 官方清单（拉取失败回退本地 plugins.json）+ 已注册第三方源，后者覆盖同名。
+async fn fetch_catalog(app: &App, timeout_secs: u64) -> HashMap<String, CatalogEntry> {
+    let mut catalog = HashMap::new();
+    let official_url = std::env::var("MUSEGRAM_PLUGINS_INDEX_URL")
+        .unwrap_or_else(|_| OFFICIAL_INDEX_URL.to_string());
+    let official = match fetch_manifest(app, &official_url, timeout_secs).await {
+        Some(v) => Some(v),
+        None => std::fs::read(app.ctx.root.join("plugins.json")).ok()
+            .and_then(|b| serde_json::from_slice(&b).ok()),
+    };
+    if let Some(v) = official { parse_manifest(&v, "official", "官方源", false, &mut catalog); }
+    let state = tpm_state(app);
+    if let Some(sources) = state["sources"].as_array() {
+        for src in sources {
+            let url = s_of(src, "url");
+            if url.is_empty() { continue; }
+            if let Some(v) = fetch_manifest(app, url, timeout_secs).await {
+                let meta = v.get("source");
+                let id = meta.and_then(|m| m.get("id")).and_then(|x| x.as_str())
+                    .unwrap_or_else(|| s_of(src, "id"));
+                let name = meta.and_then(|m| m.get("name")).and_then(|x| x.as_str())
+                    .unwrap_or_else(|| s_of(src, "name"));
+                parse_manifest(&v,
+                    if id.is_empty() { "custom" } else { id },
+                    if name.is_empty() { "第三方源" } else { name },
+                    true, &mut catalog);
+            }
+        }
+    }
+    catalog
+}
+async fn download_plugin(app: &App, entry: &CatalogEntry) -> Result<String, String> {
+    if !https_ok(&entry.url) { return Err("插件下载地址不是 HTTPS，已拒绝".into()); }
+    let resp = app.ctx.http.get(&entry.url)
+        .header(header::USER_AGENT, format!("Musegram/{VERSION} TPM"))
+        .timeout(Duration::from_secs(30)).send().await
+        .map_err(|e| format!("下载失败: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("下载失败: HTTP {}", resp.status().as_u16()));
+    }
+    if resp.content_length().map(|n| n as usize > MAX_PLUGIN_BYTES).unwrap_or(false) {
+        return Err("插件文件超过 2MB 上限，已拒绝".into());
+    }
+    let bytes = resp.bytes().await.map_err(|e| format!("下载失败: {e}"))?;
+    if bytes.len() > MAX_PLUGIN_BYTES { return Err("插件文件超过 2MB 上限，已拒绝".into()); }
+    if let Some(expect) = &entry.sha256 {
+        if sha256_hex(&bytes) != *expect {
+            return Err("SHA-256 校验不通过，已拒绝写入".into());
+        }
+    }
+    let content = String::from_utf8(bytes.to_vec())
+        .map_err(|_| "插件文件不是 UTF-8 文本，已拒绝".to_string())?;
+    if !is_plugin_source(&content) {
+        return Err("下载内容非插件形态（无 Plugin 子类/cmdHandlers），已拒绝".into());
+    }
+    Ok(content)
+}
+/// 合并写入 state["plugins"][name] 记录（保留既有字段）。
+fn tpm_record(state: &mut Value, name: &str, fields: Value) {
+    if let Some(plugins) = state["plugins"].as_object_mut() {
+        let entry = plugins.entry(name.to_string()).or_insert_with(|| json!({}));
+        if !entry.is_object() { *entry = json!({}); }
+        if let (Value::Object(dst), Value::Object(src)) = (entry, fields) {
+            for (k, v) in src { dst.insert(k, v); }
+        }
+    }
+}
+fn outcome_json(name: &str, action: &str, enabled: bool, auto_kinds: &[&str],
+                version: Option<&str>, remote_version: Option<&str>, third_party: bool,
+                backup_path: Option<&str>, source_id: &str, source_name: &str,
+                author: Option<&str>, risk: Option<&str>, permissions: &[String],
+                pending_path: &str) -> Value {
+    let mut o = json!({
+        "name": name, "action": action, "enabled": enabled,
+        "auto": !auto_kinds.is_empty(), "autoKinds": auto_kinds,
+        "version": version, "remoteVersion": remote_version,
+        "thirdParty": third_party, "warning": PENDING_NOTE,
+        "sourceId": source_id, "sourceName": source_name,
+        "permissions": permissions,
+        "pendingCompile": true, "pendingPath": pending_path,
+    });
+    if let Some(b) = backup_path { o["backupPath"] = json!(b); }
+    if let Some(a) = author { o["author"] = json!(a); }
+    if let Some(r) = risk { o["risk"] = json!(r); }
+    o
+}
+
+/// 全量更新核心（POST 同步版与 SSE 共用）：对每个已启用插件比对清单，
+/// 有新版则下载校验后存入待编译目录。进度事件形状同旧版
+/// {type:start/checking/updated/unchanged/failed,name,total,version?,backupPath?,error?}。
+async fn tpm_update_all(app: &App, progress: &(dyn Fn(Value) + Sync))
+    -> Result<Value, String>
+{
+    let _guard = app.tpm_lock.lock().await;
+    let mut state = tpm_state(app);
+    let mut targets: Vec<String> = app.registry.plugins.iter()
+        .filter(|p| !p.builtin() && plugin_state(app, &state, p.name()) == "installed")
+        .map(|p| p.name().to_string()).collect();
+    if let Some(plugins) = state["plugins"].as_object() {
+        for (name, rec) in plugins {
+            let pending_enabled = s_of(rec, "pendingState") == "enabled"
+                || (s_of(rec, "state") == "enabled" && pending_path(app, name, false).is_file());
+            if pending_enabled && valid_plugin_name(name) && !targets.contains(name) {
+                targets.push(name.clone());
+            }
+        }
+    }
+    targets.sort();
+    progress(json!({"type": "start", "total": targets.len()}));
+    let catalog = fetch_catalog(app, 20).await;
+    let (mut updated, mut unchanged, mut failed, mut details, mut third_party) =
+        (vec![], vec![], vec![], vec![], vec![]);
+    for name in &targets {
+        progress(json!({"type": "checking", "name": name, "total": targets.len()}));
+        let entry = match catalog.get(name) {
+            Some(e) => e.clone(),
+            None => {
+                // 清单无此插件：本地第三方/已下架，旧版计 unchanged + thirdParty
+                third_party.push(json!(name));
+                unchanged.push(json!(name));
+                progress(json!({"type": "unchanged", "name": name}));
+                continue;
+            }
+        };
+        if entry.third_party { third_party.push(json!(name)); }
+        let dest = pending_path(app, name, false);
+        let existing = std::fs::read_to_string(&dest).ok();
+        let stored_version = state["plugins"].get(name)
+            .and_then(|r| r.get("version")).and_then(|v| v.as_str()).map(|s| s.to_string())
+            .or_else(|| existing.as_deref().and_then(parse_version_header));
+        // 已有待编译副本且清单版本不高于本地：不降级、不覆盖本地修改
+        if existing.is_some() {
+            if let (Some(remote), Some(local)) = (&entry.version, &stored_version) {
+                if cmp_version(remote, local) <= 0 {
+                    unchanged.push(json!(name));
+                    progress(json!({"type": "unchanged", "name": name}));
+                    continue;
+                }
+            }
+        }
+        match download_plugin(app, &entry).await {
+            Ok(content) => {
+                if existing.as_deref().map(|c| sha256_hex(c.as_bytes()))
+                    == Some(sha256_hex(content.as_bytes()))
+                {
+                    unchanged.push(json!(name));
+                    progress(json!({"type": "unchanged", "name": name}));
+                    continue;
+                }
+                let backup = backup_pending(app, name, &dest);
+                if let Err(e) = write_atomic(&dest, content.as_bytes()) {
+                    let error = format!("写入待编译目录失败: {e}");
+                    failed.push(json!({"name": name, "error": error}));
+                    progress(json!({"type": "failed", "name": name, "error": error}));
+                    continue;
+                }
+                let version = parse_version_header(&content).or_else(|| entry.version.clone());
+                tpm_record(&mut state, name, json!({
+                    "version": version, "url": entry.url, "desc": entry.desc,
+                    "sha256": sha256_hex(content.as_bytes()),
+                    "pendingState": "enabled",
+                    "pendingPath": format!("{PENDING_DIR}/{name}.ts"),
+                    "sourceId": entry.source_id, "_updatedAt": now_ms(),
+                }));
+                updated.push(json!(name));
+                details.push(outcome_json(name, "updated", true,
+                    &classify_auto(&content), version.as_deref(),
+                    entry.version.as_deref(), entry.third_party,
+                    backup.as_deref(), &entry.source_id, &entry.source_name,
+                    entry.author.as_deref(), entry.risk.as_deref(),
+                    &entry.permissions, &format!("{PENDING_DIR}/{name}.ts")));
+                progress(json!({"type": "updated", "name": name,
+                    "version": version, "backupPath": backup}));
+            }
+            Err(error) => {
+                failed.push(json!({"name": name, "error": error}));
+                progress(json!({"type": "failed", "name": name, "error": error}));
+            }
+        }
+    }
+    tpm_save(app, &state).map_err(|_| "保存 TPM 状态失败".to_string())?;
+    Ok(json!({
+        "updated": updated, "unchanged": unchanged, "failed": failed,
+        "details": details, "thirdParty": third_party,
+        "pendingCompile": updated, "note": PENDING_NOTE,
+    }))
+}
+async fn tpm_update(State(app): State<App>, headers: HeaderMap) -> Response {
+    if let Err(r) = require(&app, &headers, false) { return r; }
+    match tpm_update_all(&app, &|_| {}).await {
+        Ok(v) => ok(v),
+        Err(e) => err(500, e),
+    }
+}
+/// SSE：连接即触发全量更新，connected -> progress* -> done|error（同旧版）。
+async fn tpm_update_stream(State(app): State<App>, headers: HeaderMap) -> Response {
+    if let Err(r) = require(&app, &headers, false) { return r; }
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    tokio::spawn(async move {
+        let _ = tx.send("event: connected\ndata: {}\n\n".to_string());
+        let tx_progress = tx.clone();
+        let progress = move |v: Value| {
+            let _ = tx_progress.send(format!("event: progress\ndata: {v}\n\n"));
+        };
+        match tpm_update_all(&app, &progress).await {
+            Ok(_) => { let _ = tx.send("event: done\ndata: {}\n\n".to_string()); }
+            Err(e) => {
+                let _ = tx.send(format!("event: error\ndata: {}\n\n",
+                    json!({"error": e})));
+            }
+        }
+    });
+    let stream = futures::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|s| (Ok::<Bytes, std::io::Error>(Bytes::from(s)), rx))
+    });
+    let mut resp = axum::body::Body::from_stream(stream).into_response();
+    let h = resp.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream; charset=utf-8"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache, no-transform"));
+    h.insert(header::CONNECTION, HeaderValue::from_static("keep-alive"));
+    h.insert("x-accel-buffering", HeaderValue::from_static("no"));
+    resp
+}
+
+// ---------- TPM 上传检测/安装（待编译等价机制） ----------
+
+struct UploadCandidate {
+    file_name: String,
+    name: String,
+    size: usize,
+    is_plugin: bool,
+    installable: bool,
+    reasons: Vec<String>,
+    version: Option<String>,
+    desc: String,
+    commands: Vec<String>,
+    auto_kinds: Vec<&'static str>,
+    conflicts: Vec<String>,
+    existing: &'static str, // enabled|disabled|available|builtin|none
+    catalog_version: Option<String>,
+    lands_disabled: Option<bool>,
+}
+impl UploadCandidate {
+    fn to_json(&self) -> Value {
+        json!({
+            "fileName": self.file_name, "name": self.name,
+            "size": self.size, "sizeBytes": self.size,
+            "isPlugin": self.is_plugin, "installable": self.installable,
+            "reasons": self.reasons, "version": self.version,
+            "desc": self.desc, "commands": self.commands,
+            "auto": !self.auto_kinds.is_empty(), "autoKinds": self.auto_kinds,
+            "conflicts": self.conflicts, "existing": self.existing,
+            "catalogVersion": self.catalog_version,
+            "landsAs": match self.lands_disabled {
+                Some(true) => json!("disabled"),
+                Some(false) => json!("enabled"),
+                None => Value::Null,
+            },
+            "conflictWithOfficial": self.existing == "available"
+                || self.catalog_version.is_some(),
+            "error": if self.reasons.is_empty() { Value::Null }
+                     else { json!(self.reasons.join("；")) },
+        })
+    }
+}
+fn inspect_upload(app: &App, state: &Value, catalog: &HashMap<String, CatalogEntry>,
+                  file_name: &str, content: &str) -> UploadCandidate {
+    let base = file_name.rsplit(['/', '\\']).next().unwrap_or("").trim().to_string();
+    let size = content.len();
+    let (mut reasons, mut conflicts) = (Vec::new(), Vec::new());
+    let mut name = String::new();
+    let lower = base.to_lowercase();
+    if !lower.ends_with(".ts") || lower.ends_with(".d.ts") {
+        reasons.push("不是 .ts 插件文件".into());
+    } else {
+        name = base[..base.len() - 3].to_string();
+        if !valid_plugin_name(&name) {
+            reasons.push(format!("插件名不合规：{}（仅字母/数字/_/-，且以字母或数字开头）",
+                if name.is_empty() { "(空)" } else { &name }));
+            name = String::new();
+        }
+    }
+    if size > MAX_PLUGIN_BYTES {
+        reasons.push(format!("文件 {:.2} MB 超过单文件 2 MB 上限",
+            size as f64 / 1024.0 / 1024.0));
+    }
+    if content.trim().is_empty() { reasons.push("文件内容为空".into()); }
+    let is_plugin = is_plugin_source(content);
+    if !content.trim().is_empty() && !is_plugin {
+        reasons.push("非插件文件：未检测到 Plugin 子类与 cmdHandlers".into());
+    }
+    let auto_kinds = classify_auto(content);
+    let commands = extract_commands(content);
+    let entry = if name.is_empty() { None } else { catalog.get(&name) };
+    let mut existing = "none";
+    if !name.is_empty() {
+        if app.registry.plugins.iter().any(|p| p.name() == name && p.builtin()) {
+            existing = "builtin";
+            reasons.push(format!(
+                "与内置插件 {name} 同名，内置插件在设置页「内置插件」开关，不能上传覆盖"));
+        } else {
+            let enabled_copy = pending_path(app, &name, false);
+            let disabled_copy = pending_path(app, &name, true);
+            let compiled_enabled = app.registry.plugins.iter().any(|p| p.name() == name)
+                && plugin_state(app, state, &name) == "installed";
+            if compiled_enabled || enabled_copy.is_file() {
+                existing = "enabled";
+                conflicts.push(if enabled_copy.is_file()
+                    && std::fs::read_to_string(&enabled_copy)
+                        .map(|c| sha256_hex(c.as_bytes()) == sha256_hex(content.as_bytes()))
+                        .unwrap_or(false) {
+                    "与待编译版本内容相同，安装将原样覆盖".into()
+                } else {
+                    "将覆盖待编译副本（覆盖前自动备份到 backups/third-party/）；当前编译内置版本运行不变，下次构建后生效".into()
+                });
+            } else if disabled_copy.is_file()
+                || plugin_state(app, state, &name) == "disabled" {
+                existing = "disabled";
+                conflicts.push("已安装但未启用，上传将覆盖待编译禁用副本（覆盖前自动备份），编译后仍需手动启用".into());
+            } else if entry.is_some() {
+                existing = "available";
+                conflicts.push("官方源已有同名插件（未安装），上传版将作为本地第三方插件存入待编译目录".into());
+            }
+            if let Some(e) = entry {
+                let src = if e.third_party {
+                    format!("第三方源「{}」", e.source_name)
+                } else { "官方源".to_string() };
+                conflicts.push(format!("{src}清单中有同名插件{}，上传版不写入清单，后续全量更新可能覆盖上传版（覆盖前自动备份）",
+                    e.version.as_deref().map(|v| format!(" v{v}")).unwrap_or_default()));
+            }
+            for cmd in &commands {
+                if let Some(owner) = app.registry.plugins.iter()
+                    .find(|p| p.name() != name && p.commands().contains(&cmd.as_str())) {
+                    conflicts.push(format!("命令 .{cmd} 与已安装插件 {} 冲突", owner.name()));
+                }
+            }
+        }
+    }
+    if !auto_kinds.is_empty() {
+        conflicts.push(format!(
+            "自动类插件（{}）：存入待编译禁用目录，编译后默认不启用，须在商城点「启用」或发 .tpm enable {} 手动启用",
+            auto_kinds.join("/"), if name.is_empty() { "<name>" } else { &name }));
+    }
+    let installable = reasons.is_empty() && !name.is_empty() && is_plugin;
+    let lands_disabled = if !installable { None }
+        else if existing == "enabled" { Some(false) }
+        else if !auto_kinds.is_empty() || existing == "disabled" { Some(true) }
+        else { Some(false) };
+    UploadCandidate {
+        file_name: base, name, size, is_plugin, installable, reasons,
+        version: parse_version_header(content), desc: desc_from_source(content),
+        commands, auto_kinds, conflicts, existing,
+        catalog_version: entry.and_then(|e| e.version.clone()), lands_disabled,
+    }
+}
+fn normalize_upload_files(body: &Value) -> Result<Vec<(String, String)>, Response> {
+    let files = body.get("files").and_then(|v| v.as_array());
+    match files {
+        Some(f) if !f.is_empty() => {
+            if f.len() > 50 {
+                return Err(err(400, format!(
+                    "单批最多 50 个文件，本次 {} 个，请分批上传", f.len())));
+            }
+            Ok(f.iter().map(|x| (
+                s_of(x, "fileName").to_string(),
+                x.get("content").and_then(|c| c.as_str()).unwrap_or("").to_string(),
+            )).collect())
+        }
+        _ => Err(err(400, "缺少 files（请选择要上传的 .ts 文件）")),
+    }
+}
+async fn tpm_upload_install(State(app): State<App>, headers: HeaderMap, bytes: Bytes) -> Response {
+    if let Err(r) = require(&app, &headers, false) { return r; }
+    let body = match body_obj(&bytes, 120 * 1024 * 1024) { Ok(v) => v, Err(r) => return r };
+    let files = match normalize_upload_files(&body) { Ok(f) => f, Err(r) => return r };
+    let _guard = app.tpm_lock.lock().await;
+    let catalog = fetch_catalog(&app, 15).await;
+    let mut state = tpm_state(&app);
+    let (mut ok_list, mut failed, mut details) = (vec![], vec![], vec![]);
+    let mut seen: Vec<String> = Vec::new();
+    for (file_name, content) in &files {
+        let label = if file_name.is_empty() { "(未命名文件)" } else { file_name.as_str() };
+        let cand = inspect_upload(&app, &state, &catalog, file_name, content);
+        if !cand.name.is_empty() && seen.contains(&cand.name) {
+            failed.push(json!({"name": label,
+                "error": format!("本批内重名插件 {}，已跳过后一份", cand.name)}));
+            continue;
+        }
+        if !cand.name.is_empty() { seen.push(cand.name.clone()); }
+        if !cand.installable {
+            failed.push(json!({"name": label, "error": format!("{}：{}",
+                if cand.file_name.is_empty() { label } else { &cand.file_name },
+                if cand.reasons.is_empty() { "不可安装".to_string() }
+                else { cand.reasons.join("；") })}));
+            continue;
+        }
+        let land_disabled = cand.lands_disabled.unwrap_or(false);
+        let dest = pending_path(&app, &cand.name, land_disabled);
+        let other = pending_path(&app, &cand.name, !land_disabled);
+        let mut backup = backup_pending(&app, &cand.name, &dest);
+        if other.is_file() {
+            // 另一态副本将被移除，同样先备份
+            if let Some(b) = backup_pending(&app, &cand.name, &other) {
+                if backup.is_none() { backup = Some(b); }
+            }
+        }
+        if let Err(e) = write_atomic(&dest, content.as_bytes()) {
+            failed.push(json!({"name": label,
+                "error": format!("写入待编译目录失败: {e}")}));
+            continue;
+        }
+        if other.is_file() { let _ = std::fs::remove_file(&other); }
+        let compiled = app.registry.plugins.iter().any(|p| p.name() == cand.name);
+        let rel = format!("{}/{}.ts",
+            if land_disabled { PENDING_DISABLED_DIR } else { PENDING_DIR }, cand.name);
+        tpm_record(&mut state, &cand.name, json!({
+            "state": if land_disabled { "disabled" } else { "enabled" },
+            "pendingState": if land_disabled { "disabled" } else { "enabled" },
+            "version": cand.version, "desc": cand.desc,
+            "sha256": sha256_hex(content.as_bytes()),
+            "pendingPath": rel, "sourceId": "upload", "_updatedAt": now_ms(),
+        }));
+        ok_list.push(json!(cand.name));
+        details.push(outcome_json(&cand.name,
+            if land_disabled { "installed-disabled" }
+            else if cand.existing == "enabled" { "updated" } else { "remote" },
+            // enabled 如实反映当前运行态：仅编译内置且已启用者为 true，
+            // 新上传插件编译前未加载（见 warning/note）。
+            compiled && !land_disabled
+                && plugin_state(&app, &state, &cand.name) == "installed",
+            &cand.auto_kinds, cand.version.as_deref(),
+            cand.catalog_version.as_deref(), true, backup.as_deref(),
+            "upload", "本地上传", None, None, &[], &rel));
+    }
+    if let Err(r) = tpm_save(&app, &state) { return r; }
+    ok(json!({"ok": ok_list, "failed": failed, "details": details,
+        "pendingCompile": ok_list, "note": PENDING_NOTE}))
+}
+
+// ---------- Sub-Store 数据恢复（原始 .tgz 流，Owner） ----------
+
+fn current_uid() -> u32 {
+    std::fs::read_to_string("/proc/self/status").unwrap_or_default()
+        .lines().find(|l| l.starts_with("Uid:"))
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|n| n.parse().ok()).unwrap_or(1)
+}
+fn run_cmd_status(program: &str, args: &[&str]) -> bool {
+    std::process::Command::new(program).args(args)
+        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+        .status().map(|s| s.success()).unwrap_or(false)
+}
+fn sub_run_mode() -> &'static str {
+    if run_cmd_output("systemctl", &["is-active", "sub-store-node"])
+        .map(|o| o.trim() == "active").unwrap_or(false) {
+        return "node";
+    }
+    if run_cmd_output("docker", &["ps", "--format", "{{.Names}}"])
+        .map(|o| o.lines().any(|l| l.trim() == "sub-store")).unwrap_or(false) {
+        return "docker";
+    }
+    "none"
+}
+/// 校验并恢复 .tgz（同旧 subRestore：条目全在 sub-store-data/ 下、
+/// 无链接/特殊文件、条目 ≤20000、解压 ≤2GB；停服务→换目录→起服务，
+/// 任一步失败回滚旧数据）。返回 (HTTP 状态, 错误信息)。
+fn sub_restore_blocking(bytes: Bytes) -> Result<(), (u16, String)> {
+    let staging = PathBuf::from(format!("/root/.sub-restore-{}-{}",
+        std::process::id(), now_ms()));
+    let result = (|| -> Result<(), (u16, String)> {
+        std::fs::create_dir_all(&staging)
+            .map_err(|e| (500, format!("创建暂存目录失败: {e}")))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&staging,
+                std::fs::Permissions::from_mode(0o700));
+        }
+        let decoder = flate2::read::GzDecoder::new(std::io::Cursor::new(bytes));
+        let mut archive = tar::Archive::new(decoder);
+        archive.set_preserve_permissions(false);
+        archive.set_unpack_xattrs(false);
+        let entries = archive.entries()
+            .map_err(|e| (400, format!("备份不是有效的 .tgz: {e}")))?;
+        let (mut count, mut total_bytes) = (0usize, 0u64);
+        for entry in entries {
+            let mut entry = entry
+                .map_err(|e| (400, format!("备份读取失败: {e}")))?;
+            count += 1;
+            if count > 20000 { return Err((400, "备份条目数异常".into())); }
+            let path = entry.path()
+                .map_err(|e| (400, format!("备份含非法路径: {e}")))?.to_path_buf();
+            let comps: Vec<String> = path.components().map(|c| match c {
+                std::path::Component::Normal(s) => Some(s.to_string_lossy().to_string()),
+                _ => None,
+            }).collect::<Option<Vec<_>>>()
+                .ok_or_else(|| (400, format!("备份含非法路径: {}", path.display())))?;
+            if comps.first().map(|s| s.as_str()) != Some("sub-store-data") {
+                return Err((400, format!("备份含非法路径: {}", path.display())));
+            }
+            let kind = entry.header().entry_type();
+            if !kind.is_file() && !kind.is_dir() {
+                return Err((400, "备份含链接/特殊文件，已拒绝".into()));
+            }
+            total_bytes += entry.header().size().unwrap_or(0);
+            if total_bytes > 2 * 1024 * 1024 * 1024 {
+                return Err((400, "解压后数据过大（>2GB），已拒绝".into()));
+            }
+            entry.unpack_in(&staging)
+                .map_err(|e| (400, format!("备份解压失败: {e}")))?;
+        }
+        if count == 0 { return Err((400, "备份条目数异常".into())); }
+        let staged = staging.join("sub-store-data");
+        if !staged.is_dir() {
+            return Err((400, "备份内无 sub-store-data 目录".into()));
+        }
+        let mode = sub_run_mode();
+        let stop_ok = match mode {
+            "node" => run_cmd_status("systemctl", &["stop", "sub-store-node"]),
+            "docker" => { run_cmd_status("docker", &["stop", "sub-store"]); true }
+            _ => true,
+        };
+        if !stop_ok {
+            return Err((500, "停止 Sub-Store 服务失败，未动数据".into()));
+        }
+        let data_dir = PathBuf::from("/root/sub-store-data");
+        let old_backup = PathBuf::from(format!(
+            "/root/sub-store-data.bak-restore-{}", now_ms()));
+        let had_old = data_dir.exists();
+        let swap = (|| -> std::io::Result<()> {
+            if had_old { std::fs::rename(&data_dir, &old_backup)?; }
+            std::fs::rename(&staged, &data_dir)
+        })();
+        let start_ok = swap.is_ok() && match mode {
+            "node" => run_cmd_status("systemctl", &["start", "sub-store-node"]),
+            "docker" => run_cmd_status("docker", &["start", "sub-store"]),
+            _ => true,
+        };
+        if swap.is_err() || !start_ok {
+            // 回滚旧数据并尝试重启
+            let _ = std::fs::remove_dir_all(&data_dir);
+            if had_old && old_backup.exists() {
+                let _ = std::fs::rename(&old_backup, &data_dir);
+            }
+            match mode {
+                "node" => { run_cmd_status("systemctl", &["start", "sub-store-node"]); }
+                "docker" => { run_cmd_status("docker", &["start", "sub-store"]); }
+                _ => {}
+            }
+            return Err((500, if swap.is_err() {
+                "替换数据目录失败，已回滚旧数据".into()
+            } else {
+                "恢复后启动 Sub-Store 失败，已回滚旧数据".into()
+            }));
+        }
+        if had_old { let _ = std::fs::remove_dir_all(&old_backup); }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&staging);
+    result
+}
+async fn tools_sub_restore(State(app): State<App>, headers: HeaderMap, bytes: Bytes) -> Response {
+    if let Err(r) = require(&app, &headers, true) { return r; }
+    if let Err(r) = tool_plugin_gate(&app, "sub") { return r; }
+    if current_uid() != 0 { return err(403, "需要 Linux root 权限"); }
+    if bytes.is_empty() { return err(400, "备份文件为空"); }
+    if bytes.len() > 512 * 1024 * 1024 {
+        return err(413, "备份文件过大（上限 512MB）");
+    }
+    match tokio::task::spawn_blocking(move || sub_restore_blocking(bytes)).await {
+        Ok(Ok(())) => ok(json!({"ok": true})),
+        Ok(Err((status, msg))) => err(status, msg),
+        Err(e) => err(500, format!("恢复任务失败: {e}")),
+    }
+}
+
+// ---------- sunremove 工具（被自己踢掉的用户，Owner） ----------
+
+use grammers_client::peer::Peer;
+use grammers_client::tl::{enums, functions, types};
+use grammers_session::types::{PeerAuth, PeerId, PeerKind, PeerRef};
+
+/// 有封禁管理权限的超级群/频道信息（创建者或 adminRights.banUsers），
+/// 普通群/无权限/已离开一律 None（同旧 canUnban）。
+fn can_unban_channel(t: &grammers_client::tl::types::Channel)
+    -> Option<(String, &'static str, bool, Option<i32>)>
+{
+    if t.left { return None; }
+    let ban = matches!(&t.admin_rights,
+        Some(enums::ChatAdminRights::Rights(x)) if x.ban_users);
+    if !t.creator && !ban { return None; }
+    Some((t.title.clone(), if t.broadcast { "频道" } else { "群组" },
+          t.creator, t.participants_count))
+}
+fn can_unban_peer(peer: &Peer) -> Option<(String, &'static str, bool, Option<i32>)> {
+    match peer {
+        Peer::Group(g) => match &g.raw {
+            enums::Chat::Channel(t) => can_unban_channel(t),
+            _ => None,
+        },
+        Peer::Channel(c) => can_unban_channel(&c.raw),
+        _ => None,
+    }
+}
+async fn tools_sunremove_groups(State(app): State<App>, headers: HeaderMap) -> Response {
+    if let Err(r) = require(&app, &headers, true) { return r; }
+    if let Err(r) = tool_plugin_gate(&app, "sunremove") { return r; }
+    let mut items: Vec<Value> = Vec::new();
+    let mut dialogs = app.ctx.client.iter_dialogs();
+    let mut scanned = 0usize;
+    loop {
+        match dialogs.next().await {
+            Ok(Some(d)) => {
+                scanned += 1;
+                if scanned > 500 { break; }
+                if let Some((title, kind, creator, members)) = can_unban_peer(&d.peer) {
+                    items.push(json!({
+                        "id": d.peer_id().bot_api_dialog_id()
+                            .unwrap_or_else(|| d.peer_id().bare_id_unchecked()).to_string(),
+                        "title": title, "kind": kind, "admin": true,
+                        "creator": creator, "members": members,
+                    }));
+                }
+            }
+            Ok(None) => break,
+            Err(e) => return err(502, format!("获取对话列表失败: {e}")),
+        }
+    }
+    items.sort_by(|a, b| {
+        b_of(b, "creator").cmp(&b_of(a, "creator"))
+            .then_with(|| s_of(a, "title").cmp(s_of(b, "title")))
+    });
+    ok(json!({"items": items}))
+}
+/// 服务端复查：chatId 合法、是超级群/频道、且有封禁管理权限。
+/// 返回带 access_hash 的 PeerRef（优先对话列表，兜底 GetChannels）。
+async fn sunremove_resolve(app: &App, chat_id: &str) -> Result<PeerRef, Response> {
+    let id: i64 = chat_id.parse()
+        .map_err(|_| err(400, "群组 ID 无效"))?;
+    if chat_id.is_empty() || !chat_id.chars().enumerate()
+        .all(|(i, c)| c.is_ascii_digit() || (i == 0 && c == '-')) {
+        return Err(err(400, "群组 ID 无效"));
+    }
+    let pid = PeerId::from_bot_api_dialog_id(id)
+        .ok_or_else(|| err(400, "群组 ID 无效"))?;
+    if pid.kind() != PeerKind::Channel {
+        return Err(err(403,
+            "无权限：你不是该群组/频道的管理员，或没有封禁管理权限"));
+    }
+    let mut dialogs = app.ctx.client.iter_dialogs();
+    let mut scanned = 0usize;
+    loop {
+        match dialogs.next().await {
+            Ok(Some(d)) => {
+                scanned += 1;
+                if scanned > 500 { break; }
+                if d.peer_id() == pid {
+                    if can_unban_peer(&d.peer).is_none() {
+                        return Err(err(403,
+                            "无权限：你不是该群组/频道的管理员，或没有封禁管理权限"));
+                    }
+                    return Ok(d.peer_ref());
+                }
+            }
+            Ok(None) => break,
+            Err(e) => return Err(err(502, format!("获取对话列表失败: {e}"))),
+        }
+    }
+    // 不在最近 500 对话内：ambient ref + GetChannels 复查权限
+    let peer_ref = pid.to_ambient_ref();
+    let res = app.ctx.client.invoke(&functions::channels::GetChannels {
+        id: vec![peer_ref.into()],
+    }).await.map_err(|e| err(502, format!("获取群组信息失败: {e}")))?;
+    let chats = match res {
+        enums::messages::Chats::Chats(c) => c.chats,
+        enums::messages::Chats::Slice(c) => c.chats,
+    };
+    for chat in &chats {
+        if let enums::Chat::Channel(t) = chat {
+            if can_unban_channel(t).is_some() {
+                let auth = t.access_hash.map(PeerAuth::from_hash).unwrap_or_default();
+                return Ok(PeerRef { id: pid, auth });
+            }
+        }
+    }
+    Err(err(403, "无权限：你不是该群组/频道的管理员，或没有封禁管理权限"))
+}
+struct SunTarget { id: i64, name: String, username: String, peer_ref: PeerRef }
+/// 收集被自己踢掉的用户（每页 200、上限 10000，先收集再解除防跳过）。
+async fn collect_sun_targets(app: &App, chat: PeerRef)
+    -> Result<Vec<SunTarget>, Response>
+{
+    let mut targets: Vec<SunTarget> = Vec::new();
+    let mut seen: Vec<i64> = Vec::new();
+    let mut offset = 0i32;
+    loop {
+        let res = app.ctx.client.invoke(&functions::channels::GetParticipants {
+            channel: chat.into(),
+            filter: types::ChannelParticipantsKicked { q: String::new() }.into(),
+            offset, limit: 200, hash: 0,
+        }).await.map_err(|e| err(502, format!("获取封禁列表失败: {e}")))?;
+        let page = match res {
+            enums::channels::ChannelParticipants::Participants(p) => p,
+            _ => break,
+        };
+        if page.participants.is_empty() { break; }
+        let page_len = page.participants.len();
+        let users: HashMap<i64, (String, String, Option<i64>)> = page.users.iter()
+            .filter_map(|u| match u {
+                enums::User::User(t) => Some((t.id, (
+                    [t.first_name.clone(), t.last_name.clone()].into_iter()
+                        .flatten().collect::<Vec<_>>().join(" "),
+                    t.username.clone().unwrap_or_default(),
+                    t.access_hash,
+                ))),
+                _ => None,
+            }).collect();
+        for p in &page.participants {
+            if let enums::ChannelParticipant::Banned(b) = p {
+                if b.kicked_by != app.ctx.me_id { continue; }
+                if let enums::Peer::User(u) = &b.peer {
+                    let uid = u.user_id;
+                    if seen.contains(&uid) { continue; }
+                    seen.push(uid);
+                    let (name, username, hash) = users.get(&uid).cloned()
+                        .unwrap_or_default();
+                    let peer_ref = match hash {
+                        Some(h) if h != 0 => PeerRef {
+                            id: PeerId::user_unchecked(uid),
+                            auth: PeerAuth::from_hash(h),
+                        },
+                        _ => PeerId::user_unchecked(uid).to_ambient_ref(),
+                    };
+                    targets.push(SunTarget { id: uid, name, username, peer_ref });
+                    if targets.len() >= 10000 { return Ok(targets); }
+                }
+            }
+        }
+        offset += page_len as i32;
+        if page_len < 200 { break; }
+    }
+    Ok(targets)
+}
+async fn tools_sunremove_preview(State(app): State<App>, headers: HeaderMap, uri: Uri) -> Response {
+    if let Err(r) = require(&app, &headers, true) { return r; }
+    if let Err(r) = tool_plugin_gate(&app, "sunremove") { return r; }
+    let chat_id = q1(&query_pairs(&uri), "chatId").unwrap_or_default();
+    let chat = match sunremove_resolve(&app, &chat_id).await {
+        Ok(c) => c, Err(r) => return r,
+    };
+    match collect_sun_targets(&app, chat).await {
+        Ok(targets) => ok(json!({
+            "count": targets.len(),
+            "items": targets.iter().take(200).map(|t| json!({
+                "id": t.id.to_string(), "name": t.name, "username": t.username,
+            })).collect::<Vec<_>>(),
+            "truncated": targets.len() > 200,
+        })),
+        Err(r) => r,
+    }
+}
+async fn tools_sunremove_run(State(app): State<App>, headers: HeaderMap, bytes: Bytes) -> Response {
+    if let Err(r) = require(&app, &headers, true) { return r; }
+    if let Err(r) = tool_plugin_gate(&app, "sunremove") { return r; }
+    let body = match body_obj(&bytes, JSON_LIMIT) { Ok(v) => v, Err(r) => return r };
+    // 旧版 String(body.chatId || "")：数字也接受
+    let chat_id = match body.get("chatId") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    };
+    let chat = match sunremove_resolve(&app, &chat_id).await {
+        Ok(c) => c, Err(r) => return r,
+    };
+    let targets = match collect_sun_targets(&app, chat).await {
+        Ok(t) => t, Err(r) => return r,
+    };
+    let empty_rights = types::ChatBannedRights {
+        view_messages: false, send_messages: false, send_media: false,
+        send_stickers: false, send_gifs: false, send_games: false,
+        send_inline: false, embed_links: false, send_polls: false,
+        change_info: false, invite_users: false, pin_messages: false,
+        manage_topics: false, send_photos: false, send_videos: false,
+        send_roundvideos: false, send_audios: false, send_voices: false,
+        send_docs: false, send_plain: false, edit_rank: false,
+        send_reactions: false, manage_linked_peers: false,
+        until_date: 0,
+    };
+    let (mut count, mut failed) = (0usize, 0usize);
+    for t in &targets {
+        let participant: enums::InputPeer = t.peer_ref.into();
+        match app.ctx.client.invoke(&functions::channels::EditBanned {
+            channel: chat.into(),
+            participant,
+            banned_rights: empty_rights.clone().into(),
+        }).await {
+            Ok(_) => count += 1,
+            Err(_) => failed += 1,
+        }
+    }
+    ok(json!({"count": count, "failed": failed, "total": targets.len()}))
+}
 
 // ---------- 路由与启动 ----------
 
@@ -2823,12 +3975,12 @@ fn router(app: App) -> Router {
         .route("/api/tpm/enable", post(tpm_enable))
         .route("/api/tpm/disable", post(tpm_disable))
         .route("/api/tpm/uninstall", post(tpm_uninstall))
-        .route("/api/tpm/update", post(ni_tpm_update))
-        .route("/api/tpm/update/stream", get(ni_tpm_update_stream))
+        .route("/api/tpm/update", post(tpm_update))
+        .route("/api/tpm/update/stream", get(tpm_update_stream))
         .route("/api/tpm/source", get(tpm_source_get).post(tpm_source_post))
         .route("/api/tpm/source-file/{name}", get(tpm_source_file))
         .route("/api/tpm/upload/inspect", post(tpm_upload_inspect))
-        .route("/api/tpm/upload/install", post(ni_tpm_upload_install))
+        .route("/api/tpm/upload/install", post(tpm_upload_install))
         // 3.3 OpenList
         .route("/api/openlist/test", post(openlist_test))
         .route("/api/openlist/dirs", get(openlist_dirs))
@@ -2859,11 +4011,11 @@ fn router(app: App) -> Router {
         .route("/api/tools/ssh/status", get(tools_ssh_status))
         .route("/api/tools/ssh/passwd", post(tools_ssh_passwd))
         .route("/api/tools/sub/status", get(tools_sub_status))
-        .route("/api/tools/sub/restore", post(ni_sub_restore))
+        .route("/api/tools/sub/restore", post(tools_sub_restore))
         .route("/api/tools/entities", get(tools_entities))
-        .route("/api/tools/sunremove/groups", get(ni_sunremove))
-        .route("/api/tools/sunremove/preview", get(ni_sunremove))
-        .route("/api/tools/sunremove/run", post(ni_sunremove))
+        .route("/api/tools/sunremove/groups", get(tools_sunremove_groups))
+        .route("/api/tools/sunremove/preview", get(tools_sunremove_preview))
+        .route("/api/tools/sunremove/run", post(tools_sunremove_run))
         .route("/api/tools/files/link", post(tools_files_link))
         .route("/api/tools/files/delete", post(tools_files_delete))
         .route("/api/tools/run", post(tools_run))
@@ -2894,6 +4046,7 @@ pub async fn serve(ctx: Ctx, registry: Arc<Registry>) -> anyhow::Result<()> {
         mtproto_cache: Arc::new(Mutex::new(None)),
         ol_login_cache: Arc::new(Mutex::new(HashMap::new())),
         entities_cache: Arc::new(Mutex::new(None)),
+        tpm_lock: Arc::new(tokio::sync::Mutex::new(())),
     };
     let cfg = panel_cfg(&app); // 确保 sessionSecret 已生成落盘
     let host = cfg_str(&cfg, "bindHost", "127.0.0.1");
@@ -2930,8 +4083,5 @@ pub async fn serve(ctx: Ctx, registry: Arc<Registry>) -> anyhow::Result<()> {
     Ok(())
 }
 
-// 未实现清单（501，共 7 条）：
-//   POST /api/tpm/update、GET /api/tpm/update/stream、POST /api/tpm/upload/install、
-//   POST /api/tools/sub/restore、GET /api/tools/sunremove/groups|preview、
-//   POST /api/tools/sunremove/run
-// 其余 60 条 API + OPTIONS 预检 + /app-manifest.json + 静态/SPA 均已实现。
+// 67 条 API + OPTIONS 预检 + /app-manifest.json + 静态/SPA 均已实现，无 501。
+// TPM 更新/上传为待编译目录等价机制（动态 TS 已取消），见 tpm_update_all。

@@ -1,7 +1,18 @@
+// 转写保留面：死代码为旧版 API/解析面预留，复杂类型与多参数为插件 trait 形状，
+// 其余为风格类 lint（改动收益低于回归风险），逐项在此集中豁免。
+#![allow(dead_code, clippy::type_complexity, clippy::too_many_arguments,
+    clippy::manual_split_once, clippy::manual_map, clippy::manual_strip,
+    clippy::redundant_closure, clippy::while_let_loop, clippy::needless_range_loop,
+    clippy::chunks_exact_to_as_chunks, clippy::useless_format, clippy::manual_repeat_n,
+    clippy::manual_checked_ops, irrefutable_let_patterns,
+    clippy::needless_lifetimes, clippy::ptr_arg, clippy::field_reassign_with_default,
+    clippy::empty_line_after_doc_comments, clippy::uninlined_format_args, unused_variables)]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod config;
+mod kitt_js;
+mod migrate;
 mod panel;
 mod panel_bot;
 mod workbench;
@@ -23,6 +34,23 @@ async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).init();
     let root = data_dir();
     let cfg = Config::load(&root);
+    // 迁移在子进程执行：rusqlite 内置 SQLite 与 grammers session 的 libsql
+    // 线程配置冲突，同进程先开旧库会使 libsql 初始化 panic。
+    if std::env::var_os("MUSEGRAM_MIGRATE_ONLY").is_some() {
+        let report = migrate::migrate_all(&store::Store::new(root.clone()));
+        tracing::info!("{}", report.summary());
+        return Ok(());
+    }
+    match std::env::current_exe() {
+        Ok(exe) => {
+            match std::process::Command::new(exe).env("MUSEGRAM_MIGRATE_ONLY", "1").status() {
+                Ok(st) if st.success() => {}
+                Ok(st) => tracing::warn!("migrate subprocess exited {st}"),
+                Err(e) => tracing::warn!("migrate subprocess spawn failed: {e}"),
+            }
+        }
+        Err(e) => tracing::warn!("current_exe failed, skip migrate: {e}"),
+    }
     let api_id = cfg.api_id.ok_or_else(|| anyhow::anyhow!("config.json missing api_id"))?;
     let session_path = root.join("musegram.session");
     let session = Arc::new(SqliteSession::open(&session_path).await?);

@@ -3,8 +3,7 @@
 //! 语义对齐 musegram-current/plugins-available/<名>.ts：命令名/别名/子命令/
 //! 数据文件路径与原版一致。已知核心缺口（trait 无对应接口，代码内如实报错
 //! 或降级）：panel adapter UI、编辑消息事件（核心只分发 NewMessage）、
-//! speedlink 多服务器测速（逻辑在 @utils/speedlinkCore，不在本组文件内）、
-//! shift 旧 SQLite 库迁移（无 rusqlite 依赖）。
+//! shift 旧 SQLite 库迁移见 crate::migrate（启动自动迁移 + .shift migrate）。
 
 use crate::plugin::{Cmd, Ctx, Plugin};
 use async_trait::async_trait;
@@ -1490,7 +1489,23 @@ async fn shift_cmd(ctx: &Ctx, cmd: Cmd<'_>) -> anyhow::Result<()> {
             Ok(())
         }
         "migrate" => {
-            ed(msg, "❌ Rust 版未实现 SQLite 旧库迁移（无 rusqlite 依赖）；当前使用 shift_v2.jsonl 方案，无需迁移").await;
+            // 旧 SQLite shift.db -> shift_v2.jsonl（与启动自动迁移同一入口，幂等）
+            let report = crate::migrate::migrate_shift(&ctx.store);
+            match &report.status {
+                crate::migrate::Status::Migrated => {
+                    let rules = report.tables.iter()
+                        .find(|t| t.table == "shift_rules")
+                        .map(|t| t.inserted).unwrap_or(0);
+                    ed(msg, &format!(
+                        "✅ <b>成功迁移到 lowdb 数据库</b>\n\n迁移规则 {rules} 条，旧库已改名备份。\n性能提升，功能增强！")).await;
+                }
+                crate::migrate::Status::Skipped(_) => {
+                    ed(msg, "❌ <b>迁移失败或无需迁移（已是 lowdb）</b>").await;
+                }
+                crate::migrate::Status::Failed(e) => {
+                    ed(msg, &format!("❌ <b>迁移失败</b>\n\n{}", esc(e))).await;
+                }
+            }
             Ok(())
         }
         "backup" => shift_backup_cmd(ctx, msg, rest).await,
@@ -3282,11 +3297,991 @@ async fn speedtest_send_result(ctx: &Ctx, msg: &Message, r: &Value,
     }
     ed(msg, text).await;
 }
+// ---------------------------------------------------------------- speedlink
+// 多服务器测速（.speedlink/.sl），语义对齐 src/utils/speedlinkCore.ts：
+// 服务器列表存 assets/speedlink/servers.db（原 better-sqlite3 表 servers，
+// Rust 无 rusqlite，经 python3 sqlite3 读写同一文件，与 remote_a/b 先例
+// 同法；切回 TS 版数据互通）；密码 AES-256-CBC 加密存 credentials
+// （key=assets/speedlink/secret.key 的 32 字符 hex 串字节，iv:cipher hex，
+// 与 Node crypto.createCipheriv 完全兼容，AES 自实现无新依赖）；
+// 测速方法：远程 ssh/sshpass -e（SSHPASS 环境变量）到目标机跑其
+// `speedtest --accept-license --accept-gdpr -f json`，本机跑
+// assets/speedlink/speedtest（Ookla CLI 1.2.0，缺失自动下载校验）；
+// 输出 caption 与原版逐行一致，结果图 result.url+".png"（原版 sharp 圆角
+// 填充无对应库，降级原图，与本文件 speedtest 同处理）。
+
+const SPEEDLINK_HELP: &str = r#"
+本插件可以对本机或多台远程服务器进行网络速度测试，并支持保存和管理服务器配置。
+
+<b>⚠️ 远程服务器要求</b>
+为了测试远程服务器，您必须首先在该服务器上安装 <b>Ookla Speedtest CLI</b>。
+- <b>Debian/Ubuntu 系统:</b>
+<pre><code>curl -sL https://packagecloud.io/install/repositories/ookla/speedtest-cli/script.deb.sh | sudo bash
+sudo apt-get install speedtest</code></pre>
+- <b>CentOS/RHEL 系统:</b>
+<pre><code>curl -sL https://packagecloud.io/install/repositories/ookla/speedtest-cli/script.rpm.sh | sudo bash
+sudo yum install speedtest</code></pre>
+---
+<b>服务器管理指令:</b>
+
+- <b>添加服务器 (密码认证):</b>
+  <code>sl add &lt;别名&gt; &lt;user@host:port&gt; password &lt;密码&gt;</code>
+  <i>示例:</i> <code>sl add 东京-甲骨文 root@1.2.3.4:22 password MyPassword123</code>
+
+- <b>添加服务器 (密钥认证):</b>
+  <code>sl add &lt;别名&gt; &lt;user@host:port&gt; key &lt;私钥路径&gt;</code>
+  <i>注意: 私钥路径是指在<b>运行Musegram的服务器上</b>的绝对路径。</i>
+  <i>示例:</i> <code>sl add 法兰克福-谷歌 ubuntu@5.6.7.8:22 key /root/.ssh/id_rsa</code>
+
+- <b>查看服务器列表:</b> <code>sl list</code>
+- <b>删除服务器:</b> <code>sl del &lt;显示序号&gt;</code>
+- <b>🆕 修改别名:</b> <code>sl rename &lt;显示序号&gt; &lt;新别名&gt;</code>
+---
+<b>执行测速指令:</b>
+
+- <b>远程测速:</b> <code>sl &lt;显示序号&gt;</code>
+- <b>本机测速:</b> <code>sl</code>
+- <b>多服务器测速:</b> <code>sl 1 3 5</code>
+- <b>全部测速:</b> <code>sl all</code>
+- <b>🆕 排除测速:</b> <code>sl all no &lt;序号1&gt; &lt;序号2&gt;</code>
+---
+<b>配置指令:</b>
+
+- <b>设置超时时间:</b> <code>sl timeout &lt;秒数&gt;</code>
+  <i>示例:</i> <code>sl timeout 60</code> (设置60秒超时)
+  <i>默认值: 300秒 (5分钟)</i>
+- <b>查看当前超时:</b> <code>sl timeout</code>
+---
+<b>备份与恢复:</b>
+
+- <b>备份:</b> <code>sl backup</code>
+  (将数据备份到您的收藏夹)
+
+- <b>恢复:</b> 回复备份文件, 发送 <code>sl restore confirm</code>
+  (此操作将覆盖现有数据, 请谨慎使用)
+"#;
+
+#[derive(Clone)]
+struct SlServer {
+    id: i64, name: String, host: String, port: i64,
+    username: String, auth_method: String, credentials: String,
+}
+fn sl_assets(ctx: &Ctx) -> PathBuf {
+    let d = ctx.root.join("assets/speedlink");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+fn sl_chmod600(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+}
+fn sl_timeout_ms(ctx: &Ctx) -> u64 {
+    std::fs::read_to_string(sl_assets(ctx).join("config.json")).ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.get("timeout").and_then(|t| t.as_u64()))
+        .filter(|t| *t > 0).unwrap_or(300_000)
+}
+fn sl_save_timeout(ctx: &Ctx, ms: u64) {
+    let path = sl_assets(ctx).join("config.json");
+    let mut v = std::fs::read_to_string(&path).ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .filter(|v| v.is_object()).unwrap_or_else(|| json!({}));
+    v["timeout"] = json!(ms);
+    if std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap_or_default()).is_ok() {
+        sl_chmod600(&path);
+    }
+}
+fn sl_key(ctx: &Ctx) -> String {
+    let path = sl_assets(ctx).join("secret.key");
+    if let Ok(k) = std::fs::read_to_string(&path) {
+        sl_chmod600(&path);
+        return k;
+    }
+    use rand::RngCore;
+    let mut buf = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut buf);
+    let key: String = buf.iter().map(|b| format!("{b:02x}")).collect();
+    let _ = std::fs::write(&path, &key);
+    sl_chmod600(&path);
+    key
+}
+// --- AES-256（FIPS-197 自实现，S-box 由 GF(2^8) 求逆+仿射变换生成）---
+fn sl_gf_mul(mut a: u8, mut b: u8) -> u8 {
+    let mut r = 0u8;
+    while b != 0 {
+        if b & 1 != 0 { r ^= a; }
+        a = if a & 0x80 != 0 { (a << 1) ^ 0x1b } else { a << 1 };
+        b >>= 1;
+    }
+    r
+}
+fn sl_sbox() -> ([u8; 256], [u8; 256]) {
+    let mut s = [0u8; 256];
+    let mut inv = [0u8; 256];
+    for i in 0..256usize {
+        let x = i as u8;
+        let mut y = 0u8;
+        if x != 0 {
+            // x^254 = x^-1
+            let (mut base, mut exp, mut acc) = (x, 254u32, 1u8);
+            while exp > 0 {
+                if exp & 1 == 1 { acc = sl_gf_mul(acc, base); }
+                base = sl_gf_mul(base, base);
+                exp >>= 1;
+            }
+            y = acc;
+        }
+        let v = y ^ y.rotate_left(1) ^ y.rotate_left(2) ^ y.rotate_left(3)
+            ^ y.rotate_left(4) ^ 0x63;
+        s[i] = v;
+        inv[v as usize] = x;
+    }
+    (s, inv)
+}
+fn sl_aes256_round_keys(key: &[u8]) -> [[u8; 16]; 15] {
+    let (sbox, _) = sl_sbox();
+    let mut w = [[0u8; 4]; 60];
+    for i in 0..8 { w[i].copy_from_slice(&key[i * 4..i * 4 + 4]); }
+    let mut rcon = 1u8;
+    for i in 8..60 {
+        let mut t = w[i - 1];
+        if i % 8 == 0 {
+            t = [sbox[t[1] as usize] ^ rcon, sbox[t[2] as usize],
+                 sbox[t[3] as usize], sbox[t[0] as usize]];
+            rcon = sl_gf_mul(rcon, 2);
+        } else if i % 8 == 4 {
+            t = [sbox[t[0] as usize], sbox[t[1] as usize],
+                 sbox[t[2] as usize], sbox[t[3] as usize]];
+        }
+        for j in 0..4 { w[i][j] = w[i - 8][j] ^ t[j]; }
+    }
+    let mut rk = [[0u8; 16]; 15];
+    for (r, round) in rk.iter_mut().enumerate() {
+        for c in 0..4 { round[c * 4..c * 4 + 4].copy_from_slice(&w[r * 4 + c]); }
+    }
+    rk
+}
+fn sl_aes_block(input: &[u8; 16], rk: &[[u8; 16]; 15], encrypt: bool) -> [u8; 16] {
+    let (sbox, inv_sbox) = sl_sbox();
+    let mut st = *input;
+    let add_rk = |st: &mut [u8; 16], r: usize| {
+        for i in 0..16 { st[i] ^= rk[r][i]; }
+    };
+    let shift = |st: &mut [u8; 16], inv: bool| {
+        let old = *st;
+        for row in 0..4 {
+            for col in 0..4 {
+                let src = if inv { (col + 4 - row) % 4 } else { (col + row) % 4 };
+                st[col * 4 + row] = old[src * 4 + row];
+            }
+        }
+    };
+    let mix = |st: &mut [u8; 16], inv: bool| {
+        for c in 0..4 {
+            let a = [st[c * 4], st[c * 4 + 1], st[c * 4 + 2], st[c * 4 + 3]];
+            let m = |x: u8, y: u8| sl_gf_mul(x, y);
+            let out = if inv {
+                [m(a[0], 14) ^ m(a[1], 11) ^ m(a[2], 13) ^ m(a[3], 9),
+                 m(a[0], 9) ^ m(a[1], 14) ^ m(a[2], 11) ^ m(a[3], 13),
+                 m(a[0], 13) ^ m(a[1], 9) ^ m(a[2], 14) ^ m(a[3], 11),
+                 m(a[0], 11) ^ m(a[1], 13) ^ m(a[2], 9) ^ m(a[3], 14)]
+            } else {
+                [m(a[0], 2) ^ m(a[1], 3) ^ a[2] ^ a[3],
+                 a[0] ^ m(a[1], 2) ^ m(a[2], 3) ^ a[3],
+                 a[0] ^ a[1] ^ m(a[2], 2) ^ m(a[3], 3),
+                 m(a[0], 3) ^ a[1] ^ a[2] ^ m(a[3], 2)]
+            };
+            st[c * 4..c * 4 + 4].copy_from_slice(&out);
+        }
+    };
+    if encrypt {
+        add_rk(&mut st, 0);
+        for r in 1..14 {
+            for b in st.iter_mut() { *b = sbox[*b as usize]; }
+            shift(&mut st, false);
+            mix(&mut st, false);
+            add_rk(&mut st, r);
+        }
+        for b in st.iter_mut() { *b = sbox[*b as usize]; }
+        shift(&mut st, false);
+        add_rk(&mut st, 14);
+    } else {
+        add_rk(&mut st, 14);
+        for r in (1..14).rev() {
+            shift(&mut st, true);
+            for b in st.iter_mut() { *b = inv_sbox[*b as usize]; }
+            add_rk(&mut st, r);
+            mix(&mut st, true);
+        }
+        shift(&mut st, true);
+        for b in st.iter_mut() { *b = inv_sbox[*b as usize]; }
+        add_rk(&mut st, 0);
+    }
+    st
+}
+fn sl_hex(bytes: &[u8]) -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() }
+fn sl_unhex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 { return None; }
+    (0..s.len()).step_by(2)
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+}
+fn sl_encrypt(ctx: &Ctx, plain: &str) -> String {
+    use rand::RngCore;
+    let key = sl_key(ctx);
+    let rk = sl_aes256_round_keys(key.as_bytes());
+    let mut iv = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut iv);
+    let mut data = plain.as_bytes().to_vec();
+    let pad = 16 - data.len() % 16;
+    data.extend(std::iter::repeat(pad as u8).take(pad));
+    let mut prev = iv;
+    let mut out = Vec::new();
+    for chunk in data.chunks_exact(16) {
+        let mut block = [0u8; 16];
+        for i in 0..16 { block[i] = chunk[i] ^ prev[i]; }
+        prev = sl_aes_block(&block, &rk, true);
+        out.extend_from_slice(&prev);
+    }
+    format!("{}:{}", sl_hex(&iv), sl_hex(&out))
+}
+fn sl_decrypt(ctx: &Ctx, text: &str) -> Result<String, String> {
+    let err = || "Failed to decrypt credentials. The key file may have been changed/deleted.".to_string();
+    let (iv_hex, cipher_hex) = text.split_once(':').ok_or_else(err)?;
+    let iv = sl_unhex(iv_hex).filter(|v| v.len() == 16).ok_or_else(err)?;
+    let cipher = sl_unhex(cipher_hex)
+        .filter(|v| !v.is_empty() && v.len() % 16 == 0).ok_or_else(err)?;
+    let key = sl_key(ctx);
+    if key.len() != 32 { return Err(err()); }
+    let rk = sl_aes256_round_keys(key.as_bytes());
+    let mut prev: [u8; 16] = iv.try_into().map_err(|_| err())?;
+    let mut out = Vec::new();
+    for chunk in cipher.chunks_exact(16) {
+        let block: [u8; 16] = chunk.try_into().map_err(|_| err())?;
+        let dec = sl_aes_block(&block, &rk, false);
+        for i in 0..16 { out.push(dec[i] ^ prev[i]); }
+        prev = block;
+    }
+    let pad = *out.last().ok_or_else(err)? as usize;
+    if pad == 0 || pad > 16 || pad > out.len()
+        || out[out.len() - pad..].iter().any(|b| *b as usize != pad) {
+        return Err(err());
+    }
+    out.truncate(out.len() - pad);
+    String::from_utf8(out).map_err(|_| err())
+}
+// --- servers.db（python3 sqlite3，payload 经 stdin）---
+async fn sl_db(db_path: &Path, payload: Value) -> Result<Value, String> {
+    if !which("python3") {
+        return Err("需要 python3（sqlite3 模块）读写 servers.db，系统未找到 python3".into());
+    }
+    let script = r#"
+import sqlite3,sys,json
+db=sys.argv[1]
+req=json.load(sys.stdin)
+op=req.get('op')
+try:
+    con=sqlite3.connect(db)
+    con.row_factory=sqlite3.Row
+    if op=='check':
+        ok=con.execute('PRAGMA integrity_check').fetchone()[0]
+        tbl=con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='servers'").fetchone()
+        cnt=con.execute('SELECT COUNT(*) FROM servers').fetchone()[0] if tbl else -1
+        print(json.dumps({'ok':ok=='ok' and tbl is not None,'count':cnt})); sys.exit(0)
+    con.execute('CREATE TABLE IF NOT EXISTS servers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, host TEXT NOT NULL, port INTEGER NOT NULL, username TEXT NOT NULL, auth_method TEXT NOT NULL, credentials TEXT NOT NULL)')
+    if op=='list':
+        rows=[dict(r) for r in con.execute('SELECT * FROM servers ORDER BY id')]
+        print(json.dumps({'servers':rows}))
+    elif op=='insert':
+        con.execute('INSERT INTO servers (name, host, port, username, auth_method, credentials) VALUES (?,?,?,?,?,?)',
+            (req['name'],req['host'],req['port'],req['username'],req['auth_method'],req['credentials']))
+        con.commit(); print(json.dumps({'ok':True}))
+    elif op=='delete':
+        cur=con.execute('DELETE FROM servers WHERE id=?',(req['id'],)); con.commit()
+        print(json.dumps({'changes':cur.rowcount}))
+    elif op=='rename':
+        con.execute('UPDATE servers SET name=? WHERE id=?',(req['name'],req['id'])); con.commit()
+        print(json.dumps({'ok':True}))
+    else:
+        print(json.dumps({'error':'unknown op'}))
+except Exception as e:
+    print(json.dumps({'error':str(e)}))
+"#;
+    let (code, out, err) = run_cmd_stdin("python3",
+        &["-c", script, &db_path.to_string_lossy()],
+        payload.to_string().as_bytes(), Duration::from_secs(30)).await
+        .map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_str(out.trim())
+        .map_err(|_| format!("servers.db 操作失败（exit {code}）: {}", err.trim()))?;
+    if let Some(e) = v.get("error").and_then(|x| x.as_str()) {
+        return Err(e.to_string());
+    }
+    Ok(v)
+}
+async fn sl_servers(ctx: &Ctx) -> Result<Vec<SlServer>, String> {
+    let v = sl_db(&sl_assets(ctx).join("servers.db"), json!({"op": "list"})).await?;
+    Ok(v.get("servers").and_then(|s| s.as_array()).map(|arr| arr.iter().map(|r| SlServer {
+        id: r.get("id").and_then(|x| x.as_i64()).unwrap_or(0),
+        name: js(r, "name").into(), host: js(r, "host").into(),
+        port: r.get("port").and_then(|x| x.as_i64()).unwrap_or(0),
+        username: js(r, "username").into(),
+        auth_method: js(r, "auth_method").into(),
+        credentials: js(r, "credentials").into(),
+    }).collect()).unwrap_or_default())
+}
+fn sl_sanitize(ctx: &Ctx, error: &str, server: Option<&SlServer>) -> String {
+    // 对齐 sanitizeErrorMessage：密码/IP/IPv6/密钥路径/用户名打码
+    let mut s = error.to_string();
+    let reps: [(&str, &str); 5] = [
+        (r"(?i)sshpass -p '[^']*'", "sshpass -p '***'"),
+        (r"(?i)password[:\s]+\S+", "password: ***"),
+        (r"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}", "***.***.***.***"),
+        (r"([0-9a-fA-F]{1,4}:){2,}[0-9a-fA-F:.]+", "***:***:***:***"),
+        (r"(?i)ssh -i [^\s]+", "ssh -i ***"),
+    ];
+    for (pat, rep) in reps {
+        if let Ok(re) = regex::Regex::new(pat) {
+            s = re.replace_all(&s, rep).to_string();
+        }
+    }
+    if let Ok(re) = regex::Regex::new(r"\b[a-zA-Z0-9_-]+@") {
+        s = re.replace_all(&s, "***@").to_string();
+    }
+    if let Some(sv) = server {
+        if !sv.host.is_empty() { s = s.replace(&sv.host, "***"); }
+        if !sv.username.is_empty() { s = s.replace(&sv.username, "***"); }
+        if sv.auth_method == "password" {
+            if let Ok(pw) = sl_decrypt(ctx, &sv.credentials) {
+                if !pw.is_empty() { s = s.replace(&pw, "***"); }
+            }
+        }
+    }
+    s
+}
+fn sl_unit_convert(bytes: f64, is_bytes: bool) -> String {
+    let units: [&str; 5] = if is_bytes {
+        ["B", "KB", "MB", "GB", "TB"]
+    } else {
+        ["bps", "Kbps", "Mbps", "Gbps", "Tbps"]
+    };
+    let mut value = if is_bytes { bytes } else { bytes * 8.0 };
+    let mut idx = 0usize;
+    while value >= 1000.0 && idx < units.len() - 1 {
+        value /= 1000.0;
+        idx += 1;
+    }
+    let rounded = (value * 100.0).round() / 100.0;
+    let num = if rounded.fract() == 0.0 {
+        format!("{}", rounded as i64)
+    } else {
+        format!("{rounded:.2}").trim_end_matches('0').trim_end_matches('.').to_string()
+    };
+    format!("{num}{}", units[idx])
+}
+async fn sl_ip_api(ctx: &Ctx, ip: &str) -> (String, String) {
+    let Ok(resp) = ctx.http.get(format!(
+        "http://ip-api.com/json/{ip}?fields=as,countryCode")).send().await else {
+        return (String::new(), String::new());
+    };
+    let Ok(v) = resp.json::<Value>().await else {
+        return (String::new(), String::new());
+    };
+    let as_info = js(&v, "as").split_whitespace().next().unwrap_or("").to_string();
+    let cc = js(&v, "countryCode").to_uppercase();
+    let flag: String = cc.chars()
+        .filter_map(|c| char::from_u32(127397 + c as u32)).collect();
+    (as_info, flag)
+}
+async fn sl_run(prog: &str, args: &[String], env: Option<(&str, &str)>,
+                timeout: Duration) -> Result<String, String> {
+    let mut cmd = tokio::process::Command::new(prog);
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    if let Some((k, v)) = env { cmd.env(k, v); }
+    let child = cmd.spawn().map_err(|e| e.to_string())?;
+    let out = tokio::time::timeout(timeout, child.wait_with_output()).await
+        .map_err(|_| format!("{prog} timed out after {}ms", timeout.as_millis()))?
+        .map_err(|e| e.to_string())?;
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    if out.status.success() {
+        Ok(stdout)
+    } else if !stderr.trim().is_empty() {
+        Err(stderr)
+    } else {
+        Err(format!("{prog} exited with code {}: {stdout}",
+                    out.status.code().unwrap_or(-1)))
+    }
+}
+async fn sl_download_cli(ctx: &Ctx) -> Result<PathBuf, String> {
+    // 对齐 downloadCli：Ookla 1.2.0、gzip 魔数、SHA256 环境钉版、包内路径安全
+    let dest = sl_assets(ctx).join("speedtest");
+    if dest.exists() { return Ok(dest); }
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x86_64", "aarch64" => "aarch64", "arm" => "armhf",
+        other => return Err(format!("Unsupported platform for auto-download: linux/{other}")),
+    };
+    if std::env::consts::OS != "linux" {
+        return Err(format!("Unsupported platform for auto-download: {}", std::env::consts::OS));
+    }
+    let file = format!("ookla-speedtest-1.2.0-linux-{arch}.tgz");
+    let url = format!("https://install.speedtest.net/app/cli/{file}");
+    let resp = tokio::time::timeout(Duration::from_secs(120), ctx.http.get(&url).send())
+        .await.map_err(|_| "Speedtest CLI 下载超时".to_string())?
+        .map_err(|e| e.to_string())?;
+    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    if bytes.len() > 100 * 1024 * 1024 {
+        return Err("Speedtest CLI 下载文件超过 100MB，已中止".into());
+    }
+    if !bytes.starts_with(&[0x1f, 0x8b]) {
+        return Err("Speedtest CLI 下载文件格式校验失败，已中止".into());
+    }
+    if let Ok(pinned) = std::env::var("SPEEDLINK_SPEEDTEST_SHA256") {
+        use sha2::Digest;
+        let actual = format!("{:x}", sha2::Sha256::digest(&bytes));
+        if !actual.eq_ignore_ascii_case(pinned.trim()) {
+            return Err("Speedtest CLI SHA256 与 SPEEDLINK_SPEEDTEST_SHA256 不一致，已中止".into());
+        }
+    }
+    let decoder = flate2::read::GzDecoder::new(std::io::Cursor::new(bytes.to_vec()));
+    let mut archive = tar::Archive::new(decoder);
+    let mut found: Option<Vec<u8>> = None;
+    for entry in archive.entries().map_err(|e| e.to_string())? {
+        let mut entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path().map_err(|e| e.to_string())?.to_path_buf();
+        if path.is_absolute()
+            || path.components().any(|c| c == std::path::Component::ParentDir) {
+            return Err("Speedtest CLI 压缩包包含不安全路径，已中止".into());
+        }
+        if path.file_name().map(|n| n == "speedtest").unwrap_or(false) {
+            use std::io::Read;
+            let mut buf = Vec::new();
+            entry.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+            found = Some(buf);
+            break;
+        }
+    }
+    let data = found.ok_or("Speedtest CLI 解压后未找到可执行文件")?;
+    std::fs::write(&dest, data).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755));
+    }
+    match run_cmd(&dest.to_string_lossy(), &["--version"], Duration::from_secs(10)).await {
+        Ok((0, out, _)) if out.to_lowercase().contains("speedtest") => Ok(dest),
+        _ => {
+            let _ = std::fs::remove_file(&dest);
+            Err("Speedtest CLI 版本校验失败，已删除".into())
+        }
+    }
+}
+/// 单次测速：server=None 本机；Some 远程 ssh。返回 (result json, 耗时秒)。
+async fn sl_one(ctx: &Ctx, server: Option<&SlServer>, timeout: Duration,
+                status: Option<&Message>) -> Result<(Value, f64), String> {
+    let speedtest_args: Vec<String> = ["--accept-license", "--accept-gdpr", "-f", "json"]
+        .iter().map(|s| s.to_string()).collect();
+    let (prog, args, env): (String, Vec<String>, Option<(String, String)>) =
+        if let Some(sv) = server {
+            let known_hosts = sl_assets(ctx).join("known_hosts");
+            let mut ssh_args: Vec<String> = vec![
+                "-p".into(), sv.port.to_string(),
+                "-o".into(), "StrictHostKeyChecking=accept-new".into(),
+                "-o".into(), format!("UserKnownHostsFile={}", known_hosts.display()),
+                "-o".into(), "ConnectTimeout=10".into(),
+                format!("{}@{}", sv.username, sv.host),
+                "speedtest".into(),
+            ];
+            ssh_args.extend(speedtest_args.iter().cloned());
+            if sv.auth_method == "password" {
+                if !which("sshpass") {
+                    return Err("未找到 sshpass，密码认证测速需要它（apt install sshpass）".into());
+                }
+                let password = sl_decrypt(ctx, &sv.credentials)?;
+                let mut a = vec!["-e".to_string(), "ssh".to_string()];
+                a.extend(ssh_args);
+                ("sshpass".into(), a, Some(("SSHPASS".into(), password)))
+            } else {
+                let mut a = vec!["-i".to_string(), sv.credentials.clone()];
+                a.extend(ssh_args);
+                ("ssh".into(), a, None)
+            }
+        } else {
+            let cli = sl_assets(ctx).join("speedtest");
+            if !cli.exists() {
+                if let Some(m) = status {
+                    ed(m, "本地 Speedtest CLI 不存在，正在为您下载...").await;
+                }
+                sl_download_cli(ctx).await?;
+            }
+            (cli.to_string_lossy().to_string(), speedtest_args, None)
+        };
+    let start = std::time::Instant::now();
+    let stdout = sl_run(&prog, &args,
+        env.as_ref().map(|(k, v)| (k.as_str(), v.as_str())), timeout).await?;
+    let duration = start.elapsed().as_secs_f64();
+    let json_start = stdout.find('{')
+        .ok_or("Speedtest did not return valid JSON.")?;
+    let result: Value = serde_json::from_str(&stdout[json_start..])
+        .map_err(|e| e.to_string())?;
+    Ok((result, duration))
+}
+fn sl_caption(header: &str, r: &Value, duration: f64, as_info: &str, flag: &str) -> String {
+    let server = r.get("server").cloned().unwrap_or(Value::Null);
+    let iface = r.get("interface").cloned().unwrap_or(Value::Null);
+    let ping = r.get("ping").cloned().unwrap_or(Value::Null);
+    let ext_ip = js(&iface, "externalIp");
+    let beijing = chrono::DateTime::parse_from_rfc3339(js(r, "timestamp"))
+        .map(|d| (d + chrono::Duration::hours(8)).format("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_default();
+    let dl_bw = r.get("download").and_then(|d| d.get("bandwidth"))
+        .and_then(|b| b.as_f64()).unwrap_or(0.0);
+    let ul_bw = r.get("upload").and_then(|d| d.get("bandwidth"))
+        .and_then(|b| b.as_f64()).unwrap_or(0.0);
+    let dl_bytes = r.get("download").and_then(|d| d.get("bytes"))
+        .and_then(|b| b.as_f64()).unwrap_or(0.0);
+    let ul_bytes = r.get("upload").and_then(|d| d.get("bytes"))
+        .and_then(|b| b.as_f64()).unwrap_or(0.0);
+    let url = r.get("result").and_then(|x| x.get("url"))
+        .and_then(|u| u.as_str()).unwrap_or("");
+    [
+        format!("{header} {flag}"),
+        format!("<code>Name</code>  <code>{} {}</code>", esc(js(r, "isp")), as_info),
+        format!("<code>Node</code>  <code>{} - {} - {}</code>",
+            server.get("id").and_then(|v| v.as_i64()).unwrap_or(0),
+            esc(js(&server, "name")), esc(js(&server, "location"))),
+        format!("<code>Conn</code>  <code>Multi - IPv{} - {}</code>",
+            if ext_ip.contains(':') { "6" } else { "4" }, esc(js(&iface, "name"))),
+        format!("<code>Ping</code>  <code>⇔{:.3}ms ±{:.3}ms</code>",
+            jf(&ping, "latency"), jf(&ping, "jitter")),
+        format!("<code>Rate</code>  <code>↓{} ↑{}</code>",
+            sl_unit_convert(dl_bw, false), sl_unit_convert(ul_bw, false)),
+        format!("<code>Data</code>  <code>↓{} ↑{}</code>",
+            sl_unit_convert(dl_bytes, true), sl_unit_convert(ul_bytes, true)),
+        format!("<code>Time</code>  <code>{beijing} (UTC+8)</code>"),
+        format!("<code>Used</code>  <code>{duration:.2}s</code>"),
+        format!("<code>Link</code>  {}", esc(url)),
+    ].join("\n")
+}
+async fn sl_send_caption(ctx: &Ctx, peer: PeerRef, status: Option<&Message>,
+                         caption: &str, result_url: &str, multi: bool) {
+    // 结果图优先（原图，无 sharp 圆角）；无图时多服务器编辑状态消息、
+    // 单测新发消息（原版多服务器无图分支编辑后又删状态消息丢结果，此处修正）
+    let mut sent_photo = false;
+    if !result_url.is_empty() {
+        if let Ok(resp) = ctx.http.get(format!("{result_url}.png")).send().await {
+            if let Ok(bytes) = resp.bytes().await {
+                let img = tmp_dir(ctx, "speedtest")
+                    .join(format!("speedlink_{}.png", now_ms()));
+                if std::fs::write(&img, &bytes).is_ok() {
+                    sent_photo = send_photo_to(ctx, peer, &img, caption).await.is_ok();
+                    let _ = std::fs::remove_file(&img);
+                }
+            }
+        }
+    }
+    if sent_photo {
+        if let Some(m) = status { let _ = m.delete().await; }
+    } else if multi {
+        if let Some(m) = status { ed(m, caption).await; }
+    } else {
+        let _ = ctx.client.send_message(peer, html_msg(caption)).await;
+        if let Some(m) = status { let _ = m.delete().await; }
+    }
+}
+fn sl_js_parse_int(s: &str) -> Option<i64> {
+    // JS parseInt：可选符号 + 前导数字
+    let t = s.trim_start();
+    let (sign, rest) = match t.strip_prefix('-') {
+        Some(r) => (-1i64, r),
+        None => (1, t.strip_prefix('+').unwrap_or(t)),
+    };
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() { None } else { digits.parse::<i64>().ok().map(|n| n * sign) }
+}
+async fn speedlink_cmd(ctx: &Ctx, cmd: Cmd<'_>) -> anyhow::Result<()> {
+    let msg = cmd.msg;
+    let args: Vec<String> = cmd.args.split_whitespace().map(|s| s.to_string()).collect();
+    let command = args.first().cloned().unwrap_or_default();
+    // timeout 配置（不依赖 servers.db）
+    if command == "timeout" {
+        if let Some(v) = args.get(1) {
+            match sl_js_parse_int(v) {
+                Some(n) if (10..=600).contains(&n) => {
+                    sl_save_timeout(ctx, (n * 1000) as u64);
+                    ed(msg, &format!(
+                        "✅ <b>超时时间已设置</b>\n\n新的超时时间: <code>{n}</code> 秒")).await;
+                }
+                _ => ed(msg, "❌ <b>无效的超时时间</b>\n\n请输入10到600之间的秒数。").await,
+            }
+        } else {
+            ed(msg, &format!(
+                "ℹ️ <b>当前超时设置</b>\n\n超时时间: <code>{}</code> 秒\n\n使用 <code>sl timeout &lt;秒数&gt;</code> 来修改",
+                sl_timeout_ms(ctx) / 1000)).await;
+        }
+        return Ok(());
+    }
+    let timeout = Duration::from_millis(sl_timeout_ms(ctx));
+    let all_servers = match sl_servers(ctx).await {
+        Ok(s) => s,
+        Err(e) => {
+            ed(msg, &format!("❌ <b>插件发生严重错误</b>\n\n<code>{}</code>",
+                esc(&sl_sanitize(ctx, &e, None)))).await;
+            return Ok(());
+        }
+    };
+    let db_path = sl_assets(ctx).join("servers.db");
+    // 服务器管理
+    match command.as_str() {
+        "add" => {
+            let name = args.get(1).cloned().unwrap_or_default();
+            let connection = args.get(2).cloned().unwrap_or_default();
+            let auth = args.get(3).cloned().unwrap_or_default();
+            let credential = args[4.min(args.len())..].join(" ");
+            if name.is_empty() || connection.is_empty() || credential.is_empty()
+                || !["password", "key"].contains(&auth.as_str()) {
+                ed(msg, &format!("❌ <b>参数错误</b>\n\n{SPEEDLINK_HELP}")).await;
+                return Ok(());
+            }
+            let Some((username, host_with_port)) = connection.split_once('@') else {
+                ed(msg, "❌ <b>连接格式错误</b>").await;
+                return Ok(());
+            };
+            let Some(colon) = host_with_port.rfind(':') else {
+                ed(msg, "❌ <b>连接格式错误: 缺少端口号</b>").await;
+                return Ok(());
+            };
+            let host = &host_with_port[..colon];
+            let port: i64 = host_with_port[colon + 1..].parse().unwrap_or(0);
+            if username.is_empty() || host.is_empty() || !(1..=65535).contains(&port)
+                || host.chars().any(|c| c.is_whitespace() || c == '@')
+                || username.chars().any(|c| c.is_whitespace() || c == '@')
+                || name.encode_utf16().count() > 64 {
+                ed(msg, "❌ <b>连接格式错误或端口号无效</b>").await;
+                return Ok(());
+            }
+            let stored = if auth == "password" {
+                sl_encrypt(ctx, &credential)
+            } else {
+                credential
+            };
+            match sl_db(&db_path, json!({"op": "insert", "name": name, "host": host,
+                "port": port, "username": username, "auth_method": auth,
+                "credentials": stored})).await {
+                Ok(_) => ed(msg, &format!(
+                    "✅ 服务器 <b>{}</b> 添加成功！", esc(&name))).await,
+                Err(e) => ed(msg, &format!(
+                    "❌ 添加失败: <code>{}</code>", esc(&e))).await,
+            }
+            return Ok(());
+        }
+        "list" => {
+            if all_servers.is_empty() {
+                ed(msg, "ℹ️ 未配置任何远程服务器。").await;
+            } else {
+                let list: Vec<String> = all_servers.iter().enumerate()
+                    .map(|(i, s)| format!("<code>{}</code> - <b>{}</b>", i + 1, esc(&s.name)))
+                    .collect();
+                ed(msg, &format!("<b>已配置的服务器列表:</b>\n{}", list.join("\n"))).await;
+            }
+            return Ok(());
+        }
+        "del" => {
+            let Some(display_id) = args.get(1).and_then(|s| sl_js_parse_int(s))
+                .filter(|n| *n >= 1) else {
+                ed(msg, "❌ 请提供有效的显示序号。").await;
+                return Ok(());
+            };
+            let Some(sv) = all_servers.get((display_id - 1) as usize) else {
+                ed(msg, &format!("❌ 未找到显示序号为 {display_id} 的服务器。")).await;
+                return Ok(());
+            };
+            match sl_db(&db_path, json!({"op": "delete", "id": sv.id})).await {
+                Ok(v) if v.get("changes").and_then(|c| c.as_i64()).unwrap_or(0) > 0 => {
+                    ed(msg, &format!(
+                        "✅ 服务器 <b>{}</b> (显示序号 {display_id}) 已删除。",
+                        esc(&sv.name))).await;
+                }
+                _ => ed(msg, "❌ 删除失败。").await,
+            }
+            return Ok(());
+        }
+        "rename" => {
+            let display_id = args.get(1).and_then(|s| sl_js_parse_int(s));
+            let new_name = args[2.min(args.len())..].join(" ");
+            let Some(display_id) = display_id.filter(|n| *n >= 1) else {
+                ed(msg, "❌ <b>参数错误</b>\n\n请使用: <code>sl rename &lt;显示序号&gt; &lt;新别名&gt;</code>").await;
+                return Ok(());
+            };
+            if new_name.is_empty() {
+                ed(msg, "❌ <b>参数错误</b>\n\n请使用: <code>sl rename &lt;显示序号&gt; &lt;新别名&gt;</code>").await;
+                return Ok(());
+            }
+            let Some(sv) = all_servers.get((display_id - 1) as usize) else {
+                ed(msg, &format!("❌ 未找到显示序号为 {display_id} 的服务器。")).await;
+                return Ok(());
+            };
+            match sl_db(&db_path, json!({"op": "rename", "id": sv.id,
+                "name": new_name})).await {
+                Ok(_) => ed(msg, &format!(
+                    "✅ <b>重命名成功</b>\n\n原别名 <b>{}</b> 已修改为 <b>{}</b>",
+                    esc(&sv.name), esc(&new_name))).await,
+                Err(e) => ed(msg, &format!(
+                    "❌ 重命名失败: <code>{}</code>", esc(&e))).await,
+            }
+            return Ok(());
+        }
+        "backup" => {
+            if !db_path.exists() {
+                ed(msg, "❌ 数据库文件不存在，无法备份。").await;
+                return Ok(());
+            }
+            ed(msg, "⚙️ 正在准备备份文件...").await;
+            let date = chrono::Utc::now().format("%Y-%m-%d").to_string();
+            let filename = format!("speedlink_backup_{date}.db");
+            let sent = async {
+                let uploaded = ctx.client.upload_file(&db_path).await?;
+                ctx.client.send_message(saved_ref(),
+                    InputMessage::new()
+                        .text(format!("SpeedLink 插件服务器数据备份\n日期: {date}"))
+                        .media(types::InputMediaUploadedDocument {
+                            nosound_video: false, force_file: false, spoiler: false,
+                            file: uploaded.raw, thumb: None,
+                            mime_type: "application/octet-stream".into(),
+                            attributes: vec![types::DocumentAttributeFilename {
+                                file_name: filename,
+                            }.into()],
+                            stickers: None, video_cover: None,
+                            video_timestamp: None, ttl_seconds: None,
+                        })).await
+            }.await;
+            match sent {
+                Ok(_) => ed(msg,
+                    "✅ 备份成功！\n\n文件已发送至您的<b>收藏夹 (Saved Messages)</b>。").await,
+                Err(e) => ed(msg, &format!("❌ 备份失败: <code>{}</code>",
+                    esc(&e.to_string()))).await,
+            }
+            return Ok(());
+        }
+        "restore" => {
+            let reply = replied(msg).await;
+            if reply.is_none() {
+                ed(msg, "❌ <b>恢复失败</b>\n\n请回复一个备份文件来执行此命令。").await;
+                return Ok(());
+            }
+            if args.get(1).map(|s| s.as_str()) != Some("confirm") {
+                ed(msg, "⚠️ <b>请确认操作！</b>\n\n此操作将用备份文件覆盖当前的服务器列表，现有数据将丢失。\n\n请回复备份文件并使用 <code>sl restore confirm</code> 来确认。").await;
+                return Ok(());
+            }
+            let reply = reply.unwrap();
+            if doc_of(&reply).is_none() {
+                ed(msg, "❌ <b>恢复失败</b>\n\n您回复的消息不包含文件。").await;
+                return Ok(());
+            }
+            ed(msg, "⚙️ 正在从备份文件恢复数据...").await;
+            let tmp_dl = tmp_dir(ctx, "speedtest")
+                .join(format!("speedlink_restore_{}.db", now_ms()));
+            if !matches!(reply.download_media(&tmp_dl).await, Ok(true)) {
+                ed(msg, "❌ <b>恢复失败</b>\n\n无法下载备份文件。").await;
+                return Ok(());
+            }
+            let buf = std::fs::read(&tmp_dl).unwrap_or_default();
+            let _ = std::fs::remove_file(&tmp_dl);
+            if buf.len() <= 16 || !buf.starts_with(b"SQLite format 3\0")
+                || buf.len() > 50 * 1024 * 1024 {
+                ed(msg, "❌ <b>恢复失败</b>\n\n备份文件不是有效的 SQLite 数据库或超过 50MB，现有数据未改动。").await;
+                return Ok(());
+            }
+            let tmp_path = db_path.with_extension(format!("db.restore-{}", now_ms()));
+            if std::fs::write(&tmp_path, &buf).is_err() {
+                ed(msg, "❌ <b>恢复失败</b>\n\n无法写入临时文件，现有数据未改动。").await;
+                return Ok(());
+            }
+            sl_chmod600(&tmp_path);
+            let check_ok = sl_db(&tmp_path, json!({"op": "check"})).await
+                .map(|v| v.get("ok").and_then(|o| o.as_bool()).unwrap_or(false))
+                .unwrap_or(false);
+            if !check_ok {
+                let _ = std::fs::remove_file(&tmp_path);
+                ed(msg, "❌ <b>恢复失败</b>\n\n备份完整性校验未通过，现有数据未改动。").await;
+                return Ok(());
+            }
+            let mut bak_name = String::new();
+            if db_path.exists() {
+                let stamp = chrono::Utc::now().to_rfc3339()
+                    .replace([':', '.'], "-");
+                let bak = db_path.with_extension(format!("db.bak-{stamp}"));
+                if std::fs::copy(&db_path, &bak).is_ok() {
+                    sl_chmod600(&bak);
+                    bak_name = bak.file_name().map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                }
+            }
+            match std::fs::rename(&tmp_path, &db_path) {
+                Ok(()) => {
+                    sl_chmod600(&db_path);
+                    ed(msg, &format!(
+                        "✅ <b>恢复成功！</b>\n\n数据已从备份文件导入{}。请**重启Musegram**以应用更改。",
+                        if bak_name.is_empty() { String::new() }
+                        else { format!("，原数据库已备份为 <code>{}</code>", esc(&bak_name)) }
+                    )).await;
+                }
+                Err(e) => ed(msg, &format!(
+                    "❌ <b>恢复失败</b>\n\n<code>{}</code>", esc(&e.to_string()))).await,
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+    // 多服务器测速：all / all no <序号…> / <序号> <序号>…
+    let is_all = command == "all" && args.get(1).map(|s| s.as_str()) != Some("no");
+    let is_exclude = command == "all"
+        && args.get(1).map(|s| s.as_str()) == Some("no") && args.len() > 2;
+    let is_multi = !is_all && !is_exclude && !args.is_empty()
+        && args.iter().all(|a| sl_js_parse_int(a).is_some());
+    if is_all || is_multi || is_exclude {
+        let targets: Vec<SlServer> = if is_all {
+            all_servers.clone()
+        } else if is_exclude {
+            let exclude: Vec<i64> = args[2..].iter()
+                .filter_map(|a| sl_js_parse_int(a)).collect();
+            all_servers.iter().enumerate()
+                .filter(|(i, _)| !exclude.contains(&(*i as i64 + 1)))
+                .map(|(_, s)| s.clone()).collect()
+        } else {
+            args.iter().filter_map(|a| {
+                let id = sl_js_parse_int(a)?;
+                if id >= 1 { all_servers.get((id - 1) as usize).cloned() } else { None }
+            }).collect()
+        };
+        if targets.is_empty() {
+            ed(msg, "❌ 未找到任何有效的服务器进行测速。").await;
+            return Ok(());
+        }
+        let peer = msg_peer_ref(msg).await;
+        let _ = msg.delete().await;
+        let total = targets.len();
+        for (i, sv) in targets.iter().enumerate() {
+            let status = ctx.client.send_message(peer, html_msg(&format!(
+                "⚡️ [{}/{}] 正在为 <b>{}</b> 进行远程测速...",
+                i + 1, total, esc(&sv.name)))).await.ok();
+            match sl_one(ctx, Some(sv), timeout, status.as_ref()).await {
+                Ok((result, duration)) => {
+                    let ext_ip = result.get("interface")
+                        .and_then(|x| x.get("externalIp"))
+                        .and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    let (as_info, flag) = sl_ip_api(ctx, &ext_ip).await;
+                    let caption = sl_caption(
+                        &format!("<b>{}</b>", esc(&sv.name)),
+                        &result, duration, &as_info, &flag);
+                    let url = result.get("result").and_then(|x| x.get("url"))
+                        .and_then(|u| u.as_str()).unwrap_or("").to_string();
+                    sl_send_caption(ctx, peer, status.as_ref(), &caption, &url, true).await;
+                }
+                Err(e) => {
+                    if let Some(m) = &status {
+                        ed(m, &format!("❌ <b>{}</b> 测速失败\n\n<code>{}</code>",
+                            esc(&sv.name),
+                            esc(&sl_sanitize(ctx, &e, Some(sv))))).await;
+                    }
+                }
+            }
+        }
+        return Ok(());
+    }
+    // 单测：本机（无参）或单台远程（序号）
+    let (server, initial): (Option<SlServer>, String) = if command.is_empty() {
+        (None, "⚡️ 正在进行<b>本机</b>速度测试...".into())
+    } else if let Some(display_id) = sl_js_parse_int(&command) {
+        match if display_id >= 1 {
+            all_servers.get((display_id - 1) as usize).cloned()
+        } else { None } {
+            Some(sv) => {
+                let text = format!(
+                    "⚡️ 正在为服务器 <b>{}</b> 进行远程测速...", esc(&sv.name));
+                (Some(sv), text)
+            }
+            None => {
+                ed(msg, &format!("❌ 未找到显示序号为 {display_id} 的服务器。")).await;
+                return Ok(());
+            }
+        }
+    } else {
+        ed(msg, &format!("<b>指令无效</b>\n\n{SPEEDLINK_HELP}")).await;
+        return Ok(());
+    };
+    let peer = msg_peer_ref(msg).await;
+    let status: Option<Message> = match ctx.client
+        .send_message(peer, html_msg(&initial)).await {
+        Ok(sent) => {
+            let _ = msg.delete().await;
+            Some(sent)
+        }
+        Err(_) => {
+            ed(msg, &initial).await;
+            Some(msg.clone())
+        }
+    };
+    match sl_one(ctx, server.as_ref(), timeout, status.as_ref()).await {
+        Ok((result, duration)) => {
+            let ext_ip = result.get("interface")
+                .and_then(|x| x.get("externalIp"))
+                .and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let (as_info, flag) = sl_ip_api(ctx, &ext_ip).await;
+            let caption = sl_caption("<b>⚡️SPEEDTEST by OOKLA</b>",
+                &result, duration, &as_info, &flag);
+            let url = result.get("result").and_then(|x| x.get("url"))
+                .and_then(|u| u.as_str()).unwrap_or("").to_string();
+            sl_send_caption(ctx, peer, status.as_ref(), &caption, &url, false).await;
+        }
+        Err(e) => {
+            if let Some(m) = &status {
+                ed(m, &format!("❌ <b>速度测试失败</b>\n\n<code>{}</code>",
+                    esc(&sl_sanitize(ctx, &e, server.as_ref())))).await;
+            }
+        }
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod speedlink_tests {
+    use super::*;
+    #[test]
+    fn aes256_fips197_vector() {
+        // FIPS-197 Appendix C.3
+        let key: Vec<u8> = (0..32u8).collect();
+        let rk = sl_aes256_round_keys(&key);
+        let pt: [u8; 16] = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+                            0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff];
+        let ct = sl_aes_block(&pt, &rk, true);
+        assert_eq!(sl_hex(&ct), "8ea2b7ca516745bfeafc49904b496089");
+        assert_eq!(sl_aes_block(&ct, &rk, false), pt);
+    }
+    #[test]
+    fn unit_convert_matches_js() {
+        assert_eq!(sl_unit_convert(125_000_000.0, false), "1Gbps");
+        assert_eq!(sl_unit_convert(12_500_000.0, false), "100Mbps");
+        assert_eq!(sl_unit_convert(1_500_000.0, true), "1.5MB");
+        assert_eq!(sl_unit_convert(999.0, true), "999B");
+    }
+    #[test]
+    fn js_parse_int_semantics() {
+        assert_eq!(sl_js_parse_int("3"), Some(3));
+        assert_eq!(sl_js_parse_int("3x"), Some(3));
+        assert_eq!(sl_js_parse_int("x3"), None);
+        assert_eq!(sl_js_parse_int("-2"), Some(-2));
+    }
+}
+
 async fn speedtest_cmd(ctx: &Ctx, cmd: Cmd<'_>) -> anyhow::Result<()> {
     let msg = cmd.msg;
     if cmd.name == "speedlink" || cmd.name == "sl" {
-        ed(msg, "❌ speedlink 多服务器测速未实现（逻辑在 @utils/speedlinkCore，不在本组转写范围内）").await;
-        return Ok(());
+        return speedlink_cmd(ctx, cmd).await;
     }
     let raw_args = cmd.args.trim();
     let system = raw_args.split_whitespace().any(|t| t == "--system" || t == "-s");
@@ -3603,7 +4598,9 @@ impl Plugin for SpeedtestPlugin {
     fn name(&self) -> &'static str { "speedtest" }
     fn desc(&self) -> &'static str { "Speedtest 网络测速" }
     fn commands(&self) -> &'static [&'static str] { &["speedtest", "st", "speedlink", "sl"] }
-    fn help(&self) -> String { SPEEDTEST_HELP.to_string() }
+    fn help(&self) -> String {
+        format!("{SPEEDTEST_HELP}\n\n⚡️ 多服务器测速（原 speedlink 插件，已合并，命令 .speedlink / .sl）：\n{SPEEDLINK_HELP}")
+    }
     async fn on_command(&self, ctx: &Ctx, cmd: Cmd<'_>) -> anyhow::Result<()> {
         speedtest_cmd(ctx, cmd).await
     }

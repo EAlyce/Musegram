@@ -5,5 +5,3 @@ assets/
 temp/
 *.session
 *.session-journal
-.compile-cache/
-node_modules/
