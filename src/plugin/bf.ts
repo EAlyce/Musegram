@@ -238,7 +238,9 @@ function copyDirRecursive(src: string, dest: string): void {
     const srcPath = path.join(src, entry.name);
     const destPath = path.join(dest, entry.name);
 
-    if (entry.isDirectory()) {
+    if (entry.isSymbolicLink()) {
+      continue;
+    } else if (entry.isDirectory()) {
       copyDirRecursive(srcPath, destPath);
     } else {
       fs.copyFileSync(srcPath, destPath);
@@ -251,11 +253,36 @@ async function extractBackup(archivePath: string, lifecycle: GenerationContext):
   const extractDir = path.join(os.tmpdir(), `extract_${Date.now()}`);
   fs.mkdirSync(extractDir, { recursive: true });
 
+  const listTar = (args: string[]) =>
+    lifecycle.runTask(
+      async () =>
+        await new Promise<string>((resolve, reject) => {
+          const tar = trackChildProcess(spawn("tar", args), lifecycle, "bf:list-tar");
+          let out = "";
+          tar.stdout.on("data", (d) => { out += d; });
+          tar.on("close", (code) => code === 0 ? resolve(out) : reject(new Error(`tar exited with code ${code}`)));
+          tar.on("error", reject);
+          throwIfAborted(lifecycle);
+        }),
+      { label: "bf:list-tar" }
+    );
+  const entries = (await listTar(["-tzf", archivePath])).split("\n").map((x) => x.trim()).filter(Boolean);
+  if (entries.length === 0 || entries.length > 20000) throw new Error("备份条目数异常");
+  for (const e of entries) {
+    const norm = e.replace(/\/+$/, "");
+    if (norm !== "musegram_backup" && !norm.startsWith("musegram_backup/")) throw new Error(`备份含非法路径: ${e}`);
+    if (e.startsWith("/") || e.split("/").includes("..")) throw new Error(`备份含非法路径: ${e}`);
+  }
+  const verbose = await listTar(["-tvzf", archivePath]);
+  for (const line of verbose.split("\n").filter(Boolean)) {
+    if (line[0] !== "-" && line[0] !== "d") throw new Error("备份含链接/特殊文件，已拒绝");
+  }
+
   await lifecycle.runTask(
     async () =>
       await new Promise<void>((resolve, reject) => {
         const tar = trackChildProcess(
-          spawn("tar", ["-xzf", archivePath, "-C", extractDir]),
+          spawn("tar", ["-xzf", archivePath, "-C", extractDir, "--no-same-owner", "--no-same-permissions"]),
           lifecycle,
           "bf:extract-tar"
         );

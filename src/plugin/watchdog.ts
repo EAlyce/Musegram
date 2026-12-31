@@ -149,10 +149,10 @@ async function sendEmail(email: string, subject: string, body: string): Promise<
 
 async function sendNtfy(topic: string, title: string, body: string): Promise<boolean> {
   try {
-    const res = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, {
+    const res = await fetch("https://ntfy.sh/", {
       method: "POST",
-      headers: { Title: title, Priority: "high", Tags: "warning" },
-      body,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ topic, title, message: body, priority: 4, tags: ["warning"] }),
       signal: AbortSignal.timeout(20000),
     });
     console.log(`[watchdog] ntfy -> ${res.status}`);

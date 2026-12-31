@@ -1372,7 +1372,7 @@
     const legacy = src.legacy && !src.official
       ? ' <span class="badge warn">旧格式源</span>' : "";
     const home = src.homepage
-      ? ` · <a href="${escape(src.homepage)}" target="_blank" rel="noopener">主页</a>` : "";
+      ? ` · <a href="${escapeAttr(src.homepage)}" target="_blank" rel="noopener">主页</a>` : "";
     const desc = src.description ? `<div>${escape(src.description)}</div>` : "";
     const err = src.error ? `<div>⚠️ 拉取失败：${escape(src.error)}</div>` : "";
     box.innerHTML = `<div class="source-info ${src.official ? "" : "third-party"}">
@@ -3215,21 +3215,21 @@
         const meta = fmtBytes(entry.size) + (entry.modified ? " · " + olFmtTime(entry.modified) : "");
         if (kind === "image") {
           modal(entry.name,
-            `<div class="ol-preview-meta">${escape(meta)}</div><img class="ol-preview-media" decoding="async" src="${escape(url)}" alt="${escape(entry.name)}" />`,
+            `<div class="ol-preview-meta">${escape(meta)}</div><img class="ol-preview-media" decoding="async" src="${escapeAttr(url)}" alt="${escapeAttr(entry.name)}" />`,
             previewActions);
         } else if (kind === "video") {
           modal(entry.name,
-            `<div class="ol-preview-meta">${escape(meta)}</div><video class="ol-preview-media" src="${escape(url)}" controls playsinline preload="metadata"></video>`,
+            `<div class="ol-preview-meta">${escape(meta)}</div><video class="ol-preview-media" src="${escapeAttr(url)}" controls playsinline preload="metadata"></video>`,
             previewActions,
             () => { const v = $("#modal-body video"); if (v) { v.pause(); v.removeAttribute("src"); v.load(); } });
         } else if (kind === "audio") {
           modal(entry.name,
-            `<div class="ol-preview-meta">${escape(meta)}</div><audio class="ol-preview-audio" src="${escape(url)}" controls preload="metadata"></audio>`,
+            `<div class="ol-preview-meta">${escape(meta)}</div><audio class="ol-preview-audio" src="${escapeAttr(url)}" controls preload="metadata"></audio>`,
             previewActions,
             () => { const a = $("#modal-body audio"); if (a) { a.pause(); a.removeAttribute("src"); a.load(); } });
         } else if (kind === "pdf") {
           modal(entry.name,
-            `<div class="ol-preview-meta">${escape(meta)}</div><iframe class="ol-preview-pdf" src="${escape(url)}" title="${escape(entry.name)}"></iframe>`,
+            `<div class="ol-preview-meta">${escape(meta)}</div><iframe class="ol-preview-pdf" src="${escapeAttr(url)}" title="${escapeAttr(entry.name)}"></iframe>`,
             previewActions);
         } else if (kind === "text") {
           const LIMIT = 2 * 1024 * 1024;
@@ -5616,7 +5616,7 @@
       const sub = [u.username ? "@" + u.username : "", "ID " + u.id, userListTime(u.time), u.result || ""].filter(Boolean).join(" · ");
       const avatar = typeof u.avatar === "string" && u.avatar.startsWith("data:image/") ? u.avatar : "/logo-circle.png";
       return `<div class="user-list-row" data-user-id="${escape(String(u.id))}">
-        <img class="user-list-avatar" src="${escape(avatar)}" alt="" width="40" height="40" loading="lazy" decoding="async" onerror="this.onerror=null;this.src='/logo-circle.png'" />
+        <img class="user-list-avatar" src="${escapeAttr(avatar)}" alt="" width="40" height="40" loading="lazy" decoding="async" onerror="this.onerror=null;this.src='/logo-circle.png'" />
         <div class="user-list-main"><div class="user-list-name">${escape(name)}</div><div class="user-list-sub">${escape(sub)}</div></div>
         ${readonly ? "" : `<button type="button" class="btn sm text remove-user" title="移除"><span class="material-icons-round">close</span></button>`}
       </div>`;
