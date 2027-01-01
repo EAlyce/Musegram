@@ -1,0 +1,2011 @@
+namespace panel
+
+// D4 OpenList：18 端点（test/dirs/list/get/download-link/search/mkdir/
+// rename/remove/move/copy/trash list+restore+purge+empty/upload/preview/
+// download），语义对照现行 Rust panel.rs OpenList 段（2185-2960 行）。
+//
+// 连接模式（同现行）：
+// - auto/local：本机直连探测——候选数据目录读 config.json（端口/表前缀/
+//   db 文件），纯 Blood SQLite 解析只读 setting_items 的管理员 token，拼
+//   http://127.0.0.1:{port}（默认 5244）免登录，/ping 回 pong 才算数；
+//   local 探测失败 502，auto 回退手动。
+// - manual/token：配置 baseUrl + token（优先）或账密登录
+//   POST /api/auth/login。账密登录 token 缓存：现行内存 10 分钟跨请求，
+//   Blood handler 无跨请求内存，本批为单请求内缓存（同一请求多次上游
+//   调用只登录一次），不落盘，见 README 偏差。
+// - 上游 JSON API 401（HTTP 或 code）时失效缓存、重读 token/重新登录
+//   重试一次（同现行 ol_api）；/api/me 不重试（同现行 ol_me）。
+//
+// 传输走 curl 子进程（同 D3 TPM 路线，Blood http.Client 层未接 panel）：
+// Authorization 等头走 0600 临时 curl 配置文件（不进 argv/ps），请求体与
+// 响应体走临时文件（二进制安全，600MB 上传整包缓冲同现行注记），用后
+// 删除。配置读 $PANEL_ROOT/assets/panel/openlist.json（PANEL_OPENLIST_FILE
+// 可覆盖，测试注入），回收站 $PANEL_ROOT/assets/panel/openlist-trash.json
+// {"entries":[...]}（PANEL_OPENLIST_TRASH_FILE 可覆盖），原子写+0600。
+// 回收站 .musegram-trash 按挂载点（路径首段）落位、保留天数默认 30
+// （1-365），过期清理在 trash 列表时执行（现行另有启动+24h 定时器，
+// Blood 面板无后台调度面，见 README 偏差）。
+// preview/download 签名链：HMAC-SHA256(sessionSecret,
+// "openlist-{purpose}\n{paths 以 \n 连接}\n{exp}") hex，30 分钟有效，
+// 签名或管理员 session 二选一（dispatch 门禁例外，见 main）。
+// zip 打包：deflate level 1（std.compress.deflate）、递归收集上限
+// 5000 文件/深 32/跳过回收站、download-link paths 上限 200（同现行）。
+
+pub struct OlConfig {
+    connection_mode: str,
+    base_url: str,
+    username: str,
+    password: str,
+    token: str,
+    default_path: str,
+    trash_enabled: bool,
+    trash_retention_days: i64,
+    timeout_sec: i64,
+}
+
+pub fn ol_parse_config(text: str) -> OlConfig {
+    let v = jparse(text)
+    let mode = jstr(v, "connectionMode")
+    let default_path = jstr(v, "defaultPath")
+    let retention = jget(v, "trashRetentionDays").as_i64() ?? 30i64
+    if retention < 1i64 { retention = 1i64 }
+    if retention > 365i64 { retention = 365i64 }
+    let timeout = jget(v, "timeoutSec").as_i64() ?? 120i64
+    if timeout < 5i64 { timeout = 5i64 }
+    if timeout > 3600i64 { timeout = 3600i64 }
+    let trash = jget(v, "trashEnabled").as_bool() ?? true
+    OlConfig {
+        connection_mode: if mode.is_empty() { "auto" } else { mode },
+        base_url: jstr(v, "baseUrl"),
+        username: jstr(v, "username"),
+        password: jstr(v, "password"),
+        token: jstr(v, "token"),
+        default_path: if default_path.is_empty() { "/" } else { default_path },
+        trash_enabled: trash,
+        trash_retention_days: retention,
+        timeout_sec: timeout,
+    }
+}
+
+// ---- 路径（同现行 normalize_ol_path 等：.. 与 . 段直接丢弃挡穿越，
+// 结果截断 500 字符） ----
+
+pub fn ol_normalize_path(path: str) -> str {
+    let parts: Vec<str> = Vec.new()
+    for seg in path.split("/") {
+        if seg.is_empty() || seg == "." || seg == ".." { continue }
+        parts.push(seg.clone())
+    }
+    let joined = "/"
+    for i in 0..parts.len() {
+        if i > 0u64 { joined.push("/") }
+        joined.push(parts[i])
+    }
+    // 按字符截断 500（UTF-8 续接字节不计数）
+    let chars: u64 = 0u64
+    let cut = joined.len()
+    for i in 0..joined.len() {
+        if joined.byte(i) & 192u8 != 128u8 {
+            chars = chars + 1u64
+            if chars > 500u64 { cut = i; break }
+        }
+    }
+    joined[0u64..cut].clone()
+}
+
+pub fn ol_parent(path: str) -> str {
+    let p = ol_normalize_path(path)
+    let last: i64 = -1i64
+    for i in 0..p.len() {
+        if p.byte(i) == 47u8 { last = i.to_i64() }
+    }
+    if last <= 0i64 { return "/" }
+    p[0u64..last.to_u64()].clone()
+}
+
+pub fn ol_basename(path: str) -> str {
+    let p = ol_normalize_path(path)
+    let parts = p.split("/")
+    parts[parts.len() - 1u64].clone()
+}
+
+pub fn ol_join(dir: str, name: str) -> str {
+    let d = ol_normalize_path(dir)
+    if d == "/" { return "/${name}" }
+    "${d}/${name}"
+}
+
+pub fn ol_valid_segment(name: str) -> bool {
+    !name.is_empty() && !name.contains("/") && name != "." && name != ".."
+        && name != ".musegram-trash"
+}
+
+// 回收站落位：挂载点（首段）下 .musegram-trash，根路径文件落 /.musegram-trash。
+pub fn ol_trash_dir_for(path: str) -> str {
+    let p = ol_normalize_path(path)
+    let parts = p.split("/")
+    // parts[0] 为空（前导 /），parts[1] 为挂载点
+    if parts.len() < 2u64 || parts[1].is_empty() {
+        return "/.musegram-trash"
+    }
+    "/${parts[1]}/.musegram-trash"
+}
+
+pub fn ol_mime_of(name: str) -> str {
+    let parts = name.split(".")
+    let ext = lower_ascii(parts[parts.len() - 1u64])
+    if ext == "html" { return "text/html; charset=utf-8" }
+    if ext == "js" { return "text/javascript; charset=utf-8" }
+    if ext == "css" { return "text/css; charset=utf-8" }
+    if ext == "json" { return "application/json" }
+    if ext == "png" { return "image/png" }
+    if ext == "jpg" || ext == "jpeg" { return "image/jpeg" }
+    if ext == "gif" { return "image/gif" }
+    if ext == "webp" { return "image/webp" }
+    if ext == "svg" { return "image/svg+xml" }
+    if ext == "ico" { return "image/x-icon" }
+    if ext == "woff2" { return "font/woff2" }
+    if ext == "pdf" { return "application/pdf" }
+    if ext == "mp4" { return "video/mp4" }
+    if ext == "webm" { return "video/webm" }
+    if ext == "mkv" { return "video/x-matroska" }
+    if ext == "mp3" { return "audio/mpeg" }
+    if ext == "ogg" { return "audio/ogg" }
+    if ext == "wav" { return "audio/wav" }
+    if ext == "flac" { return "audio/flac" }
+    if ext == "txt" || ext == "md" || ext == "log" {
+        return "text/plain; charset=utf-8"
+    }
+    "application/octet-stream"
+}
+
+// 百分号编码（同 urlencoding::encode：仅 [A-Za-z0-9-_.~] 不编码）。
+pub fn ol_url_encode(s: str) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = ""
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let keep = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8)
+            || (c >= 48u8 && c <= 57u8) || c == 45u8 || c == 95u8
+            || c == 46u8 || c == 126u8
+        if keep {
+            out.push(s[i..(i + 1u64)])
+        } else {
+            out.push("%")
+            out.push(digits[(c.to_u64() / 16u64)..(c.to_u64() / 16u64 + 1u64)])
+            out.push(digits[(c.to_u64() % 16u64)..(c.to_u64() % 16u64 + 1u64)])
+        }
+    }
+    out
+}
+
+// ---- 签名链（同现行 ol_sign / ol_signed_url / ol_gate） ----
+
+pub fn ol_sign(secret: str, purpose: str, paths: Vec<str>, exp: i64) -> str {
+    let msg = "openlist-${purpose}\n"
+    for i in 0..paths.len() {
+        if i > 0u64 { msg.push("\n") }
+        msg.push(paths[i])
+    }
+    msg.push("\n${exp}")
+    hex_encode(hmac256(std.bytes.of_str(secret), std.bytes.of_str(msg)))
+}
+
+pub fn ol_signed_url(secret: str, purpose: str, paths: Vec<str>, exp: i64) -> str {
+    let sig = ol_sign(secret, purpose, paths, exp)
+    let qs = ""
+    for i in 0..paths.len() {
+        if i > 0u64 { qs.push("&") }
+        qs.push("path=${ol_url_encode(paths[i])}")
+    }
+    "/api/openlist/${purpose}?${qs}&exp=${exp}&sig=${sig}"
+}
+
+pub fn ol_query_all(pairs: Vec<QueryPair>, key: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for p in pairs {
+        if p.key == key { out.push(p.value.clone()) }
+    }
+    out
+}
+
+// preview/download 门禁判定（dispatch 用）：签名有效，或缺 path 时放行
+// 到 handler 回 400（同现行先判 path 后判门禁的顺序）；其余走管理员门禁。
+pub fn ol_gate_bypass(secret: str, pattern: str, query: Vec<QueryPair>,
+                      now_ms: i64) -> bool {
+    let purpose = if pattern == "/api/openlist/preview" { "preview" } else { "download" }
+    let paths: Vec<str> = Vec.new()
+    if purpose == "preview" {
+        let p = query_get(query, "path")
+        if p is .None { return true }
+        let norm = ol_normalize_path(p ?? "")
+        if norm == "/" { return true }
+        paths.push(norm)
+    } else {
+        for p in ol_query_all(query, "path") {
+            paths.push(ol_normalize_path(p))
+        }
+        if paths.is_empty() { return true }
+    }
+    let exp_s = query_get(query, "exp") ?? ""
+    let sig = query_get(query, "sig") ?? ""
+    if exp_s.is_empty() || sig.is_empty() { return false }
+    let parsed: Option<i64> = try std.num.parse_i64(exp_s)
+    let exp = parsed ?? 0i64
+    if exp <= now_ms { return false }
+    ct_eq(std.bytes.of_str(ol_sign(secret, purpose, paths, exp)),
+          std.bytes.of_str(sig))
+}
+
+// ---- zip（deflate level 1，同现行 zip crate 配置；固定 1980 时间戳） ----
+
+pub fn ol_crc32(data: [u8]) -> u32 {
+    let crc: u32 = 4294967295u32
+    for i in 0..data.len() {
+        crc = crc ^ data[i].to_u64().to_u32()
+        for _bit in 0..8u64 {
+            if crc & 1u32 == 1u32 {
+                crc = (crc >> 1u32) ^ 3988292384u32
+            } else {
+                crc = crc >> 1u32
+            }
+        }
+    }
+    crc ^ 4294967295u32
+}
+
+pub struct OlZipEntry {
+    name: str,
+    data: Vec<u8>,
+}
+
+pub fn ol_zip_build(entries: Vec<OlZipEntry>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let central = std.bytes.Bytes.new()
+    for e in entries {
+        let offset = out.len()
+        let crc = ol_crc32(e.data)
+        let comp = std.compress.deflate.deflate_level(e.data, 1u8)
+        let name_bytes = std.bytes.of_str(e.name)
+        out.push_u32_le(67324752u32)
+        out.push_u16_le(20u16)
+        out.push_u16_le(2048u16)
+        out.push_u16_le(8u16)
+        out.push_u16_le(0u16)
+        out.push_u16_le(33u16)
+        out.push_u32_le(crc)
+        out.push_u32_le(comp.len().to_u32())
+        out.push_u32_le(e.data.len().to_u32())
+        out.push_u16_le(name_bytes.len().to_u16())
+        out.push_u16_le(0u16)
+        out.push_bytes(name_bytes)
+        out.push_bytes(comp)
+        central.push_u32_le(33639248u32)
+        central.push_u16_le(20u16)
+        central.push_u16_le(20u16)
+        central.push_u16_le(2048u16)
+        central.push_u16_le(8u16)
+        central.push_u16_le(0u16)
+        central.push_u16_le(33u16)
+        central.push_u32_le(crc)
+        central.push_u32_le(comp.len().to_u32())
+        central.push_u32_le(e.data.len().to_u32())
+        central.push_u16_le(name_bytes.len().to_u16())
+        central.push_u16_le(0u16)
+        central.push_u16_le(0u16)
+        central.push_u16_le(0u16)
+        central.push_u16_le(0u16)
+        central.push_u32_le(0u32)
+        central.push_u32_le(offset.to_u32())
+        central.push_bytes(name_bytes)
+    }
+    let cd_offset = out.len()
+    out.push_bytes(central.view_of())
+    out.push_u32_le(101010256u32)
+    out.push_u16_le(0u16)
+    out.push_u16_le(0u16)
+    out.push_u16_le(entries.len().to_u16())
+    out.push_u16_le(entries.len().to_u16())
+    out.push_u32_le(central.len().to_u32())
+    out.push_u32_le(cd_offset.to_u32())
+    out.push_u16_le(0u16)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn ol_remaining_days(expires_at: i64, now_ms: i64) -> i64 {
+    let diff = expires_at - now_ms
+    if diff <= 0i64 { return 0i64 }
+    (diff + 86399999i64) / 86400000i64
+}
+
+// uuid v4 形状（回收站条目 id，同现行 uuid::Uuid::new_v4）。
+pub fn ol_uuid_from(rand16: [u8]) -> str {
+    let b: Vec<u8> = Vec.new()
+    for i in 0..16u64 {
+        b.push(if i < rand16.len() { rand16[i] } else { 0u8 })
+    }
+    b[6] = (b[6] & 15u8) | 64u8
+    b[8] = (b[8] & 63u8) | 128u8
+    let h = hex_encode(b)
+    "${h[0u64..8u64]}-${h[8u64..12u64]}-${h[12u64..16u64]}-${h[16u64..20u64]}-${h[20u64..32u64]}"
+}
+
+// ---- 传输与客户端 ----
+
+priv fn ol_json_resp(status: u16, move body: str) -> http.Response {
+    http.Response.text(status, move body)
+        .with_content_type("application/json; charset=utf-8")
+        .with_header("Cache-Control", "no-store")
+}
+
+priv fn ol_err_resp(status: u16, msg: str) -> http.Response {
+    ol_json_resp(status, "{\"error\":\"${json_escape(msg)}\"}")
+}
+
+priv struct OlCtx {
+    cfg: OlConfig,
+    root: str,
+    panel_secret: str,
+    public_base_url: str,
+    has_client: bool,
+    client_base: str,
+    client_token: str,
+    client_mode: str,
+    login_token: str,
+    login_exp: i64,
+}
+
+priv struct OlResult {
+    ok: bool,
+    status: u16,
+    msg: str,
+    data: std.json.Value,
+}
+
+priv fn ol_ok_result(data: std.json.Value) -> OlResult {
+    OlResult { ok: true, status: 200u16, msg: "", data: data.clone() }
+}
+
+priv fn ol_err_result(status: u16, msg: str) -> OlResult {
+    OlResult { ok: false, status, msg: msg.clone(), data: std.json.Value.Null }
+}
+
+priv fn ol_tmp_path(tag: str) -> str needs { std.sys.Env, std.sys.Random } {
+    let dir = std.sys.Env.var("PANEL_TMP_DIR") ?? "/tmp"
+    let r: Option<Vec<u8>> = try std.sys.Random.bytes(8u64)
+    "${dir}/musegram-ol-${tag}-${hex_encode(r ?? Vec.new())}"
+}
+
+priv fn ol_write_bytes(path: str, data: [u8]) -> bool
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let fd_r: Option<std.os.Fd> = try std.sys.Fs.open(path, std.sys.OpenHow.Truncate)
+    let fd = match fd_r {
+        .Some(f) => f,
+        .None => return false,
+    }
+    let args: Vec<str> = Vec.new()
+    args.push("600")
+    args.push(path.clone())
+    let _ = run_quiet("chmod", args)
+    let w: Option<()> = try std.sys.Fs.write_all(fd, data)
+    std.sys.Fs.close_quiet(move fd)
+    w is .Some
+}
+
+priv fn ol_remove_file(path: str) needs { std.sys.Process } {
+    if path.is_empty() { return }
+    let args: Vec<str> = Vec.new()
+    args.push("-f")
+    args.push(path.clone())
+    let _ = run_quiet("rm", args)
+}
+
+priv fn ol_url_ok(url: str) -> bool {
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return false
+    }
+    for i in 0..url.len() {
+        let c = url.byte(i)
+        if c <= 32u8 || c == 127u8 || c == 34u8 { return false }
+    }
+    true
+}
+
+priv struct OlHttp {
+    ok: bool,
+    status: u64,
+    headers: str,
+    body_file: str,
+    err: str,
+}
+
+// curl 一次请求：头走 0600 配置文件，体走文件。body_file 非空时以
+// --data-binary 发送（POST/PUT 均可）；响应体落临时文件由调用方删除。
+priv fn ol_curl(method: str, url: str, headers: Vec<str>, body_file: str,
+                timeout_sec: u64, max_bytes: u64) -> OlHttp
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    if !ol_url_ok(url) {
+        return OlHttp { ok: false, status: 0u64, headers: "",
+                        body_file: "", err: "地址不合法" }
+    }
+    let out_file = ol_tmp_path("body")
+    let head_file = ol_tmp_path("head")
+    let cfg_file = ol_tmp_path("cfg")
+    let cfg_text = ""
+    for h in headers {
+        let esc = ""
+        for i in 0..h.len() {
+            let c = h.byte(i)
+            if c == 92u8 || c == 34u8 { esc.push("\\") }
+            esc.push(h[i..(i + 1u64)])
+        }
+        cfg_text.push("header = \"${esc}\"\n")
+    }
+    if !ol_write_bytes(cfg_file, std.bytes.of_str(cfg_text)) {
+        return OlHttp { ok: false, status: 0u64, headers: "",
+                        body_file: "", err: "临时文件写入失败" }
+    }
+    let args: Vec<str> = Vec.new()
+    args.push("-sS")
+    args.push("--max-time")
+    args.push(std.text.show(timeout_sec))
+    if max_bytes > 0u64 {
+        args.push("--max-filesize")
+        args.push(std.text.show(max_bytes))
+    }
+    args.push("-K")
+    args.push(cfg_file.clone())
+    args.push("-o")
+    args.push(out_file.clone())
+    args.push("-D")
+    args.push(head_file.clone())
+    args.push("-w")
+    args.push("%{http_code}")
+    args.push("-X")
+    args.push(method.clone())
+    if !body_file.is_empty() {
+        args.push("--data-binary")
+        args.push("@${body_file}")
+    }
+    args.push("--")
+    args.push(url.clone())
+    let out = run_quiet("curl", args)
+    ol_remove_file(cfg_file)
+    if out is .None {
+        ol_remove_file(out_file)
+        ol_remove_file(head_file)
+        return OlHttp { ok: false, status: 0u64, headers: "",
+                        body_file: "", err: "curl 执行失败" }
+    }
+    let code: Option<u64> = try std.num.parse_u64((out ?? "").trim())
+    let status = code ?? 0u64
+    let headers_text = read_or_empty(head_file)
+    ol_remove_file(head_file)
+    if status == 0u64 {
+        ol_remove_file(out_file)
+        return OlHttp { ok: false, status: 0u64, headers: "",
+                        body_file: "", err: "网络错误" }
+    }
+    if max_bytes > 0u64 {
+        let st: Option<std.sys.Stat> = try std.sys.Fs.stat(out_file)
+        if st is .Some(s) && s.len > max_bytes {
+            ol_remove_file(out_file)
+            return OlHttp { ok: false, status, headers: headers_text,
+                            body_file: "", err: "响应超过大小上限" }
+        }
+    }
+    OlHttp { ok: true, status, headers: headers_text,
+             body_file: out_file, err: "" }
+}
+
+priv fn ol_header_value(headers: str, name: str) -> str {
+    let want = lower_ascii(name)
+    let found = ""
+    for line in headers.split("\n") {
+        let t = line.trim()
+        let colon: Option<u64> = try t.find(":")
+        if colon is .Some(at) {
+            if lower_ascii(t[0u64..at].trim()) == want {
+                found = t[(at + 1u64)..t.len()].trim().clone()
+            }
+        }
+    }
+    found
+}
+
+priv fn ol_read_body_text(resp: OlHttp) -> str needs { std.sys.Fs, std.sys.Process } {
+    let text = read_or_empty(resp.body_file)
+    ol_remove_file(resp.body_file)
+    text
+}
+
+priv fn ol_auth_headers(token: str) -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    v.push("Authorization: ${token}")
+    v
+}
+
+// 本机直连探测（同现行 ol_local_probe）：数据目录 config.json +
+// sqlite3 只读 token。只读本机 OpenList 自己的数据目录，不读面板 secret。
+priv fn ol_local_probe(root: str) -> Option<(str, str)>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+{
+    let candidates: Vec<str> = Vec.new()
+    for var in ["MUSEGRAM_OPENLIST_DATA_DIR", "OPENLIST_DATA_DIR"] {
+        let v = std.sys.Env.var(var) ?? ""
+        if !v.is_empty() { candidates.push(v) }
+    }
+    for p in ["/opt/openlist/data", "/usr/local/openlist/data",
+              "/etc/openlist/data", "/opt/alist/data", "/root/openlist/data"] {
+        candidates.push(p.clone())
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if !home.is_empty() { candidates.push("${home}/openlist/data") }
+    candidates.push("${root}/openlist/data")
+    for dir in candidates {
+        let cfg_text = read_or_empty("${dir}/config.json")
+        if cfg_text.is_empty() { continue }
+        let cfg = jparse(cfg_text)
+        if !(cfg is .Object) { continue }
+        let db = jget(cfg, "database")
+        let db_type = jstr(db, "type")
+        if !db_type.is_empty() && db_type != "sqlite3" { continue }
+        let port = jget(jget(cfg, "scheme"), "http_port").as_i64() ?? 5244i64
+        let prefix_raw = jstr(db, "table_prefix")
+        let prefix = if prefix_raw.is_empty() { "x_" } else { prefix_raw }
+        let prefix_ok = true
+        for i in 0..prefix.len() {
+            let c = prefix.byte(i)
+            let ok = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8)
+                || (c >= 48u8 && c <= 57u8) || c == 95u8
+            if !ok { prefix_ok = false }
+        }
+        if !prefix_ok { continue }
+        let db_file_raw = jstr(db, "db_file")
+        let db_file = if db_file_raw.is_empty() { "data.db" } else { db_file_raw }
+        let db_path = if db_file.starts_with("/") {
+            db_file.clone()
+        } else {
+            "${dir}/${db_file}"
+        }
+        if !file_exists(db_path) { continue }
+        // 纯 Blood SQLite 解析读 token（不依赖 sqlite3 CLI，见文件尾）
+        let db_bytes: Option<std.bytes.Bytes> =
+            try std.sys.Fs.read_regular_bounded(db_path, 536870912u64)
+        if db_bytes is .None { continue }
+        let token = ol_sqlite_setting_token(
+            (db_bytes ?? std.bytes.Bytes.new()).view_of(),
+            "${prefix}setting_items").trim().clone()
+        if token.is_empty() { continue }
+        return .Some(("http://127.0.0.1:${port}", token))
+    }
+    .None
+}
+
+priv fn ol_set_client(mut ctx: OlCtx, base: str, token: str, mode: str) {
+    ctx.has_client = true
+    ctx.client_base = base.clone()
+    ctx.client_token = token.clone()
+    ctx.client_mode = mode.clone()
+}
+
+// 连接解析（同现行 ol_resolve）：local/auto 本机优先，manual 强制手动；
+// token 优先于账密，账密登录单请求内缓存 10 分钟。
+priv fn ol_resolve(mut ctx: OlCtx, force_relogin: bool, now_ms: i64) -> OlResult
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    if ctx.has_client && !force_relogin {
+        return ol_ok_result(std.json.Value.Null)
+    }
+    let mode = ctx.cfg.connection_mode.clone()
+    if mode != "manual" {
+        let probe = ol_local_probe(ctx.root)
+        if probe is .Some(pair) {
+            let ping = ol_curl("GET", "${pair.0}/ping", Vec.new(), "",
+                               3u64, 65536u64)
+            if ping.ok {
+                let text = ol_read_body_text(ping)
+                if text.trim() == "pong" {
+                    ol_set_client(mut ctx, pair.0, pair.1, "local")
+                    return ol_ok_result(std.json.Value.Null)
+                }
+            }
+        }
+        if mode == "local" {
+            return ol_err_result(502u16,
+                "本机 OpenList 探测失败（未找到数据目录或 /ping 无响应）")
+        }
+    }
+    let base = ctx.cfg.base_url.trim().clone()
+    let end = base.len()
+    while end > 0u64 && base.byte(end - 1u64) == 47u8 { end = end - 1u64 }
+    let base = base[0u64..end].clone()
+    if base.is_empty() {
+        return ol_err_result(503u16, "未配置 OpenList（本机探测失败且无手动地址）")
+    }
+    if !ctx.cfg.token.is_empty() {
+        ol_set_client(mut ctx, base, ctx.cfg.token, "token")
+        return ol_ok_result(std.json.Value.Null)
+    }
+    if ctx.cfg.username.is_empty() || ctx.cfg.password.is_empty() {
+        return ol_err_result(503u16, "未配置 OpenList Token 或账密")
+    }
+    if !force_relogin && !ctx.login_token.is_empty()
+        && ctx.login_exp > now_ms {
+        ol_set_client(mut ctx, base, ctx.login_token, "password")
+        return ol_ok_result(std.json.Value.Null)
+    }
+    let body_file = ol_tmp_path("login")
+    let body_json = "{\"username\":\"${json_escape(ctx.cfg.username)}\",\"password\":\"${json_escape(ctx.cfg.password)}\"}"
+    if !ol_write_bytes(body_file, std.bytes.of_str(body_json)) {
+        return ol_err_result(502u16, "OpenList 登录失败: 临时文件写入失败")
+    }
+    let headers: Vec<str> = Vec.new()
+    headers.push("Content-Type: application/json")
+    let resp = ol_curl("POST", "${base}/api/auth/login", headers, body_file,
+                       ctx.cfg.timeout_sec.to_u64(), 16777216u64)
+    ol_remove_file(body_file)
+    if !resp.ok {
+        return ol_err_result(502u16, "OpenList 登录失败: ${resp.err}")
+    }
+    let text = ol_read_body_text(resp)
+    let v = jparse(text)
+    if !(v is .Object) {
+        return ol_err_result(502u16, "OpenList 登录响应异常: JSON 解析失败")
+    }
+    let token = jstr(jget(v, "data"), "token")
+    if token.is_empty() {
+        return ol_err_result(502u16, "OpenList 登录失败: ${jstr(v, "message")}")
+    }
+    ctx.login_token = token.clone()
+    ctx.login_exp = now_ms + 600000i64
+    ol_set_client(mut ctx, base, token, "password")
+    ol_ok_result(std.json.Value.Null)
+}
+
+// 上游 JSON API（同现行 ol_api）：401 失效重试一次，code!=200 转 502。
+priv fn ol_api(mut ctx: OlCtx, path: str, body_json: str, now_ms: i64)
+    -> OlResult
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    for attempt in 0..2u64 {
+        let resolved = ol_resolve(mut ctx, attempt > 0u64, now_ms)
+        if !resolved.ok { return resolved }
+        let body_file = ol_tmp_path("req")
+        if !ol_write_bytes(body_file, std.bytes.of_str(body_json)) {
+            return ol_err_result(502u16, "OpenList 请求失败: 临时文件写入失败")
+        }
+        let headers = ol_auth_headers(ctx.client_token)
+        headers.push("Content-Type: application/json")
+        let resp = ol_curl("POST", "${ctx.client_base}${path}", headers,
+                           body_file, ctx.cfg.timeout_sec.to_u64(),
+                           67108864u64)
+        ol_remove_file(body_file)
+        if !resp.ok {
+            return ol_err_result(502u16, "OpenList 请求失败: ${resp.err}")
+        }
+        if resp.status == 401u64 && attempt == 0u64 {
+            ol_remove_file(resp.body_file)
+            ctx.has_client = false
+            continue
+        }
+        let text = ol_read_body_text(resp)
+        let v = jparse(text)
+        if !(v is .Object) {
+            return ol_err_result(502u16, "OpenList 响应异常: JSON 解析失败")
+        }
+        let code = jget(v, "code").as_i64() ?? 0i64
+        if code == 401i64 && attempt == 0u64 {
+            ctx.has_client = false
+            continue
+        }
+        if code != 200i64 {
+            return ol_err_result(502u16, "OpenList: ${jstr(v, "message")}")
+        }
+        return ol_ok_result(jget(v, "data"))
+    }
+    ol_err_result(502u16, "OpenList 鉴权失败")
+}
+
+// GET /api/me（同现行 ol_me，不重试）；成功时 ctx.client_mode 为模式。
+priv fn ol_me(mut ctx: OlCtx, now_ms: i64) -> OlResult
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    let resolved = ol_resolve(mut ctx, false, now_ms)
+    if !resolved.ok { return resolved }
+    let resp = ol_curl("GET", "${ctx.client_base}/api/me",
+                       ol_auth_headers(ctx.client_token), "",
+                       ctx.cfg.timeout_sec.to_u64(), 16777216u64)
+    if !resp.ok {
+        return ol_err_result(502u16, "OpenList 请求失败: ${resp.err}")
+    }
+    let text = ol_read_body_text(resp)
+    let v = jparse(text)
+    if !(v is .Object) {
+        return ol_err_result(502u16, "JSON 解析失败")
+    }
+    let code = jget(v, "code").as_i64() ?? 0i64
+    if code != 200i64 {
+        return ol_err_result(502u16, "OpenList: ${jstr(v, "message")}")
+    }
+    ol_ok_result(jget(v, "data"))
+}
+
+pub struct OlEntry {
+    name: str,
+    path: str,
+    is_dir: bool,
+    size: i64,
+    modified: str,
+    thumb: str,
+}
+
+priv fn ol_entry_of(parent: str, item: std.json.Value) -> OlEntry {
+    let name = jstr(item, "name")
+    OlEntry {
+        name: name.clone(),
+        path: ol_join(parent, name),
+        is_dir: jget(item, "is_dir").as_bool() ?? false,
+        size: jget(item, "size").as_i64() ?? 0i64,
+        modified: jstr(item, "modified"),
+        thumb: jstr(item, "thumb"),
+    }
+}
+
+priv fn ol_entry_json(e: OlEntry) -> str {
+    let out = "{\"name\":\"${json_escape(e.name)}\",\"path\":\"${json_escape(e.path)}\",\"isDir\":${bool_s(e.is_dir)},\"size\":${e.size},\"modified\":\"${json_escape(e.modified)}\""
+    if !e.thumb.is_empty() {
+        out.push(",\"thumb\":\"${json_escape(e.thumb)}\"")
+    }
+    out.push("}")
+    out
+}
+
+priv fn ol_entries_json(entries: Vec<OlEntry>) -> str {
+    let out = "["
+    for i in 0..entries.len() {
+        if i > 0u64 { out.push(",") }
+        out.push(ol_entry_json(entries[i]))
+    }
+    out.push("]")
+    out
+}
+
+priv struct OlList {
+    ok: bool,
+    status: u16,
+    msg: str,
+    entries: Vec<OlEntry>,
+    total: i64,
+}
+
+priv fn ol_list(mut ctx: OlCtx, path: str, page: i64, per_page: i64,
+                refresh: bool, now_ms: i64) -> OlList
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    let body = "{\"path\":\"${json_escape(path)}\",\"password\":\"\",\"page\":${page},\"per_page\":${per_page},\"refresh\":${bool_s(refresh)}}"
+    let r = ol_api(mut ctx, "/api/fs/list", body, now_ms)
+    if !r.ok {
+        return OlList { ok: false, status: r.status, msg: r.msg,
+                        entries: Vec.new(), total: 0i64 }
+    }
+    let content = jget(r.data, "content")
+    let entries: Vec<OlEntry> = Vec.new()
+    for i in 0..content.len() {
+        let item: Option<std.json.Value> = try content.at(i)
+        if item is .Some(x) { entries.push(ol_entry_of(path, x)) }
+    }
+    let total = jget(r.data, "total").as_i64() ?? entries.len().to_i64()
+    OlList { ok: true, status: 200u16, msg: "", entries, total }
+}
+
+priv fn ol_default_path(ctx: OlCtx) -> str {
+    ol_normalize_path(ctx.cfg.default_path)
+}
+
+priv fn ol_query_i64(query: Vec<QueryPair>, key: str, fallback: i64) -> i64 {
+    let raw = query_get(query, key) ?? ""
+    if raw.is_empty() { return fallback }
+    let parsed: Option<i64> = try std.num.parse_i64(raw)
+    parsed ?? fallback
+}
+
+priv fn ol_page_of(query: Vec<QueryPair>) -> i64 {
+    let page = ol_query_i64(query, "page", 1i64)
+    if page < 1i64 { 1i64 } else { page }
+}
+
+priv fn ol_per_page_of(query: Vec<QueryPair>) -> i64 {
+    let per = ol_query_i64(query, "per_page", 200i64)
+    if per < 1i64 { return 1i64 }
+    if per > 500i64 { return 500i64 }
+    per
+}
+
+// ---- 端点 handler（鉴权门禁在 main dispatch，本层只做语义） ----
+
+pub struct OlReq {
+    range: str,
+    has_range: bool,
+    has_content_length: bool,
+}
+
+priv fn ol_test(mut ctx: OlCtx, body: [u8], now_ms: i64) -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    if !body_obj_ok(body) { return ol_err_resp(400u16, "JSON 解析失败") }
+    let me = ol_me(mut ctx, now_ms)
+    if !me.ok { return ol_err_resp(me.status, me.msg) }
+    let default_path = ol_default_path(ctx)
+    let listed = ol_list(mut ctx, default_path, 1i64, 1i64, false, now_ms)
+    let message = if listed.ok { "连接正常" } else { "默认路径不可列" }
+    ol_json_resp(200u16,
+        "{\"ok\":${bool_s(listed.ok)},\"message\":\"${message}\",\"username\":\"${json_escape(jstr(me.data, "username"))}\",\"defaultPath\":\"${json_escape(default_path)}\",\"authMode\":\"${json_escape(ctx.client_mode)}\"}")
+}
+
+priv fn ol_dirs(mut ctx: OlCtx, query: Vec<QueryPair>, now_ms: i64)
+    -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    let raw = query_get(query, "path")
+    let path = if raw is .Some(p) {
+        ol_normalize_path(p)
+    } else {
+        ol_default_path(ctx)
+    }
+    let listed = ol_list(mut ctx, path, 1i64, 500i64, false, now_ms)
+    if !listed.ok { return ol_err_resp(listed.status, listed.msg) }
+    let dirs = "["
+    let first = true
+    for e in listed.entries {
+        if !e.is_dir { continue }
+        if !first { dirs.push(",") }
+        first = false
+        dirs.push("{\"name\":\"${json_escape(e.name)}\",\"path\":\"${json_escape(e.path)}\"}")
+    }
+    dirs.push("]")
+    ol_json_resp(200u16,
+        "{\"path\":\"${json_escape(path)}\",\"parent\":\"${json_escape(ol_parent(path))}\",\"dirs\":${dirs}}")
+}
+
+priv fn ol_list_ep(mut ctx: OlCtx, query: Vec<QueryPair>, now_ms: i64)
+    -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    let raw = query_get(query, "path")
+    let path = if raw is .Some(p) {
+        ol_normalize_path(p)
+    } else {
+        ol_default_path(ctx)
+    }
+    let page = ol_page_of(query)
+    let per_page = ol_per_page_of(query)
+    let refresh = (query_get(query, "refresh") ?? "") == "1"
+    let listed = ol_list(mut ctx, path, page, per_page, refresh, now_ms)
+    if !listed.ok { return ol_err_resp(listed.status, listed.msg) }
+    ol_json_resp(200u16,
+        "{\"path\":\"${json_escape(path)}\",\"parent\":\"${json_escape(ol_parent(path))}\",\"entries\":${ol_entries_json(listed.entries)},\"total\":${listed.total},\"page\":${page},\"perPage\":${per_page}}")
+}
+
+priv fn ol_get_ep(mut ctx: OlCtx, query: Vec<QueryPair>, now_ms: i64)
+    -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    let raw = query_get(query, "path")
+    let path = if raw is .Some(p) {
+        ol_normalize_path(p)
+    } else {
+        ol_default_path(ctx)
+    }
+    let body = "{\"path\":\"${json_escape(path)}\",\"password\":\"\"}"
+    let r = ol_api(mut ctx, "/api/fs/get", body, now_ms)
+    if !r.ok { return ol_err_resp(r.status, r.msg) }
+    let is_dir = jget(r.data, "is_dir").as_bool() ?? false
+    let entry = OlEntry {
+        name: jstr(r.data, "name"), path: path.clone(), is_dir,
+        size: jget(r.data, "size").as_i64() ?? 0i64,
+        modified: jstr(r.data, "modified"), thumb: "",
+    }
+    let exp = now_ms + 1800000i64
+    let one: Vec<str> = Vec.new()
+    one.push(path.clone())
+    let preview = if is_dir {
+        "null"
+    } else {
+        "\"${json_escape(ol_signed_url(ctx.panel_secret, "preview", one, exp))}\""
+    }
+    let download = ol_signed_url(ctx.panel_secret, "download", one, exp)
+    ol_json_resp(200u16,
+        "{\"entry\":${ol_entry_json(entry)},\"parent\":\"${json_escape(ol_parent(path))}\",\"previewUrl\":${preview},\"downloadUrl\":\"${json_escape(download)}\",\"downloadName\":\"${json_escape(ol_basename(path))}\"}")
+}
+
+priv fn ol_download_link(ctx: OlCtx, body: [u8], now_ms: i64) -> http.Response {
+    if !body_obj_ok(body) { return ol_err_resp(400u16, "JSON 解析失败") }
+    let v = body_value(body)
+    let paths: Vec<str> = Vec.new()
+    for p in jarr_strs(jget(v, "paths")) {
+        paths.push(ol_normalize_path(p))
+    }
+    if paths.is_empty() || paths.len() > 200u64 {
+        return ol_err_resp(400u16, "paths 须为 1-200 项")
+    }
+    for p in paths {
+        if p == "/" || p.contains(".musegram-trash") {
+            return ol_err_resp(400u16, "禁止下载根目录或回收站内文件")
+        }
+    }
+    let packed = paths.len() > 1u64
+    let name = if packed { "archive.zip" } else { ol_basename(paths[0]) }
+    let url = "${ctx.public_base_url}${ol_signed_url(ctx.panel_secret, "download", paths, now_ms + 1800000i64)}"
+    ol_json_resp(200u16,
+        "{\"url\":\"${json_escape(url)}\",\"name\":\"${json_escape(name)}\",\"count\":${paths.len()},\"packed\":${bool_s(packed)}}")
+}
+
+priv fn ol_search(mut ctx: OlCtx, query: Vec<QueryPair>, now_ms: i64)
+    -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    let raw_parent = query_get(query, "parent")
+    let parent = if raw_parent is .Some(p) {
+        ol_normalize_path(p)
+    } else {
+        ol_default_path(ctx)
+    }
+    let keyword = query_get(query, "keyword") ?? ""
+    let scope = ol_query_i64(query, "scope", 0i64)
+    let page = ol_page_of(query)
+    let per_page = ol_per_page_of(query)
+    let body = "{\"parent\":\"${json_escape(parent)}\",\"keywords\":\"${json_escape(keyword)}\",\"scope\":${scope},\"page\":${page},\"per_page\":${per_page}}"
+    let r = ol_api(mut ctx, "/api/fs/search", body, now_ms)
+    if r.ok {
+        let content = jget(r.data, "content")
+        let entries: Vec<OlEntry> = Vec.new()
+        for i in 0..content.len() {
+            let item: Option<std.json.Value> = try content.at(i)
+            if item is .Some(x) {
+                entries.push(ol_entry_of(ol_normalize_path(jstr(x, "parent")), x))
+            }
+        }
+        let total = jget(r.data, "total").as_i64() ?? entries.len().to_i64()
+        return ol_json_resp(200u16,
+            "{\"parent\":\"${json_escape(parent)}\",\"keyword\":\"${json_escape(keyword)}\",\"entries\":${ol_entries_json(entries)},\"total\":${total},\"page\":${page},\"perPage\":${per_page}}")
+    }
+    // 上游无搜索索引：有界递归列目录回退（≤200 目录、深 ≤6，同现行）
+    let kw = lower_ascii(keyword)
+    let found: Vec<OlEntry> = Vec.new()
+    let stack_dirs: Vec<str> = Vec.new()
+    let stack_depths: Vec<u64> = Vec.new()
+    stack_dirs.push(parent.clone())
+    stack_depths.push(0u64)
+    let visited: u64 = 0u64
+    while !stack_dirs.is_empty() {
+        if visited >= 200u64 { break }
+        visited = visited + 1u64
+        let dir = stack_dirs[stack_dirs.len() - 1u64].clone()
+        let depth = stack_depths[stack_depths.len() - 1u64]
+        let _popped_dir: Option<str> = try stack_dirs.pop()
+        let _popped_depth: Option<u64> = try stack_depths.pop()
+        let listed = ol_list(mut ctx, dir, 1i64, 500i64, false, now_ms)
+        if !listed.ok { continue }
+        for e in listed.entries {
+            if lower_ascii(e.name).contains(kw) {
+                found.push(OlEntry {
+                    name: e.name.clone(), path: e.path.clone(),
+                    is_dir: e.is_dir, size: e.size,
+                    modified: e.modified.clone(), thumb: e.thumb.clone(),
+                })
+            }
+            if e.is_dir && depth < 6u64 {
+                stack_dirs.push(e.path.clone())
+                stack_depths.push(depth + 1u64)
+            }
+        }
+    }
+    let total = found.len().to_i64()
+    let start = ((page - 1i64) * per_page).to_u64()
+    let page_entries: Vec<OlEntry> = Vec.new()
+    let i = start
+    while i < found.len() && page_entries.len() < per_page.to_u64() {
+        page_entries.push(OlEntry {
+            name: found[i].name.clone(), path: found[i].path.clone(),
+            is_dir: found[i].is_dir, size: found[i].size,
+            modified: found[i].modified.clone(), thumb: found[i].thumb.clone(),
+        })
+        i = i + 1u64
+    }
+    ol_json_resp(200u16,
+        "{\"parent\":\"${json_escape(parent)}\",\"keyword\":\"${json_escape(keyword)}\",\"entries\":${ol_entries_json(page_entries)},\"total\":${total},\"page\":${page},\"perPage\":${per_page}}")
+}
+
+priv fn ol_mkdir(mut ctx: OlCtx, body: [u8], now_ms: i64) -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    if !body_obj_ok(body) { return ol_err_resp(400u16, "JSON 解析失败") }
+    let v = body_value(body)
+    let name = jstr(v, "name")
+    if !ol_valid_segment(name) { return ol_err_resp(400u16, "目录名不合法") }
+    let full = ol_join(ol_normalize_path(jstr(v, "path")), name)
+    let r = ol_api(mut ctx, "/api/fs/mkdir",
+                   "{\"path\":\"${json_escape(full)}\"}", now_ms)
+    if !r.ok { return ol_err_resp(r.status, r.msg) }
+    ol_json_resp(200u16, "{\"ok\":true,\"path\":\"${json_escape(full)}\"}")
+}
+
+priv fn ol_rename(mut ctx: OlCtx, body: [u8], now_ms: i64) -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    if !body_obj_ok(body) { return ol_err_resp(400u16, "JSON 解析失败") }
+    let v = body_value(body)
+    let path = ol_normalize_path(jstr(v, "path"))
+    let name = jstr(v, "name")
+    if path == "/" || path.contains(".musegram-trash") {
+        return ol_err_resp(400u16, "禁止重命名根目录或回收站内文件")
+    }
+    if !ol_valid_segment(name) { return ol_err_resp(400u16, "新名称不合法") }
+    let req = "{\"name\":\"${json_escape(name)}\",\"path\":\"${json_escape(path)}\"}"
+    let r = ol_api(mut ctx, "/api/fs/rename", req, now_ms)
+    if !r.ok { return ol_err_resp(r.status, r.msg) }
+    ol_json_resp(200u16,
+        "{\"ok\":true,\"path\":\"${json_escape(ol_join(ol_parent(path), name))}\",\"name\":\"${json_escape(name)}\"}")
+}
+
+// move/copy：预检源存在、不移入自身子树、目标无同名，任一冲突整批不动；
+// 跨挂载由上游 /api/fs/move|copy 处理（OpenList 内部跨存储任务），
+// 本层不做本地搬运回退，上游失败转 502（同现行）。
+priv fn ol_move_copy(mut ctx: OlCtx, body: [u8], copy: bool, now_ms: i64)
+    -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    if !body_obj_ok(body) { return ol_err_resp(400u16, "JSON 解析失败") }
+    let v = body_value(body)
+    let src = ol_normalize_path(jstr(v, "srcDir"))
+    let dst = ol_normalize_path(jstr(v, "dstDir"))
+    let names = jarr_strs(jget(v, "names"))
+    if names.is_empty() || names.len() > 100u64 {
+        return ol_err_resp(400u16, "names 须为 1-100 项")
+    }
+    for n in names {
+        if !ol_valid_segment(n) { return ol_err_resp(400u16, "文件名不合法") }
+    }
+    let src_listed = ol_list(mut ctx, src, 1i64, 500i64, false, now_ms)
+    if !src_listed.ok { return ol_err_resp(src_listed.status, src_listed.msg) }
+    let dst_listed = ol_list(mut ctx, dst, 1i64, 500i64, false, now_ms)
+    if !dst_listed.ok { return ol_err_resp(dst_listed.status, dst_listed.msg) }
+    for name in names {
+        let in_src = false
+        for e in src_listed.entries { if e.name == name { in_src = true } }
+        if !in_src { return ol_err_resp(404u16, "源文件不存在: ${name}") }
+        for e in dst_listed.entries {
+            if e.name == name {
+                return ol_err_resp(409u16, "目标已存在同名文件: ${name}")
+            }
+        }
+        let full = ol_join(src, name)
+        if dst == full || dst.starts_with("${full}/") {
+            return ol_err_resp(400u16, "不能移入自身子树")
+        }
+    }
+    let endpoint = if copy { "/api/fs/copy" } else { "/api/fs/move" }
+    let req = "{\"src_dir\":\"${json_escape(src)}\",\"dst_dir\":\"${json_escape(dst)}\",\"names\":${strs_json(names)}}"
+    let r = ol_api(mut ctx, endpoint, req, now_ms)
+    if !r.ok { return ol_err_resp(r.status, r.msg) }
+    ol_json_resp(200u16,
+        "{\"ok\":true,\"srcDir\":\"${json_escape(src)}\",\"dstDir\":\"${json_escape(dst)}\",\"names\":${strs_json(names)}}")
+}
+
+// ---- 回收站 ----
+
+priv fn ol_trash_file(root: str) -> str needs { std.sys.Env } {
+    let override = std.sys.Env.var("PANEL_OPENLIST_TRASH_FILE") ?? ""
+    if !override.is_empty() { return override }
+    "${root}/assets/panel/openlist-trash.json"
+}
+
+priv struct OlTrashEntry {
+    fields: Vec<CfgField>,
+}
+
+priv fn ol_trash_field(e: OlTrashEntry, key: str) -> str {
+    for f in e.fields {
+        if f.key == key {
+            let s = jparse(f.raw).as_str()
+            if s is .Some(t) { return t.clone() }
+            return ""
+        }
+    }
+    ""
+}
+
+priv fn ol_trash_field_i64(e: OlTrashEntry, key: str) -> i64 {
+    for f in e.fields {
+        if f.key == key {
+            return jparse(f.raw).as_i64() ?? 0i64
+        }
+    }
+    0i64
+}
+
+priv fn ol_trash_load(root: str) -> Vec<OlTrashEntry>
+    needs { std.sys.Fs, std.sys.Env }
+{
+    let v = jparse(read_or_empty(ol_trash_file(root)))
+    let arr = jget(v, "entries")
+    let out: Vec<OlTrashEntry> = Vec.new()
+    for i in 0..arr.len() {
+        let item: Option<std.json.Value> = try arr.at(i)
+        if item is .Some(x) && x is .Object {
+            out.push(OlTrashEntry { fields: jfields(x) })
+        }
+    }
+    out
+}
+
+priv fn ol_trash_save(root: str, entries: Vec<OlTrashEntry>) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+{
+    let out = "{\"entries\":["
+    for i in 0..entries.len() {
+        if i > 0u64 { out.push(",") }
+        out.push(fields_json(entries[i].fields))
+    }
+    out.push("]}\n")
+    save_text_atomic_tpm(ol_trash_file(root), out)
+}
+
+priv fn ol_trash_clone(e: OlTrashEntry) -> OlTrashEntry {
+    let fields: Vec<CfgField> = Vec.new()
+    for f in e.fields {
+        fields.push(CfgField { key: f.key.clone(), raw: f.raw.clone() })
+    }
+    OlTrashEntry { fields }
+}
+
+priv fn ol_trash_purge_entry(mut ctx: OlCtx, e: OlTrashEntry, now_ms: i64)
+    -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    let trash_path = ol_trash_field(e, "trashPath")
+    let names: Vec<str> = Vec.new()
+    names.push(ol_basename(trash_path))
+    let req = "{\"dir\":\"${json_escape(ol_parent(trash_path))}\",\"names\":${strs_json(names)}}"
+    ol_api(mut ctx, "/api/fs/remove", req, now_ms).ok
+}
+
+// 过期清理（同现行 trash_cleanup_expired）：到期条目上游删除（失败也丢
+// 记录），其余保留；trash 列表时执行。
+priv fn ol_trash_cleanup(mut ctx: OlCtx, now_ms: i64)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    let entries = ol_trash_load(ctx.root)
+    let keep: Vec<OlTrashEntry> = Vec.new()
+    for e in entries {
+        let expires = ol_trash_field_i64(e, "expiresAt")
+        if expires > 0i64 && expires <= now_ms {
+            let _ = ol_trash_purge_entry(mut ctx, e, now_ms)
+        } else {
+            keep.push(ol_trash_clone(e))
+        }
+    }
+    let _ = ol_trash_save(ctx.root, keep)
+}
+
+priv fn ol_remove(mut ctx: OlCtx, body: [u8], now_ms: i64) -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    if !body_obj_ok(body) { return ol_err_resp(400u16, "JSON 解析失败") }
+    let v = body_value(body)
+    let dir = ol_normalize_path(jstr(v, "dir"))
+    let names = jarr_strs(jget(v, "names"))
+    if names.is_empty() || names.len() > 100u64 {
+        return ol_err_resp(400u16, "names 须为 1-100 项")
+    }
+    if dir.contains(".musegram-trash") {
+        return ol_err_resp(400u16, "回收站内文件请用回收站接口处理")
+    }
+    let trash_enabled = ctx.cfg.trash_enabled
+    let retention = ctx.cfg.trash_retention_days
+    let trashed: Vec<str> = Vec.new()
+    let removed: Vec<str> = Vec.new()
+    let failed = "["
+    let failed_count: u64 = 0u64
+    let src_listed = ol_list(mut ctx, dir, 1i64, 500i64, false, now_ms)
+    for name in names {
+        if !ol_valid_segment(name) {
+            if failed_count > 0u64 { failed.push(",") }
+            failed_count = failed_count + 1u64
+            failed.push("{\"name\":\"${json_escape(name)}\",\"error\":\"文件名不合法\"}")
+            continue
+        }
+        let full = ol_join(dir, name)
+        if !trash_enabled {
+            let one: Vec<str> = Vec.new()
+            one.push(name.clone())
+            let req = "{\"dir\":\"${json_escape(dir)}\",\"names\":${strs_json(one)}}"
+            let r = ol_api(mut ctx, "/api/fs/remove", req, now_ms)
+            if r.ok {
+                removed.push(name.clone())
+            } else {
+                if failed_count > 0u64 { failed.push(",") }
+                failed_count = failed_count + 1u64
+                failed.push("{\"name\":\"${json_escape(name)}\",\"error\":\"删除失败\"}")
+            }
+            continue
+        }
+        let trash_dir = ol_trash_dir_for(full)
+        let _mkdir = ol_api(mut ctx, "/api/fs/mkdir",
+                            "{\"path\":\"${json_escape(trash_dir)}\"}", now_ms)
+        let existing = ol_list(mut ctx, trash_dir, 1i64, 500i64, false, now_ms)
+        let trash_name = name.clone()
+        if existing.ok {
+            for e in existing.entries {
+                if e.name == name { trash_name = "${name}.${now_ms}" }
+            }
+        }
+        // 同名冲突时先在源目录改名为后缀名再移入：现行 move 后 rename
+        // 在上游 move 拒绝同名时整步失败、覆盖时丢旧回收站文件；先改名
+        // 两种上游语义下都保留两份（终态与现行意图一致，见 README）。
+        let move_name = name.clone()
+        let pre_renamed = false
+        if trash_name != name {
+            let rename_req = "{\"name\":\"${json_escape(trash_name)}\",\"path\":\"${json_escape(full)}\"}"
+            let renamed_r = ol_api(mut ctx, "/api/fs/rename", rename_req, now_ms)
+            if renamed_r.ok {
+                move_name = trash_name.clone()
+                pre_renamed = true
+            }
+        }
+        let one: Vec<str> = Vec.new()
+        one.push(move_name.clone())
+        let move_req = "{\"src_dir\":\"${json_escape(dir)}\",\"dst_dir\":\"${json_escape(trash_dir)}\",\"names\":${strs_json(one)}}"
+        let moved = ol_api(mut ctx, "/api/fs/move", move_req, now_ms)
+        if !moved.ok {
+            if pre_renamed {
+                let back_req = "{\"name\":\"${json_escape(name)}\",\"path\":\"${json_escape(ol_join(dir, trash_name))}\"}"
+                let _back = ol_api(mut ctx, "/api/fs/rename", back_req, now_ms)
+            }
+            if failed_count > 0u64 { failed.push(",") }
+            failed_count = failed_count + 1u64
+            failed.push("{\"name\":\"${json_escape(name)}\",\"error\":\"移入回收站失败\"}")
+            continue
+        }
+        if trash_name != name && !pre_renamed {
+            let rename_req = "{\"name\":\"${json_escape(trash_name)}\",\"path\":\"${json_escape(ol_join(trash_dir, name))}\"}"
+            let _renamed = ol_api(mut ctx, "/api/fs/rename", rename_req, now_ms)
+        }
+        let meta_is_dir = false
+        let meta_size: i64 = 0i64
+        if src_listed.ok {
+            for e in src_listed.entries {
+                if e.name == name {
+                    meta_is_dir = e.is_dir
+                    meta_size = e.size
+                }
+            }
+        }
+        let rand_r: Option<Vec<u8>> = try std.sys.Random.bytes(16u64)
+        let fields: Vec<CfgField> = Vec.new()
+        field_set_str(mut fields, "id", ol_uuid_from(rand_r ?? Vec.new()))
+        field_set_str(mut fields, "name", name)
+        field_set_str(mut fields, "originalPath", full)
+        field_set_str(mut fields, "trashPath", ol_join(trash_dir, trash_name))
+        field_set_raw(mut fields, "isDir", bool_s(meta_is_dir))
+        field_set_raw(mut fields, "size", std.text.show(meta_size))
+        field_set_raw(mut fields, "deletedAt", std.text.show(now_ms))
+        field_set_raw(mut fields, "expiresAt",
+                      std.text.show(now_ms + retention * 86400000i64))
+        let entries = ol_trash_load(ctx.root)
+        entries.push(OlTrashEntry { fields })
+        let _saved = ol_trash_save(ctx.root, entries)
+        trashed.push(name.clone())
+    }
+    failed.push("]")
+    ol_json_resp(200u16,
+        "{\"ok\":${bool_s(failed_count == 0u64)},\"trashed\":${strs_json(trashed)},\"removed\":${strs_json(removed)},\"failed\":${failed},\"trashEnabled\":${bool_s(trash_enabled)},\"trashRetentionDays\":${retention}}")
+}
+
+priv fn ol_trash_list(mut ctx: OlCtx, now_ms: i64) -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    ol_trash_cleanup(mut ctx, now_ms)
+    let entries = ol_trash_load(ctx.root)
+    let out = "["
+    for i in 0..entries.len() {
+        if i > 0u64 { out.push(",") }
+        let fields: Vec<CfgField> = Vec.new()
+        for f in entries[i].fields {
+            fields.push(CfgField { key: f.key.clone(), raw: f.raw.clone() })
+        }
+        let remaining = ol_remaining_days(
+            ol_trash_field_i64(entries[i], "expiresAt"), now_ms)
+        field_set_raw(mut fields, "remainingDays", std.text.show(remaining))
+        out.push(fields_json(fields))
+    }
+    out.push("]")
+    ol_json_resp(200u16,
+        "{\"entries\":${out},\"total\":${entries.len()},\"trashEnabled\":${bool_s(ctx.cfg.trash_enabled)},\"trashRetentionDays\":${ctx.cfg.trash_retention_days}}")
+}
+
+priv fn ol_trash_find(entries: Vec<OlTrashEntry>, id: str) -> Option<u64> {
+    for i in 0..entries.len() {
+        if ol_trash_field(entries[i], "id") == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn ol_trash_restore(mut ctx: OlCtx, body: [u8], now_ms: i64)
+    -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    if !body_obj_ok(body) { return ol_err_resp(400u16, "JSON 解析失败") }
+    let id = jstr(body_value(body), "id")
+    let entries = ol_trash_load(ctx.root)
+    let idx = ol_trash_find(entries, id)
+    if idx is .None { return ol_err_resp(404u16, "回收站条目不存在") }
+    let entry = ol_trash_clone(entries[idx ?? 0u64])
+    let original = ol_trash_field(entry, "originalPath")
+    let parent = ol_parent(original)
+    // 原目录不存在则逐级重建（同现行，mkdir 失败忽略）
+    let cur = ""
+    for seg in parent.split("/") {
+        if seg.is_empty() { continue }
+        cur.push("/")
+        cur.push(seg)
+        let _mk = ol_api(mut ctx, "/api/fs/mkdir",
+                         "{\"path\":\"${json_escape(cur)}\"}", now_ms)
+    }
+    let trash_path = ol_trash_field(entry, "trashPath")
+    let trash_name = ol_basename(trash_path)
+    let name = ol_trash_field(entry, "name")
+    let existing = ol_list(mut ctx, parent, 1i64, 500i64, false, now_ms)
+    let conflict = false
+    if existing.ok {
+        for e in existing.entries {
+            if e.name == name { conflict = true }
+        }
+    }
+    let final_name = name.clone()
+    let renamed = false
+    if conflict {
+        final_name = "${name}.${now_ms}"
+        renamed = true
+    }
+    // 终名与回收站内名字不同时先在回收站改名再移出（同 remove 的冲突
+    // 处理：避免上游 move 同名拒绝/覆盖原目录已有文件）；预改名失败
+    // 回退现行 move 后 rename。
+    let move_name = trash_name.clone()
+    let pre_renamed = false
+    if final_name != trash_name {
+        let rename_req = "{\"name\":\"${json_escape(final_name)}\",\"path\":\"${json_escape(trash_path)}\"}"
+        let renamed_r = ol_api(mut ctx, "/api/fs/rename", rename_req, now_ms)
+        if renamed_r.ok {
+            move_name = final_name.clone()
+            pre_renamed = true
+        }
+    }
+    let one: Vec<str> = Vec.new()
+    one.push(move_name.clone())
+    let move_req = "{\"src_dir\":\"${json_escape(ol_parent(trash_path))}\",\"dst_dir\":\"${json_escape(parent)}\",\"names\":${strs_json(one)}}"
+    let moved = ol_api(mut ctx, "/api/fs/move", move_req, now_ms)
+    if !moved.ok {
+        if pre_renamed {
+            let back_req = "{\"name\":\"${json_escape(trash_name)}\",\"path\":\"${json_escape(ol_join(ol_parent(trash_path), final_name))}\"}"
+            let _back = ol_api(mut ctx, "/api/fs/rename", back_req, now_ms)
+        }
+        return ol_err_resp(moved.status, moved.msg)
+    }
+    if final_name != trash_name && !pre_renamed {
+        let rename_req = "{\"name\":\"${json_escape(final_name)}\",\"path\":\"${json_escape(ol_join(parent, trash_name))}\"}"
+        let _renamed = ol_api(mut ctx, "/api/fs/rename", rename_req, now_ms)
+    }
+    let keep: Vec<OlTrashEntry> = Vec.new()
+    for e in entries {
+        if ol_trash_field(e, "id") != id { keep.push(ol_trash_clone(e)) }
+    }
+    let _saved = ol_trash_save(ctx.root, keep)
+    ol_json_resp(200u16,
+        "{\"ok\":true,\"path\":\"${json_escape(ol_join(parent, final_name))}\",\"name\":\"${json_escape(final_name)}\",\"renamed\":${bool_s(renamed)}}")
+}
+
+priv fn ol_trash_purge(mut ctx: OlCtx, body: [u8], now_ms: i64)
+    -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    if !body_obj_ok(body) { return ol_err_resp(400u16, "JSON 解析失败") }
+    let id = jstr(body_value(body), "id")
+    let entries = ol_trash_load(ctx.root)
+    let idx = ol_trash_find(entries, id)
+    if idx is .None { return ol_err_resp(404u16, "回收站条目不存在") }
+    let _purged = ol_trash_purge_entry(mut ctx, entries[idx ?? 0u64], now_ms)
+    let keep: Vec<OlTrashEntry> = Vec.new()
+    for e in entries {
+        if ol_trash_field(e, "id") != id { keep.push(ol_trash_clone(e)) }
+    }
+    let _saved = ol_trash_save(ctx.root, keep)
+    ol_json_resp(200u16, "{\"ok\":true}")
+}
+
+priv fn ol_trash_empty(mut ctx: OlCtx, body: [u8], now_ms: i64)
+    -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    if !body_obj_ok(body) { return ol_err_resp(400u16, "JSON 解析失败") }
+    let entries = ol_trash_load(ctx.root)
+    let purged: u64 = 0u64
+    let failed_ids: Vec<str> = Vec.new()
+    for e in entries {
+        if ol_trash_purge_entry(mut ctx, e, now_ms) {
+            purged = purged + 1u64
+        } else {
+            failed_ids.push(ol_trash_field(e, "id"))
+        }
+    }
+    let empty: Vec<OlTrashEntry> = Vec.new()
+    let _saved = ol_trash_save(ctx.root, empty)
+    ol_json_resp(200u16,
+        "{\"ok\":${bool_s(failed_ids.is_empty())},\"purged\":${purged},\"failed\":${strs_json(failed_ids)}}")
+}
+
+// ---- 上传 / 预览 / 下载 ----
+
+// 上传：600MB 上限由 http 层 max_body 声明（dispatch 413），本层整包
+// 缓冲转发（同现行注记，流式分片待 http 流式面）。
+priv fn ol_upload(mut ctx: OlCtx, query: Vec<QueryPair>, body: [u8],
+                  req: OlReq, now_ms: i64) -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    if !req.has_content_length {
+        return ol_err_resp(411u16, "缺少 Content-Length")
+    }
+    let raw_dir = query_get(query, "dir")
+    let dir = if raw_dir is .Some(p) {
+        ol_normalize_path(p)
+    } else {
+        ol_default_path(ctx)
+    }
+    let name = query_get(query, "name") ?? ""
+    if !ol_valid_segment(name) { return ol_err_resp(400u16, "文件名不合法") }
+    let full = ol_join(dir, name)
+    // 上传前预检刷新 token（同现行：resolve + me，结果忽略）
+    let resolved = ol_resolve(mut ctx, false, now_ms)
+    if !resolved.ok { return ol_err_resp(resolved.status, resolved.msg) }
+    let _me = ol_me(mut ctx, now_ms)
+    let body_file = ol_tmp_path("upload")
+    if !ol_write_bytes(body_file, body) {
+        return ol_err_resp(502u16, "OpenList 上传失败: 临时文件写入失败")
+    }
+    let headers = ol_auth_headers(ctx.client_token)
+    headers.push("File-Path: ${ol_url_encode(full)}")
+    headers.push("As-Task: false")
+    let resp = ol_curl("PUT", "${ctx.client_base}/api/fs/put", headers,
+                       body_file, ctx.cfg.timeout_sec.to_u64(), 16777216u64)
+    ol_remove_file(body_file)
+    if !resp.ok {
+        return ol_err_resp(502u16, "OpenList 上传失败: ${resp.err}")
+    }
+    let text = ol_read_body_text(resp)
+    let v = jparse(text)
+    let code = jget(v, "code").as_i64() ?? 0i64
+    if code == 200i64 {
+        return ol_json_resp(200u16,
+            "{\"ok\":true,\"path\":\"${json_escape(full)}\",\"size\":${body.len()}}")
+    }
+    ol_err_resp(502u16, "OpenList 上传失败: ${jstr(v, "message")}")
+}
+
+priv struct OlFetch {
+    ok: bool,
+    status: u16,
+    msg: str,
+    body: Vec<u8>,
+    content_range: str,
+}
+
+// 取上游文件字节：fs/get 的 raw_url 优先，无则拼 /d<逐段编码>；透传
+// Range，上游 206 与 Content-Range 原样回（同现行 ol_fetch_file）。
+priv fn ol_fetch_file(mut ctx: OlCtx, path: str, range: str, has_range: bool,
+                      now_ms: i64) -> OlFetch
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    let get_body = "{\"path\":\"${json_escape(path)}\",\"password\":\"\"}"
+    let data = ol_api(mut ctx, "/api/fs/get", get_body, now_ms)
+    if !data.ok {
+        return OlFetch { ok: false, status: data.status, msg: data.msg,
+                         body: Vec.new(), content_range: "" }
+    }
+    if jget(data.data, "is_dir").as_bool() ?? false {
+        return OlFetch { ok: false, status: 400u16,
+                         msg: "目录不可直接下载/预览",
+                         body: Vec.new(), content_range: "" }
+    }
+    let resolved = ol_resolve(mut ctx, false, now_ms)
+    if !resolved.ok {
+        return OlFetch { ok: false, status: resolved.status, msg: resolved.msg,
+                         body: Vec.new(), content_range: "" }
+    }
+    let raw = jstr(data.data, "raw_url")
+    let url = ""
+    if !raw.is_empty() {
+        if raw.starts_with("http") {
+            url = raw.clone()
+        } else {
+            url = "${ctx.client_base}${raw}"
+        }
+    } else {
+        let encoded = ""
+        for seg in path.split("/") {
+            if !encoded.is_empty() { encoded.push("/") }
+            encoded.push(ol_url_encode(seg))
+        }
+        url = "${ctx.client_base}/d/${encoded}"
+    }
+    let headers = ol_auth_headers(ctx.client_token)
+    if has_range { headers.push("Range: ${range}") }
+    let resp = ol_curl("GET", url, headers, "",
+                       ctx.cfg.timeout_sec.to_u64(), 0u64)
+    if !resp.ok {
+        return OlFetch { ok: false, status: 502u16,
+                         msg: "OpenList 下载失败: ${resp.err}",
+                         body: Vec.new(), content_range: "" }
+    }
+    let status = resp.status
+    let content_range = ol_header_value(resp.headers, "content-range")
+    let bytes_r: Option<Vec<u8>> = try std.sys.Fs.read(resp.body_file)
+    ol_remove_file(resp.body_file)
+    if !((status >= 200u64 && status < 300u64) || status == 206u64) {
+        return OlFetch { ok: false, status: 502u16,
+                         msg: "OpenList 下载失败: HTTP ${status}",
+                         body: Vec.new(), content_range: "" }
+    }
+    OlFetch { ok: true, status: status.to_u16(), msg: "",
+              body: bytes_r ?? Vec.new(), content_range }
+}
+
+priv fn ol_file_resp(status: u16, move body: Vec<u8>, mime: str,
+                     download_name: str, content_range: str)
+    -> http.Response
+{
+    let resp = http.Response.bytes(status, move body)
+        .with_content_type(mime)
+        .with_header("Cache-Control", "private, no-store")
+    if !download_name.is_empty() {
+        resp = resp.with_header("Content-Disposition",
+            "attachment; filename*=UTF-8''${ol_url_encode(download_name)}")
+    }
+    if !content_range.is_empty() {
+        resp = resp.with_header("Content-Range", content_range)
+    }
+    resp
+}
+
+priv fn ol_preview(mut ctx: OlCtx, query: Vec<QueryPair>, req: OlReq,
+                   now_ms: i64) -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    let raw = query_get(query, "path")
+    let path = if raw is .Some(p) { ol_normalize_path(p) } else { "/" }
+    if path == "/" { return ol_err_resp(400u16, "缺少 path") }
+    let fetched = ol_fetch_file(mut ctx, path, req.range, req.has_range, now_ms)
+    if !fetched.ok { return ol_err_resp(fetched.status, fetched.msg) }
+    ol_file_resp(fetched.status, move fetched.body, ol_mime_of(path), "",
+                 fetched.content_range)
+}
+
+priv fn ol_download(mut ctx: OlCtx, query: Vec<QueryPair>, req: OlReq,
+                    now_ms: i64) -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    let paths: Vec<str> = Vec.new()
+    for p in ol_query_all(query, "path") {
+        paths.push(ol_normalize_path(p))
+    }
+    if paths.is_empty() { return ol_err_resp(400u16, "缺少 path") }
+    // 单文件直下（支持 Range）；fs/get 失败或为目录则落打包路径（同现行）
+    if paths.len() == 1u64 {
+        let get_body = "{\"path\":\"${json_escape(paths[0])}\",\"password\":\"\"}"
+        let data = ol_api(mut ctx, "/api/fs/get", get_body, now_ms)
+        if data.ok && !(jget(data.data, "is_dir").as_bool() ?? false) {
+            let fetched = ol_fetch_file(mut ctx, paths[0], req.range,
+                                        req.has_range, now_ms)
+            if !fetched.ok { return ol_err_resp(fetched.status, fetched.msg) }
+            return ol_file_resp(fetched.status, move fetched.body,
+                                ol_mime_of(paths[0]), ol_basename(paths[0]),
+                                fetched.content_range)
+        }
+    }
+    // 目录/多选：递归收集后打包 zip（≤5000 文件、深 ≤32、跳过回收站）
+    let zip_names: Vec<str> = Vec.new()
+    let upstream_paths: Vec<str> = Vec.new()
+    let stack_paths: Vec<str> = Vec.new()
+    let stack_zip: Vec<str> = Vec.new()
+    let stack_depths: Vec<u64> = Vec.new()
+    for p in paths {
+        stack_paths.push(p.clone())
+        stack_zip.push(ol_basename(p))
+        stack_depths.push(0u64)
+    }
+    while !stack_paths.is_empty() {
+        if zip_names.len() >= 5000u64 { break }
+        let path = stack_paths[stack_paths.len() - 1u64].clone()
+        let zip_path = stack_zip[stack_zip.len() - 1u64].clone()
+        let depth = stack_depths[stack_depths.len() - 1u64]
+        let _p1: Option<str> = try stack_paths.pop()
+        let _p2: Option<str> = try stack_zip.pop()
+        let _p3: Option<u64> = try stack_depths.pop()
+        if path.contains(".musegram-trash") { continue }
+        let get_body = "{\"path\":\"${json_escape(path)}\",\"password\":\"\"}"
+        let data = ol_api(mut ctx, "/api/fs/get", get_body, now_ms)
+        if !data.ok { continue }
+        if jget(data.data, "is_dir").as_bool() ?? false {
+            if depth >= 32u64 { continue }
+            let listed = ol_list(mut ctx, path, 1i64, 500i64, false, now_ms)
+            if listed.ok {
+                for e in listed.entries {
+                    stack_paths.push(e.path.clone())
+                    stack_zip.push("${zip_path}/${e.name}")
+                    stack_depths.push(depth + 1u64)
+                }
+            }
+        } else {
+            zip_names.push(zip_path.clone())
+            upstream_paths.push(path.clone())
+        }
+    }
+    if zip_names.is_empty() {
+        return ol_err_resp(404u16, "没有可下载的文件")
+    }
+    let entries: Vec<OlZipEntry> = Vec.new()
+    let used: Vec<str> = Vec.new()
+    for i in 0..zip_names.len() {
+        let name = zip_names[i].clone()
+        let n: u64 = 1u64
+        while contains_str(used, name) {
+            n = n + 1u64
+            name = "${zip_names[i]} (${n})"
+        }
+        used.push(name.clone())
+        let fetched = ol_fetch_file(mut ctx, upstream_paths[i], "", false,
+                                    now_ms)
+        if fetched.ok {
+            entries.push(OlZipEntry { name: name.clone(), data: fetched.body })
+        }
+    }
+    let zip_name = if paths.len() == 1u64 {
+        "${ol_basename(paths[0])}.zip"
+    } else {
+        "archive.zip"
+    }
+    ol_file_resp(200u16, ol_zip_build(entries), "application/zip", zip_name, "")
+}
+
+// D4 入口：main dispatch 过鉴权（preview/download 签名或管理员）后分发。
+pub fn openlist_handle(ep: Endpoint, body: [u8], query: Vec<QueryPair>,
+                       root: str, cfg: PanelConfig, req: OlReq,
+                       now_ms: i64) -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    let cfg_file = std.sys.Env.var("PANEL_OPENLIST_FILE") ?? ""
+    let cfg_path = if cfg_file.is_empty() {
+        // Store 路径优先 .jsonl（D6 settings 写回），回退 .json
+        if file_exists("${root}/assets/panel/openlist.jsonl") {
+            "${root}/assets/panel/openlist.jsonl"
+        } else {
+            "${root}/assets/panel/openlist.json"
+        }
+    } else {
+        cfg_file
+    }
+    let ctx = OlCtx {
+        cfg: ol_parse_config(read_or_empty(cfg_path)),
+        root: root.clone(),
+        panel_secret: cfg.session_secret.clone(),
+        public_base_url: cfg.public_base_url.clone(),
+        has_client: false, client_base: "", client_token: "",
+        client_mode: "", login_token: "", login_exp: 0i64,
+    }
+    if ep.pattern == "/api/openlist/test" {
+        return ol_test(mut ctx, body, now_ms)
+    }
+    if ep.pattern == "/api/openlist/dirs" {
+        return ol_dirs(mut ctx, query, now_ms)
+    }
+    if ep.pattern == "/api/openlist/list" {
+        return ol_list_ep(mut ctx, query, now_ms)
+    }
+    if ep.pattern == "/api/openlist/get" {
+        return ol_get_ep(mut ctx, query, now_ms)
+    }
+    if ep.pattern == "/api/openlist/download-link" {
+        return ol_download_link(ctx, body, now_ms)
+    }
+    if ep.pattern == "/api/openlist/search" {
+        return ol_search(mut ctx, query, now_ms)
+    }
+    if ep.pattern == "/api/openlist/mkdir" {
+        return ol_mkdir(mut ctx, body, now_ms)
+    }
+    if ep.pattern == "/api/openlist/rename" {
+        return ol_rename(mut ctx, body, now_ms)
+    }
+    if ep.pattern == "/api/openlist/remove" {
+        return ol_remove(mut ctx, body, now_ms)
+    }
+    if ep.pattern == "/api/openlist/move" {
+        return ol_move_copy(mut ctx, body, false, now_ms)
+    }
+    if ep.pattern == "/api/openlist/copy" {
+        return ol_move_copy(mut ctx, body, true, now_ms)
+    }
+    if ep.pattern == "/api/openlist/trash" {
+        return ol_trash_list(mut ctx, now_ms)
+    }
+    if ep.pattern == "/api/openlist/trash/restore" {
+        return ol_trash_restore(mut ctx, body, now_ms)
+    }
+    if ep.pattern == "/api/openlist/trash/purge" {
+        return ol_trash_purge(mut ctx, body, now_ms)
+    }
+    if ep.pattern == "/api/openlist/trash/empty" {
+        return ol_trash_empty(mut ctx, body, now_ms)
+    }
+    if ep.pattern == "/api/openlist/upload" {
+        return ol_upload(mut ctx, query, body, req, now_ms)
+    }
+    if ep.pattern == "/api/openlist/preview" {
+        return ol_preview(mut ctx, query, req, now_ms)
+    }
+    if ep.pattern == "/api/openlist/download" {
+        return ol_download(mut ctx, query, req, now_ms)
+    }
+    ol_json_resp(501u16, "{\"error\":\"not_implemented\",\"endpoint\":\"${ep.method} ${ep.pattern}\",\"batch\":\"${ep.batch}\"}")
+}
+
+// ---- SQLite 只读解析（本机直连读 setting_items.token） ----
+// 现行 Rust 走 sqlite3 CLI 子进程；目标机未装 sqlite3 时本机模式直接
+// 失效（本 VPS 实测无此命令），故 Blood 版纯解析 SQLite 文件格式：
+// sqlite_master 找表 rootpage、按 CREATE TABLE 列序定位 key/value 列、
+// 遍历 table btree（含 interior 页与 overflow 页）。只读、不写、不锁。
+
+priv fn ol_be16(data: [u8], at: u64) -> u64 {
+    if at + 2u64 > data.len() { return 0u64 }
+    data[at].to_u64() * 256u64 + data[at + 1u64].to_u64()
+}
+
+priv fn ol_be32(data: [u8], at: u64) -> u64 {
+    if at + 4u64 > data.len() { return 0u64 }
+    data[at].to_u64() * 16777216u64 + data[at + 1u64].to_u64() * 65536u64
+        + data[at + 2u64].to_u64() * 256u64 + data[at + 3u64].to_u64()
+}
+
+// SQLite varint：返回 (值, 字节数)，非法返回 (0,0)。
+priv fn ol_varint(data: [u8], at: u64) -> (u64, u64) {
+    let value: u64 = 0u64
+    for i in 0..9u64 {
+        if at + i >= data.len() { return (0u64, 0u64) }
+        let b = data[at + i]
+        if i == 8u64 {
+            return (value * 256u64 + b.to_u64(), 9u64)
+        }
+        value = value * 128u64 + (b & 127u8).to_u64()
+        if b & 128u8 == 0u8 { return (value, i + 1u64) }
+    }
+    (0u64, 0u64)
+}
+
+priv struct OlSqlite {
+    page_size: u64,
+    usable: u64,
+}
+
+// 记录解析：返回各列文本（非文本列为空串，整数列转十进制）。
+priv fn ol_record_texts(payload: [u8]) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let head = ol_varint(payload, 0u64)
+    if head.1 == 0u64 || head.0 > payload.len() { return out }
+    let header_len = head.0
+    let types: Vec<u64> = Vec.new()
+    let at = head.1
+    while at < header_len {
+        let t = ol_varint(payload, at)
+        if t.1 == 0u64 { return out }
+        types.push(t.0)
+        at = at + t.1
+    }
+    let pos = header_len
+    for serial in types {
+        let size: u64 = 0u64
+        let text = ""
+        if serial == 0u64 || serial == 8u64 || serial == 9u64 {
+            if serial == 8u64 { text = "0" }
+            if serial == 9u64 { text = "1" }
+        } else if serial >= 1u64 && serial <= 6u64 {
+            size = [1u64, 2u64, 3u64, 4u64, 6u64, 8u64][serial - 1u64]
+            let value: u64 = 0u64
+            for i in 0..size {
+                if pos + i < payload.len() {
+                    value = value * 256u64 + payload[pos + i].to_u64()
+                }
+            }
+            text = std.text.show(value)
+        } else if serial == 7u64 {
+            size = 8u64
+        } else if serial >= 12u64 {
+            size = (serial - 12u64) / 2u64
+            if serial % 2u64 == 1u64 && pos + size <= payload.len() {
+                let slice: Vec<u8> = Vec.new()
+                for i in 0..size { slice.push(payload[pos + i]) }
+                let s: Option<str> = try std.text.from_utf8_slice(slice)
+                text = s ?? ""
+            }
+        }
+        out.push(text.clone())
+        pos = pos + size
+    }
+    out
+}
+
+// 收集 table btree 全部行 payload（深度/行数有界防损坏文件死循环）。
+priv fn ol_sqlite_rows(db: OlSqlite, data: [u8], page: u64, depth: u64,
+                       mut rows: Vec<Vec<u8>>) {
+    if depth > 64u64 || page == 0u64 || rows.len() > 1000000u64 { return }
+    let base = (page - 1u64) * db.page_size
+    if base >= data.len() { return }
+    let hdr = if page == 1u64 { base + 100u64 } else { base }
+    if hdr + 8u64 > data.len() { return }
+    let kind = data[hdr]
+    let ncell = ol_be16(data, hdr + 3u64)
+    let header_size: u64 = if kind == 5u8 || kind == 2u8 { 12u64 } else { 8u64 }
+    if kind == 5u8 {
+        for i in 0..ncell {
+            let ptr = ol_be16(data, hdr + header_size + i * 2u64)
+            if ptr == 0u64 { continue }
+            let child = ol_be32(data, base + ptr)
+            ol_sqlite_rows(db, data, child, depth + 1u64, mut rows)
+        }
+        let rightmost = ol_be32(data, hdr + 8u64)
+        ol_sqlite_rows(db, data, rightmost, depth + 1u64, mut rows)
+        return
+    }
+    if kind != 13u8 { return }
+    for i in 0..ncell {
+        let ptr = ol_be16(data, hdr + header_size + i * 2u64)
+        if ptr == 0u64 { continue }
+        let cell = base + ptr
+        let payload_len_v = ol_varint(data, cell)
+        if payload_len_v.1 == 0u64 { continue }
+        let rowid_v = ol_varint(data, cell + payload_len_v.1)
+        if rowid_v.1 == 0u64 { continue }
+        let payload_len = payload_len_v.0
+        let start = cell + payload_len_v.1 + rowid_v.1
+        let x = db.usable - 35u64
+        let local = payload_len
+        if payload_len > x {
+            let m = (db.usable - 12u64) * 32u64 / 255u64 - 23u64
+            let k = m + (payload_len - m) % (db.usable - 4u64)
+            local = if k <= x { k } else { m }
+        }
+        let payload: Vec<u8> = Vec.new()
+        for j in 0..local {
+            if start + j < data.len() { payload.push(data[start + j]) }
+        }
+        if payload_len > local {
+            let overflow = ol_be32(data, start + local)
+            let guard: u64 = 0u64
+            while overflow != 0u64 && payload.len() < payload_len
+                && guard < 100000u64 {
+                guard = guard + 1u64
+                let obase = (overflow - 1u64) * db.page_size
+                if obase + 4u64 > data.len() { break }
+                let next = ol_be32(data, obase)
+                let take = db.usable - 4u64
+                if payload_len - payload.len() < take {
+                    take = payload_len - payload.len()
+                }
+                for j in 0..take {
+                    if obase + 4u64 + j < data.len() {
+                        payload.push(data[obase + 4u64 + j])
+                    }
+                }
+                overflow = next
+            }
+        }
+        rows.push(payload)
+    }
+}
+
+// CREATE TABLE 列序：括号内顶层逗号分段，段首词为列名（去引号）。
+pub fn ol_sql_columns(sql: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let open: Option<u64> = try sql.find("(")
+    if open is .None { return out }
+    let start = (open ?? 0u64) + 1u64
+    let depth: u64 = 1u64
+    let seg_start = start
+    let i = start
+    while i < sql.len() {
+        let c = sql.byte(i)
+        if c == 40u8 { depth = depth + 1u64 }
+        if c == 41u8 {
+            depth = depth - 1u64
+            if depth == 0u64 {
+                ol_sql_column_seg(sql[seg_start..i], mut out)
+                return out
+            }
+        }
+        if c == 44u8 && depth == 1u64 {
+            ol_sql_column_seg(sql[seg_start..i], mut out)
+            seg_start = i + 1u64
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+priv fn ol_sql_column_seg(seg: str, mut out: Vec<str>) {
+    let t = seg.trim()
+    if t.is_empty() { return }
+    let first = t.split(" ")[0].split("\t")[0].split("\n")[0].trim()
+    let name = first
+    let end = name.len()
+    let begin: u64 = 0u64
+    while begin < end && (name.byte(begin) == 34u8 || name.byte(begin) == 96u8
+        || name.byte(begin) == 91u8) {
+        begin = begin + 1u64
+    }
+    while end > begin && (name.byte(end - 1u64) == 34u8
+        || name.byte(end - 1u64) == 96u8 || name.byte(end - 1u64) == 93u8) {
+        end = end - 1u64
+    }
+    let col = lower_ascii(name[begin..end].clone())
+    if col == "primary" || col == "unique" || col == "check"
+        || col == "foreign" || col == "constraint" {
+        return
+    }
+    out.push(col)
+}
+
+// 从 SQLite 文件字节读 {table} 中 key='token' 的 value；失败返回 ""。
+pub fn ol_sqlite_setting_token(data: [u8], table: str) -> str {
+    if data.len() < 100u64 { return "" }
+    let magic = "SQLite format 3"
+    for i in 0..15u64 {
+        if data[i] != magic.byte(i) { return "" }
+    }
+    let page_size = ol_be16(data, 16u64)
+    if page_size == 1u64 { page_size = 65536u64 }
+    if page_size < 512u64 { return "" }
+    let reserved = data[20].to_u64()
+    if reserved >= page_size { return "" }
+    let db = OlSqlite { page_size, usable: page_size - reserved }
+    let master_rows: Vec<Vec<u8>> = Vec.new()
+    ol_sqlite_rows(db, data, 1u64, 0u64, mut master_rows)
+    let rootpage: u64 = 0u64
+    let columns: Vec<str> = Vec.new()
+    for row in master_rows {
+        let cols = ol_record_texts(row)
+        if cols.len() >= 5u64 && cols[0] == "table" && cols[1] == table {
+            let parsed: Option<u64> = try std.num.parse_u64(cols[3])
+            rootpage = parsed ?? 0u64
+            columns = ol_sql_columns(cols[4])
+        }
+    }
+    if rootpage == 0u64 { return "" }
+    let key_idx: i64 = -1i64
+    let value_idx: i64 = -1i64
+    for i in 0..columns.len() {
+        if columns[i] == "key" { key_idx = i.to_i64() }
+        if columns[i] == "value" { value_idx = i.to_i64() }
+    }
+    if key_idx < 0i64 || value_idx < 0i64 { return "" }
+    let rows: Vec<Vec<u8>> = Vec.new()
+    ol_sqlite_rows(db, data, rootpage, 0u64, mut rows)
+    for row in rows {
+        let cols = ol_record_texts(row)
+        if cols.len() > key_idx.to_u64() && cols.len() > value_idx.to_u64()
+            && cols[key_idx.to_u64()] == "token" {
+            return cols[value_idx.to_u64()].clone()
+        }
+    }
+    ""
+}

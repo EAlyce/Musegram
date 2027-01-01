@@ -1,0 +1,1343 @@
+namespace musegram.core
+
+// S-tier batch 1 handlers, text/HTTP group: dig, re, encode, bin, dc,
+// diss, gt, qr, rate, weather, aff. Behavior (commands, reply text,
+// endpoints, limits) transcribed from the current Rust build; MTProto
+// effects are SendOp values, HTTP is env_http (mock replay in tests,
+// Blood http.Client adapter in production), external tools are
+// env_tool with the exact argv the Rust build constructs.
+
+pub fn s1_out(decision: Decision, reply: str, move hooks: Vec<str>) -> Outcome {
+    Outcome { decision, reply: reply.clone(), hooks }
+}
+
+pub fn s1_out_sends(decision: Decision, reply: str, sends: Vec<SendOp>, move hooks: Vec<str>) -> Outcome {
+    Outcome { decision, reply: reply.clone(), sends: sends.clone(), hooks }
+}
+
+pub fn run_s1_handler(mut d: Dispatcher, def: PluginDef, command: str, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let name = def.name.clone()
+    if name == "dig" { return h_dig(mut d, parsed, msg, decision, move hooks) }
+    if name == "re" { return h_re(mut d, parsed, msg, decision, move hooks) }
+    if name == "encode" { return h_encode(mut d, command, parsed, msg, decision, move hooks) }
+    if name == "bin" { return h_bin(mut d, parsed, msg, decision, move hooks) }
+    if name == "dc" { return h_dc(mut d, parsed, msg, decision, move hooks) }
+    if name == "diss" { return h_diss(mut d, parsed, msg, decision, move hooks) }
+    if name == "gt" { return h_gt(mut d, parsed, msg, decision, move hooks) }
+    if name == "qr" { return h_qr(mut d, parsed, msg, decision, move hooks) }
+    if name == "rate" { return h_rate(mut d, parsed, msg, decision, move hooks) }
+    if name == "weather" { return h_weather(mut d, parsed, msg, decision, move hooks) }
+    if name == "aff" { return h_aff(mut d, parsed, msg, decision, move hooks) }
+    run_s1_media_handler(mut d, def, command, parsed, msg, decision, move hooks)
+}
+
+// --- dig ---
+
+pub fn dig_sanitize(args: Vec<str>) -> bool {
+    for i in 0..args.len() {
+        let arg = args[i]
+        for j in 0..arg.len() {
+            let c = arg.byte(j)
+            // ; & | ` $ ( ) { } ! # < > ' " backslash
+            if c == 59u8 || c == 38u8 || c == 124u8 || c == 96u8 || c == 36u8
+                || c == 40u8 || c == 41u8 || c == 123u8 || c == 125u8 || c == 33u8
+                || c == 35u8 || c == 60u8 || c == 62u8 || c == 39u8 || c == 34u8
+                || c == 92u8 {
+                return false
+            }
+        }
+        if arg.contains("..") || arg.contains("/") { return false }
+        let lower = lower_ascii(arg)
+        if lower.starts_with("-f") || lower.starts_with("-k")
+            || lower.starts_with("-y") || lower.starts_with("-b")
+            || arg == "-t" || upper_ascii(arg) == "AXFR" || upper_ascii(arg) == "IXFR" {
+            return false
+        }
+    }
+    true
+}
+
+pub fn dig_domain(args: Vec<str>) -> str {
+    let types = ["A", "AAAA", "MX", "CNAME", "TXT", "NS", "SOA", "PTR", "SRV", "CAA"]
+    for i in 0..args.len() {
+        let a = args[i]
+        if a.starts_with("+") || a.starts_with("-") || a.starts_with("@") || a.contains("/") {
+            continue
+        }
+        let is_type = false
+        for j in 0..types.len() {
+            if upper_ascii(a) == types[j] { is_type = true }
+        }
+        if !is_type { return a.clone() }
+    }
+    ""
+}
+
+pub fn is_ipv4(s: str) -> bool {
+    let parts = s.split(".")
+    if parts.len() != 4u64 { return false }
+    for i in 0..4u64 {
+        let p = parts[i]
+        if p.is_empty() || p.len() > 3u64 { return false }
+        let n = parse_u64(p)
+        if n is .None { return false }
+        if (n ?? 0u64) > 255u64 { return false }
+        // reject leading zeros like Rust Ipv4Addr parse
+        if p.len() > 1u64 && p.starts_with("0") { return false }
+    }
+    true
+}
+
+fn ip_location(mut d: Dispatcher, ip: str) -> str {
+    let r1 = env_http(mut d.env, HttpReq {
+        url: "https://api.ip.sb/geoip/$ip",
+        headers: "User-Agent: Musegram-DNS-Plugin",
+    })
+    if r1.status >= 200u64 && r1.status < 300u64 {
+        let data = jparse(r1.body)
+        let loc = ""
+        let parts = [jstr(data, "country"), jstr(data, "region"), jstr(data, "city")]
+        for i in 0..3u64 {
+            let part = parts[i]
+            if !part.is_empty() && !loc.split("-").contains(part) {
+                if !loc.is_empty() { loc.push("-") }
+                loc.push(part)
+            }
+        }
+        let asn_v = jget(data, "asn")
+        let asn = if asn_v.as_str() is .Some(s) { s.clone() }
+            else if asn_v.as_i64() is .Some(n) { "$n" } else { "" }
+        if !loc.is_empty() && !asn.is_empty() { return "$loc-$asn" }
+        if !loc.is_empty() { return loc }
+        if !asn.is_empty() { return asn }
+        return "未知"
+    }
+    let r2 = env_http(mut d.env, HttpReq {
+        url: "https://ipinfo.io/$ip/json",
+        headers: "User-Agent: Musegram-DNS-Plugin",
+    })
+    if r2.status >= 200u64 && r2.status < 300u64 {
+        let data = jparse(r2.body)
+        let bogon = jget(data, "bogon").as_bool()
+        if bogon is .Some(true) { return "" }
+        let loc = ""
+        let parts = [jstr(data, "country"), jstr(data, "region"), jstr(data, "city")]
+        for i in 0..3u64 {
+            let part = parts[i]
+            if !part.is_empty() {
+                if !loc.is_empty() { loc.push("-") }
+                loc.push(part)
+            }
+        }
+        let org = jstr(data, "org")
+        let asn = ""
+        let words = org.split(" ")
+        for i in 0..words.len() {
+            let w = words[i]
+            if w.starts_with("AS") && w.len() > 2u64 {
+                let digits = true
+                for j in 2..w.len() {
+                    let c = w.byte(j)
+                    if c < 48u8 || c > 57u8 { digits = false }
+                }
+                if digits { asn = w.clone() }
+            }
+        }
+        if !loc.is_empty() && !asn.is_empty() { return "$loc-$asn" }
+        if !loc.is_empty() { return loc }
+        if !asn.is_empty() { return asn }
+        if !org.is_empty() { return org }
+        return "未知"
+    }
+    ""
+}
+
+fn h_dig(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    if parsed.args.is_empty() {
+        return s1_out(decision, "❌ 未提供任何参数", move hooks)
+    }
+    if !dig_sanitize(parsed.args) {
+        return s1_out(decision,
+            "❌ <b>DNS 查询失败</b>\n\n<b>错误详情:</b>\n<code>查询参数包含非法字符，只允许域名、记录类型和 dig 标志</code>",
+            move hooks)
+    }
+    if !env_has_tool(d.env, "dig") {
+        return s1_out(decision,
+            "❌ <b>DNS 查询失败</b>\n\n<b>错误详情:</b>\n<code>系统未安装 dig 工具。请安装 bind-utils (Linux) 或 dnsutils (Ubuntu/Debian) 包。</code>\n\n<b>解决方案:</b>\n• Ubuntu/Debian: <code>sudo apt-get install dnsutils</code>\n• RHEL/CentOS: <code>sudo yum install bind-utils</code>\n• Fedora: <code>sudo dnf install bind-utils</code>",
+            move hooks)
+    }
+    let dig_args = parsed.args.clone()
+    let simple = true
+    for i in 0..dig_args.len() {
+        if dig_args[i].starts_with("+") || dig_args[i].starts_with("-") { simple = false }
+    }
+    if simple { dig_args.push("+short") }
+    let output = env_tool(mut d.env, "dig", std.text.join(dig_args, " ")).trim().clone()
+    let short = dig_args.contains("+short")
+    let domain = dig_domain(dig_args)
+    let text = "🔍 <b>DNS 解析</b>"
+    if !domain.is_empty() {
+        text.push(" - <code>${esc_html(domain)}</code>")
+    }
+    if output.is_empty() {
+        return s1_out(decision, "❌ <b>解析失败</b>\n\n无记录或查询失败", move hooks)
+    }
+    if short {
+        let lines: Vec<str> = []
+        let raw = output.lines()
+        for i in 0..raw.len() {
+            if !raw[i].trim().is_empty() { lines.push(raw[i].trim().clone()) }
+        }
+        if lines.is_empty() {
+            text.push("\n\n❌ 无记录")
+            return s1_out(decision, text, move hooks)
+        }
+        text.push("\n")
+        let shown = if lines.len() < 3u64 { lines.len() } else { 3u64 }
+        for i in 0..shown {
+            let line = lines[i]
+            if is_ipv4(line) {
+                let loc = ip_location(mut d, line)
+                text.push("\n\n📍 <code>${esc_html(line)}</code>")
+                if !loc.is_empty() { text.push("\n   <i>${esc_html(loc)}</i>") }
+            } else {
+                text.push("\n\n🔗 <code>${esc_html(line)}</code>")
+            }
+        }
+        if lines.len() > 3u64 {
+            text.push("\n\n<i>... 还有 ${lines.len() - 3u64} 个结果未显示</i>")
+        }
+        return s1_out(decision, text, move hooks)
+    }
+    // detailed: ANSWER SECTION first 3
+    let answer: Vec<str> = []
+    let in_answer = false
+    let raw = output.lines()
+    for i in 0..raw.len() {
+        let line = raw[i]
+        if line.contains(";; ANSWER SECTION:") { in_answer = true; continue }
+        if in_answer {
+            if line.starts_with(";;") || line.trim().is_empty() { break }
+            if !line.trim().is_empty() && !line.starts_with(";") {
+                answer.push(line.trim().clone())
+            }
+        }
+    }
+    if answer.is_empty() {
+        for i in 0..raw.len() {
+            let l = raw[i].trim()
+            if !l.is_empty() && !l.starts_with(";;") && !l.starts_with(";")
+                && (l.contains("\t") || l.split(" ").len() >= 4u64) {
+                answer.push(l.clone())
+            }
+        }
+    }
+    text.push("\n")
+    if answer.is_empty() {
+        text.push("\n\n❌ 无记录")
+        return s1_out(decision, text, move hooks)
+    }
+    let shown = if answer.len() < 3u64 { answer.len() } else { 3u64 }
+    for i in 0..shown {
+        let parts: Vec<str> = []
+        let split = answer[i].split(" ")
+        for j in 0..split.len() {
+            if !split[j].is_empty() { parts.push(split[j].clone()) }
+        }
+        let in_idx: i64 = -1i64
+        for j in 0..parts.len() {
+            if parts[j] == "IN" && in_idx < 0i64 { in_idx = j.to_i64() }
+        }
+        let domain_r = ""
+        let ttl = ""
+        let rtype = ""
+        let value = answer[i].clone()
+        if in_idx >= 0i64 && in_idx.to_u64() + 2u64 < parts.len() {
+            let idx = in_idx.to_u64()
+            domain_r = parts[0].clone()
+            if domain_r.ends_with(".") { domain_r = domain_r[0..domain_r.len() - 1u64].clone() }
+            if idx > 1u64 { ttl = parts[idx - 1u64].clone() }
+            rtype = parts[idx + 1u64].clone()
+            let vals: Vec<str> = []
+            for j in idx + 2u64..parts.len() { vals.push(parts[j].clone()) }
+            value = std.text.join(vals, " ")
+        } else if parts.len() >= 4u64 {
+            domain_r = parts[0].clone()
+            if domain_r.ends_with(".") { domain_r = domain_r[0..domain_r.len() - 1u64].clone() }
+            rtype = parts[parts.len() - 2u64].clone()
+            value = parts[parts.len() - 1u64].clone()
+        }
+        if rtype.is_empty() {
+            let last = if parts.is_empty() { "" } else { parts[parts.len() - 1u64].clone() }
+            if is_ipv4(last) {
+                let loc = ip_location(mut d, last)
+                text.push("\n\n📍 <code>${esc_html(last)}</code>")
+                if !loc.is_empty() { text.push("\n   <i>${esc_html(loc)}</i>") }
+            } else {
+                text.push("\n\n🔗 <code>${esc_html(last)}</code>")
+            }
+            continue
+        }
+        let icon = "📋"
+        if rtype == "A" || rtype == "AAAA" { icon = "📍" }
+        else if rtype == "CNAME" { icon = "🔗" }
+        else if rtype == "MX" { icon = "📧" }
+        else if rtype == "NS" { icon = "🌐" }
+        else if rtype == "TXT" { icon = "📝" }
+        if !domain_r.is_empty() && !domain_r.contains("$") {
+            text.push("\n\n$icon <b>${esc_html(domain_r)}</b> → <b>${esc_html(rtype)}</b>: <code>${esc_html(value)}</code>")
+        } else {
+            text.push("\n\n$icon <b>${esc_html(rtype)}</b>: <code>${esc_html(value)}</code>")
+        }
+        if !ttl.is_empty() { text.push("\n   <i>TTL: ${esc_html(ttl)}s</i>") }
+        if is_ipv4(value) {
+            let loc = ip_location(mut d, value)
+            if !loc.is_empty() { text.push("\n   <i>${esc_html(loc)}</i>") }
+        }
+    }
+    if answer.len() > 3u64 {
+        text.push("\n\n<i>... 还有 ${answer.len() - 3u64} 个结果未显示</i>")
+    }
+    s1_out(decision, text, move hooks)
+}
+
+// --- re ---
+
+fn h_re(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    if msg.reply_id == 0u64 {
+        return s1_out(decision, "请回复一条消息使用 re", move hooks)
+    }
+    let nums: Vec<u64> = []
+    for i in 0..parsed.args.len() {
+        let n = parse_u64(parsed.args[i])
+        if n is .None || (n ?? 0u64) == 0u64 {
+            return s1_out(decision, "参数须为正整数：re [消息数 N] [复读次数 M]", move hooks)
+        }
+        nums.push(n ?? 0u64)
+    }
+    if nums.len() > 2u64 {
+        return s1_out(decision, "参数须为正整数：re [消息数 N] [复读次数 M]", move hooks)
+    }
+    let count = if nums.len() > 0u64 { nums[0] } else { 1u64 }
+    let times = if nums.len() > 1u64 { nums[1] } else { 1u64 }
+    // MTProto layer: fetch count messages from reply_id, forward times
+    // times (copy-send fallback when forwards restricted), then delete
+    // the command message.
+    let sends: Vec<SendOp> = [
+        SendOp {
+            kind: "forward",
+            chat_id: msg.chat_id,
+            detail: "from_id=${msg.reply_id} count=$count times=$times fallback=copy",
+        },
+        SendOp { kind: "delete", chat_id: msg.chat_id, detail: "id=${msg.id}" },
+    ]
+    s1_out_sends(decision, "", sends, move hooks)
+}
+
+// --- encode ---
+
+pub fn pct_encode(s: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let keep = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+            || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 95u8 || b == 46u8
+            || b == 126u8 || b == 33u8 || b == 39u8 || b == 40u8 || b == 41u8
+            || b == 42u8
+        if keep {
+            out.push(s[i..i + 1u64])
+        } else {
+            let hi = (b / 16u8).to_u64()
+            let lo = (b % 16u8).to_u64()
+            out.push("%")
+            out.push(hex[hi..hi + 1u64])
+            out.push(hex[lo..lo + 1u64])
+        }
+    }
+    out
+}
+
+pub fn pct_decode(s: str) -> Option<str> {
+    let bytes: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 37u8 {
+            if i + 2u64 >= s.len() { return .None }
+            let hi = hex_val(s.byte(i + 1u64))
+            let lo = hex_val(s.byte(i + 2u64))
+            if hi is .None || lo is .None { return .None }
+            bytes.push((hi ?? 0u8) * 16u8 + (lo ?? 0u8))
+            i = i + 3u64
+        } else {
+            bytes.push(b)
+            i = i + 1u64
+        }
+    }
+    let r: Option<str> = try std.text.from_utf8(bytes)
+    r
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 { return .Some(b - 48u8) }
+    if b >= 65u8 && b <= 70u8 { return .Some(b - 55u8) }
+    if b >= 97u8 && b <= 102u8 { return .Some(b - 87u8) }
+    .None
+}
+
+pub fn b64_decode_text(text: str) -> Option<str> {
+    let compact_bytes = std.bytes.Bytes.new()
+    let raw_bytes = std.bytes.of_str(text)
+    for i in 0..raw_bytes.len() {
+        let b = raw_bytes[i]
+        if b != 32u8 && b != 9u8 && b != 10u8 && b != 13u8 {
+            compact_bytes.push_byte(b)
+        }
+    }
+    let compact_opt: Option<str> = try compact_bytes.to_str()
+    let compact = compact_opt ?? ""
+    if compact.is_empty() { return .None }
+    let core_end = compact.len()
+    while core_end > 0u64 && compact.byte(core_end - 1u64) == 61u8 {
+        core_end = core_end - 1u64
+    }
+    for i in 0..core_end {
+        let c = compact.byte(i)
+        let ok = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8)
+            || (c >= 48u8 && c <= 57u8) || c == 43u8 || c == 47u8
+        if !ok { return .None }
+    }
+    if compact.len() % 4u64 == 1u64 { return .None }
+    let padded = compact.clone()
+    let pad = (4u64 - compact.len() % 4u64) % 4u64
+    for _ in 0..pad { padded.push("=") }
+    let decoded: Option<Vec<u8>> = try std.enc.base64_decode_vec(
+        std.bytes.of_str(padded), std.enc.Base64.Standard)
+    if decoded is .None { return .None }
+    let bytes = decoded ?? []
+    let r: Option<str> = try std.text.from_utf8(bytes)
+    if r is .None { return .None }
+    let s = r ?? ""
+    if s.is_empty() || s.contains("�") { return .None }
+    .Some(s)
+}
+
+fn h_encode(mut d: Dispatcher, command: str, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    if command == "encode" {
+        let def_help = "🔐 编码解码工具集\n\n可用命令：\n• b64encode - Base64 编码\n• b64decode - Base64 解码\n• urlencode - URL 编码\n• urldecode - URL 解码\n\n使用示例：\n• .b64encode Hello World\n• .b64decode SGVsbG8gV29ybGQ=\n• .urlencode 你好世界\n• .urldecode %E4%BD%A0%E5%A5%BD%E4%B8%96%E7%95%8C\n\n回复消息处理：\n支持回复消息后直接使用命令进行编码/解码；输入上限 10000 字符，结果超过 3000 字符时另发 txt 文件保存全文"
+        return s1_out(decision, def_help, move hooks)
+    }
+    let type_name = if command.starts_with("b64") { "Base64" } else { "URL" }
+    let icon = if command.starts_with("b64") { "🔐" } else { "🌐" }
+    let op = if command.ends_with("encode") { "encode" } else { "decode" }
+    let op_text = if op == "encode" { "编码" } else { "解码" }
+    let text = parsed.arg_text.clone()
+    if text.trim().is_empty() {
+        if msg.reply_id != 0u64 && !msg.reply_text.trim().is_empty() {
+            text = msg.reply_text.trim().clone()
+        } else {
+            return s1_out(decision,
+                "❌ 缺少文本内容\n\n💡 请提供要${op_text}的文本或回复一条消息", move hooks)
+        }
+    }
+    if char_len(text) > 10000u64 {
+        return s1_out(decision,
+            "❌ $type_name ${op_text}失败: 文本过长（上限 10000 字符）", move hooks)
+    }
+    let result = ""
+    let err = ""
+    if command == "b64encode" {
+        result = std.enc.base64_str(std.bytes.of_str(text), std.enc.Base64.Standard)
+    } else if command == "b64decode" {
+        let decoded = b64_decode_text(text)
+        if decoded is .Some(s) { result = s } else { err = "无效的 Base64 字符串，请检查输入" }
+    } else if command == "urlencode" {
+        result = pct_encode(text)
+    } else {
+        let decoded = pct_decode(text)
+        if decoded is .Some(s) { result = s } else { err = "无效的 URL 编码字符串，请检查输入" }
+    }
+    if !err.is_empty() {
+        return s1_out(decision, "❌ $type_name ${op_text}失败: $err", move hooks)
+    }
+    let orig_preview = trunc_ellipsis(text, 200u64)
+    let result_preview = trunc_ellipsis(result, 3000u64)
+    let reply = "$icon $type_name ${op_text}完成\n\n原文:\n$orig_preview\n\n结果:\n$result_preview\n"
+    let sends: Vec<SendOp> = []
+    if char_len(result) > 3000u64 {
+        reply.push("\n⚠️ 结果过长，已截取前3000字符显示，全文见随后发送的 txt 文件")
+        let fname = "${lower_ascii(type_name)}-$op-result.txt"
+        sends.push(SendOp {
+            kind: "doc",
+            chat_id: msg.chat_id,
+            text: result.clone(),
+            detail: "filename=$fname caption=$type_name ${op_text}结果全文（${char_len(result)} 字符）",
+        })
+    }
+    s1_out_sends(decision, reply, sends, move hooks)
+}
+
+// --- bin ---
+
+pub fn bin_level(brand: str) -> str {
+    let b = upper_ascii(brand)
+    let levels = ["BUSINESS", "CORPORATE", "PLATINUM", "GOLD", "CLASSIC",
+        "SIGNATURE", "INFINITE", "WORLD", "PREMIUM"]
+    for i in 0..levels.len() {
+        if b.contains(levels[i]) { return levels[i].clone() }
+    }
+    "—"
+}
+
+pub fn currency_zh(code: str) -> str {
+    let name = ""
+    if code == "CNY" { name = "人民币" }
+    else if code == "USD" { name = "美元" }
+    else if code == "EUR" { name = "欧元" }
+    else if code == "GBP" { name = "英镑" }
+    else if code == "JPY" { name = "日元" }
+    else if code == "HKD" { name = "港币" }
+    else if code == "TWD" { name = "新台币" }
+    else if code == "KRW" { name = "韩元" }
+    else if code == "SGD" { name = "新加坡元" }
+    else if code == "AUD" { name = "澳元" }
+    else if code == "CAD" { name = "加元" }
+    else if code == "CHF" { name = "瑞士法郎" }
+    else if code == "RUB" { name = "卢布" }
+    else if code == "INR" { name = "印度卢比" }
+    if name.is_empty() { return code.clone() }
+    "$name ($code)"
+}
+
+fn extract_og_description(html: str) -> str {
+    let pos = find_sub(html, "og:description")
+    if pos < 0i64 { return "" }
+    let rest = html[pos.to_u64()..html.len()]
+    let cpos = find_sub(rest, "content=\"")
+    if cpos < 0i64 { return "" }
+    let rest2 = rest[cpos.to_u64() + 9u64..rest.len()]
+    let end = find_sub(rest2, "\"")
+    if end < 0i64 { return "" }
+    rest2[0..end.to_u64()].clone()
+}
+
+pub fn find_sub(s: str, needle: str) -> i64 {
+    if needle.is_empty() { return 0i64 }
+    if needle.len() > s.len() { return -1i64 }
+    let bytes = std.bytes.of_str(s)
+    let nb = std.bytes.of_str(needle)
+    for i in 0..bytes.len() - nb.len() + 1u64 {
+        let matched = true
+        for j in 0..nb.len() {
+            if bytes[i + j] != nb[j] { matched = false }
+        }
+        if matched { return i.to_i64() }
+    }
+    -1i64
+}
+
+fn h_bin(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let help = "💳 <b>bin 查询</b>\n• <code>.bin &lt;6-8位BIN&gt;</code> 查询卡 BIN 信息\n\n⚠️ BIN 会发送到 Bincheck / Binlist 外部服务查询。"
+    if parsed.args.is_empty() || parsed.args[0] == "help" {
+        return s1_out(decision, help, move hooks)
+    }
+    if parsed.args.len() > 1u64 {
+        return s1_out(decision, "❌ 只能查询一个 BIN", move hooks)
+    }
+    let bin = parsed.args[0]
+    let digits = bin.len() >= 6u64 && bin.len() <= 8u64
+    for i in 0..bin.len() {
+        let c = bin.byte(i)
+        if c < 48u8 || c > 57u8 { digits = false }
+    }
+    if !digits {
+        return s1_out(decision, "❌ BIN 须为 6-8 位数字", move hooks)
+    }
+    let bc_brand = ""
+    let bc_bank = ""
+    let bc_country = ""
+    let bc = env_http(mut d.env, HttpReq {
+        url: "https://bincheck.io/details/${bin[0..6]}",
+    })
+    if bc.error.is_empty() {
+        let desc = extract_og_description(bc.body)
+        let low = lower_ascii(desc)
+        let p = find_sub(low, "valid bin number ")
+        if p >= 0i64 {
+            let rest = desc[p.to_u64() + 17u64..desc.len()].clone()
+            let rest_low = lower_ascii(rest)
+            let q = find_sub(rest_low, " issued by ")
+            if q >= 0i64 {
+                bc_brand = rest[0..q.to_u64()].trim().clone()
+                let rest2 = rest[q.to_u64() + 11u64..rest.len()].clone()
+                let rest2_low = lower_ascii(rest2)
+                let r = rfind_sub(rest2_low, " in ")
+                if r >= 0i64 {
+                    bc_bank = rest2[0..r.to_u64()].trim().clone()
+                    let ctry = rest2[r.to_u64() + 4u64..rest2.len()].trim().clone()
+                    if ctry.ends_with(".") { ctry = ctry[0..ctry.len() - 1u64].clone() }
+                    bc_country = ctry
+                }
+            }
+        }
+    }
+    let resp = env_http(mut d.env, HttpReq {
+        url: "https://lookup.binlist.net/$bin",
+        headers: "Accept-Version: 3",
+    })
+    if !resp.error.is_empty() {
+        let text = if resp.error.contains("timeout") { "查询超时" } else { resp.error.clone() }
+        return s1_out(decision, "❌ 查询失败：${esc_html(text)}", move hooks)
+    }
+    if resp.status == 404u64 {
+        return s1_out(decision, "❌ 未找到该 BIN 的信息", move hooks)
+    }
+    if resp.status == 429u64 {
+        return s1_out(decision, "❌ 查询过于频繁（429），请稍后再试", move hooks)
+    }
+    let data = jparse(resp.body)
+    if data is .Null {
+        return s1_out(decision, "❌ 查询失败：invalid json", move hooks)
+    }
+    let scheme_raw = lower_ascii(jstr(data, "scheme"))
+    let scheme = ""
+    if scheme_raw == "mastercard" { scheme = "Master Card" }
+    else if scheme_raw == "amex" { scheme = "American Express" }
+    else if scheme_raw == "unionpay" { scheme = "UnionPay" }
+    else if scheme_raw.is_empty() { scheme = bc_brand.clone() }
+    else {
+        scheme = upper_ascii(scheme_raw[0..1]).clone()
+        scheme.push(scheme_raw[1..scheme_raw.len()])
+    }
+    let brand = jstr(data, "brand")
+    if brand.is_empty() { brand = bc_brand.clone() }
+    let level = bin_level(brand)
+    let type_raw = jstr(data, "type")
+    let type_zh = type_raw.clone()
+    if type_raw == "credit" { type_zh = "贷记卡" }
+    else if type_raw == "debit" { type_zh = "借记卡" }
+    else if type_raw == "charge" { type_zh = "签账卡" }
+    else if type_raw == "prepaid" { type_zh = "预付卡" }
+    let country_obj = jget(data, "country")
+    let country = jstr(country_obj, "name")
+    if country.is_empty() { country = bc_country.clone() }
+    if country.contains("Taiwan") { country = "台湾" }
+    country = replace_all(country, " (Province of China)", "")
+    let currency = jstr(country_obj, "currency")
+    let bank_obj = jget(data, "bank")
+    let bank = jstr(bank_obj, "name")
+    if bank.is_empty() { bank = bc_bank.clone() }
+    bank = upper_ascii(bank)
+    bank = replace_all(bank, ", LIMITED", " LTD")
+    bank = replace_all(bank, " LIMITED", " LTD")
+    let prepaid_b = jget(data, "prepaid").as_bool()
+    let prepaid = prepaid_b is .Some(true)
+    let brand_up = upper_ascii(brand)
+    let business = brand_up.contains("BUSINESS") || brand_up.contains("CORPORATE")
+    let type_show = if type_zh.is_empty() { "—" } else { type_zh.clone() }
+    let country_show = if country.is_empty() { "—" } else { country.clone() }
+    let bank_show = if bank.is_empty() { "—" } else { bank.clone() }
+    let prepaid_show = if prepaid { "✓" } else { "×" }
+    let business_show = if business { "✓" } else { "×" }
+    s1_out(decision,
+        "💳 <b>BIN 查询结果</b>\nBIN：<code>$bin</code>\n卡组织：${esc_html(scheme)}\n类型：${esc_html(type_show)}\n等级：$level\n国家/地区：${esc_html(country_show)}\n货币：${esc_html(currency_zh(currency))}\n发卡行：${esc_html(bank_show)}\n预付卡：$prepaid_show\n商务卡：$business_show\n<i>数据来源：Bincheck / Binlist</i>",
+        move hooks)
+}
+
+pub fn rfind_sub(s: str, needle: str) -> i64 {
+    let last: i64 = -1i64
+    if needle.is_empty() || needle.len() > s.len() { return last }
+    let bytes = std.bytes.of_str(s)
+    let nb = std.bytes.of_str(needle)
+    for i in 0..bytes.len() - nb.len() + 1u64 {
+        let matched = true
+        for j in 0..nb.len() {
+            if bytes[i + j] != nb[j] { matched = false }
+        }
+        if matched { last = i.to_i64() }
+    }
+    last
+}
+
+pub fn replace_all(s: str, from: str, to: str) -> str {
+    if from.is_empty() { return s.clone() }
+    let out = std.bytes.Bytes.new()
+    let bytes = std.bytes.of_str(s)
+    let from_bytes = std.bytes.of_str(from)
+    let i: u64 = 0u64
+    while i < bytes.len() {
+        let matched = i + from_bytes.len() <= bytes.len()
+        if matched {
+            for j in 0..from_bytes.len() {
+                if bytes[i + j] != from_bytes[j] { matched = false }
+            }
+        }
+        if matched {
+            out.push_str(to)
+            i = i + from_bytes.len()
+        } else {
+            out.push_byte(bytes[i])
+            i = i + 1u64
+        }
+    }
+    let text: Option<str> = try out.to_str()
+    text ?? ""
+}
+
+// --- dc ---
+
+fn h_dc(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    if parsed.args.len() > 1u64 {
+        return s1_out(decision, "❌ 参数错误，最多只能指定一个用户", move hooks)
+    }
+    // Target resolution (reply sender / @username / id / current chat)
+    // and avatar DC lookup happen in the MTProto layer; env carries
+    // the resolved (name, dc) pair, dc 0 = no avatar.
+    let dc = d.env.dc_id
+    if msg.reply_id != 0u64 {
+        if msg.reply_sender_id == 0i64 && msg.reply_sender_name.is_empty() {
+            return s1_out(decision, "❌ 无法获取回复消息的发送者", move hooks)
+        }
+        if dc > 0u64 {
+            let name = if d.env.dc_name.is_empty() { msg.reply_sender_name.clone() } else { d.env.dc_name.clone() }
+            return s1_out(decision, "📍 $name 所在数据中心为: DC$dc", move hooks)
+        }
+        return s1_out(decision, "❌ 目标用户没有头像，无法获取 DC 信息", move hooks)
+    }
+    if parsed.args.is_empty() {
+        if dc > 0u64 {
+            let name = if d.env.dc_name.is_empty() { "当前聊天" } else { d.env.dc_name.clone() }
+            return s1_out(decision, "📍 $name 所在数据中心为: DC$dc", move hooks)
+        }
+        return s1_out(decision, "❌ 当前群组/频道没有头像，无法获取 DC 信息", move hooks)
+    }
+    let param = parsed.args[0]
+    let all_digits = !param.is_empty()
+    for i in 0..param.len() {
+        let c = param.byte(i)
+        if c < 48u8 || c > 57u8 { all_digits = false }
+    }
+    if all_digits && parse_i64(param) is .None {
+        return s1_out(decision, "❌ 获取用户信息失败: 用户ID过长，请检查输入", move hooks)
+    }
+    if dc > 0u64 {
+        let name = if d.env.dc_name.is_empty() { "未知用户" } else { d.env.dc_name.clone() }
+        return s1_out(decision, "📍 $name 所在数据中心为: DC$dc", move hooks)
+    }
+    if d.env.dc_name == "USERNAME_NOT_OCCUPIED" || d.env.dc_name == "USERNAME_INVALID" {
+        return s1_out(decision, "❌ 没有找到指定的用户", move hooks)
+    }
+    s1_out(decision, "❌ 目标用户需要先设置头像才能获取 DC 信息", move hooks)
+}
+
+// --- diss ---
+
+fn h_diss(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    if !parsed.arg_text.trim().is_empty() {
+        return s1_out(decision, "❌ 本命令无参数，直接发送 .diss", move hooks)
+    }
+    for _attempt in 0..5u64 {
+        let resp = env_http(mut d.env, HttpReq {
+            url: "https://api.oddfar.com/yl/q.php?c=1009&encode=text",
+            headers: "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        })
+        let t = resp.body.trim()
+        if resp.error.is_empty() && resp.status >= 200u64 && resp.status < 300u64 && !t.is_empty() {
+            return s1_out(decision, trunc_chars(t, 4000u64), move hooks)
+        }
+    }
+    s1_out(decision, "❌ 出错了呜呜呜 ~ 试了好多好多次都无法访问到 API 服务器。", move hooks)
+}
+
+// --- gt ---
+
+fn h_gt(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let help = "📘 使用说明：\n\n基本用法：\n• .gt [文本] - 翻译为中文（默认）\n• .gt en [文本] - 翻译为英文\n\n回复消息翻译：\n• .gt 或 .gt en\n\n示例：\n1. .gt Hello world\n2. .gt en 你好，世界\n3. 回复英文消息后 .gt"
+    let rest = parsed.arg_text.clone()
+    let first = if parsed.args.is_empty() { "" } else { parsed.args[0].clone() }
+    if (lower_ascii(first) == "h" || lower_ascii(first) == "help") && rest.trim() == first {
+        return s1_out(decision, help, move hooks)
+    }
+    let target = "zh-CN"
+    let text = rest.clone()
+    if lower_ascii(first) == "en" {
+        target = "en"
+        text = rest[first.len()..rest.len()].trim().clone()
+    }
+    if text.trim().is_empty() {
+        if msg.reply_id != 0u64 && !msg.reply_text.trim().is_empty() {
+            text = msg.reply_text.trim().clone()
+        } else {
+            return s1_out(decision, "❌ 请提供要翻译的文本或回复一条消息", move hooks)
+        }
+    }
+    if char_len(text) > 5000u64 {
+        return s1_out(decision, "❌ 文本过长，请保持在5000字符以内", move hooks)
+    }
+    let url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$target&dt=t&q=${pct_encode(text)}"
+    let resp = env_http(mut d.env, HttpReq { url, headers: "User-Agent: Mozilla/5.0" })
+    if !resp.error.is_empty() {
+        let m = if lower_ascii(resp.error).contains("timeout") || resp.error.contains("timed out") {
+            "翻译请求超时，请稍后重试"
+        } else {
+            trunc_ellipsis(resp.error, 100u64)
+        }
+        return s1_out(decision, "❌ 翻译失败: $m", move hooks)
+    }
+    if resp.status < 200u64 || resp.status >= 300u64 {
+        let m = if resp.status == 429u64 { "请求过于频繁，请稍后重试" } else { "翻译服务暂时不可用" }
+        return s1_out(decision, "❌ 翻译失败: $m", move hooks)
+    }
+    let v = jparse(resp.body)
+    let translated = ""
+    let segs_opt: Option<std.json.Value> = try v.at(0u64)
+    if segs_opt is .Some(segs) {
+        for i in 0..segs.len() {
+            let seg_opt: Option<std.json.Value> = try segs.at(i)
+            if seg_opt is .Some(seg) {
+                let t_opt: Option<std.json.Value> = try seg.at(0u64)
+                if t_opt is .Some(t) {
+                    let s = t.as_str()
+                    if s is .Some(x) { translated.push(x) }
+                }
+            }
+        }
+    }
+    if translated.trim().is_empty() {
+        return s1_out(decision, "❌ 翻译失败: 翻译结果为空或格式错误", move hooks)
+    }
+    let target_lang = if target == "zh-CN" { "中文" } else { "英文" }
+    let preview = trunc_ellipsis(text, 50u64)
+    let shown = translated.clone()
+    if char_len(translated) > 3500u64 {
+        shown = trunc_chars(translated, 3500u64)
+        shown.push("\n…（译文过长，已截取前 3500 字符，共 ${char_len(translated)} 字符）")
+    }
+    s1_out(decision, "🌐 翻译结果 (→ $target_lang)\n\n原文:\n$preview\n\n译文:\n$shown", move hooks)
+}
+
+// --- qr ---
+
+fn h_qr(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let help = "<b>二维码工具</b>\n\n<code>.qr &lt;文本&gt;</code> 生成二维码\n回复文本消息 <code>.qr</code> 编码该文本\n回复图片/贴纸 <code>.qr</code> 解码二维码\n\n依赖系统命令 qrencode 与 zbarimg（zbar-tools），缺失时请自行安装：\n<code>apt install qrencode zbar-tools</code>"
+    let args = parsed.arg_text.trim().clone()
+    let encode_text = ""
+    if !args.is_empty() {
+        encode_text = args.clone()
+    } else if msg.reply_id != 0u64 && !msg.reply_text.trim().is_empty()
+        && msg.reply_media.is_empty() {
+        encode_text = msg.reply_text.trim().clone()
+    }
+    if !encode_text.is_empty() {
+        if encode_text.len() > 2000u64 {
+            return s1_out(decision, "❌ 文本过长（上限 2000 字节）", move hooks)
+        }
+        if !env_has_tool(d.env, "qrencode") {
+            return s1_out(decision,
+                "❌ 未安装 qrencode\n\n请安装后重试：<code>apt install qrencode</code>（macOS: <code>brew install qrencode</code>）",
+                move hooks)
+        }
+        // text via stdin (option-injection safe), -s 6 -m 2 as current
+        let _ = env_tool(mut d.env, "qrencode", "-o qr.png -s 6 -m 2 <stdin:${encode_text.len()} bytes>")
+        let sends: Vec<SendOp> = [
+            SendOp { kind: "photo", chat_id: msg.chat_id, text: "✅ 二维码生成完成", detail: "file=qr.png" },
+            SendOp { kind: "delete", chat_id: msg.chat_id, detail: "id=${msg.id}" },
+        ]
+        return s1_out_sends(decision, "", sends, move hooks)
+    }
+    let has_media = (msg.reply_id != 0u64 && !msg.reply_media.is_empty()) || !msg.media.is_empty()
+    if !has_media {
+        return s1_out(decision, help, move hooks)
+    }
+    if !env_has_tool(d.env, "zbarimg") {
+        return s1_out(decision,
+            "❌ 未安装 zbarimg\n\n请安装后重试：<code>apt install zbar-tools</code>（macOS: <code>brew install zbar</code>）",
+            move hooks)
+    }
+    if msg.reply_media_size > 20u64 * 1024u64 * 1024u64 {
+        return s1_out(decision, "❌ 图片过大（上限 20MB）", move hooks)
+    }
+    let stdout = env_tool(mut d.env, "zbarimg", "-- decode.img")
+    let results: Vec<str> = []
+    let lines = stdout.lines()
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if line.starts_with("QR-Code:") {
+            let r = line[8..line.len()].trim().clone()
+            if !r.is_empty() && !results.contains(r) && results.len() < 20u64 {
+                results.push(r)
+            }
+        }
+    }
+    if results.is_empty() {
+        return s1_out(decision, "❌ 未识别到二维码", move hooks)
+    }
+    let body_lines: Vec<str> = []
+    for i in 0..results.len() {
+        body_lines.push("${i + 1u64}. <code>${esc_html(results[i])}</code>")
+    }
+    s1_out(decision,
+        "✅ 解码结果（${results.len()} 条）\n\n${std.text.join(body_lines, "\n")}",
+        move hooks)
+}
+
+// --- rate ---
+
+pub fn currency_alias(s: str) -> str {
+    let lower = lower_ascii(s)
+    if lower == "rm" { return "MYR" }
+    if lower == "rmb" || lower == "yuan" || lower == "cnh" { return "CNY" }
+    if lower == "nt" || lower == "ntd" { return "TWD" }
+    if lower == "hk" { return "HKD" }
+    if lower == "bitcoin" { return "BTC" }
+    if lower == "ethereum" { return "ETH" }
+    if lower == "solana" { return "SOL" }
+    if lower == "dogecoin" { return "DOGE" }
+    if lower == "cardano" { return "ADA" }
+    if lower == "ripple" { return "XRP" }
+    if lower == "litecoin" { return "LTC" }
+    if lower == "polkadot" { return "DOT" }
+    if lower == "tron" { return "TRX" }
+    if lower == "cub" { return "CUP" }
+    if lower == "tmm" { return "TMT" }
+    if lower == "cvs" { return "CVE" }
+    if lower == "zwd" { return "ZWL" }
+    if lower == "std" { return "STN" }
+    if lower == "gqe" { return "XAF" }
+    upper_ascii(s)
+}
+
+fn fiat_codes() -> str {
+    "USD EUR GBP JPY CNY HKD AUD CAD CHF NZD SGD SEK NOK DKK PLN CZK HUF ILS AED SAR QAR KWD BHD OMR INR PKR BDT LKR NPR THB VND IDR MYR PHP KRW TWD RUB UAH TRY ZAR EGP NGN KES GHS MAD TND DZD IQD IRR AFN MMK KHR LAK BND MOP XAF XOF XPF CUP DOP GTQ HNL NIO CRC PAB JMD TTD BBD BSD BZD AWG ANG SRD GYD FJD PGK SBD TOP VUV WST ISK HRK RSD BGN RON MDL MKD ALL BAM GEL AMD AZN BYN KZT KGS TJS TMT UZS MNT LBP JOD SYP YER LYD SDG SSP ERN ETB DJF SOS UGX TZS RWF BIF MGA MUR SCR KMF CVE STN AOA MZN ZMW BWP NAD SZL LSL MWK GMD GNF LRD SLL MRU CDF ZWL ARS BRL CLP COP MXN PEN UYU PYG BOB VES"
+}
+
+fn crypto_codes() -> str {
+    "BTC ETH BNB SOL XRP ADA DOGE TRX TON DOT MATIC LTC SHIB AVAX LINK XLM BCH ATOM UNI ETC FIL APT ARB OP NEAR INJ SUI SEI TIA USDT USDC BUSD DAI WBTC PEPE WIF BONK FLOKI ORDI SATS"
+}
+
+pub fn is_fiat(c: str) -> bool { fiat_codes().split(" ").contains(c) }
+pub fn is_crypto(c: str) -> bool { crypto_codes().split(" ").contains(c) }
+
+// Fiat rate table for base (multi-source fallback, same order as
+// current). Returns the rates object value or Null.
+fn fiat_rates(mut d: Dispatcher, base: str) -> std.json.Value {
+    let urls = [
+        "https://open.er-api.com/v6/latest/$base",
+        "https://api.frankfurter.app/latest?from=$base",
+        "https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/${lower_ascii(base)}.json",
+        "https://api.exchangerate.host/latest?base=$base",
+    ]
+    for i in 0..urls.len() {
+        let resp = env_http(mut d.env, HttpReq { url: urls[i].clone() })
+        if !resp.error.is_empty() { continue }
+        let v = jparse(resp.body)
+        let table = jget(v, "rates")
+        if table is .Null { table = jget(v, lower_ascii(base)) }
+        let obj = obj_from_value(table)
+        if obj is .Some(o) {
+            if obj_len(o) > 10u64 { return table }
+        }
+    }
+    v_null()
+}
+
+fn fiat_rate(mut d: Dispatcher, base: str, to: str) -> Option<f64> {
+    if base == to { return .Some(1.0) }
+    let table = fiat_rates(mut d, base)
+    if table is .Null { return .None }
+    let n = jget(table, to).as_f64()
+    if n is .None {
+        let lower_n = jget(table, lower_ascii(to)).as_f64()
+        return lower_n
+    }
+    n
+}
+
+fn binance_price(mut d: Dispatcher, pair: str) -> Option<f64> {
+    let resp = env_http(mut d.env, HttpReq {
+        url: "https://api.binance.com/api/v3/ticker/price?symbol=$pair",
+    })
+    if !resp.error.is_empty() { return .None }
+    let v = jparse(resp.body)
+    let price = jstr(v, "price")
+    if price.is_empty() { return .None }
+    parse_f64(price)
+}
+
+fn crypto_usd_price(mut d: Dispatcher, crypto: str) -> Option<f64> {
+    let bridges = ["USDT", "BUSD", "USDC"]
+    for i in 0..bridges.len() {
+        if crypto == bridges[i] { return .Some(1.0) }
+        let p = binance_price(mut d, "$crypto${bridges[i]}")
+        if p is .Some(_) { return p }
+    }
+    .None
+}
+
+fn convert_rate(mut d: Dispatcher, from: str, to: str) -> Option<f64> {
+    if from == to { return .Some(1.0) }
+    let ff = is_fiat(from)
+    let tf = is_fiat(to)
+    if ff && tf {
+        return fiat_rate(mut d, from, to)
+    }
+    if !ff && !tf {
+        let direct = binance_price(mut d, "$from$to")
+        if direct is .Some(_) { return direct }
+        let reverse = binance_price(mut d, "$to$from")
+        if reverse is .Some(p) {
+            if p != 0.0 { return .Some(1.0 / p) }
+        }
+        let bridges = ["USDT", "BUSD", "USDC"]
+        for i in 0..bridges.len() {
+            let a = binance_price(mut d, "$from${bridges[i]}")
+            let b = binance_price(mut d, "$to${bridges[i]}")
+            if a is .Some(av) && b is .Some(bv) && bv != 0.0 {
+                return .Some(av / bv)
+            }
+        }
+        return .None
+    }
+    if !ff && tf {
+        let usd = crypto_usd_price(mut d, from)
+        if usd is .None { return .None }
+        let usd_price = usd ?? 0.0
+        if to == "USD" { return .Some(usd_price) }
+        let r = fiat_rate(mut d, "USD", to)
+        if r is .Some(rv) { return .Some(usd_price * rv) }
+        return .None
+    }
+    // fiat -> crypto: reciprocal of crypto -> fiat
+    let usd = crypto_usd_price(mut d, to)
+    if usd is .None { return .None }
+    let usd_price = usd ?? 0.0
+    let crypto_fiat = usd_price
+    if from != "USD" {
+        let r = fiat_rate(mut d, "USD", from)
+        if r is .None { return .None }
+        crypto_fiat = usd_price * (r ?? 0.0)
+    }
+    if crypto_fiat == 0.0 { return .None }
+    .Some(1.0 / crypto_fiat)
+}
+
+pub fn fmt_price(n: f64) -> str {
+    if n >= 1.0 {
+        let s = fmt_fixed(n, 2u64)
+        let dot = find_sub(s, ".")
+        let int_part = if dot >= 0i64 { s[0..dot.to_u64()].clone() } else { s.clone() }
+        let frac = if dot >= 0i64 { s[dot.to_u64() + 1u64..s.len()].clone() } else { "00" }
+        let out = ""
+        for i in 0..int_part.len() {
+            if i > 0u64 && (int_part.len() - i) % 3u64 == 0u64 { out.push(",") }
+            out.push(int_part[i..i + 1u64])
+        }
+        return "$out.$frac"
+    }
+    if n >= 0.01 { return fmt_fixed(n, 4u64) }
+    if n >= 0.0001 { return fmt_fixed(n, 6u64) }
+    // scientific like Rust {:.4e}
+    let exp: i64 = 0i64
+    let m = n
+    if m == 0.0 { return "0.0000e0" }
+    while m >= 10.0 { m = m / 10.0; exp = exp + 1i64 }
+    while m < 1.0 { m = m * 10.0; exp = exp - 1i64 }
+    "${fmt_fixed(m, 4u64)}e$exp"
+}
+
+fn h_rate(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let help = "<b>汇率查询</b>\n\n<code>.rate [数量] &lt;源货币&gt; [目标货币] [数量]</code>\n例：<code>.rate USD CNY</code>、<code>.rate 100 rm rmb</code>、<code>.rate BTC</code>\n只给源货币时目标默认 USD；数量可在任意位置，默认 1。\n支持法币与主流加密货币，别名如 rm=MYR、rmb/yuan=CNY。"
+    let args = parsed.arg_text.trim()
+    if args.is_empty() || args == "help" || args == "h" {
+        return s1_out(decision, help, move hooks)
+    }
+    let amount: f64 = 1.0
+    let codes: Vec<str> = []
+    for i in 0..parsed.args.len() {
+        let tok = replace_all(parsed.args[i], ",", "")
+        let n = parse_f64(tok)
+        if n is .Some(v) {
+            amount = v
+        } else {
+            codes.push(currency_alias(parsed.args[i]))
+        }
+    }
+    if codes.is_empty() || codes.len() > 2u64 {
+        return s1_out(decision, "❌ 参数错误\n\n$help", move hooks)
+    }
+    let from = codes[0].clone()
+    let to = if codes.len() > 1u64 { codes[1].clone() } else { "USD" }
+    let rate = convert_rate(mut d, from, to)
+    if rate is .Some(r) {
+        return s1_out(decision,
+            "💱 <b>$from → $to</b>\n\n${fmt_price(amount)} $from = <b>${fmt_price(amount * r)} $to</b>\n汇率：1 $from = ${fmt_price(r)} $to\n更新时间：${d.env.now_text}（Asia/Shanghai）",
+            move hooks)
+    }
+    s1_out(decision,
+        "❌ 查询失败：无法获取 $from → $to 汇率\n可手动查询：https://www.google.com/search?q=$from+to+$to",
+        move hooks)
+}
+
+// --- weather ---
+
+pub fn weather_desc(code: i64) -> (str, str) {
+    if code == 0i64 { return ("☀️", "晴") }
+    if code == 1i64 { return ("🌤️", "大部晴朗") }
+    if code == 2i64 { return ("⛅", "多云") }
+    if code == 3i64 { return ("☁️", "阴") }
+    if code == 45i64 || code == 48i64 { return ("🌫️", "雾") }
+    if code == 51i64 { return ("🌦️", "毛毛雨（轻）") }
+    if code == 53i64 { return ("🌦️", "毛毛雨（中）") }
+    if code == 55i64 { return ("🌦️", "毛毛雨（密）") }
+    if code == 56i64 || code == 57i64 { return ("🌧️", "冻毛毛雨") }
+    if code == 61i64 { return ("🌧️", "小雨") }
+    if code == 63i64 { return ("🌧️", "中雨") }
+    if code == 65i64 { return ("🌧️", "大雨") }
+    if code == 66i64 || code == 67i64 { return ("🌧️", "冻雨") }
+    if code == 71i64 { return ("🌨️", "小雪") }
+    if code == 73i64 { return ("🌨️", "中雪") }
+    if code == 75i64 { return ("❄️", "大雪") }
+    if code == 77i64 { return ("🌨️", "雪粒") }
+    if code == 80i64 { return ("🌦️", "阵雨（轻）") }
+    if code == 81i64 { return ("🌦️", "阵雨（中）") }
+    if code == 82i64 { return ("⛈️", "暴雨") }
+    if code == 85i64 || code == 86i64 { return ("🌨️", "阵雪") }
+    if code == 95i64 { return ("⛈️", "雷暴") }
+    if code == 96i64 || code == 99i64 { return ("⛈️", "雷暴伴冰雹") }
+    ("🌡️", "未知")
+}
+
+pub fn wind_dir(deg: f64) -> str {
+    let dirs = ["北", "北东北", "东北", "东东北", "东", "东东南", "东南", "南东南",
+        "南", "南西南", "西南", "西西南", "西", "西西北", "西北", "北西北"]
+    let norm = deg
+    while norm < 0.0 { norm = norm + 360.0 }
+    while norm >= 360.0 { norm = norm - 360.0 }
+    let idx = ((norm / 22.5) + 0.5).to_u64() % 16u64
+    dirs[idx].clone()
+}
+
+pub fn city_map(s: str) -> str {
+    let pairs = [
+        ("北京", "Beijing"), ("上海", "Shanghai"), ("广州", "Guangzhou"),
+        ("深圳", "Shenzhen"), ("天津", "Tianjin"), ("重庆", "Chongqing"),
+        ("成都", "Chengdu"), ("武汉", "Wuhan"), ("西安", "Xi'an"),
+        ("南京", "Nanjing"), ("杭州", "Hangzhou"), ("长沙", "Changsha"),
+        ("郑州", "Zhengzhou"), ("沈阳", "Shenyang"), ("青岛", "Qingdao"),
+        ("大连", "Dalian"), ("厦门", "Xiamen"), ("昆明", "Kunming"),
+        ("哈尔滨", "Harbin"), ("济南", "Jinan"), ("福州", "Fuzhou"),
+        ("合肥", "Hefei"), ("石家庄", "Shijiazhuang"), ("南宁", "Nanning"),
+        ("柳州", "Liuzhou"), ("桂林", "Guilin"), ("香港", "Hong Kong"),
+        ("台北", "Taipei"), ("澳门", "Macau"), ("东京", "Tokyo"),
+        ("首尔", "Seoul"), ("新加坡", "Singapore"), ("曼谷", "Bangkok"),
+        ("伦敦", "London"), ("巴黎", "Paris"), ("柏林", "Berlin"),
+        ("莫斯科", "Moscow"), ("纽约", "New York"), ("洛杉矶", "Los Angeles"),
+        ("旧金山", "San Francisco"), ("悉尼", "Sydney"), ("多伦多", "Toronto"),
+    ]
+    for i in 0..pairs.len() {
+        if pairs[i].0 == s { return pairs[i].1.clone() }
+    }
+    s.clone()
+}
+
+fn daily_first(daily: std.json.Value, key: str) -> std.json.Value {
+    let arr = jget(daily, key)
+    let first: Option<std.json.Value> = try arr.at(0u64)
+    if first is .Some(v) { return v }
+    v_null()
+}
+
+fn h_weather(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let help = "<b>天气查询</b>\n\n<code>.weather &lt;地点&gt;</code> 查询天气\n可带国家消歧，如 <code>.weather Beijing China</code>\n数据来源：Open-Meteo"
+    let args = parsed.arg_text.trim().clone()
+    if args.is_empty() {
+        return s1_out(decision, "❌ 请提供地点\n\n$help", move hooks)
+    }
+    if args == "help" || args == "h" {
+        return s1_out(decision, help, move hooks)
+    }
+    let query = city_map(args)
+    let geo_url = "https://geocoding-api.open-meteo.com/v1/search?name=${pct_encode(query)}&count=10&language=zh&format=json"
+    let geo_resp = env_http(mut d.env, HttpReq { url: geo_url })
+    if !geo_resp.error.is_empty() {
+        let m = if lower_ascii(geo_resp.error).contains("timeout") {
+            "查询超时，请稍后重试"
+        } else {
+            "查询失败: ${esc_html(geo_resp.error)}"
+        }
+        return s1_out(decision, "❌ $m", move hooks)
+    }
+    let geo = jparse(geo_resp.body)
+    let results = jget(geo, "results")
+    if results.len() == 0u64 {
+        return s1_out(decision, "❌ 未找到地点：${esc_html(args)}", move hooks)
+    }
+    let place_opt: Option<std.json.Value> = try results.at(0u64)
+    let place = place_opt ?? v_null()
+    let lat = jf64(place, "latitude")
+    let lon = jf64(place, "longitude")
+    let fc_url = "https://api.open-meteo.com/v1/forecast?latitude=${std.json.encode(lat)}&longitude=${std.json.encode(lon)}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,rain,showers,snowfall,weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_sum&timezone=auto&forecast_days=1"
+    let fc_resp = env_http(mut d.env, HttpReq { url: fc_url })
+    if !fc_resp.error.is_empty() {
+        let m = if lower_ascii(fc_resp.error).contains("timeout") {
+            "查询超时，请稍后重试"
+        } else {
+            "查询失败: ${esc_html(fc_resp.error)}"
+        }
+        return s1_out(decision, "❌ $m", move hooks)
+    }
+    let fc = jparse(fc_resp.body)
+    let cur = jget(fc, "current")
+    let daily = jget(fc, "daily")
+    let code = jf64(cur, "weather_code").to_i64()
+    let desc_pair = weather_desc(code)
+    let name = jstr(place, "name")
+    let country = jstr(place, "country")
+    let admin = jstr(place, "admin1")
+    let temp = jf64(cur, "temperature_2m")
+    let wind = jf64(cur, "wind_speed_10m")
+    let precip = jf64(cur, "precipitation")
+    let warns: Vec<str> = []
+    if temp > 35.0 { warns.push("🔥 高温预警") }
+    if temp < -10.0 { warns.push("🥶 低温预警") }
+    if wind > 40.0 { warns.push("💨 大风预警") }
+    if precip > 10.0 { warns.push("🌧️ 强降水预警") }
+    if code == 95i64 || code == 96i64 || code == 99i64 { warns.push("⛈️ 雷暴预警") }
+    if code == 71i64 || code == 73i64 || code == 75i64 || code == 77i64
+        || code == 85i64 || code == 86i64 { warns.push("❄️ 降雪提示") }
+    if code == 45i64 || code == 48i64 { warns.push("🌫️ 大雾提示") }
+    let sunrise_raw = daily_first(daily, "sunrise").as_str() ?? ""
+    let sunset_raw = daily_first(daily, "sunset").as_str() ?? ""
+    let sunrise = after_char(sunrise_raw, "T")
+    let sunset = after_char(sunset_raw, "T")
+    let place_suffix = if country.is_empty() { "" }
+        else { "（${esc_html(admin)}${esc_html(country)}）" }
+    let tmin = daily_first(daily, "temperature_2m_min").as_f64() ?? 0.0
+    let tmax = daily_first(daily, "temperature_2m_max").as_f64() ?? 0.0
+    let out = "${desc_pair.0} <b>${esc_html(name)} 天气</b>$place_suffix\n\n${desc_pair.1}\n🌡️ 温度：${fmt_fixed(temp, 1u64)}°C（体感 ${fmt_fixed(jf64(cur, "apparent_temperature"), 1u64)}°C）\n📈 今日：${fmt_fixed(tmin, 1u64)}°C ~ ${fmt_fixed(tmax, 1u64)}°C\n💧 湿度：${fmt_fixed(jf64(cur, "relative_humidity_2m"), 0u64)}%\n💨 风：${wind_dir(jf64(cur, "wind_direction_10m"))}风 ${fmt_fixed(wind, 1u64)} km/h（阵风 ${fmt_fixed(jf64(cur, "wind_gusts_10m"), 1u64)} km/h）\n☁️ 云量：${fmt_fixed(jf64(cur, "cloud_cover"), 0u64)}%\n🧭 气压：${fmt_fixed(jf64(cur, "pressure_msl"), 0u64)} hPa\n🌧️ 降水：${fmt_fixed(precip, 1u64)} mm（降雨 ${fmt_fixed(jf64(cur, "rain"), 1u64)} / 降雪 ${fmt_fixed(jf64(cur, "snowfall"), 1u64)}）\n🌅 日出 $sunrise · 🌇 日落 $sunset"
+    if !warns.is_empty() {
+        out.push("\n\n⚠️ ${std.text.join(warns, " · ")}")
+    }
+    if results.len() > 1u64 {
+        let others: Vec<str> = []
+        let take = if results.len() - 1u64 < 4u64 { results.len() - 1u64 } else { 4u64 }
+        for i in 0..take {
+            let p_opt: Option<std.json.Value> = try results.at(i + 1u64)
+            let p = p_opt ?? v_null()
+            others.push("${jstr(p, "name")}（${jstr(p, "country")}）")
+        }
+        out.push("\n\n同名地点：${esc_html(std.text.join(others, "、"))}；可用 <code>.weather ${esc_html(name)} ${esc_html(country)}</code> 消歧")
+    }
+    out.push("\n\n数据来源：Open-Meteo")
+    s1_out(decision, out, move hooks)
+}
+
+fn after_char(s: str, sep: str) -> str {
+    let pos = find_sub(s, sep)
+    if pos < 0i64 { return "" }
+    s[pos.to_u64() + sep.len()..s.len()].clone()
+}
+
+// --- aff ---
+
+fn aff_flat(t: str) -> str {
+    let parts: Vec<str> = []
+    let split = replace_all(replace_all(t, "\n", " "), "\t", " ").split(" ")
+    for i in 0..split.len() {
+        if !split[i].is_empty() { parts.push(split[i].clone()) }
+    }
+    std.text.join(parts, " ")
+}
+
+fn h_aff(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let help = "📌 <b>aff 常用语</b>\n• <code>.aff</code> 发送常用语（多条时列出）\n• <code>.aff &lt;序号&gt;</code> 发送指定条\n• <code>.aff list [页码]</code> 查看列表\n• <code>.aff save</code> 回复一条消息保存\n• <code>.aff remove &lt;序号&gt;</code> 删除指定条"
+    let items = d.env.aff_items.clone()
+    if parsed.args.is_empty() {
+        if items.is_empty() {
+            return s1_out(decision,
+                "ℹ️ 还没有保存常用语，回复一条消息用 <code>.aff save</code> 保存", move hooks)
+        }
+        if items.len() == 1u64 {
+            return aff_send(decision, items[0], msg, move hooks)
+        }
+        let lines: Vec<str> = ["📌 共 ${items.len()} 条常用语，用 <code>.aff &lt;序号&gt;</code> 发送："]
+        for i in 0..items.len() {
+            lines.push("${i + 1u64}. ${esc_html(trunc_ellipsis(aff_flat(items[i]), 30u64))}")
+        }
+        return s1_out(decision, std.text.join(lines, "\n"), move hooks)
+    }
+    let sub = parsed.args[0]
+    if sub == "list" {
+        let page: u64 = 1u64
+        if parsed.args.len() > 1u64 {
+            let p = parse_u64(parsed.args[1])
+            if p is .Some(v) && v > 0u64 { page = v }
+        }
+        let total_pages = (items.len() + 49u64) / 50u64
+        if total_pages == 0u64 { total_pages = 1u64 }
+        if page > total_pages { page = total_pages }
+        let start = (page - 1u64) * 50u64
+        let lines: Vec<str> = ["📌 常用语列表（第 $page/$total_pages 页，共 ${items.len()} 条）"]
+        let end = if start + 50u64 < items.len() { start + 50u64 } else { items.len() }
+        for i in start..end {
+            lines.push("${i + 1u64}. ${esc_html(trunc_ellipsis(aff_flat(items[i]), 30u64))}")
+        }
+        if items.is_empty() { lines.push("（空）") }
+        return s1_out(decision, std.text.join(lines, "\n"), move hooks)
+    }
+    if sub == "save" {
+        if items.len() >= 100u64 {
+            return s1_out(decision, "❌ 最多保存 100 条常用语", move hooks)
+        }
+        if msg.reply_id == 0u64 {
+            return s1_out(decision, "❌ 请回复一条消息再用 <code>.aff save</code>", move hooks)
+        }
+        let text = msg.reply_text.clone()
+        if text.trim().is_empty() {
+            return s1_out(decision, "❌ 回复的消息没有文本", move hooks)
+        }
+        if char_len(text) > 4000u64 {
+            return s1_out(decision, "❌ 文本超过 4000 字", move hooks)
+        }
+        d.env.aff_items.push(text)
+        let idx = d.env.aff_items.len()
+        let outcome = s1_out(decision, "✅ 已保存为第 $idx 条常用语", move hooks)
+        outcome.action = "store:assets/aff/data.json"
+        return outcome
+    }
+    if sub == "remove" {
+        let idx: Option<u64> = if parsed.args.len() > 1u64 { parse_u64(parsed.args[1]) } else { .None }
+        if idx is .Some(i) && i >= 1u64 && i <= items.len() {
+            let kept: Vec<str> = []
+            for j in 0..items.len() {
+                if j != i - 1u64 { kept.push(items[j].clone()) }
+            }
+            d.env.aff_items = kept
+            let outcome = s1_out(decision,
+                "✅ 已删除第 $i 条，剩余 ${d.env.aff_items.len()} 条", move hooks)
+            outcome.action = "store:assets/aff/data.json"
+            return outcome
+        }
+        return s1_out(decision, "❌ 序号不正确", move hooks)
+    }
+    let idx = parse_u64(sub)
+    if idx is .Some(i) {
+        if i >= 1u64 && i <= items.len() {
+            return aff_send(decision, items[i - 1u64], msg, move hooks)
+        }
+        return s1_out(decision, "❌ 序号不正确", move hooks)
+    }
+    s1_out(decision, help, move hooks)
+}
+
+fn aff_send(decision: Decision, text: str, msg: Message, move hooks: Vec<str>) -> Outcome {
+    let web = text.contains("http://") || text.contains("https://")
+    let sends: Vec<SendOp> = [SendOp {
+        kind: "edit",
+        chat_id: msg.chat_id,
+        text: text.clone(),
+        detail: if web { "html no_preview" } else { "html" },
+    }]
+    s1_out_sends(decision, text, sends, move hooks)
+}

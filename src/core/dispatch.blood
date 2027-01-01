@@ -1,0 +1,266 @@
+namespace musegram.core
+
+// Command dispatch skeleton over simulated messages (no Telegram yet).
+// Identity gate: only the owner's fixed id executes commands. Sudo
+// delegates may run non-blacklisted commands, only in chats on their
+// whitelist; an unset/empty whitelist denies every chat. The sudo
+// blacklist is checked against the resolved canonical command and the
+// owning plugin, so aliases (command alias or user alias) cannot
+// smuggle a blacklisted command through. Processed messages are
+// deduplicated by (chat_id, message id), which is what stops a
+// replayed .restart from restarting twice. .restart has no alias
+// (enforced at registration) and .reload is not registered at all.
+
+pub struct Message {
+    id: u64
+    chat_id: i64
+    sender_id: i64
+    text: str
+    // Simulated MTProto context (filled by the MTProto layer in
+    // production; tests set what a handler needs).
+    chat_kind: str = "private"
+    media: str = ""
+    media_size: u64 = 0u64
+    reply_id: u64 = 0u64
+    reply_text: str = ""
+    reply_sender_id: i64 = 0i64
+    reply_sender_name: str = ""
+    reply_media: str = ""
+    reply_media_size: u64 = 0u64
+    reply_media_name: str = ""
+    reply_media_mime: str = ""
+    reply_grouped_count: u64 = 0u64
+}
+
+pub struct Parsed {
+    command: str
+    args: Vec<str> = []
+    arg_text: str = ""
+}
+
+pub struct SudoRule {
+    user_id: i64
+    chats: Vec<i64> = []
+}
+
+pub struct DispatchConfig {
+    me_id: i64
+    prefix: str = "."
+    sudo: Vec<SudoRule> = []
+    log_level: str = "info"
+    user_aliases: Map<str, str> = Map.new<str, str>()
+}
+
+@derive(Copy, Eq, Show)
+pub enum Decision {
+    AllowOwner,
+    AllowSudo,
+    NotCommand,
+    UnknownCommand,
+    PluginDisabled,
+    DenyStranger,
+    DenySudoBlacklist,
+    DenySudoChat,
+    Duplicate,
+}
+
+pub struct Outcome {
+    decision: Decision = Decision.NotCommand
+    reply: str = ""
+    action: str = ""
+    hooks: Vec<str> = []
+    sends: Vec<SendOp> = []
+    // Store actions the effectful layer must apply, in order, as
+    // "save <logical path> <json>" / "delete <logical path>".
+    store_actions: Vec<str> = []
+}
+
+pub struct Dispatcher {
+    cfg: DispatchConfig
+    registry: Registry
+    env: PluginEnv = PluginEnv {}
+    seen: Vec<str> = []
+    seen_cap: u64 = 1024u64
+    started: Vec<str> = []
+}
+
+pub fn dispatcher_new(cfg: DispatchConfig, registry: Registry) -> Dispatcher {
+    Dispatcher { cfg: cfg.clone(), registry: registry.clone() }
+}
+
+fn is_command_char(c: u8) -> bool {
+    (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) || c == 95u8
+}
+
+fn lower_ascii(s: str) -> str {
+    std.text.ascii_lower_str(s)
+}
+
+pub fn parse_command(text: str, prefix: str) -> Option<Parsed> {
+    if prefix.is_empty() { return .None }
+    if !text.starts_with(prefix) { return .None }
+    let rest = text[prefix.len()..text.len()].clone()
+    if rest.is_empty() { return .None }
+    let end: u64 = 0u64
+    while end < rest.len() {
+        let c = rest.byte(end)
+        let lower = if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
+        if !is_command_char(lower) { break }
+        end = end + 1u64
+    }
+    if end == 0u64 { return .None }
+    // A command token must be followed by space or end of text, so
+    // ".ping!" and ".ping.x" are not commands.
+    if end < rest.len() {
+        let c = rest.byte(end)
+        if c != 32u8 && c != 9u8 && c != 10u8 { return .None }
+    }
+    let command = lower_ascii(rest[0..end].clone())
+    let arg_text = if end < rest.len() {
+        rest[end..rest.len()].trim().clone()
+    } else {
+        ""
+    }
+    let args: Vec<str> = []
+    if !arg_text.is_empty() {
+        let parts = arg_text.split(" ")
+        for i in 0..parts.len() {
+            let p = parts[i].trim()
+            if !p.is_empty() { args.push(p.clone()) }
+        }
+    }
+    .Some(Parsed { command, args, arg_text })
+}
+
+// Commands a sudo delegate may never run, by canonical command name or
+// owning plugin name (aliases resolve to these before the check).
+pub fn sudo_blacklist() -> Vec<str> {
+    [
+        "exec", "tpm", "bf", "update", "ssh", "sudo", "kitt", "restart",
+        "reload", "panel", "sub", "git", "openlist", "da", "warp",
+    ]
+}
+
+pub fn is_sudo_blacklisted(command: str, plugin_name: str) -> bool {
+    let names = sudo_blacklist()
+    for i in 0..names.len() {
+        if names[i] == command || names[i] == plugin_name { return true }
+    }
+    false
+}
+
+fn sudo_rule_for(cfg: DispatchConfig, user_id: i64) -> Option<SudoRule> {
+    for i in 0..cfg.sudo.len() {
+        if cfg.sudo[i].user_id == user_id {
+            return .Some(cfg.sudo[i].clone())
+        }
+    }
+    .None
+}
+
+// Pure gate decision for an already-resolved command.
+pub fn gate(cfg: DispatchConfig, msg: Message, command: str, plugin_name: str) -> Decision {
+    if msg.sender_id == cfg.me_id { return Decision.AllowOwner }
+    let rule = sudo_rule_for(cfg, msg.sender_id)
+    if rule is .None { return Decision.DenyStranger }
+    let r = rule ?? SudoRule { user_id: 0i64 }
+    if is_sudo_blacklisted(command, plugin_name) {
+        return Decision.DenySudoBlacklist
+    }
+    // Unset whitelist (empty) denies every chat by default.
+    for i in 0..r.chats.len() {
+        if r.chats[i] == msg.chat_id { return Decision.AllowSudo }
+    }
+    Decision.DenySudoChat
+}
+
+fn seen_key(msg: Message) -> str {
+    "${msg.chat_id}:${msg.id}"
+}
+
+// Returns true if this message was already processed.
+pub fn dispatcher_mark_seen(mut d: Dispatcher, msg: Message) -> bool {
+    let key = seen_key(msg)
+    for i in 0..d.seen.len() {
+        if d.seen[i] == key { return true }
+    }
+    d.seen.push(key)
+    while d.seen.len() > d.seen_cap {
+        let kept: Vec<str> = []
+        for i in 1..d.seen.len() {
+            kept.push(d.seen[i].clone())
+        }
+        d.seen = kept
+    }
+    false
+}
+
+// Fire on_start for enabled plugins; returns how many started.
+pub fn dispatcher_start(mut d: Dispatcher) -> u64 {
+    let count: u64 = 0u64
+    for i in 0..d.registry.plugins.len() {
+        let def = d.registry.plugins[i]
+        if def.on_start && registry_state(d.registry, def) == PluginState.Enabled {
+            d.started.push(def.name.clone())
+            count = count + 1u64
+        }
+    }
+    count
+}
+
+fn message_hooks(d: Dispatcher) -> Vec<str> {
+    let hooks: Vec<str> = []
+    for i in 0..d.registry.plugins.len() {
+        let def = d.registry.plugins[i]
+        if def.on_message && registry_state(d.registry, def) == PluginState.Enabled {
+            hooks.push(def.name.clone())
+        }
+    }
+    hooks
+}
+
+pub fn dispatcher_dispatch(mut d: Dispatcher, msg: Message) -> Outcome {
+    let hooks = message_hooks(d)
+    let parsed_opt = parse_command(msg.text, d.cfg.prefix)
+    if parsed_opt is .None {
+        return Outcome { decision: Decision.NotCommand, hooks }
+    }
+    let parsed = parsed_opt ?? Parsed { command: "" }
+    if dispatcher_mark_seen(mut d, msg) {
+        return Outcome { decision: Decision.Duplicate, hooks }
+    }
+    // User alias rewrite, one hop only; the gate below sees the
+    // rewritten canonical command, so aliases cannot bypass it.
+    let token = parsed.command.clone()
+    let alias_target = d.cfg.user_aliases.lookup(token)
+    if alias_target is .Some(target) {
+        token = target.clone()
+    }
+    let resolved = registry_resolve(d.registry, token)
+    if resolved is .None {
+        // Strangers get silence either way; owner/sudo learn it is unknown.
+        if msg.sender_id == d.cfg.me_id {
+            return Outcome { decision: Decision.UnknownCommand, hooks }
+        }
+        let rule = sudo_rule_for(d.cfg, msg.sender_id)
+        if rule is .Some(_) {
+            return Outcome { decision: Decision.UnknownCommand, hooks }
+        }
+        return Outcome { decision: Decision.DenyStranger, hooks }
+    }
+    let pair = resolved ?? (0u64, "")
+    let def = d.registry.plugins[pair.0]
+    let command = pair.1
+    let decision = gate(d.cfg, msg, command, def.name)
+    if decision != Decision.AllowOwner && decision != Decision.AllowSudo {
+        return Outcome { decision, hooks }
+    }
+    if registry_state(d.registry, def) != PluginState.Enabled {
+        return Outcome { decision: Decision.PluginDisabled, hooks }
+    }
+    if def.handler.is_empty() {
+        let action = "unimplemented:${def.name}"
+        return Outcome { decision, action, hooks }
+    }
+    run_sample_handler(mut d, def, command, parsed, msg, decision, move hooks)
+}

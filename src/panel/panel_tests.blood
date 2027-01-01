@@ -1,0 +1,637 @@
+namespace panel
+
+// 测试向量由 Python hmac/hashlib 与 Node crypto 独立生成（非 Blood 自产自验）：
+// - initData: bot "123456:TEST-BOT-TOKEN-example"，auth_date=1700000000，user id=424242
+// - session: secret "test-session-secret-0123456789abcdef"，exp=1700003600000
+// - mg1: iv=00..0b，plain {"v":1,"u":"https://panel.example.com:8443","s":"test-app-secret"}
+
+test "initData verify ok and tamper rejected" {
+    let init = "auth_date=1700000000&query_id=AAEtest&user=%7B%22id%22%3A424242%2C%22first_name%22%3A%22Ar%22%2C%22username%22%3A%22owner%22%7D&hash=fb5ed8b70336b9f297f3d8400bc8de406babc4a27fa32cba63505dbc8d117218"
+    let u = verify_init_data("123456:TEST-BOT-TOKEN-example", init, 1700000100i64)
+    assert u is .Some
+    let user = u ?? InitUser { uid: 0i64, username: "", first_name: "", auth_date: 0i64 }
+    assert user.uid == 424242i64
+    assert user.username == "owner"
+    assert user.first_name == "Ar"
+    // 过期（>86400s）拒绝
+    assert verify_init_data("123456:TEST-BOT-TOKEN-example", init, 1700000000i64 + 86401i64) is .None
+    // 未来超过 60s 拒绝
+    assert verify_init_data("123456:TEST-BOT-TOKEN-example", init, 1700000000i64 - 61i64) is .None
+    // 篡改 user id 拒绝
+    let bad = "auth_date=1700000000&query_id=AAEtest&user=%7B%22id%22%3A999%7D&hash=fb5ed8b70336b9f297f3d8400bc8de406babc4a27fa32cba63505dbc8d117218"
+    assert verify_init_data("123456:TEST-BOT-TOKEN-example", bad, 1700000100i64) is .None
+    // 重复 hash 拒绝
+    assert verify_init_data("123456:TEST-BOT-TOKEN-example", "${init}&hash=fb5ed8b70336b9f297f3d8400bc8de406babc4a27fa32cba63505dbc8d117218", 1700000100i64) is .None
+    // 错误 bot token 拒绝
+    assert verify_init_data("999:WRONG", init, 1700000100i64) is .None
+}
+
+test "session issue matches vector, verify and expiry" {
+    let token = issue_session("test-session-secret-0123456789abcdef", 424242i64, "owner", "Ar", 1700003600000i64)
+    assert token == "eyJ1aWQiOjQyNDI0MiwidSI6Im93bmVyIiwibiI6IkFyIiwiZXhwIjoxNzAwMDAzNjAwMDAwfQ.kihavUUiPDCPsxlywadwk8P8dm5Puz_nzB0WUNztDkU"
+    let s = verify_session("test-session-secret-0123456789abcdef", token, 1700000000000i64)
+    assert s is .Some
+    let sess = s ?? Session { uid: 0i64, username: "", first_name: "", exp: 0i64 }
+    assert sess.uid == 424242i64 && sess.username == "owner" && sess.exp == 1700003600000i64
+    assert verify_session("test-session-secret-0123456789abcdef", token, 1700003600000i64) is .None
+    assert verify_session("other-secret", token, 1700000000000i64) is .None
+    assert verify_session("test-session-secret-0123456789abcdef", "${token}x", 1700000000000i64) is .None
+    assert verify_session("test-session-secret-0123456789abcdef", "garbage", 1700000000000i64) is .None
+}
+
+test "mg1 pairing open vector and seal roundtrip" {
+    let token = "mg1.AAECAwQFBgcICQoL.0XAnYG5PUdFfqCqmcjY2YDP6R2I44vgbCIMkpNQ5UuPMjdObsBQmNNT5m4niX7UWsOlpJ8NAFZldn-eeCW3OPDsojACdHhQJ-JTPZVZPVw77Vw"
+    let opened = pairing_open(token)
+    assert opened is .Some
+    let pair = opened ?? ("", "")
+    assert pair.0 == "https://panel.example.com:8443"
+    assert pair.1 == "test-app-secret"
+    // 同 iv seal 应复现同一串（AES-GCM 确定性）
+    let iv: Vec<u8> = Vec.new()
+    for i in 0..12u64 { iv.push(i.to_u8()) }
+    let sealed = pairing_seal("https://panel.example.com:8443", "test-app-secret", iv) ?? ""
+    assert sealed == token
+    // 篡改密文拒绝
+    assert pairing_open("${token}A") is .None
+    assert pairing_open("mg1.AAECAwQFBgcICQoL.AAAA") is .None
+    assert pairing_open("not-a-token") is .None
+}
+
+test "normalize path and cors" {
+    assert normalize_path("/api/me/") == "/api/me"
+    assert normalize_path("/api/me//") == "/api/me"
+    assert normalize_path("//") == "/"
+    assert normalize_path("/") == "/"
+    assert normalize_path("/api/me") == "/api/me"
+    assert cors_origin(.Some("https://panel.example.com:8443"), .Some("panel.example.com")) is .Some
+    assert cors_origin(.Some("https://panel.example.com:8443"), .Some("panel.example.com:8787")) is .Some
+    assert cors_origin(.Some("https://evil.example.com:8443"), .Some("panel.example.com")) is .None
+    assert cors_origin(.Some("https://web.telegram.org"), .Some("panel.example.com")) is .Some
+    assert cors_origin(.Some("http://localhost:3000"), .Some("127.0.0.1:18787")) is .Some
+    assert cors_origin(.Some("http://[::1]:3000"), .Some("[::1]:18787")) is .Some
+    assert cors_origin(.None, .Some("panel.example.com")) is .None
+}
+
+test "config parse and admin gate" {
+    let cfg = parse_config("{\"enabled\":true,\"displayName\":\"Test Panel\",\"ownerId\":424242,\"sessionSecret\":\"s\",\"admins\":[{\"userId\":777,\"username\":\"a\"},888],\"bindPort\":18787}")
+    assert cfg.enabled
+    assert cfg.display_name == "Test Panel"
+    assert cfg.owner_id == 424242i64
+    assert cfg.bind_port == 18787u64
+    assert is_admin(cfg, 424242i64)
+    assert is_admin(cfg, 777i64)
+    assert is_admin(cfg, 888i64)
+    assert !is_admin(cfg, 999i64)
+    assert !is_admin(cfg, 0i64)
+    assert is_owner(cfg, 424242i64)
+    assert !is_owner(cfg, 777i64)
+    let empty = parse_config("")
+    assert !empty.enabled && empty.bind_port == 8787u64
+}
+
+test "endpoint table is 67 with providers and adapters" {
+    let eps = endpoints()
+    assert eps.len() == 67u64
+    let public_count: u64 = 0u64
+    let owner_count: u64 = 0u64
+    let done_count: u64 = 0u64
+    for e in eps {
+        if e.auth == "public" { public_count = public_count + 1u64 }
+        if e.auth == "owner" { owner_count = owner_count + 1u64 }
+        if e.batch == "C" { done_count = done_count + 1u64 }
+    }
+    assert public_count == 3u64
+    assert owner_count == 20u64
+    assert done_count == 5u64
+    assert setting_providers().len() == 16u64
+    assert panel_adapters().len() == 14u64
+    assert match_pattern("/api/settings/{id}", "/api/settings/alias") is .Some
+    assert match_pattern("/api/settings/{id}", "/api/settings/a/b") is .None
+    assert match_pattern("/api/help/all", "/api/help/all") is .Some
+}
+
+test "json escape utf8" {
+    assert json_escape("未登录\"x\\") == "未登录\\\"x\\\\"
+}
+
+test "catalog is 86 plugins 25 builtin flat commands" {
+    let plugins = catalog()
+    assert plugins.len() == 86u64
+    assert catalog_builtin_count(plugins) == 25u64
+    // 86 命令 + help 别名 h
+    assert catalog_command_count(plugins) == 87u64
+    assert catalog_find_command(plugins, "ping") is .Some
+    assert catalog_find_command(plugins, "h") is .Some
+    assert catalog_find_command(plugins, "restart") is .Some
+    assert catalog_find_command(plugins, "reload") is .None
+    assert catalog_find_command(plugins, "quote") is .None
+    assert catalog_find_command(plugins, "nope") is .None
+    // builtin 在前（help/all、plugins 排序口径）
+    assert plugins[0].builtin
+    assert plugins[24].builtin
+    assert !plugins[25].builtin
+}
+
+test "config serialize preserves unknown fields and normalizes" {
+    let cfg = parse_config("{\"enabled\":true,\"ownerId\":424242,\"sessionSecret\":\"test-session-secret-0123456789abcdef\",\"publicBaseUrl\":\"https://panel.example.com:8443/\",\"botToken\":\" 123456:TEST-BOT-TOKEN-example \",\"bindPort\":99999,\"customField\":{\"x\":1},\"admins\":[{\"userId\":777,\"username\":\"a\"}]}")
+    let text = serialize_config(mut cfg, 1700000000000i64)
+    let back = parse_config(text)
+    assert back.enabled && back.owner_id == 424242i64
+    assert back.public_base_url == "https://panel.example.com:8443"
+    assert back.bot_token == "123456:TEST-BOT-TOKEN-example"
+    assert back.bind_port == 8787u64
+    assert back.updated_at == 1700000000000i64
+    assert text.contains("\"customField\":{\"x\":1}")
+    assert is_admin(back, 777i64)
+    // admins 增删后 raw 同步、旧条目保真
+    back.admin_entries.push(AdminEntry {
+        user_id: 888i64, username: "", note: "n", added_at: 5i64,
+        raw: "{\"userId\":888,\"addedAt\":5,\"note\":\"n\"}",
+    })
+    sync_admins_field(mut back)
+    let text2 = serialize_config(mut back, 1700000001000i64)
+    assert text2.contains("\"username\":\"a\"")
+    assert text2.contains("\"userId\":888")
+    assert is_admin(parse_config(text2), 888i64)
+}
+
+test "config view masks bot token and hides secrets" {
+    let cfg = parse_config("{\"enabled\":true,\"botToken\":\"123456:TEST-BOT-TOKEN-example\",\"sessionSecret\":\"test-session-secret-0123456789abcdef\",\"appTokenSecret\":\"test-app-secret\",\"tunnelKind\":\"fallback\",\"fallbackTunnelEnabled\":true,\"admins\":[{\"userId\":777}]}")
+    let view = config_view_json(cfg, true)
+    assert view.contains("\"botToken\":\"123456:")
+    assert !view.contains("TEST-BOT-TOKEN")
+    assert !view.contains("test-session-secret")
+    assert !view.contains("test-app-secret")
+    assert view.contains("\"adminCount\":2")
+    assert view.contains("\"tunnelKind\":\"fallback\"")
+    assert fallback_active(cfg)
+    let plain = parse_config("{\"enabled\":true}")
+    assert !fallback_active(plain)
+    assert config_view_json(plain, false).contains("\"tunnelKind\":null")
+    assert mask_token("") == "(未设置)"
+    assert mask_token("short") == "***"
+}
+
+test "rate limit prune count clear and ip key" {
+    let entries: Vec<str> = Vec.new()
+    entries.push("1.2.3.4\t1000")
+    entries.push("1.2.3.4\t2000")
+    entries.push("5.6.7.8\t2000")
+    entries.push("garbage")
+    let pruned = rate_prune(entries, 2000i64 + RATE_WINDOW_MS)
+    // 1000 已过期（<= now-window），2000 恰在界外保留? t > now-window
+    assert rate_fail_count(pruned, "1.2.3.4") == 0u64
+    let pruned2 = rate_prune(entries, 3000i64)
+    assert rate_fail_count(pruned2, "1.2.3.4") == 2u64
+    assert rate_fail_count(rate_clear_ip(pruned2, "1.2.3.4"), "1.2.3.4") == 0u64
+    assert rate_fail_count(rate_clear_ip(pruned2, "1.2.3.4"), "5.6.7.8") == 1u64
+    assert client_ip_key(.Some("9.9.9.9, 10.0.0.1")) == "9.9.9.9"
+    assert client_ip_key(.None) == "direct"
+    assert client_ip_key(.Some("  ")) == "direct"
+}
+
+test "log level redact query prefixes dangerous" {
+    assert log_level_of("2027 INFO ok") == "INFO"
+    assert log_level_of("x ERROR boom") == "ERROR"
+    assert log_level_of("warn low") == "WARN"
+    assert log_level_of("[DEBUG] d") == "DEBUG"
+    let secrets: Vec<str> = Vec.new()
+    secrets.push("test-app-secret-value")
+    let line = redact_log_line(
+        "INFO token 123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ1234 secret test-app-secret-value mg1.AAAA.BBBB Bearer abc.def 中文日志",
+        secrets)
+    assert !line.contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    assert !line.contains("test-app-secret-value")
+    assert line.contains("mg1.***")
+    assert line.contains("Bearer ***")
+    assert line.contains("123456:***")
+    assert line.contains("中文日志")
+    let pairs = query_pairs("limit=10&q=a+b%20c&limit=20&flag")
+    assert query_get(pairs, "limit") == .Some("10")
+    assert query_get(pairs, "q") == .Some("a b c")
+    assert query_get(pairs, "flag") == .Some("")
+    assert query_get(pairs, "missing") is .None
+    let prefs = parse_prefixes("\". /\"")
+    assert prefs.len() == 2u64 && prefs[0] == "." && prefs[1] == "/"
+    assert parse_prefixes(".,/").len() == 2u64
+    assert is_dangerous("restart", "")
+    assert is_dangerous("ping", "删除消息")
+    assert !is_dangerous("ping", "网络延迟测试")
+    assert valid_command_name("clean_member")
+    assert !valid_command_name("Clean")
+    assert !valid_command_name("")
+    assert !valid_command_name("a-b")
+    assert char_count("中文a") == 3u64
+}
+
+test "tpm state normalize legacy arrays and preserve fields" {
+    // 旧 .tpm 数组格式 + plugins 记录冲突：plugins 记录优先
+    let state = parse_tpm_state("{\"plugins\":{\"weather\":{\"state\":\"disabled\",\"version\":\"1.2.3\"},\"qr\":{\"state\":\"bogus\"}},\"installed\":[\"weather\",\"shift\"],\"enabled\":[\"weather\",\"keyword\"],\"sources\":[{\"id\":\"custom-x\",\"url\":\"https://example.com/plugins.json\"}],\"customTop\":{\"keep\":1}}")
+    assert recorded_state(state, "weather") == "disabled"
+    assert recorded_state(state, "qr") == "disabled"
+    assert recorded_state(state, "shift") == "disabled"
+    assert recorded_state(state, "keyword") == "enabled"
+    assert recorded_state(state, "nope") == ""
+    let text = serialize_tpm_state(state)
+    assert text.contains("\"customTop\":{\"keep\":1}")
+    assert text.contains("\"version\":\"1.2.3\"")
+    assert text.contains("\"installed\":[\"keyword\",\"qr\",\"shift\",\"weather\"]")
+    assert text.contains("\"enabled\":[\"keyword\"]")
+    assert text.contains("custom-x")
+    // 三态迁移保留附加字段
+    set_record_state(mut state, "weather", "uninstalled", 1700000000000i64)
+    assert recorded_state(state, "weather") == "uninstalled"
+    let text2 = serialize_tpm_state(state)
+    assert text2.contains("\"version\":\"1.2.3\"")
+    assert text2.contains("\"updatedAt\":1700000000000")
+    assert !text2.contains("\"installed\":[\"keyword\",\"qr\",\"shift\",\"weather\"]")
+    // 空/非法输入收敛为空状态
+    assert parse_tpm_state("").records.is_empty()
+    assert parse_tpm_state("not json").records.is_empty()
+    assert parse_tpm_state("[1,2]").records.is_empty()
+}
+
+test "tpm builtin cfg defaults core auto and toggle" {
+    let cfg = parse_builtin_cfg("{\"enabled\":[\"collectbot\"],\"disabled\":[\"bf\"],\"autoDefaultsMigrated\":true}")
+    assert builtin_enabled_cfg(cfg, "help")
+    assert builtin_enabled_cfg(cfg, "collectbot")
+    assert !builtin_enabled_cfg(cfg, "bf")
+    assert !builtin_enabled_cfg(cfg, "watchdog")
+    assert builtin_enabled_cfg(cfg, "ping")
+    assert !builtin_enabled_cfg(cfg, "weather")
+    // core 拒绝开关
+    assert !apply_builtin_toggle(mut cfg, "help", false)
+    assert builtin_enabled_cfg(cfg, "help")
+    // auto 类启用进 enabled 名单，停用移出
+    assert apply_builtin_toggle(mut cfg, "watchdog", true)
+    assert builtin_enabled_cfg(cfg, "watchdog")
+    assert apply_builtin_toggle(mut cfg, "watchdog", false)
+    assert !builtin_enabled_cfg(cfg, "watchdog")
+    // 普通内置停用进 disabled 名单，启用移出
+    assert apply_builtin_toggle(mut cfg, "ping", false)
+    assert !builtin_enabled_cfg(cfg, "ping")
+    assert apply_builtin_toggle(mut cfg, "ping", true)
+    assert builtin_enabled_cfg(cfg, "ping")
+    let text = serialize_builtin_cfg(cfg)
+    assert text.contains("\"autoDefaultsMigrated\":true")
+    assert text.contains("\"collectbot\"")
+    // builtin 表 25 与 catalog builtin 一致（sendlog 按 catalog 名）
+    assert builtin_infos().len() == 25u64
+    assert builtin_info_of("sendlog") is .Some
+    assert builtin_info_of("weather") is .None
+}
+
+test "tpm plugin status three states and high risk" {
+    let state = parse_tpm_state("{\"plugins\":{\"weather\":{\"state\":\"disabled\"},\"shift\":{\"state\":\"uninstalled\"}}}")
+    let cfg = parse_builtin_cfg("{\"enabled\":[],\"disabled\":[\"bf\"]}")
+    assert plugin_status(state, cfg, "weather") == "disabled"
+    assert plugin_status(state, cfg, "shift") == "remote"
+    assert plugin_status(state, cfg, "qr") == "installed"
+    assert plugin_status(state, cfg, "bf") == "disabled"
+    assert plugin_status(state, cfg, "help") == "installed"
+    assert plugin_status(state, cfg, "watchdog") == "disabled"
+    assert high_risk_names().len() == 16u64
+    assert is_high_risk("aban") && is_high_risk("exec") && is_high_risk("warp")
+    assert !is_high_risk("weather") && !is_high_risk("ping")
+}
+
+test "tpm source name traversal and https gate" {
+    assert valid_source_file_name("weather")
+    assert valid_source_file_name("clean_member-2")
+    assert !valid_source_file_name("../config")
+    assert !valid_source_file_name("..%2fconfig")
+    assert !valid_source_file_name("a/b")
+    assert !valid_source_file_name("a\\b")
+    assert !valid_source_file_name("a.ts")
+    assert !valid_source_file_name("")
+    assert valid_plugin_name("abc_1-x")
+    assert !valid_plugin_name("-abc")
+    assert !valid_plugin_name("")
+    assert https_ok("https://example.com/p.ts")
+    assert !https_ok("https://user@example.com/p.ts")
+    assert https_ok("http://127.0.0.1:18099/p.ts")
+    assert https_ok("http://localhost/p.ts")
+    assert !https_ok("http://example.com/p.ts")
+    assert !https_ok("file:///etc/passwd")
+    assert github_index_url("https://github.com/EAlyce/Musegram")
+        == "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins.json"
+    assert github_index_url("https://github.com/EAlyce/Musegram/blob/main/plugins/weather.ts")
+        == "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins/weather.ts"
+    assert github_index_url("https://example.com/plugins.json")
+        == "https://example.com/plugins.json"
+}
+
+test "tpm plugin source inspect pure logic" {
+    let src = "// @musegram-plugin-version: 1.2.3\nexport default class Weather extends Plugin {\n description: `天气插件\\n第二行`\n cmdHandlers = {\n  weather: async () => {},\n  async w2() {},\n }\n listenMessageHandler = async () => {}\n}\n"
+    assert is_plugin_source(src)
+    assert !is_plugin_source("export const x = 1")
+    assert parse_version_header(src) == "1.2.3"
+    assert parse_version_header("no header") == ""
+    assert cmp_version("1.2.3", "1.2.2") == 1i64
+    assert cmp_version("1.2.3", "1.2.3") == 0i64
+    assert cmp_version("1.2.3", "2.0.0") == -1i64
+    let cmds = extract_commands(src)
+    assert contains_str(cmds, "weather")
+    assert contains_str(cmds, "w2")
+    let kinds = classify_auto(src)
+    assert contains_str(kinds, "监听")
+    assert desc_from_source(src) == "天气插件"
+    let cron_src = "export default class A extends Plugin {\n cmdHandlers = { a: async () => {} }\n cronTasks = []\n}"
+    assert contains_str(classify_auto(cron_src), "定时")
+    let setup_src = "export default class A extends Plugin {\n cmdHandlers = { a: async () => {} }\n async setup() {}\n}"
+    assert contains_str(classify_auto(setup_src), "启动自动执行")
+    // listenMessageHandlerIgnoreEdited 不算监听
+    let ignore_src = "export default class A extends Plugin { cmdHandlers = { a: async () => {} } listenMessageHandlerIgnoreEdited = true }"
+    assert classify_auto(ignore_src).is_empty()
+}
+
+test "tpm manifest legacy flat and envelope with sha256" {
+    let entries: Vec<ManifestEntry> = Vec.new()
+    // legacy 扁平 map
+    assert parse_manifest_into(mut entries,
+        "{\"weather\":{\"url\":\"https://example.com/weather.ts\",\"version\":\"1.2.3\",\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"desc\":\"天气\"},\"bad\":{\"url\":\"http://example.com/bad.ts\"},\"../evil\":{\"url\":\"https://example.com/evil.ts\"}}",
+        "official", "官方源", false)
+    assert entries.len() == 1u64
+    assert entries[0].name == "weather"
+    assert entries[0].version == "1.2.3"
+    assert entries[0].sha256
+        == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    // 信封格式 + 第三方覆盖同名
+    assert parse_manifest_into(mut entries,
+        "{\"source\":{\"id\":\"tp\",\"name\":\"第三方\"},\"plugins\":[{\"name\":\"weather\",\"url\":\"https://example.com/w2.ts\",\"version\":\"2.0.0\"},{\"name\":\"qr\",\"url\":\"https://example.com/qr.ts\",\"sha256\":\"not-hex\"}]}",
+        "tp", "第三方", true)
+    assert entries.len() == 2u64
+    assert entries[0].url == "https://example.com/w2.ts"
+    assert entries[0].third_party
+    assert entries[1].sha256 == ""
+    assert manifest_plugin_count("{\"weather\":{\"url\":\"https://e.com/w.ts\"},\"qr\":{\"url\":\"https://e.com/q.ts\"}}") == 2u64
+    assert manifest_plugin_count("{\"plugins\":[{\"name\":\"a\"}]}") == 1u64
+    assert !parse_manifest_into(mut entries, "not json", "x", "x", false)
+}
+
+test "openlist path normalize traversal and trash dir" {
+    assert ol_normalize_path("/") == "/"
+    assert ol_normalize_path("") == "/"
+    assert ol_normalize_path("/a//b/./c/../d/") == "/a/b/c/d"
+    assert ol_normalize_path("../../etc/passwd") == "/etc/passwd"
+    assert ol_normalize_path("/mount/.musegram-trash/x") == "/mount/.musegram-trash/x"
+    assert ol_parent("/a/b/c") == "/a/b"
+    assert ol_parent("/a") == "/"
+    assert ol_parent("/") == "/"
+    assert ol_basename("/a/b.txt") == "b.txt"
+    assert ol_join("/", "x") == "/x"
+    assert ol_join("/a", "x") == "/a/x"
+    assert ol_valid_segment("a.txt")
+    assert !ol_valid_segment("")
+    assert !ol_valid_segment("a/b")
+    assert !ol_valid_segment("..")
+    assert !ol_valid_segment(".musegram-trash")
+    assert ol_trash_dir_for("/mount/dir/f.txt") == "/mount/.musegram-trash"
+    assert ol_trash_dir_for("/f.txt") == "/f.txt/.musegram-trash"
+    assert ol_trash_dir_for("/") == "/.musegram-trash"
+    // 500 字符截断
+    let long = "/"
+    for _i in 0..600u64 { long.push("a") }
+    assert ol_normalize_path(long).len() == 500u64
+}
+
+test "openlist sign vector and gate bypass" {
+    // 向量由 Python hmac 独立生成：secret test-session-secret-0123456789abcdef，
+    // msg "openlist-download\n/a/b c.txt\n/x.zip\n1700003600000"
+    let paths: Vec<str> = Vec.new()
+    paths.push("/a/b c.txt")
+    paths.push("/x.zip")
+    let sig = ol_sign("test-session-secret-0123456789abcdef", "download",
+                      paths, 1700003600000i64)
+    assert sig == "bd725fe1e56b15a54c867df6db45d0e93ab171fb981d00ba34dbd63623dd9eec"
+    let url = ol_signed_url("test-session-secret-0123456789abcdef",
+                            "download", paths, 1700003600000i64)
+    assert url == "/api/openlist/download?path=%2Fa%2Fb%20c.txt&path=%2Fx.zip&exp=1700003600000&sig=bd725fe1e56b15a54c867df6db45d0e93ab171fb981d00ba34dbd63623dd9eec"
+    let query = query_pairs("path=%2Fa%2Fb%20c.txt&path=%2Fx.zip&exp=1700003600000&sig=bd725fe1e56b15a54c867df6db45d0e93ab171fb981d00ba34dbd63623dd9eec")
+    assert ol_gate_bypass("test-session-secret-0123456789abcdef",
+                          "/api/openlist/download", query, 1700000000000i64)
+    // 过期与篡改不放行
+    assert !ol_gate_bypass("test-session-secret-0123456789abcdef",
+                           "/api/openlist/download", query, 1700003600000i64)
+    let bad = query_pairs("path=%2Fa%2Fb%20c.txt&path=%2Fy.zip&exp=1700003600000&sig=bd725fe1e56b15a54c867df6db45d0e93ab171fb981d00ba34dbd63623dd9eec")
+    assert !ol_gate_bypass("test-session-secret-0123456789abcdef",
+                           "/api/openlist/download", bad, 1700000000000i64)
+    // 缺 path 放行到 handler 回 400；无签名不放行
+    assert ol_gate_bypass("s", "/api/openlist/download", query_pairs(""), 0i64)
+    assert ol_gate_bypass("s", "/api/openlist/preview", query_pairs(""), 0i64)
+    assert !ol_gate_bypass("s", "/api/openlist/preview",
+                           query_pairs("path=%2Fa.txt"), 0i64)
+    assert ol_url_encode("/a b/中文.txt") == "%2Fa%20b%2F%E4%B8%AD%E6%96%87.txt"
+    assert ol_url_encode("a-_.~z09") == "a-_.~z09"
+}
+
+test "openlist config defaults and clamps" {
+    let empty = ol_parse_config("")
+    assert empty.connection_mode == "auto"
+    assert empty.default_path == "/"
+    assert empty.trash_enabled
+    assert empty.trash_retention_days == 30i64
+    assert empty.timeout_sec == 120i64
+    let cfg = ol_parse_config("{\"connectionMode\":\"manual\",\"baseUrl\":\"http://127.0.0.1:5244/\",\"token\":\"t\",\"defaultPath\":\"/mount\",\"trashEnabled\":false,\"trashRetentionDays\":9999,\"timeoutSec\":1}")
+    assert cfg.connection_mode == "manual"
+    assert cfg.base_url == "http://127.0.0.1:5244/"
+    assert cfg.token == "t"
+    assert cfg.default_path == "/mount"
+    assert !cfg.trash_enabled
+    assert cfg.trash_retention_days == 365i64
+    assert cfg.timeout_sec == 5i64
+    let low = ol_parse_config("{\"trashRetentionDays\":0,\"timeoutSec\":99999}")
+    assert low.trash_retention_days == 1i64
+    assert low.timeout_sec == 3600i64
+}
+
+test "openlist crc32 zip structure and mime" {
+    assert ol_crc32(std.bytes.of_str("123456789")) == 3421780262u32
+    assert ol_crc32(b"") == 0u32
+    let entries: Vec<OlZipEntry> = Vec.new()
+    entries.push(OlZipEntry {
+        name: "dir/hello.txt",
+        data: std.bytes.of_str("hello hello hello hello"),
+    })
+    entries.push(OlZipEntry { name: "empty.bin", data: Vec.new() })
+    let zip = ol_zip_build(entries)
+    // 本地头签名 PK\003\004 与中央目录/结束签名
+    assert zip[0] == 80u8 && zip[1] == 75u8 && zip[2] == 3u8 && zip[3] == 4u8
+    let tail = zip.len() - 22u64
+    assert zip[tail] == 80u8 && zip[tail + 1u64] == 75u8
+    assert zip[tail + 2u64] == 5u8 && zip[tail + 3u64] == 6u8
+    // 结束记录条目数 = 2
+    assert zip[tail + 8u64] == 2u8 && zip[tail + 10u64] == 2u8
+    // deflate 数据可 inflate_raw 还原（本地头 30 + 名 13）
+    let comp_len = zip[18].to_u64() + zip[19].to_u64() * 256u64
+    let comp: Vec<u8> = Vec.new()
+    for i in 0..comp_len { comp.push(zip[43u64 + i]) }
+    let back: Option<Vec<u8>> = try std.compress.deflate.inflate_raw(comp, 1024u64)
+    assert back is .Some
+    let plain: Option<str> = try std.text.from_utf8_slice(back ?? Vec.new())
+    assert (plain ?? "") == "hello hello hello hello"
+    assert ol_mime_of("a.PNG") == "image/png"
+    assert ol_mime_of("a.mp4") == "video/mp4"
+    assert ol_mime_of("a.unknown") == "application/octet-stream"
+    assert ol_mime_of("noext") == "application/octet-stream"
+}
+
+test "openlist trash remaining days and uuid shape" {
+    assert ol_remaining_days(1700000000000i64, 1700000000000i64) == 0i64
+    assert ol_remaining_days(1700000000001i64, 1700000000000i64) == 1i64
+    assert ol_remaining_days(1700000000000i64 + 30i64 * 86400000i64,
+                             1700000000000i64) == 30i64
+    let rand16: Vec<u8> = Vec.new()
+    for i in 0..16u64 { rand16.push(i.to_u8()) }
+    let id = ol_uuid_from(rand16)
+    assert id.len() == 36u64
+    assert id[14u64..15u64] == "4"
+    assert id[8u64..9u64] == "-" && id[13u64..14u64] == "-"
+    assert id[18u64..19u64] == "-" && id[23u64..24u64] == "-"
+}
+
+test "openlist sqlite token parse and columns" {
+    // fixture: python sqlite3 生成（page_size=512，x_setting_items 两行，
+    // token=ol-admin-token），base64 内嵌，独立于 Blood 解析器
+    let fixture = "U1FMaXRlIGZvcm1hdCAzAAIAAQEAQCAgAAAAAwAAAAIAAAAAAAAAAAAAAAIAAAAEAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAC52iQ0AAAABAXoAAXoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgQMBBxcrKwGBPXRhYmxleF9zZXR0aW5nX2l0ZW1zeF9zZXR0aW5nX2l0ZW1zAkNSRUFURSBUQUJMRSB4X3NldHRpbmdfaXRlbXMgKGlkIElOVEVHRVIgUFJJTUFSWSBLRVksIGtleSBURVhULCB2YWx1ZSBURVhULCByZW1hcmsgVEVYVCkNAAAAAgHUAAHuAdQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAYAgUAFykNdG9rZW5vbC1hZG1pbi10b2tlbhABBQAhDw1zaXRlX3RpdGxleA"
+    let data = b64u_decode(fixture) ?? Vec.new()
+    assert ol_sqlite_setting_token(data, "x_setting_items") == "ol-admin-token"
+    assert ol_sqlite_setting_token(data, "other_table") == ""
+    assert ol_sqlite_setting_token(b"not a database", "x_setting_items") == ""
+    let cols = ol_sql_columns("CREATE TABLE `x_setting_items` (`id` integer PRIMARY KEY AUTOINCREMENT,`key` text,`value` text,PRIMARY KEY (`id`))")
+    assert cols.len() == 3u64 && cols[1] == "key" && cols[2] == "value"
+}
+
+test "d6 schemas 27 adapters 14 mapping" {
+    assert panel_schemas().len() == 27u64
+    let mapped: u64 = 0u64
+    for id in panel_adapters() {
+        assert adapter_target(id) is .Some
+        mapped = mapped + 1u64
+        assert panel_schema_of(id) is .Some
+    }
+    assert mapped == 14u64
+    let aban = adapter_target("aban") ?? ("", "")
+    assert aban.0 == "assets/aban/aban_cache.json"
+    assert aban.1 == "panel_config"
+    let music = adapter_target("music") ?? ("", "")
+    assert music.0 == "assets/music/music_config.json" && music.1 == ""
+    let pm = adapter_target("pmcaptcha") ?? ("", "")
+    assert pm.0 == "assets/pmcaptcha/pmcaptcha_config.json"
+    assert adapter_target("speedtest") is .None
+    assert store_jsonl_rel("assets/git/config.json")
+        == "assets/git/config.jsonl"
+    assert store_jsonl_rel("assets/x/data.jsonl") == "assets/x/data.jsonl"
+}
+
+test "d6 clean patch mask clamp select list truncate" {
+    let schema = parse_schema("[{\"key\":\"port\",\"label\":\"p\",\"type\":\"number\",\"min\":1,\"max\":65535,\"step\":1},{\"key\":\"on\",\"label\":\"o\",\"type\":\"boolean\"},{\"key\":\"mode\",\"label\":\"m\",\"type\":\"select\",\"options\":[{\"value\":\"auto\",\"label\":\"a\"},{\"value\":\"manual\",\"label\":\"m\"}]},{\"key\":\"tags\",\"label\":\"t\",\"type\":\"tag-list\"},{\"key\":\"name\",\"label\":\"n\",\"type\":\"string\"},{\"key\":\"tok\",\"label\":\"t\",\"type\":\"password\",\"secret\":true},{\"key\":\"st\",\"label\":\"s\",\"type\":\"status\"}]")
+    let body = jparse("{\"port\":99999.6,\"on\":\"true\",\"mode\":\"bogus\",\"tags\":\"a, b\\nc\",\"name\":\"abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz\",\"tok\":\"••••••••\",\"st\":\"x\",\"unknown\":42}")
+    let patch = clean_patch(schema, body)
+    assert fields_i64(patch, "port", 0i64) == 65535i64
+    assert fields_bool(patch, "on", false)
+    assert fields_str(patch, "mode") == "auto"
+    assert field_get_raw(patch, "tags") == .Some("[\"a\",\"b\",\"c\"]")
+    assert char_count(fields_str(patch, "name")) == 78u64
+    assert field_get_raw(patch, "tok") is .None
+    assert field_get_raw(patch, "st") is .None
+    assert fields_i64(patch, "unknown", 0i64) == 42i64
+    // 数值字符串与步进取整、布尔 1、select 合法值
+    let patch2 = clean_patch(schema,
+        jparse("{\"port\":\"18787.4\",\"on\":1,\"mode\":\"manual\"}"))
+    assert fields_i64(patch2, "port", 0i64) == 18787i64
+    assert fields_bool(patch2, "on", false)
+    assert fields_str(patch2, "mode") == "manual"
+    let short_schema = parse_schema("[{\"key\":\"s\",\"label\":\"s\",\"type\":\"string\",\"maxLength\":5}]")
+    let short_patch = clean_patch(short_schema,
+        jparse("{\"s\":\"abcdefgh\"}"))
+    assert fields_str(short_patch, "s") == "abcde"
+    assert truncate_chars("aébcdef", 3u64) == "aéb"
+    assert truncate_chars("abc", 0u64) == ""
+}
+
+test "d6 mask secret values and alias shapes" {
+    let schema = parse_schema("[{\"key\":\"token\",\"label\":\"t\",\"type\":\"password\"},{\"key\":\"name\",\"label\":\"n\",\"type\":\"string\"}]")
+    let values: Vec<CfgField> = Vec.new()
+    field_set_str(mut values, "token", "ghp_example_secret")
+    field_set_str(mut values, "name", "visible")
+    field_set_str(mut values, "api_key", "sk-example")
+    field_set_str(mut values, "empty_token", "")
+    mask_secret_values(schema, mut values)
+    assert fields_str(values, "token") == MASK
+    assert fields_str(values, "api_key") == MASK
+    assert fields_str(values, "name") == "visible"
+    let arr = parse_alias_entries(jfields(jparse(
+        "{\"aliases\":[{\"original\":\"a\",\"final\":\"ping\"}]}")))
+    assert fields_str(arr, "a") == "ping"
+    let map = parse_alias_entries(jfields(jparse(
+        "{\"aliases\":{\"b\":\"help\"}}")))
+    assert fields_str(map, "b") == "help"
+    let flat = parse_alias_entries(jfields(jparse("{\"c\":\"status\"}")))
+    assert fields_str(flat, "c") == "status"
+}
+
+test "d5 tools pure logic gates ids danger" {
+    assert valid_result_id("abc-123_X")
+    assert !valid_result_id("")
+    assert !valid_result_id("../etc")
+    assert !valid_result_id("a/b")
+    assert result_display_name("abc123__report final.txt")
+        == "report final.txt"
+    assert result_display_name("no-separator") == "file"
+    assert valid_chat_id("-1001234567890")
+    assert !valid_chat_id("12345")
+    assert !valid_chat_id("-100")
+    assert !valid_chat_id("-100abc")
+    assert tool_args_dangerous("ssh", "restart")
+    assert tool_args_dangerous("ssh", "keys clear confirm")
+    assert tool_args_dangerous("sub", "clean confirm")
+    assert tool_args_dangerous("speedtest", "fix")
+    assert !tool_args_dangerous("ssh", "info")
+    assert !tool_args_dangerous("sub", "backup")
+    assert !tool_args_dangerous("speedtest", "best")
+    // 签名链向量由 Python hmac 独立生成
+    let url = signed_result_url("test-session-secret-0123456789abcdef",
+        "abc123", 1700000000000i64)
+    assert url == "/api/tools/files/download?id=abc123&exp=1700001800000&sig=aea9dda5bf04bdad268d5243332864646173c096b32b6074f22a92b1b4cbcc4b"
+}
+
+test "d5 sub tgz validate and entities filter" {
+    let listing = "sub-store-data/\nsub-store-data/config.json\n"
+    let verbose = "drwxr-xr-x user/group 0 2027-01-01 00:00 sub-store-data/\n-rw-r--r-- user/group 12 2027-01-01 00:00 sub-store-data/config.json\n"
+    assert sub_tgz_validate(listing, verbose) == ""
+    assert sub_tgz_validate("evil/config.json\n",
+        "-rw-r--r-- u/g 1 2027-01-01 00:00 evil/config.json\n") != ""
+    assert sub_tgz_validate("sub-store-data/../evil\n",
+        "-rw-r--r-- u/g 1 2027-01-01 00:00 x\n") != ""
+    assert sub_tgz_validate("sub-store-data/link\n",
+        "lrwxrwxrwx u/g 0 2027-01-01 00:00 sub-store-data/link -> /etc\n") != ""
+    assert sub_tgz_validate("", "") != ""
+    let items = "[{\"value\":1,\"label\":\"u\",\"kind\":\"user\"},{\"value\":-1001,\"label\":\"g\",\"kind\":\"channel\"},{\"value\":-2,\"label\":\"c\",\"kind\":\"chat\"}]"
+    assert entities_filter(items, "users").contains("\"value\":1")
+    assert !entities_filter(items, "users").contains("-1001")
+    assert entities_filter(items, "groups").contains("-1001")
+    assert entities_filter(items, "channels").contains("-1001")
+    assert !entities_filter(items, "channels").contains("\"value\":-2")
+    assert entities_filter(items, "").contains("\"value\":-2")
+}
+
+test "frontend gzip and rendered index" {
+    let gz = gzip_bytes(std.bytes.of_str("hello hello hello hello"))
+    assert gz[0] == 31u8 && gz[1] == 139u8 && gz[2] == 8u8
+    let comp: Vec<u8> = Vec.new()
+    for i in 10u64..(gz.len() - 8u64) { comp.push(gz[i]) }
+    let back: Option<Vec<u8>> = try std.compress.deflate.inflate_raw(comp, 1024u64)
+    let plain: Option<str> = try std.text.from_utf8_slice(back ?? Vec.new())
+    assert (plain ?? "") == "hello hello hello hello"
+    let html = rendered_index_text(
+        "<head></head><link href=\"./styles.css?v=__MG_SHELL__\"><script src=\"./app.js?v=__MG_SHELL__\"></script>",
+        "0.2.0",
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210")
+    assert html.contains("app.js?v=0.2.0-0123456789ab")
+    assert html.contains("styles.css?v=0.2.0-fedcba987654")
+    assert html.contains("mg-shell")
+    assert static_mime("app.js").contains("javascript")
+    assert static_mime("logo-circle.png") == "image/png"
+}

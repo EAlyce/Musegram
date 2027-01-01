@@ -1,0 +1,130 @@
+namespace musegram.core
+
+test "catalog has 86 plugins 25 builtin 61 official" {
+    let built = build_registry()
+    assert built.1 == ""
+    let counts = registry_counts(built.0)
+    assert counts.0 == 25u64
+    assert counts.1 == 61u64
+    assert built.0.plugins.len() == 86u64
+    let with_handler: u64 = 0u64
+    for i in 0..built.0.plugins.len() {
+        if !built.0.plugins[i].handler.is_empty() {
+            with_handler = with_handler + 1u64
+        }
+    }
+    assert with_handler == 86u64
+    assert counts.2 == 143u64
+}
+
+test "deleted plugins are rejected" {
+    let r = registry_new()
+    let err1 = registry_register(mut r, PluginDef {
+        name: "quote",
+        commands: [CommandDef { name: "quote" }],
+    })
+    assert !err1.is_empty()
+    let err2 = registry_register(mut r, PluginDef {
+        name: "ai",
+        commands: [CommandDef { name: "ai" }],
+    })
+    assert !err2.is_empty()
+    assert deleted_plugin_names().len() == 59u64
+    assert r.plugins.len() == 0u64
+}
+
+test "duplicate command alias and restart alias rejected" {
+    let r = registry_new()
+    assert registry_register(mut r, PluginDef {
+        name: "one",
+        commands: [CommandDef { name: "go", alias: "g" }],
+    }) == ""
+    assert registry_register(mut r, PluginDef {
+        name: "two",
+        commands: [CommandDef { name: "go" }],
+    }) != ""
+    assert registry_register(mut r, PluginDef {
+        name: "three",
+        commands: [CommandDef { name: "run", alias: "g" }],
+    }) != ""
+    assert registry_register(mut r, PluginDef {
+        name: "reload2",
+        commands: [CommandDef { name: "restart", alias: "rs" }],
+    }) != ""
+    assert r.plugins.len() == 1u64
+}
+
+test "default states core auto official" {
+    let built = build_registry()
+    let r = built.0
+    assert registry_state_of(r, "ping") == .Some(PluginState.Enabled)
+    assert registry_state_of(r, "reload") == .Some(PluginState.Enabled)
+    assert registry_state_of(r, "pmcaptcha") == .Some(PluginState.Disabled)
+    assert registry_state_of(r, "autodel") == .Some(PluginState.Disabled)
+    assert registry_state_of(r, "collectbot") == .Some(PluginState.Disabled)
+    assert registry_state_of(r, "weather") == .Some(PluginState.Enabled)
+    assert registry_state_of(r, "tpm") == .Some(PluginState.Enabled)
+}
+
+test "core cannot disable builtin cannot uninstall" {
+    let built = build_registry()
+    let r = built.0
+    assert registry_set_state(mut r, "ping", PluginState.Disabled) != ""
+    assert registry_set_state(mut r, "tpm", PluginState.Uninstalled) != ""
+    assert registry_set_state(mut r, "weather", PluginState.Uninstalled) == ""
+    assert registry_state_of(r, "weather") == .Some(PluginState.Uninstalled)
+    assert registry_set_state(mut r, "weather", PluginState.Disabled) == ""
+    assert registry_state_of(r, "weather") == .Some(PluginState.Disabled)
+    assert registry_set_state(mut r, "nope", PluginState.Disabled) != ""
+}
+
+test "alias resolves to canonical command" {
+    let built = build_registry()
+    let resolved = registry_resolve(built.0, "h")
+    assert resolved is .Some(_)
+    let pair = resolved ?? (0u64, "")
+    assert pair.1 == "help"
+    assert built.0.plugins[pair.0].name == "help"
+    assert registry_resolve(built.0, "reload").is_none()
+    assert registry_resolve(built.0, "restart") is .Some(_)
+}
+
+test "state persistence preserves production tpm fields" {
+    let built = build_registry()
+    let r = built.0
+    assert registry_set_state(mut r, "weather", PluginState.Disabled) == ""
+    // Production-shaped tpm object with catalog metadata to preserve.
+    let existing = obj_parse("{\"weather\":{\"desc\":\"天气\",\"url\":\"https://example.invalid/weather\",\"_updatedAt\":123}}") ?? obj_empty()
+    registry_states_into_obj(r, mut existing)
+    let weather = obj_get(existing, "weather") ?? v_null()
+    let inner = obj_from_value(weather) ?? obj_empty()
+    assert obj_get_str(inner, "state", "") == "disabled"
+    assert obj_get_str(inner, "desc", "") == "天气"
+    assert obj_get_str(inner, "url", "") == "https://example.invalid/weather"
+    assert obj_get_u64(inner, "_updatedAt", 0u64) == 123u64
+    // Round trip back into a fresh registry.
+    let built2 = build_registry()
+    let r2 = built2.0
+    registry_states_from_obj(mut r2, existing)
+    assert registry_state_of(r2, "weather") == .Some(PluginState.Disabled)
+    assert registry_state_of(r2, "ping") == .Some(PluginState.Enabled)
+}
+
+test "legacy state shapes understood" {
+    let built = build_registry()
+    let r = built.0
+    let legacy = obj_parse("{\"weather\":{\"enabled\":false},\"gif\":{\"installed\":false},\"qr\":{\"enabled\":true}}") ?? obj_empty()
+    registry_states_from_obj(mut r, legacy)
+    assert registry_state_of(r, "weather") == .Some(PluginState.Disabled)
+    assert registry_state_of(r, "gif") == .Some(PluginState.Uninstalled)
+    assert registry_state_of(r, "qr") == .Some(PluginState.Enabled)
+}
+
+test "builtin config shape understood" {
+    let built = build_registry()
+    let r = built.0
+    let cfg = obj_parse("{\"disabled\":[\"theme\"],\"enabled\":[\"collectbot\"],\"autoDefaultsMigrated\":true}") ?? obj_empty()
+    registry_states_from_builtin_config(mut r, cfg)
+    assert registry_state_of(r, "theme") == .Some(PluginState.Disabled)
+    assert registry_state_of(r, "collectbot") == .Some(PluginState.Enabled)
+}

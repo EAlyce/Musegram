@@ -1,0 +1,202 @@
+namespace panel
+
+// 前端迁入：现有前端（app.js 6028 行 / styles.css 1111 行 /
+// index.html 205 行 / sw.js 88 行 + logo-circle.png）原样存放在
+// webapp/（与 /root/musegram-build-1.1.1/assets/panel/webapp
+// sha256 一致），Blood 无 embed 面，运行时从磁盘静态服务：
+// PANEL_WEBAPP_DIR 覆盖，其次 $PANEL_ROOT/assets/panel/webapp
+// （生产布局），再其次 ./webapp、src/panel/webapp（开发布局）。
+// 语义同 Rust static_response/fallback_handler/app_manifest：
+// ETag=sha256、If-None-Match 304、gzip（text/javascript 且 >1024）、
+// index 注入版本哈希（app.js/styles.css?v={VERSION}-{sha12} +
+// mg-shell meta，VERSION 单一来源在 main.blood）、SPA fallback、
+// app-manifest.json 版本 + 文件 sha256 清单。
+
+priv fn webapp_dir(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let override = std.sys.Env.var("PANEL_WEBAPP_DIR") ?? ""
+    if !override.is_empty() { return override }
+    let prod = "${root}/assets/panel/webapp"
+    if file_exists("${prod}/index.html") { return prod }
+    if file_exists("webapp/index.html") { return "webapp" }
+    if file_exists("src/panel/webapp/index.html") {
+        return "src/panel/webapp"
+    }
+    prod
+}
+
+priv fn webapp_bytes(root: str, name: str) -> Option<Vec<u8>>
+    needs { std.sys.Fs, std.sys.Env }
+{
+    let r: Option<Vec<u8>> = try std.sys.Fs.read(
+        "${webapp_dir(root)}/${name}")
+    r
+}
+
+priv fn bytes_to_text(data: [u8]) -> str {
+    let r: Option<str> = try std.text.from_utf8_slice(data)
+    r ?? ""
+}
+
+pub fn rendered_index_text(index: str, version: str,
+                           app_sha: str, css_sha: str) -> str {
+    let html = str_replace_all(index, "app.js?v=__MG_SHELL__",
+        "app.js?v=${version}-${app_sha[0u64..12u64]}")
+    html = str_replace_all(html, "styles.css?v=__MG_SHELL__",
+        "styles.css?v=${version}-${css_sha[0u64..12u64]}")
+    let meta = "<meta name=\"mg-shell\" content=\"${version}|${app_sha}|${css_sha}\">"
+    let at: Option<u64> = try html.find("</head>")
+    if at is .Some(pos) {
+        return "${html[0u64..pos]}${meta}${html[pos..html.len()]}"
+    }
+    "${meta}${html}"
+}
+
+priv fn rendered_index(root: str, version: str) -> Option<Vec<u8>>
+    needs { std.sys.Fs, std.sys.Env }
+{
+    let index = webapp_bytes(root, "index.html")
+    if index is .None { return .None }
+    let app_js = webapp_bytes(root, "app.js") ?? Vec.new()
+    let styles = webapp_bytes(root, "styles.css") ?? Vec.new()
+    let app_sha = hex_encode(sha256_of(app_js))
+    let css_sha = hex_encode(sha256_of(styles))
+    let html = rendered_index_text(bytes_to_text(index ?? Vec.new()),
+        version, app_sha, css_sha)
+    let out: Vec<u8> = Vec.new()
+    for i in 0..html.len() { out.push(html.byte(i)) }
+    .Some(out)
+}
+
+pub fn gzip_bytes(data: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(31u8)
+    out.push_byte(139u8)
+    out.push_byte(8u8)
+    out.push_byte(0u8)
+    out.push_u32_le(0u32)
+    out.push_byte(0u8)
+    out.push_byte(255u8)
+    out.push_bytes(std.compress.deflate.deflate_level(data, 6u8))
+    out.push_u32_le(ol_crc32(data))
+    out.push_u32_le(data.len().to_u32())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn static_mime(name: str) -> str {
+    if name.ends_with(".html") { return "text/html; charset=utf-8" }
+    if name.ends_with(".css") { return "text/css; charset=utf-8" }
+    if name.ends_with(".js") {
+        return "application/javascript; charset=utf-8"
+    }
+    if name.ends_with(".json") { return "application/json" }
+    if name.ends_with(".png") { return "image/png" }
+    if name.ends_with(".svg") { return "image/svg+xml" }
+    if name.ends_with(".ico") { return "image/x-icon" }
+    if name.ends_with(".txt") { return "text/plain; charset=utf-8" }
+    "application/octet-stream"
+}
+
+priv fn static_response(accept_encoding: str, if_none_match: str,
+                        move bytes: Vec<u8>, mime: str, cache: str)
+    -> http.Response
+{
+    let etag = "\"${hex_encode(sha256_of(bytes))}\""
+    if if_none_match == etag {
+        return http.Response.empty(304u16)
+            .with_header("ETag", etag)
+            .with_header("Cache-Control", cache.clone())
+    }
+    let compressible = mime.starts_with("text/")
+        || mime.contains("javascript")
+    let gzipped = compressible && bytes.len() > 1024u64
+        && accept_encoding.contains("gzip")
+    let body = if gzipped { gzip_bytes(bytes) } else { bytes }
+    let resp = http.Response.bytes(200u16, move body)
+        .with_content_type(mime)
+        .with_header("Cache-Control", cache.clone())
+        .with_header("ETag", etag)
+    if gzipped {
+        resp = resp.with_header("Content-Encoding", "gzip")
+    }
+    resp
+}
+
+priv fn app_manifest(root: str, version: str, accept_encoding: str,
+                      if_none_match: str) -> http.Response
+    needs { std.sys.Fs, std.sys.Env }
+{
+    let files = "["
+    let count: u64 = 0u64
+    let index = rendered_index(root, version)
+    if index is .Some(bytes) {
+        files.push("{\"path\":\"/index.html\",\"size\":${bytes.len()},\"sha256\":\"${hex_encode(sha256_of(bytes))}\"}")
+        count = count + 1u64
+    }
+    for name in ["app.js", "styles.css", "logo-circle.png"] {
+        let bytes = webapp_bytes(root, name) ?? Vec.new()
+        if count > 0u64 { files.push(",") }
+        count = count + 1u64
+        files.push("{\"path\":\"/${name}\",\"size\":${bytes.len()},\"sha256\":\"${hex_encode(sha256_of(bytes))}\"}")
+    }
+    files.push("]")
+    let body_text = "{\"version\":${quoted(version)},\"files\":${files}}"
+    let body: Vec<u8> = Vec.new()
+    for i in 0..body_text.len() { body.push(body_text.byte(i)) }
+    static_response(accept_encoding, if_none_match, move body,
+        "application/json", "no-cache, must-revalidate")
+}
+
+// 非 API 路径静态服务 + SPA fallback（同 Rust fallback_handler）。
+pub fn static_handle(root: str, version: str, path: str,
+                      accept_encoding: str, if_none_match: str)
+    -> http.Response
+    needs { std.sys.Fs, std.sys.Env }
+{
+    if path == "/app-manifest.json" {
+        return app_manifest(root, version, accept_encoding, if_none_match)
+    }
+    if path == "/logo.png" || path == "/logo-circle.png" {
+        let logo = webapp_bytes(root, "logo-circle.png")
+        if logo is .Some(bytes) {
+            return static_response(accept_encoding, if_none_match,
+                move bytes, "image/png", "public, max-age=3600")
+        }
+    }
+    if path == "/" || path == "/index.html" {
+        let index = rendered_index(root, version)
+        if index is .Some(bytes) {
+            return static_response(accept_encoding, if_none_match,
+                move bytes, "text/html; charset=utf-8", "no-store")
+        }
+        return http.Response.text(200u16, placeholder_index())
+            .with_content_type("text/html; charset=utf-8")
+            .with_header("Cache-Control", "no-store")
+    }
+    let rel = if path.starts_with("/") {
+        path[1u64..path.len()].clone()
+    } else {
+        path.clone()
+    }
+    let traversal = false
+    for seg in rel.split("/") {
+        if seg == ".." { traversal = true }
+    }
+    if !traversal && !rel.is_empty() {
+        let bytes = webapp_bytes(root, rel)
+        if bytes is .Some(data) {
+            let cache = if rel == "sw.js" { "no-store" }
+                else { "no-cache, must-revalidate" }
+            return static_response(accept_encoding, if_none_match,
+                move data, static_mime(rel), cache)
+        }
+    }
+    // SPA fallback
+    let index = rendered_index(root, version)
+    if index is .Some(bytes) {
+        return static_response(accept_encoding, if_none_match,
+            move bytes, "text/html; charset=utf-8", "no-store")
+    }
+    http.Response.text(200u16, placeholder_index())
+        .with_content_type("text/html; charset=utf-8")
+        .with_header("Cache-Control", "no-store")
+}

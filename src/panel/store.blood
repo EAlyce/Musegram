@@ -1,0 +1,367 @@
+namespace panel
+
+// D6 Store：与现行 Rust store.rs 同语义的 JSON 文档存储。
+// 路径映射：assets/x/config.json -> 实际文件 config.jsonl；读取先
+// .jsonl（首行快照 + 后续行浅合并），缺失时回退读 .json；写回单行
+// 快照到 .jsonl（原子写 + 0600，比现行更严，secret 文件受益）。
+// 字段以有序 CfgField（key + raw JSON）表示，未知字段保真。
+
+pub const MASK: str = "••••••••"
+
+pub fn store_jsonl_rel(rel: str) -> str {
+    if rel.ends_with(".json") {
+        return "${rel[0u64..(rel.len() - 5u64)]}.jsonl"
+    }
+    rel.clone()
+}
+
+// 读取 Store 文档为有序字段表；非对象/缺失返回空表（同 Rust get 默认 {}）。
+pub fn store_read_fields(root: str, rel: str) -> Vec<CfgField>
+    needs { std.sys.Fs }
+{
+    let jsonl_path = "${root}/${store_jsonl_rel(rel)}"
+    let text = read_or_empty(jsonl_path)
+    let fields: Vec<CfgField> = Vec.new()
+    if !text.trim().is_empty() {
+        for line in text.split("\n") {
+            if line.trim().is_empty() { continue }
+            let v = jparse(line)
+            if v is .Object {
+                for f in jfields(v) {
+                    field_set_raw(mut fields, f.key, f.raw)
+                }
+            }
+        }
+        return fields
+    }
+    let v = jparse(read_or_empty("${root}/${rel}"))
+    if v is .Object { return jfields(v) }
+    fields
+}
+
+// 写回 .jsonl 单行快照。mirror_json 为真时同步一份 .json（供 D3/D4
+// 既有 .json 读取面保持一致：builtin/tpm/openlist；生产 Rust 只写
+// .jsonl，.json 仅作回退读取源，镜像不改变生产语义）。
+pub fn store_write_fields(root: str, rel: str, fields: Vec<CfgField>,
+                          mirror_json: bool) -> bool
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let text = "${fields_json(fields)}\n"
+    if !save_text_atomic_tpm("${root}/${store_jsonl_rel(rel)}", text) {
+        return false
+    }
+    if mirror_json && store_jsonl_rel(rel) != rel {
+        let _ = save_text_atomic_tpm("${root}/${rel}", text)
+    }
+    true
+}
+
+// 读-改-写：patch 字段逐个 set，remove_keys 删除；返回是否落盘成功。
+pub fn store_patch_fields(root: str, rel: str, patch: Vec<CfgField>,
+                          remove_keys: Vec<str>, mirror_json: bool) -> bool
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let fields = store_read_fields(root, rel)
+    for f in patch {
+        field_set_raw(mut fields, f.key, f.raw)
+    }
+    for key in remove_keys {
+        let kept: Vec<CfgField> = Vec.new()
+        for f in fields {
+            if f.key != key {
+                kept.push(CfgField { key: f.key.clone(), raw: f.raw.clone() })
+            }
+        }
+        fields = kept
+    }
+    store_write_fields(root, rel, fields, mirror_json)
+}
+
+// ---- JSON 值小工具 ----
+
+pub fn raw_str(raw: str) -> str {
+    let s = jparse(raw).as_str()
+    if s is .Some(t) { return t.clone() }
+    ""
+}
+
+pub fn raw_i64(raw: str, fallback: i64) -> i64 {
+    jparse(raw).as_i64() ?? fallback
+}
+
+pub fn raw_bool(raw: str, fallback: bool) -> bool {
+    jparse(raw).as_bool() ?? fallback
+}
+
+pub fn fields_str(fields: Vec<CfgField>, key: str) -> str {
+    let raw = field_get_raw(fields, key)
+    if raw is .Some(r) { return raw_str(r) }
+    ""
+}
+
+pub fn fields_i64(fields: Vec<CfgField>, key: str, fallback: i64) -> i64 {
+    let raw = field_get_raw(fields, key)
+    if raw is .Some(r) { return raw_i64(r, fallback) }
+    fallback
+}
+
+pub fn fields_bool(fields: Vec<CfgField>, key: str, fallback: bool) -> bool {
+    let raw = field_get_raw(fields, key)
+    if raw is .Some(r) { return raw_bool(r, fallback) }
+    fallback
+}
+
+pub fn quoted(s: str) -> str {
+    "\"${json_escape(s)}\""
+}
+
+pub fn pretty_raw(raw: str) -> str {
+    let r: Option<str> = try std.json.format_pretty(raw)
+    r ?? raw.clone()
+}
+
+pub fn parse_f64_str(s: str) -> Option<f64> {
+    let t = s.trim()
+    if t.is_empty() { return .None }
+    let r: Option<f64> = try std.json.decode<f64>(t)
+    r
+}
+
+// 数值 raw：整数值写整数（避免 bindPort 写成 18787.0 后解析回退，
+// 与 Rust json!(f64) 的浮点写法有别，语义更稳），其余走 Value encode。
+pub fn number_raw(n: f64) -> str {
+    if n == n.to_i64().to_f64() && n > -9007199254740992.0
+        && n < 9007199254740992.0 {
+        return std.text.show(n.to_i64())
+    }
+    std.json.Value.from_f64(n).encode()
+}
+
+// 按 Unicode 字符截断（同 Rust chars().take(max)）。
+pub fn truncate_chars(s: str, max: u64) -> str {
+    let n: u64 = 0u64
+    let i: u64 = 0u64
+    while i < s.len() && n < max {
+        if s.byte(i) & 192u8 != 128u8 { n = n + 1u64 }
+        i = i + 1u64
+    }
+    // i 可能停在续接字节中间：补齐当前字符剩余续接字节
+    while i < s.len() && s.byte(i) & 192u8 == 128u8 { i = i + 1u64 }
+    s[0u64..i].clone()
+}
+
+// ---- schema 字段解析 + clean_patch（同 Rust clean_patch） ----
+
+pub struct SchemaField {
+    key: str,
+    ty: str,
+    secret: bool,
+    min: f64,
+    max: f64,
+    step: f64,
+    max_length: u64,
+    options: Vec<str>,
+    default_raw: str,
+    has_default: bool,
+}
+
+pub fn parse_schema(raw: str) -> Vec<SchemaField> {
+    let out: Vec<SchemaField> = Vec.new()
+    let v = jparse(raw)
+    for i in 0..v.len() {
+        let item: Option<std.json.Value> = try v.at(i)
+        if item is .None { continue }
+        let f = item ?? std.json.Value.Null
+        if !(f is .Object) { continue }
+        let opts: Vec<str> = Vec.new()
+        let options = jget(f, "options")
+        for j in 0..options.len() {
+            let o: Option<std.json.Value> = try options.at(j)
+            if o is .Some(ov) { opts.push(jstr(ov, "value")) }
+        }
+        let max_len = jget(f, "maxLength").as_u64() ?? 0u64
+        let default_v = jget(f, "default")
+        out.push(SchemaField {
+            key: jstr(f, "key"),
+            ty: jstr(f, "type"),
+            secret: jget(f, "secret").as_bool() ?? false,
+            min: jget(f, "min").as_f64() ?? -1000000000.0,
+            max: jget(f, "max").as_f64() ?? 1000000000.0,
+            step: jget(f, "step").as_f64() ?? 0.0,
+            max_length: max_len,
+            options: opts,
+            default_raw: default_v.encode(),
+            has_default: !(default_v is .Null)
+                || field_get_raw(jfields(f), "default") is .Some,
+        })
+    }
+    out
+}
+
+pub fn schema_field_of(schema: Vec<SchemaField>, key: str) -> Option<SchemaField> {
+    for f in schema {
+        if f.key == key {
+            let opts: Vec<str> = Vec.new()
+            for o in f.options { opts.push(o.clone()) }
+            return .Some(SchemaField {
+                key: f.key.clone(), ty: f.ty.clone(), secret: f.secret,
+                min: f.min, max: f.max, step: f.step,
+                max_length: f.max_length, options: opts,
+                default_raw: f.default_raw.clone(),
+                has_default: f.has_default,
+            })
+        }
+    }
+    .None
+}
+
+// 服务端写入清洗：MASK 占位丢弃、数值钳制/步进取整、布尔/选择校验、
+// 列表存数组、字符串截断、status/section/action 丢弃，未知字段原样。
+pub fn clean_patch(schema: Vec<SchemaField>, body: std.json.Value) -> Vec<CfgField> {
+    let out: Vec<CfgField> = Vec.new()
+    if !(body is .Object) { return out }
+    for entry in jfields(body) {
+        let key = entry.key.clone()
+        let value = jparse(entry.raw)
+        let as_str = value.as_str()
+        if as_str is .Some(s) && s == MASK { continue }
+        let f = schema_field_of(schema, key)
+        let ty = if f is .Some(sf) { sf.ty.clone() } else { "" }
+        if ty == "number" {
+            let sf = f ?? SchemaField {
+                key: "", ty: "", secret: false, min: -1000000000.0,
+                max: 1000000000.0, step: 0.0, max_length: 0u64,
+                options: Vec.new(), default_raw: "", has_default: false,
+            }
+            let n = value.as_f64()
+            let num = if n is .Some(x) { x }
+                else if as_str is .Some(s) {
+                    let p = parse_f64_str(s)
+                    if p is .None { continue }
+                    p ?? 0.0
+                } else { continue }
+            let clamped = num
+            if clamped < sf.min { clamped = sf.min }
+            if clamped > sf.max { clamped = sf.max }
+            if sf.step == 1.0 {
+                // round half away from zero（同 Rust f64::round）
+                if clamped >= 0.0 {
+                    clamped = (clamped + 0.5).to_i64().to_f64()
+                } else {
+                    clamped = (clamped - 0.5).to_i64().to_f64()
+                }
+            }
+            field_set_raw(mut out, key, number_raw(clamped))
+        } else if ty == "boolean" {
+            let b = (value.as_bool() ?? false)
+                || (as_str is .Some(s) && s == "true")
+                || (value.as_i64() ?? 0i64) == 1i64
+            field_set_raw(mut out, key, bool_s(b))
+        } else if ty == "select" {
+            let sf = f ?? SchemaField {
+                key: "", ty: "", secret: false, min: 0.0, max: 0.0,
+                step: 0.0, max_length: 0u64, options: Vec.new(),
+                default_raw: "", has_default: false,
+            }
+            let v = if as_str is .Some(s) { s.clone() } else { "" }
+            if contains_str(sf.options, v) {
+                field_set_raw(mut out, key, quoted(v))
+            } else if !sf.options.is_empty() {
+                field_set_raw(mut out, key, quoted(sf.options[0]))
+            }
+        } else if ty == "tag-list" || ty == "user-list" {
+            if value.is_array() {
+                let items: Vec<str> = Vec.new()
+                for i in 0..value.len() {
+                    if items.len() >= 1000u64 { break }
+                    let item: Option<std.json.Value> = try value.at(i)
+                    if item is .Some(iv) { items.push(iv.encode()) }
+                }
+                let arr = "["
+                for i in 0..items.len() {
+                    if i > 0u64 { arr.push(",") }
+                    arr.push(items[i])
+                }
+                arr.push("]")
+                field_set_raw(mut out, key, arr)
+            } else if as_str is .Some(text) {
+                let parsed = jparse(text)
+                if parsed.is_array() {
+                    let items: Vec<str> = Vec.new()
+                    for i in 0..parsed.len() {
+                        if items.len() >= 1000u64 { break }
+                        let item: Option<std.json.Value> = try parsed.at(i)
+                        if item is .Some(iv) { items.push(iv.encode()) }
+                    }
+                    let arr = "["
+                    for i in 0..items.len() {
+                        if i > 0u64 { arr.push(",") }
+                        arr.push(items[i])
+                    }
+                    arr.push("]")
+                    field_set_raw(mut out, key, arr)
+                } else if ty == "tag-list" {
+                    let tags: Vec<str> = Vec.new()
+                    let cur = ""
+                    for i in 0..text.len() {
+                        let c = text.byte(i)
+                        if c == 44u8 || c == 10u8 {
+                            if !cur.trim().is_empty() && tags.len() < 1000u64 {
+                                tags.push(cur.trim().clone())
+                            }
+                            cur = ""
+                        } else {
+                            cur.push(text[i..(i + 1u64)])
+                        }
+                    }
+                    if !cur.trim().is_empty() && tags.len() < 1000u64 {
+                        tags.push(cur.trim().clone())
+                    }
+                    field_set_raw(mut out, key, strs_json(tags))
+                } else if text.trim().is_empty() {
+                    field_set_raw(mut out, key, "[]")
+                }
+            }
+        } else if ty == "string" || ty == "textarea" || ty == "password"
+            || ty == "json" || ty == "provider-list" || ty == "prompt-map" {
+            let s = if as_str is .Some(t) { t.clone() } else { value.encode() }
+            let sf = f ?? SchemaField {
+                key: "", ty: "", secret: false, min: 0.0, max: 0.0,
+                step: 0.0, max_length: 0u64, options: Vec.new(),
+                default_raw: "", has_default: false,
+            }
+            let max = if sf.max_length > 0u64 { sf.max_length }
+                else if ty == "textarea" || ty == "provider-list" { 20000u64 }
+                else { 2000u64 }
+            field_set_raw(mut out, key, quoted(truncate_chars(s, max)))
+        } else if ty == "status" || ty == "section" || ty == "action" {
+            continue
+        } else {
+            field_set_raw(mut out, key, entry.raw)
+        }
+    }
+    out
+}
+
+// values 脱敏：schema 中 password/secret 字段 + 常见 secret 键名，
+// 非空字符串值替换为 MASK（clean_patch 丢弃 MASK，往返不覆盖真值）。
+pub fn mask_secret_values(schema: Vec<SchemaField>, mut values: Vec<CfgField>) {
+    for i in 0..values.len() {
+        let key = values[i].key.clone()
+        let sf = schema_field_of(schema, key)
+        let is_secret = if sf is .Some(f) { f.secret || f.ty == "password" }
+            else { false }
+        let known = false
+        for k in ["token", "api_key", "apiKey", "apikey", "password",
+                  "cookie", "botToken", "secret", "accessToken",
+                  "appTokenSecret", "sessionSecret"] {
+            if key == k { known = true }
+        }
+        if is_secret || known {
+            let s = raw_str(values[i].raw)
+            if !s.is_empty() {
+                values[i] = CfgField { key, raw: quoted(MASK) }
+            }
+        }
+    }
+}

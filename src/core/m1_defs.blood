@@ -1,0 +1,133 @@
+namespace musegram.core
+
+// M-tier batch 1 plugin definitions (30 plugins): name/desc/commands/
+// alias/help transcribed from the current Rust build. Flat commands,
+// at most one alias per command; behaviorally distinct secondary
+// commands (hf, id/entity/msg/echo, status/sysinfo) stay separate
+// commands, identical css is the single alias of copy_sticker_set.
+// reload's only command is restart, with no alias, ever.
+
+fn m1_def(name: str, desc: str, origin: Origin, commands: Vec<CommandDef>, help: str) -> PluginDef {
+    PluginDef {
+        name: name.clone(),
+        desc: desc.clone(),
+        origin,
+        commands: commands.clone(),
+        help: help.clone(),
+        handler: "m1:$name",
+    }
+}
+
+fn m1_core(name: str, desc: str, commands: Vec<CommandDef>, help: str) -> PluginDef {
+    let def = m1_def(name, desc, Origin.Builtin, commands, help)
+    def.core = true
+    def.on_start = true
+    def
+}
+
+fn m1_auto(name: str, desc: str, commands: Vec<CommandDef>, help: str) -> PluginDef {
+    let def = m1_def(name, desc, Origin.Builtin, commands, help)
+    def.auto_side_effect = true
+    def.on_message = true
+    def.on_start = true
+    def
+}
+
+pub fn m1_plugin_defs() -> Vec<PluginDef> {
+    [
+        // --- builtin (15) ---
+        m1_def("bf", "备份与恢复", Origin.Builtin,
+            [cmd1("bf", "备份"), cmd1("hf", "回复备份文件恢复")],
+            "<code>.bf</code> - 标准备份（plugins + 插件配置）\n<code>.bf all</code> - 全量备份（整个程序目录，排除 node_modules/.git/session/temp/logs）\n<code>.bf set 对话ID</code> - 添加备份发送目标（持久）\n<code>.bf to 对话ID</code> - 仅本次备份发送到目标对话\n<code>.bf del 对话ID</code> - 删除一个备份发送目标\n<code>.bf del all</code> - 清空全部备份发送目标（注意与 <code>bf all</code> 全量备份不同）\n<code>.hf</code> - 回复 .tar.gz 备份文件消息后发送，恢复备份并自动重载插件\n<code>.hf help</code> - 查看恢复说明\n未知参数只显示本帮助，不执行备份。无发送目标时备份发到收藏夹。"),
+        m1_def("exec", "在服务器上执行命令", Origin.Builtin,
+            [cmd1("exec", "在服务器上执行命令（不经 shell）")],
+            "在服务器上执行命令（不经 shell）：exec <命令>"),
+        m1_def("debug", "调试信息查询", Origin.Builtin,
+            [cmd1("id", "综合详情：用户/群组/频道信息"), cmd1("entity", "原始 entity 信息"),
+             cmd1("msg", "被回复消息本身的信息"), cmd1("echo", "原样重发被回复消息")],
+            "调试：id/entity/msg/echo"),
+        m1_def("memory", "内存守护与系统状态", Origin.Builtin,
+            [cmd1("memory", "内存守护与系统状态"), cmd1("status", "系统运行状态"),
+             cmd1("sysinfo", "sysinfo 格式系统信息")],
+            "内存守护与系统状态：memory [health/protect/on/off/set/...]"),
+        m1_auto("watchdog", "掉线看门狗",
+            [cmd1("watchdog", "掉线看门狗")],
+            "掉线看门狗：watchdog [on/off/email/ntfy/heartbeat/test]"),
+        m1_auto("keep_online", "保活心跳状态",
+            [cmd1("keep_online", "保活心跳状态")],
+            "保活心跳状态（temp/keep_online/keep_online.txt）"),
+        m1_def("leech", "抓取聊天消息入本地存储", Origin.Builtin,
+            [cmd1("leech", "抓取聊天消息入本地存储")],
+            "<b>Musegram Leech</b>：抓取聊天消息入本地存储\n<code>.leech session</code> - 检查当前 Telegram session\n<code>.leech chat &lt;目标&gt; --from YYYY-MM-DD --to YYYY-MM-DD</code> - 抓取日期范围内消息（--from/--to 必填）\n<code>.leech chat here --from 2026-01-01 --to 2026-01-31 --limit 500 --batch 100</code> - 示例\n<code>.leech jobs [limit]</code> - 查看最近任务\n<code>.leech stats</code> - 查看保存统计\n<code>.leech db</code> - 显示本地存储路径\n<code>.leech help</code> - 本帮助\n目标支持 @username、数字 ID、t.me 链接、here（当前聊天）。"),
+        m1_def("theme", "主题转换 · 四端 + 云端", Origin.Builtin,
+            [cmd1("theme", "主题转换 · 四端 + 云端")],
+            "🎨 主题转换 · 四端 + 云端\n发送主题文件自动转换全部格式并生成云端 settings；t.me/addtheme 链接自动拉取转换。\n.theme / .theme help - 完整帮助\n.theme <客户端>（回复主题文件）- 转到指定引擎：android/desktop/tgx/macos/ios 及 Nekogram、64Gram 等别名\n.theme link t.me/addtheme/xxx - 拉取云端主题\n.theme cloud（回复文件）- 上传为云端主题\n.theme cloud-settings（回复文件）- 创建云端 accent 主题（Unigram/Web）\n.theme clients - 支持的客户端/引擎列表"),
+        m1_def("switch", "版本切换：在两个 Musegram 版本间互切", Origin.Builtin,
+            [cmd1("switch", "版本切换：在两个 Musegram 版本间互切")],
+            "版本切换：在两个 Musegram 版本间互切（session 直转不重新登录，插件配置迁移）\n.switch go - 切到另一个版本\n.switch status - 查看当前版本与切换状态\n.switch help - 本帮助"),
+        m1_def("tpm", "插件商城 · 编译内置启停", Origin.Builtin,
+            [cmd1("tpm", "插件商城 · 编译内置启停")],
+            "🧩 TPM 插件管理（编译内置 · 启停三态）\n.tpm search [关键词] - 搜索插件商城\n.tpm ls / list [-v] - 已安装与内置状态\n.tpm i / install <插件名...> - 安装并启用（高危需加 -f）\n.tpm i all - 安装全部非高危插件\n.tpm enable <插件名...> - 启用（内置/已安装）\n.tpm disable <插件名...> - 停用（保留已安装）\n.tpm rm <插件名...> / rm all - 卸载到未安装状态\n.tpm update [插件名] - 编译内置版本说明\n.tpm source - 插件源"),
+        m1_def("panel", "Bot 私聊按钮面板（命令侧）", Origin.Builtin,
+            [cmd1("panel", "Bot 私聊按钮面板（命令侧）")],
+            ".panel status/on/off/del/set/url/port/bind/name/admin/open - 面板管理"),
+        m1_def("sudo", "赋予其他用户使用全部 bot 命令的权限", Origin.Builtin,
+            [cmd1("sudo", "赋予其他用户使用全部 bot 命令的权限")],
+            "赋予其他用户使用全部 bot 命令的权限（只想让对方发指定消息用 sure）\n.sudo add (回复目标用户的消息或带上 uid/@username) - 添加用户\n.sudo del (回复目标用户的消息或带上 uid/@username) - 删除用户\n.sudo ls - 列出所有用户\n⚠️ 未设置对话白名单时默认拒绝所有对话；sudo 委托禁止 exec/tpm/bf/update/ssh/sudo/kitt/restart/panel/sub/git/openlist/da/warp（含别名）\n.sudo chat add (在当前对话中使用 或带上 id/@name) - 添加对话到白名单\n.sudo chat del - 从白名单删除对话\n.sudo chat ls - 列出对话白名单"),
+        m1_def("sure", "赋予其他用户以 bot 身份发送白名单消息的权限", Origin.Builtin,
+            [cmd1("sure", "赋予其他用户以 bot 身份发送白名单消息的权限")],
+            "赋予其他用户以 bot 身份发送白名单消息(支持重定向)的权限（给全部命令权限用 sudo）\n.sure add/del/ls - 用户白名单\n.sure chat add/del/ls - 对话白名单（未设置默认拒绝所有对话）\n.sure msg add 消息 - 添加消息白名单（_command:/sb 匹配 /sb 与 /sb uid）\n.sure msg redirect ID 重定向消息 - 设置重定向（空即清除）\n.sure msg del ID - 删除消息白名单\n.sure msg ls - 列出消息白名单\n命中后以 bot 身份重发，触发消息 5 秒后删除。"),
+        m1_def("update", "更新 Musegram", Origin.Builtin,
+            [cmd1("update", "更新 Musegram")],
+            "更新：update [-f/ver/auto/autofix]"),
+        m1_core("reload", "重启进程",
+            [cmd1("restart", "重启进程（systemd 拉起，状态消息跨重启续编）")],
+            "重启进程（systemd 拉起，状态消息跨重启续编）"),
+        // --- official (15) ---
+        m1_def("annualreport", "生成年度报告", Origin.Official,
+            [cmd1("annualreport", "生成年度报告")],
+            "生成年度报告：annualreport（无参数）"),
+        m1_def("admin_board", "管理员活跃看板与席位管理", Origin.Official,
+            [cmd1("admin_board", "管理员活跃看板与席位管理")],
+            "📋 <b>admin_board 管理员看板</b>\n• <code>.admin_board ls [目标]</code> 管理员活跃榜\n• <code>.admin_board tail [N] [目标]</code> 末尾 N 名（未锁定）\n• <code>.admin_board rm N [目标] [confirm]</code> 撤销末尾 N 名管理员（需 confirm 执行）\n• <code>.admin_board lock &lt;用户列表&gt; [目标]</code> 锁定席位（逗号分隔）\n• <code>.admin_board unlock &lt;用户列表&gt; [目标]</code> 解锁\n• <code>.admin_board clear [目标]</code> 清除该群活跃缓存\n目标可为群 ID 或 @用户名，省略为当前群。"),
+        m1_def("convert", "视频转 MP3（AI 识别元数据/封面）", Origin.Official,
+            [cmd1("convert", "视频转 MP3（AI 识别元数据/封面）")],
+            "🎬 视频转音频 AI 助手\n\n✅ 功能:\n • AI 智能识别: 使用 u 参数，AI 将自动查找最匹配的歌曲元数据和封面。\n • 自定义文件名: 不使用 u 参数时，可直接指定输出的 MP3 文件名。\n • 高质量转换: 将视频的音轨转换为高质量的 MP3 文件。\n • 元数据嵌入: AI 模式下，会自动将歌曲名、歌手、专辑和封面嵌入文件。\n\n📝 命令用法:（均需先回复一条视频消息；视频上限 500 MB）\n • AI 智能转换 (推荐): .convert u <歌曲名>  示例: .convert u 稻香\n • 标准转换 (自定义文件名): .convert [文件名]  示例: .convert 周杰伦-稻香-演唱会版（不提供文件名将使用视频原名）\n • AI 功能配置: .convert apikey <你的 Gemini API Key> / .convert apikey（查看）/ .convert apikey clear（清除）\n • 注意: AI 模式会把歌曲名发送到 Google Gemini、封面查询发送到 iTunes。\n • 其他命令: .convert clear（清理临时文件）"),
+        m1_def("copy_sticker_set", "复制贴纸包", Origin.Official,
+            [cmd_alias("copy_sticker_set", "css", "复制贴纸包")],
+            "📦 复制贴纸包\n\n命令格式\n• .copy_sticker_set ＜贴纸包＞ [自定义名称] [limit=数字]\n• .css ＜贴纸包＞ [自定义名称] [limit=数字]\n\n参数说明\n• ＜贴纸包＞ - 贴纸包链接或短名称（必填）\n• [自定义名称] - 新贴纸包的标题（可选）\n• [limit=数字] - 限制复制数量（最大 120，默认 100）\n\n使用示例\n• .copy_sticker_set https://t.me/addstickers/example\n• .css example_stickers 我的专属贴纸包 limit=80\n\n注意事项\n• 复制的贴纸包将保存到你的账户中\n• 如不指定名称，将使用原贴纸包名称\n• 支持静态和动态贴纸包\n• 平台限制：最多允许 120 张（超过将报错）"),
+        m1_def("da", "批量删除自己在当前群的全部历史消息", Origin.Official,
+            [cmd1("da", "批量删除自己在当前群的全部历史消息")],
+            "批量删除自己在当前群的全部历史消息（仅群组可用，不可恢复）\n\n.da true 开始删除（true 为确认位，必填）\n.da stop 停止任务\n.da status 查看进度（进度同步到收藏夹）\n.da 查看本帮助"),
+        m1_def("dme", "智能防撤回删除插件", Origin.Official,
+            [cmd1("dme", "智能防撤回删除插件")],
+            "🗑️ 智能防撤回删除插件\n\n命令格式：\n.dme [数量]\n.dme -f [数量]\n\n可用命令：\n• .dme [数量] - 快速删除指定数量的消息\n• .dme -f [数量] - 防撤回模式（替换媒体后删除）\n\n智能适配：\n• 自动检测禁止转发和复制的群组\n• 受限群组自动切换传统遍历模式\n• API搜索失败时自动回退处理\n\n示例：\n• .dme 10 - 快速删除最近10条消息\n• .dme -f 100 - 防撤回删除最近100条消息\n• .dme 999 - 删除自己在当前会话的全部消息（999 或 999999 为不限量约定值）"),
+        m1_def("getstickers", "贴纸包打包下载（转 gif + ZIP）", Origin.Official,
+            [cmd1("getstickers", "贴纸包打包下载（转 gif + ZIP）")],
+            "🧩 贴纸包打包下载\n\n命令\n• .getstickers（回复任意贴纸）\n\n功能\n• 从回复的贴纸中识别贴纸包并下载全部贴纸\n• 使用 FFmpeg 自动转换所有格式为 gif（方便微信使用）\n• 支持 webp、tgs、mp4 格式转换\n• 自动生成 pack.txt 与全部资源，并以 ZIP 发送\n\n注意\n• 若贴纸包很大，处理时间较长，请耐心等待；最多下载 250 张，单张超过 10MB 跳过；依赖只检测不自动安装（FFmpeg 必需，tgs 需 pip lottie）"),
+        m1_def("his", "查询用户在本聊天的历史消息", Origin.Official,
+            [cmd1("his", "查询用户在本聊天的历史消息")],
+            "📜 <b>his - 查询用户在本群的历史消息</b>\n\n• 回复某人消息 + <code>.his</code> - 最近 30 条\n• 回复 + <code>.his &lt;数量&gt;</code> - 指定数量（上限 100）\n• <code>.his &lt;@用户名/ID&gt; [数量]</code>\n• <code>.his help</code> - 本帮助"),
+        m1_def("ids", "查询用户/群组/频道信息", Origin.Official,
+            [cmd1("ids", "查询用户/群组/频道信息")],
+            "🆔 <b>ids - 查询用户/群组/频道信息</b>\n\n• <code>.ids</code> - 自己（回复某人则查对方）\n• <code>.ids &lt;@用户名/ID/t.me链接&gt;</code>\n• <code>.ids help</code> - 本帮助"),
+        m1_def("manage_admin", "群组管理员管理", Origin.Official,
+            [cmd1("manage_admin", "群组管理员管理")],
+            "👑 <b>manage_admin - 管理员管理</b>（群组/频道内使用）\n\n• 回复目标 + <code>.manage_admin add [头衔]</code>\n• <code>.manage_admin add &lt;ID/@用户名&gt; [头衔]</code> - 设为管理员（仅 ban 权限，头衔≤16字）\n• <code>.manage_admin rm [ID/@用户名]</code> - 撤销管理员\n• <code>.manage_admin ls</code> - 管理员列表"),
+        m1_def("ssh", "SSH 密钥与服务管理（收藏夹）", Origin.Official,
+            [cmd1("ssh", "SSH 密钥与服务管理（收藏夹）")],
+            "<b>SSH 管理</b>（只能在收藏夹执行）\n\n<code>.ssh gen</code> 生成并追加新密钥；<code>gen replace confirm</code> 替换全部\n<code>.ssh keys</code> 密钥列表；<code>keys clear confirm</code> 清空；<code>keys export</code> 导出\n<code>.ssh passwd &lt;新密码&gt;</code> 修改 root 密码（≥8 位）\n<code>.ssh port &lt;端口&gt;</code> 修改 SSH 端口\n<code>.ssh pwauth on|off</code> 密码登录；<code>keyauth on|off</code> 密钥登录\n<code>.ssh rootlogin on|off|keyonly</code>\n<code>.ssh open|close &lt;端口&gt;</code> 防火墙放行/关闭\n<code>.ssh info</code> 状态；<code>.ssh restart</code> 重启 sshd"),
+        m1_def("sub", "Sub-Store 安装与管理", Origin.Official,
+            [cmd1("sub", "Sub-Store 安装与管理")],
+            "<b>Sub-Store 管理</b>（仅私聊、需 Linux root）\n\n<code>.sub up</code> Docker 安装；<code>.sub update</code> 更新容器\n<code>.sub node-up</code> Node 直跑安装；<code>node-update</code> 更新；<code>node-clean</code> 卸载（保留数据）\n<code>.sub info</code> 综合信息\n<code>.sub logs</code> 今日日志发收藏夹\n<code>.sub backup</code> 备份数据发收藏夹；回复备份文件 <code>.sub restore</code> 恢复\n<code>.sub autoupdate on|off</code> 每天约 04:00 自动更新（仅 Node 版）；无参看状态\n<code>.sub fix-docker confirm</code> 重装 Docker；<code>.sub clean confirm</code> 卸载删数据"),
+        m1_def("warp", "WARP WireProxy 代理管理", Origin.Official,
+            [cmd1("warp", "WARP WireProxy 代理管理")],
+            "<b>WARP 代理（WireProxy）</b>\n\n<code>.warp status</code> 状态\n<code>.warp w [端口]</code> 安装并启动\n<code>.warp stop</code> 停止；<code>.warp ip</code> 重启换 IP；<code>.warp port &lt;端口&gt;</code> 改端口\n<code>.warp y</code> 开关切换\n<code>.warp proxy</code>/<code>unproxy</code> Telegram 代理配置\n<code>.warp music</code>/<code>unmusic</code> Music 插件代理\n<code>.warp e 确认安装</code> 安装 iptables/dnsmasq/ipset\n<code>.warp uninstall</code> 仅卸 WireProxy\n<code>.warp uninstall_all 确认彻底卸载</code> 彻底卸载"),
+        m1_def("sticker", "贴纸收藏到贴纸包", Origin.Official,
+            [cmd1("sticker", "贴纸收藏到贴纸包")],
+            "<b>贴纸收藏</b>\n\n回复贴纸 <code>.sticker</code> 保存到默认/自动包\n回复贴纸 <code>.sticker to &lt;包名&gt;</code> 保存到指定包\n<code>.sticker &lt;包名&gt;</code> 设置默认包（不回复时）\n<code>.sticker</code> 查看配置；<code>.sticker cancel</code> 取消默认包"),
+        m1_def("sunremove", "解除自己封禁的全部用户", Origin.Official,
+            [cmd1("sunremove", "解除自己封禁的全部用户")],
+            ".sunremove 解除自己封禁的全部用户"),
+    ]
+}

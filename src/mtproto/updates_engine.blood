@@ -1,0 +1,369 @@
+namespace mtproto
+
+// Updates engine skeleton (stage 2 login batch): the session-side
+// long-poll loop as pure logic over decoded containers.
+//
+// Intended wiring (caller owns socket + envelope + timers):
+//   connect -> auth key/session -> invokeWithLayer+initConnection
+//   -> engine_next_request() = updates.getState (registered in the
+//      RPC registry, sent encrypted)
+//   -> read loop: recv frame -> decrypt -> dispatch service ctors
+//      (container/gzip/rpc_result/ack/bad_msg, as in main.blood);
+//      rpc_result for getState/getDifference feeds
+//      engine_on_state/engine_on_difference; bare Updates containers
+//      (server push, the actual long poll) feed
+//      engine_on_container, which returns plugin events in pts/qts
+//      order; a pts/qts gap flips need_difference and the next
+//      engine_next_request() is updates.getDifference (slice ->
+//      repeat, tooLong -> getState reset).
+//   -> keepalive: ping_delay_disconnect on a caller timer (~60s),
+//      msgs_ack flush for content-related server messages, salt
+//      rotation from future_salts; reconnect re-runs getDifference
+//      from the persisted state instead of getState when state is
+//      already initialized.
+// Channel pts is a separate sequence per channel (grammers
+// channel_state); channel updates are tracked in channel_pts and a
+// channel gap sets need_channel_difference (getChannelDifference is
+// not in the TL root closure yet).
+//
+// Plugin dispatch placeholder: events are plain records; the plugin
+// layer's on_message hook consumes UpdateEvent (kind new_message /
+// new_channel_message carry chat_id, message_id, text, date).
+// Blood stored closures cannot capture, so dispatch is by record,
+// same pattern as the RPC registry tags.
+
+pub struct UpdateEvent {
+    kind: str = ""
+    pts: i32 = -1i32
+    pts_count: i32 = 0i32
+    qts: i32 = -1i32
+    date: i32 = 0i32
+    chat_id: i64 = 0i64
+    // chat_kind: user/chat/channel（peer 类型）；sender_id 为
+    // from_id 裸 id（频道消息无 from 时为 channel id）；out 为
+    // 自己发出。主进程据此构造 core Message 做身份门禁。
+    chat_kind: str = ""
+    sender_id: i64 = 0i64
+    out: bool = false
+    message_id: i32 = 0i32
+    text: str = ""
+    has_media: bool = false
+}
+
+pub struct ChannelPts {
+    channel_id: i64 = 0i64
+    pts: i32 = 0i32
+}
+
+pub struct UpdatesEngine {
+    buffer: UpdatesBuffer = UpdatesBuffer {}
+    channel_pts: Vec<ChannelPts> = []
+    need_difference: bool = false
+    need_state: bool = true
+    need_channel_difference: i64 = 0i64
+    dispatched: u64 = 0u64
+    containers_seen: u64 = 0u64
+    too_long_seen: u64 = 0u64
+}
+
+pub fn updates_engine_new() -> UpdatesEngine {
+    UpdatesEngine {}
+}
+
+priv fn peer_bare_id(peer: TlPeerEnum) -> i64 {
+    match peer {
+        .PeerUser(x) => x.user_id,
+        .PeerChat(x) => x.chat_id,
+        .PeerChannel(x) => x.channel_id,
+    }
+}
+
+priv fn peer_kind(peer: TlPeerEnum) -> str {
+    match peer {
+        .PeerUser(_) => "user",
+        .PeerChat(_) => "chat",
+        .PeerChannel(_) => "channel",
+    }
+}
+
+priv fn message_event(kind: str, msg: TlMessageEnum, pts: i32, pts_count: i32) -> UpdateEvent {
+    match msg {
+        .Message(m) => UpdateEvent {
+            kind: kind.clone(), pts: pts, pts_count: pts_count,
+            date: m.date, chat_id: peer_bare_id(m.peer_id),
+            chat_kind: peer_kind(m.peer_id),
+            sender_id: if m.from_id is .Some(f) {
+                peer_bare_id(f)
+            } else if m.out { 0i64 } else { peer_bare_id(m.peer_id) },
+            out: m.out,
+            message_id: m.id, text: m.message.clone(),
+            has_media: m.media is .Some(_),
+        },
+        .MessageService(m) => UpdateEvent {
+            kind: kind.clone(), pts: pts, pts_count: pts_count,
+            date: m.date, chat_id: peer_bare_id(m.peer_id),
+            message_id: m.id,
+        },
+        .MessageEmpty(m) => UpdateEvent {
+            kind: kind.clone(), pts: pts, pts_count: pts_count,
+            message_id: m.id,
+        },
+    }
+}
+
+// Extract a plugin event from one Update. Channel-message kinds are
+// tagged so the engine can route their pts to the channel sequence.
+pub fn updates_event_from_update(u: TlUpdateEnum, date: i32) -> UpdateEvent {
+    let seq = tl_update_seq(u)
+    let base = UpdateEvent { kind: "other", pts: seq.0, pts_count: seq.1, qts: seq.2, date: date }
+    match u {
+        .UpdateNewMessage(x) => message_event("new_message", x.message, x.pts, x.pts_count),
+        .UpdateNewChannelMessage(x) => message_event("new_channel_message", x.message, x.pts, x.pts_count),
+        .UpdateEditMessage(x) => message_event("edit_message", x.message, x.pts, x.pts_count),
+        .UpdateEditChannelMessage(x) => message_event("edit_channel_message", x.message, x.pts, x.pts_count),
+        .UpdateDeleteMessages(_) => {
+            base.kind = "delete_messages"
+            base
+        },
+        .UpdateDeleteChannelMessages(x) => {
+            base.kind = "delete_channel_messages"
+            base.chat_id = x.channel_id
+            base
+        },
+        .UpdateReadHistoryInbox(_) => {
+            base.kind = "read_history_inbox"
+            base
+        },
+        .UpdateReadChannelInbox(x) => {
+            base.kind = "read_channel_inbox"
+            base.chat_id = x.channel_id
+            base.pts_count = 0i32
+            base
+        },
+        .UpdateUserStatus(x) => {
+            base.kind = "user_status"
+            base.chat_id = x.user_id
+            base
+        },
+        .UpdateMessageID(x) => {
+            base.kind = "message_id"
+            base.message_id = x.id
+            base
+        },
+        .UpdateChannelTooLong(x) => {
+            base.kind = "channel_too_long"
+            base.chat_id = x.channel_id
+            base
+        },
+        _ => base,
+    }
+}
+
+priv fn engine_is_channel_event(ev: UpdateEvent) -> bool {
+    ev.kind == "new_channel_message" || ev.kind == "edit_channel_message" ||
+        ev.kind == "delete_channel_messages" || ev.kind == "read_channel_inbox" ||
+        ev.kind == "channel_too_long"
+}
+
+// Track one channel pts. Returns false on a gap (caller should fetch
+// getChannelDifference for that channel once it joins the closure).
+priv fn engine_track_channel_pts(mut engine: UpdatesEngine, channel_id: i64, pts: i32, pts_count: i32) -> bool {
+    if pts < 0i32 { return true }
+    for i in 0..engine.channel_pts.len() {
+        if engine.channel_pts[i].channel_id == channel_id {
+            let known = engine.channel_pts[i].pts
+            if pts_count > 0i32 && pts > known + pts_count {
+                engine.need_channel_difference = channel_id
+                return false
+            }
+            if pts > known { engine.channel_pts[i].pts = pts }
+            return true
+        }
+    }
+    engine.channel_pts.push(ChannelPts { channel_id: channel_id, pts: pts })
+    true
+}
+
+// Feed one decoded Update; returns the event when it applies now
+// (in-order or unordered), .None when buffered behind a gap or a
+// duplicate. Buffered events surface via engine_drain_ready after
+// the gap is filled by getDifference.
+pub fn updates_engine_on_update(mut engine: UpdatesEngine, u: TlUpdateEnum, date: i32) -> Option<UpdateEvent> {
+    let ev = updates_event_from_update(u, date)
+    if engine_is_channel_event(ev) {
+        let _ = engine_track_channel_pts(mut engine, ev.chat_id, ev.pts, ev.pts_count)
+        engine.dispatched = engine.dispatched + 1u64
+        return .Some(ev)
+    }
+    let item = SeqItem { pts: ev.pts, pts_count: ev.pts_count, qts: ev.qts, date: date }
+    let verdict = updates_buffer_push(mut engine.buffer, item)
+    match verdict {
+        .Applied => {
+            engine.dispatched = engine.dispatched + 1u64
+            .Some(ev)
+        },
+        .Buffered => {
+            engine.need_difference = true
+            .None
+        },
+        .Duplicate => .None,
+        .Overflow => {
+            engine.need_state = true
+            engine.need_difference = false
+            .None
+        },
+    }
+}
+
+// Feed a bare Updates container (server push). Returns events to
+// dispatch to plugins, in container order minus duplicates/gaps.
+pub fn updates_engine_on_container(mut engine: UpdatesEngine, container: TlUpdatesEnum) -> Vec<UpdateEvent> {
+    engine.containers_seen = engine.containers_seen + 1u64
+    let out: Vec<UpdateEvent> = []
+    match container {
+        .Updates(x) => {
+            let _ = updates_check_seq(engine.buffer.state, x.seq)
+            updates_apply_container(mut engine.buffer.state, x.seq, x.date)
+            for i in 0..x.updates.len() {
+                let ev = updates_engine_on_update(mut engine, x.updates[i].clone(), x.date)
+                if ev is .Some(e) { out.push(e) }
+            }
+        },
+        .UpdatesCombined(x) => {
+            updates_apply_container(mut engine.buffer.state, x.seq, x.date)
+            for i in 0..x.updates.len() {
+                let ev = updates_engine_on_update(mut engine, x.updates[i].clone(), x.date)
+                if ev is .Some(e) { out.push(e) }
+            }
+        },
+        .UpdateShort(x) => {
+            let ev = updates_engine_on_update(mut engine, x.update.clone(), x.date)
+            if ev is .Some(e) { out.push(e) }
+        },
+        .UpdateShortMessage(x) => {
+            let item = SeqItem { pts: x.pts, pts_count: x.pts_count, qts: -1i32, date: x.date }
+            if updates_buffer_push(mut engine.buffer, item) == .Applied {
+                engine.dispatched = engine.dispatched + 1u64
+                out.push(UpdateEvent {
+                    kind: "new_message", pts: x.pts, pts_count: x.pts_count,
+                    date: x.date, chat_id: x.user_id, message_id: x.id,
+                    text: x.message.clone(),
+                })
+            } else {
+                engine.need_difference = true
+            }
+        },
+        .UpdateShortChatMessage(x) => {
+            let item = SeqItem { pts: x.pts, pts_count: x.pts_count, qts: -1i32, date: x.date }
+            if updates_buffer_push(mut engine.buffer, item) == .Applied {
+                engine.dispatched = engine.dispatched + 1u64
+                out.push(UpdateEvent {
+                    kind: "new_message", pts: x.pts, pts_count: x.pts_count,
+                    date: x.date, chat_id: x.chat_id, message_id: x.id,
+                    text: x.message.clone(),
+                })
+            } else {
+                engine.need_difference = true
+            }
+        },
+        .UpdateShortSentMessage(x) => {
+            let item = SeqItem { pts: x.pts, pts_count: x.pts_count, qts: -1i32, date: x.date }
+            if updates_buffer_push(mut engine.buffer, item) == .Applied {
+                engine.dispatched = engine.dispatched + 1u64
+                out.push(UpdateEvent {
+                    kind: "sent_message", pts: x.pts, pts_count: x.pts_count,
+                    date: x.date, message_id: x.id,
+                })
+            } else {
+                engine.need_difference = true
+            }
+        },
+        .UpdatesTooLong(_) => {
+            engine.too_long_seen = engine.too_long_seen + 1u64
+            engine.need_state = true
+            engine.need_difference = false
+        },
+    }
+    out
+}
+
+// rpc_result body of updates.getState.
+pub fn updates_engine_on_state(mut engine: UpdatesEngine, body: [u8]) -> bool {
+    let r = tl_reader_new(body)
+    let decoded: Option<TlUpdatesStateEnum> = try tl_dec_updates_get_state_result(mut r)
+    if decoded is .Some(s) {
+        engine.buffer.state = updates_state_from_enum(s)
+        engine.buffer.pending = []
+        engine.need_state = false
+        engine.need_difference = false
+        return true
+    }
+    false
+}
+
+// rpc_result body of updates.getDifference. Returns the fold action;
+// new_messages/other_updates are dispatched as events (difference
+// content is authoritative, pts already folded into state).
+pub fn updates_engine_on_difference(mut engine: UpdatesEngine, body: [u8]) -> (DiffAction, Vec<UpdateEvent>) {
+    let out: Vec<UpdateEvent> = []
+    let r = tl_reader_new(body)
+    let decoded: Option<TlUpdatesDifferenceEnum> = try tl_dec_updates_get_difference_result(mut r)
+    if decoded is .None { return (.Empty, out) }
+    let diff = decoded ?? TlUpdatesDifferenceEnum.DifferenceEmpty(TlUpdatesDifferenceEmpty {})
+    match diff {
+        .Difference(x) => {
+            for i in 0..x.new_messages.len() {
+                out.push(message_event("new_message", x.new_messages[i].clone(), -1i32, 0i32))
+            }
+            for i in 0..x.other_updates.len() {
+                out.push(updates_event_from_update(x.other_updates[i].clone(), engine.buffer.state.date))
+            }
+        },
+        .DifferenceSlice(x) => {
+            for i in 0..x.new_messages.len() {
+                out.push(message_event("new_message", x.new_messages[i].clone(), -1i32, 0i32))
+            }
+            for i in 0..x.other_updates.len() {
+                out.push(updates_event_from_update(x.other_updates[i].clone(), engine.buffer.state.date))
+            }
+        },
+        _ => {},
+    }
+    let action = updates_apply_difference(mut engine.buffer.state, diff)
+    match action {
+        .Applied => {
+            engine.need_difference = false
+            engine.buffer.pending = []
+        },
+        .NeedMore => engine.need_difference = true,
+        .TooLong => {
+            engine.need_state = true
+            engine.need_difference = false
+        },
+        .Empty => engine.need_difference = false,
+    }
+    engine.dispatched = engine.dispatched + out.len()
+    (action, out)
+}
+
+pub struct UpdatesRequest {
+    name: str = ""
+    body: Vec<u8> = []
+}
+
+// Next RPC the read loop should send, if any. .None means idle:
+// wait for server push (long poll) and run keepalive timers.
+pub fn updates_engine_next_request(engine: UpdatesEngine) -> Option<UpdatesRequest> {
+    if engine.need_state || !engine.buffer.state.initialized {
+        return .Some(UpdatesRequest {
+            name: tl_updates_get_state_name(), body: updates_build_get_state(),
+        })
+    }
+    if engine.need_difference {
+        return .Some(UpdatesRequest {
+            name: tl_updates_get_difference_name(),
+            body: updates_build_get_difference(engine.buffer.state, 0i32),
+        })
+    }
+    .None
+}

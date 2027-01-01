@@ -1,0 +1,112 @@
+namespace musegram.core
+
+// S-tier batch 1 plugin definitions (24 plugins): name/desc/commands/
+// alias/help transcribed from the current Rust build. Flat commands,
+// at most one alias per command; secondary Rust commands that behave
+// differently (eat2, encode family) stay separate commands, identical
+// ones (cs/pts/stp/log) are the single alias.
+
+fn s1_def(name: str, desc: str, origin: Origin, commands: Vec<CommandDef>, help: str) -> PluginDef {
+    PluginDef {
+        name: name.clone(),
+        desc: desc.clone(),
+        origin,
+        commands: commands.clone(),
+        help: help.clone(),
+        handler: "s1:$name",
+    }
+}
+
+fn cmd1(name: str, desc: str) -> CommandDef {
+    CommandDef { name: name.clone(), desc: desc.clone() }
+}
+
+fn cmd_alias(name: str, alias: str, desc: str) -> CommandDef {
+    CommandDef { name: name.clone(), alias: alias.clone(), desc: desc.clone() }
+}
+
+pub fn s1_plugin_defs() -> Vec<PluginDef> {
+    [
+        s1_def("dig", "DNS 查询", Origin.Builtin,
+            [cmd1("dig", "DNS 查询")],
+            "DNS 查询：dig <域名> [类型/@服务器/+选项]"),
+        s1_def("re", "复读消息", Origin.Builtin,
+            [cmd1("re", "复读消息")],
+            "复读消息：回复一条消息发 re [消息数 N] [复读次数 M]"),
+        s1_def("sendLog", "发送日志", Origin.Builtin,
+            [cmd_alias("sendlog", "log", "发送日志")],
+            "发送日志：sendlog [set <目标>/clean]"),
+        s1_def("bin", "查询银行卡 BIN 信息", Origin.Official,
+            [cmd1("bin", "查询银行卡 BIN 信息")],
+            "💳 <b>bin 查询</b>\n• <code>.bin &lt;6-8位BIN&gt;</code> 查询卡 BIN 信息\n\n⚠️ BIN 会发送到 Bincheck / Binlist 外部服务查询。"),
+        s1_def("dc", "DC 查询（依据头像所在数据中心）", Origin.Official,
+            [cmd1("dc", "DC 查询（依据头像所在数据中心）")],
+            "📍 DC 查询\n\n• .dc - 当前群组/频道的 DC（无参数）\n• .dc @用户名 / .dc 用户ID - 指定用户的 DC（最多一个）\n• 回复一条消息发 .dc - 被回复者的 DC\n\n依据头像所在数据中心判断，目标未设置头像时无法获取。"),
+        s1_def("diss", "儒雅随和版祖安语录", Origin.Official,
+            [cmd1("diss", "儒雅随和版祖安语录")],
+            "🗣️ 儒雅随和版祖安语录\n\n• .diss - 随机获取一条语录（无参数，数据来自第三方接口）"),
+        s1_def("encode", "编码解码工具插件", Origin.Official,
+            [
+                cmd1("encode", "编码解码工具插件"),
+                cmd1("b64encode", "Base64 编码"),
+                cmd1("b64decode", "Base64 解码"),
+                cmd1("urlencode", "URL 编码"),
+                cmd1("urldecode", "URL 解码"),
+            ],
+            "🔐 编码解码工具集\n\n可用命令：\n• b64encode - Base64 编码\n• b64decode - Base64 解码\n• urlencode - URL 编码\n• urldecode - URL 解码\n\n使用示例：\n• .b64encode Hello World\n• .b64decode SGVsbG8gV29ybGQ=\n• .urlencode 你好世界\n• .urldecode %E4%BD%A0%E5%A5%BD%E4%B8%96%E7%95%8C\n\n回复消息处理：\n支持回复消息后直接使用命令进行编码/解码；输入上限 10000 字符，结果超过 3000 字符时另发 txt 文件保存全文"),
+        s1_def("gt", "谷歌翻译", Origin.Official,
+            [cmd1("gt", "谷歌翻译")],
+            "🌐 谷歌翻译\n\n• .gt [文本] - 翻译为中文（默认）\n• .gt en [文本] - 翻译为英文\n• 回复一条消息发 .gt / .gt en - 翻译被回复消息\n• .gt help - 查看帮助\n\n文本上限 5000 字符。\n\n示例：.gt Hello world、.gt en 你好，世界"),
+        s1_def("qr", "二维码生成与解码", Origin.Official,
+            [cmd1("qr", "二维码生成与解码")],
+            "<b>二维码工具</b>\n\n<code>.qr &lt;文本&gt;</code> 生成二维码\n回复文本消息 <code>.qr</code> 编码该文本\n回复图片/贴纸 <code>.qr</code> 解码二维码\n\n依赖系统命令 qrencode 与 zbarimg（zbar-tools），缺失时请自行安装：\n<code>apt install qrencode zbar-tools</code>"),
+        s1_def("rate", "汇率查询（法币/加密货币）", Origin.Official,
+            [cmd1("rate", "汇率查询（法币/加密货币）")],
+            "<b>汇率查询</b>\n\n<code>.rate [数量] &lt;源货币&gt; [目标货币] [数量]</code>\n例：<code>.rate USD CNY</code>、<code>.rate 100 rm rmb</code>、<code>.rate BTC</code>\n只给源货币时目标默认 USD；数量可在任意位置，默认 1。\n支持法币与主流加密货币，别名如 rm=MYR、rmb/yuan=CNY。"),
+        s1_def("weather", "天气查询（Open-Meteo）", Origin.Official,
+            [cmd1("weather", "天气查询（Open-Meteo）")],
+            "<b>天气查询</b>\n\n<code>.weather &lt;地点&gt;</code> 查询天气\n可带国家消歧，如 <code>.weather Beijing China</code>\n数据来源：Open-Meteo"),
+        s1_def("aff", "保存与发送常用语", Origin.Official,
+            [cmd1("aff", "保存与发送常用语")],
+            "📌 <b>aff 常用语</b>\n• <code>.aff</code> 发送常用语（多条时列出）\n• <code>.aff &lt;序号&gt;</code> 发送指定条\n• <code>.aff list [页码]</code> 查看列表\n• <code>.aff save</code> 回复一条消息保存\n• <code>.aff remove &lt;序号&gt;</code> 删除指定条"),
+        s1_def("oxost", "上传媒体到 0x0.st", Origin.Official,
+            [cmd1("0x0", "上传媒体到 0x0.st")],
+            "📤 <b>0x0 - 上传文件到 0x0.st</b>\n\n回复媒体消息 + <code>.0x0 [expires=&lt;小时&gt;] [secret]</code>\n• expires 1-8760 小时\n• secret 生成不易猜测的链接\n⚠️ 上传后为公开链接，任何人可访问；单文件上限 100MB"),
+        s1_def("parsehub", "经 ParseHubot 解析链接", Origin.Official,
+            [cmd1("parsehub", "经 ParseHubot 解析链接")],
+            "🔗 <b>parsehub - 链接解析（经 @ParseHubot）</b>\n\n• <code>.parsehub &lt;链接&gt;</code>\n• 回复含链接的消息 + <code>.parsehub</code>\n只处理第一个链接；同一时间只跑一个任务"),
+        s1_def("listusernames", "列出自己管理的公开频道/群组用户名", Origin.Official,
+            [cmd1("listusernames", "列出自己管理的公开频道/群组用户名")],
+            "📋 <b>listusernames</b> - 列出自己管理的公开频道与群组及其用户名\n用法：<code>.listusernames</code>"),
+        s1_def("eat", "头像合成表情图", Origin.Official,
+            [
+                cmd1("eat", "头像合成表情图"),
+                cmd1("eat2", "头像合成表情图（用回复图片代替头像）"),
+            ],
+            "表情包插件，智能缓存机制，首次使用自动下载配置\n• .eat - 获取表情包列表（优先使用缓存）\n• .eat set [url] - 强制更新配置（覆盖缓存；url 仅限 GitHub/raw.githubusercontent.com）\n• 回复消息 + .eat <名称> - 用对方头像生成指定表情包\n• 回复消息 + .eat - 随机生成表情包\n• .eat2 同 eat，但用被回复消息中的图片代替对方头像（回复图片消息使用）"),
+        s1_def("eatgif", "生成头像融合动图", Origin.Official,
+            [cmd1("eatgif", "生成头像融合动图")],
+            "🧩 头像动图表情\n\n用法：\n.eatgif [list|clear|名称]\n• 空 / list：查看表情列表\n• clear：清理缓存并刷新配置\n• 生成：回复目标消息并输入名称（用自己与对方头像融合）"),
+        s1_def("gif", "GIF 和视频转贴纸插件", Origin.Official,
+            [cmd1("gif", "GIF 和视频转贴纸插件")],
+            "🎭 GIF 转贴纸插件帮助\n\n基本用法：\n回复包含 GIF 或视频的消息，然后发送 .gif\n\n支持格式：\n• GIF 动图\n• MP4, AVI, MOV, WEBM 等视频格式\n\n限制条件：（默认，可在面板调整）\n• 文件大小：≤ 50MB\n• 视频时长：≤ 10秒\n• 分辨率：自动调整至 512x512 以内\n\n其他命令：\n• .gif help - 显示此帮助\n• .gif clear - 清理临时文件（别名 c）\n\n注意事项：\n• 转换后的贴纸将以 WebM 格式发送\n• 需要系统安装 FFmpeg"),
+        s1_def("clear_sticker", "批量删除群内贴纸消息", Origin.Official,
+            [cmd_alias("clear_sticker", "cs", "批量删除群内贴纸消息")],
+            ".clear_sticker 批量删除群内贴纸消息"),
+        s1_def("audio_to_voice", "将音频文件转换为语音消息", Origin.Official,
+            [cmd1("audio_to_voice", "将音频文件转换为语音消息")],
+            ".audio_to_voice 将音频文件转换为语音消息"),
+        s1_def("pic_to_sticker", "图片转贴纸", Origin.Official,
+            [cmd_alias("pic_to_sticker", "pts", "图片转贴纸")],
+            "🖼 <b>pic_to_sticker - 图片转贴纸</b>\n\n• 回复图片 + <code>.pts [emoji]</code>\n• 回复相册图片 + <code>.pts batch</code> - 批量（≤10）\n• <code>.pts config</code> - 查看配置\n• <code>.pts config emoji &lt;emoji&gt;|size &lt;256-512&gt;|quality &lt;1-100&gt;</code>\n• <code>.pts config bg transparent|white|black</code>\n• <code>.pts config auto on|off</code> · <code>format webp|png</code> · <code>compression &lt;0-9&gt;</code>\n依赖系统 ffmpeg 转换"),
+        s1_def("sticker_to_pic", "贴纸转图片", Origin.Official,
+            [cmd_alias("sticker_to_pic", "stp", "贴纸转图片")],
+            "<b>贴纸转图片</b>\n\n回复贴纸发送 <code>.sticker_to_pic</code>（别名 <code>.stp</code>）\n参数可组合：<code>png</code>、<code>transparent</code>（PNG 透明）、<code>doc</code>（文档发送）\n<code>.stp check</code> 检查 ImageMagick\n依赖系统命令 convert（ImageMagick），不自动装包"),
+        s1_def("atadmins", "@ 本群所有管理员", Origin.Official,
+            [cmd1("atadmins", "@ 本群所有管理员")],
+            "📣 <b>atadmins 召唤管理员</b>\n• <code>.atadmins [附言]</code> 在群内 @ 所有管理员\n仅限群组/超级群/频道使用。"),
+        s1_def("atall", "@ 本群所有成员（高封号风险）", Origin.Official,
+            [cmd1("atall", "@ 本群所有成员（高封号风险）")],
+            "📣 <b>atall @所有人</b>\n• <code>.atall</code> @ 本群所有成员\n\n⚠️ <b>极高封号风险</b>：频繁 @所有人极易被举报封号，请谨慎使用。"),
+    ]
+}

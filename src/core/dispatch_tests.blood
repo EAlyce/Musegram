@@ -1,0 +1,165 @@
+namespace musegram.core
+
+fn test_dispatcher() -> Dispatcher {
+    let built = build_registry()
+    let cfg = DispatchConfig {
+        me_id: 1000i64,
+        sudo: [
+            SudoRule { user_id: 2000i64, chats: [7i64] },
+            SudoRule { user_id: 3000i64, chats: [] },
+        ],
+    }
+    dispatcher_new(cfg, built.0)
+}
+
+fn msg(id: u64, chat: i64, sender: i64, text: str) -> Message {
+    Message { id, chat_id: chat, sender_id: sender, text: text.clone() }
+}
+
+test "parse command prefix args" {
+    let p = parse_command(".ping dc2 extra", ".")
+    assert p is .Some(_)
+    let parsed = p ?? Parsed { command: "" }
+    assert parsed.command == "ping"
+    assert parsed.arg_text == "dc2 extra"
+    assert parsed.args.len() == 2u64
+    assert parse_command("ping", ".").is_none()
+    assert parse_command(".", ".").is_none()
+    assert parse_command(".ping!", ".").is_none()
+    assert parse_command(".ping.x", ".").is_none()
+    let upper = parse_command(".PING", ".") ?? Parsed { command: "" }
+    assert upper.command == "ping"
+    let multi = parse_command("!!ping", "!!") ?? Parsed { command: "" }
+    assert multi.command == "ping"
+    assert parse_command(".ping", "!!").is_none()
+}
+
+test "gate four quadrants" {
+    let d = test_dispatcher()
+    // Owner anywhere, even blacklisted commands.
+    assert gate(d.cfg, msg(1u64, 99i64, 1000i64, ".exec ls"), "exec", "exec") == Decision.AllowOwner
+    // Sudo in whitelisted chat, ordinary command.
+    assert gate(d.cfg, msg(2u64, 7i64, 2000i64, ".ping"), "ping", "ping") == Decision.AllowSudo
+    // Sudo blacklisted command.
+    assert gate(d.cfg, msg(3u64, 7i64, 2000i64, ".exec ls"), "exec", "exec") == Decision.DenySudoBlacklist
+    // Sudo outside whitelisted chats.
+    assert gate(d.cfg, msg(4u64, 8i64, 2000i64, ".ping"), "ping", "ping") == Decision.DenySudoChat
+    // Sudo with unset whitelist: denied everywhere.
+    assert gate(d.cfg, msg(5u64, 7i64, 3000i64, ".ping"), "ping", "ping") == Decision.DenySudoChat
+    // Stranger.
+    assert gate(d.cfg, msg(6u64, 7i64, 4000i64, ".ping"), "ping", "ping") == Decision.DenyStranger
+    // Channel-post style sender id that is not the owner id.
+    assert gate(d.cfg, msg(7u64, 7i64, -100123i64, ".ping"), "ping", "ping") == Decision.DenyStranger
+}
+
+test "sudo blacklist covers all named commands" {
+    let names = ["exec", "tpm", "bf", "update", "ssh", "sudo", "kitt", "restart", "panel", "sub", "git", "openlist", "da", "warp"]
+    for i in 0..names.len() {
+        assert is_sudo_blacklisted(names[i], names[i])
+    }
+    assert !is_sudo_blacklisted("ping", "ping")
+    assert !is_sudo_blacklisted("weather", "weather")
+}
+
+test "dispatch samples ping help flat list" {
+    let d = test_dispatcher()
+    let ping = dispatcher_dispatch(mut d, msg(1u64, 7i64, 1000i64, ".ping"))
+    assert ping.decision == Decision.AllowOwner
+    assert ping.reply == "pong"
+    let help = dispatcher_dispatch(mut d, msg(2u64, 7i64, 1000i64, ".h"))
+    assert help.decision == Decision.AllowOwner
+    let lines = help.reply.lines()
+    assert lines.len() > 50u64
+    assert help.reply.contains(".ping - 网络延迟测试")
+    assert help.reply.contains(".help (.h) - 命令帮助")
+    // Disabled-by-default auto plugins are not listed.
+    assert !help.reply.contains(".pmcaptcha")
+    let one = dispatcher_dispatch(mut d, msg(3u64, 7i64, 1000i64, ".help ping"))
+    assert one.reply.contains("ping")
+}
+
+test "dispatch prefix change takes effect" {
+    let d = test_dispatcher()
+    let set = dispatcher_dispatch(mut d, msg(1u64, 7i64, 1000i64, ".prefix !"))
+    assert set.action == "set_prefix"
+    let old = dispatcher_dispatch(mut d, msg(2u64, 7i64, 1000i64, ".ping"))
+    assert old.decision == Decision.NotCommand
+    let new = dispatcher_dispatch(mut d, msg(3u64, 7i64, 1000i64, "!ping"))
+    assert new.reply == "pong"
+    let show = dispatcher_dispatch(mut d, msg(4u64, 7i64, 1000i64, "!prefix"))
+    assert show.reply.contains("!")
+}
+
+test "dispatch alias set use delete and no blacklist bypass" {
+    let d = test_dispatcher()
+    let set = dispatcher_dispatch(mut d, msg(1u64, 7i64, 1000i64, ".alias p ping"))
+    assert set.action == "set_alias"
+    let use = dispatcher_dispatch(mut d, msg(2u64, 7i64, 1000i64, ".p"))
+    assert use.reply == "pong"
+    // Alias to a blacklisted command: sudo still denied after rewrite.
+    let set2 = dispatcher_dispatch(mut d, msg(3u64, 7i64, 1000i64, ".alias e exec"))
+    assert set2.action == "set_alias"
+    let sudo_try = dispatcher_dispatch(mut d, msg(4u64, 7i64, 2000i64, ".e ls"))
+    assert sudo_try.decision == Decision.DenySudoBlacklist
+    let del = dispatcher_dispatch(mut d, msg(5u64, 7i64, 1000i64, ".alias del p"))
+    assert del.action == "set_alias"
+    let gone = dispatcher_dispatch(mut d, msg(6u64, 7i64, 1000i64, ".p"))
+    assert gone.decision == Decision.UnknownCommand
+}
+
+test "dispatch loglevel" {
+    let d = test_dispatcher()
+    let show = dispatcher_dispatch(mut d, msg(1u64, 7i64, 1000i64, ".loglevel"))
+    assert show.reply.contains("info")
+    let set = dispatcher_dispatch(mut d, msg(2u64, 7i64, 1000i64, ".loglevel debug"))
+    assert set.action == "set_loglevel"
+    assert d.cfg.log_level == "debug"
+    let bad = dispatcher_dispatch(mut d, msg(3u64, 7i64, 1000i64, ".loglevel loud"))
+    assert bad.action == ""
+    assert d.cfg.log_level == "debug"
+}
+
+test "restart dedup replay and no reload" {
+    let d = test_dispatcher()
+    let first = dispatcher_dispatch(mut d, msg(42u64, 7i64, 1000i64, ".restart"))
+    assert first.decision == Decision.AllowOwner
+    assert first.action == "restart"
+    // Same message replayed after restart: deduplicated, no second action.
+    let replay = dispatcher_dispatch(mut d, msg(42u64, 7i64, 1000i64, ".restart"))
+    assert replay.decision == Decision.Duplicate
+    assert replay.action == ""
+    // Same id in another chat is a different message.
+    let other = dispatcher_dispatch(mut d, msg(42u64, 8i64, 1000i64, ".restart"))
+    assert other.action == "restart"
+    let reload = dispatcher_dispatch(mut d, msg(43u64, 7i64, 1000i64, ".reload"))
+    assert reload.decision == Decision.UnknownCommand
+    // Sudo may never restart.
+    let sudo_try = dispatcher_dispatch(mut d, msg(44u64, 7i64, 2000i64, ".restart"))
+    assert sudo_try.decision == Decision.DenySudoBlacklist
+}
+
+test "disabled and stranger silence" {
+    let d = test_dispatcher()
+    let disabled = dispatcher_dispatch(mut d, msg(1u64, 7i64, 1000i64, ".pmcaptcha"))
+    assert disabled.decision == Decision.PluginDisabled
+    let kitt = dispatcher_dispatch(mut d, msg(2u64, 7i64, 1000i64, ".kitt"))
+    assert kitt.decision == Decision.AllowOwner
+    assert kitt.reply.contains(".kitt add")
+    let stranger = dispatcher_dispatch(mut d, msg(3u64, 7i64, 4000i64, ".ping"))
+    assert stranger.decision == Decision.DenyStranger
+    assert stranger.reply == ""
+    let plain = dispatcher_dispatch(mut d, msg(4u64, 7i64, 1000i64, "hello"))
+    assert plain.decision == Decision.NotCommand
+}
+
+test "on start and on message hooks" {
+    let d = test_dispatcher()
+    let started = dispatcher_start(mut d)
+    assert started == 1u64
+    // Enabling an auto plugin makes it start and hook messages.
+    assert registry_set_state(mut d.registry, "pmcaptcha", PluginState.Enabled) == ""
+    let started2 = dispatcher_start(mut d)
+    assert started2 == 2u64
+    let out = dispatcher_dispatch(mut d, msg(1u64, 7i64, 4000i64, "hi"))
+    assert contains_str(out.hooks, "pmcaptcha")
+}

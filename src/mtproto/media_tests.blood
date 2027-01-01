@@ -1,0 +1,707 @@
+namespace mtproto
+
+// Stage-2 media/multi-DC/transport tests: NIST CTR vector, MD5 /
+// SHA-256 streaming, upload planner + simulated part transport,
+// download planner, CDN decrypt + FileHash verification, resume
+//判定 + .part sink, IP parsing, DC pool/export/import, PFS bind
+// roundtrip, obfuscated2 header/stream, keepalive/backoff/
+// transport-error/msgs_state logic. No network, no account.
+
+priv fn pattern_bytes(n: u64, seed: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(n, 0u8)
+    for i in 0..n {
+        out[i] = ((i * 31u64 + seed) % 251u64).to_u8()
+    }
+    out
+}
+
+test "aes ctr nist vector and offset continuation" {
+    provide { Native } {
+        // NIST SP 800-38A F.5.5 CTR-AES256.
+        let key = hex_decode("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4")
+        let iv = hex_decode("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff")
+        let pt = hex_decode("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710")
+        let ct = aes_ctr_crypt_at(key, iv, 0u64, pt)
+        assert hex_encode(ct) == "601ec313775789a5b7a7f504bbf3d228f443e3ca4d62b59aca84e990cacaf5c52b0930daa23de94ce87017ba2d84988ddfc9c58db67aada613c2dd08457941a6"
+        // Continuing at byte 20 (mid-block) matches the slice.
+        let tail = aes_ctr_crypt_at(key, iv, 20u64, pt[20..64])
+        assert bytes_eq(tail, ct[20..64])
+        // Decrypt is the same operation.
+        assert bytes_eq(aes_ctr_crypt_at(key, iv, 0u64, ct), pt)
+        assert aes_ctr_crypt_at(b"short", iv, 0u64, pt).len() == 0u64
+    }
+}
+
+test "md5 and sha256 streaming match one-shot" {
+    provide { Native } {
+        assert media_md5_hex(b"abc") == "900150983cd24fb0d6963f7d28e17f72"
+        assert media_md5_hex(b"") == "d41d8cd98f00b204e9800998ecf8427e"
+        let data = pattern_bytes(100000u64, 7u64)
+        let md5s = md5_stream_new()
+        md5_stream_update(mut md5s, data[0..1])
+        md5_stream_update(mut md5s, data[1..65536])
+        md5_stream_update(mut md5s, data[65536..100000])
+        assert md5s.total == 100000u64
+        assert md5_stream_finish_hex(mut md5s) == media_md5_hex(data)
+        let shas = sha256_stream_new()
+        sha256_stream_update(mut shas, data[0..99999])
+        sha256_stream_update(mut shas, data[99999..100000])
+        assert bytes_eq(sha256_stream_finish(mut shas), sha256_of(data))
+    }
+}
+
+test "upload planner boundaries" {
+    // Exactly 10MB is small, one byte more is big.
+    let small = media_upload_plan(10485760u64, "a.bin", 42i64, false)
+    assert small.valid && !small.big && small.parts == 20u64
+    let big = media_upload_plan(10485761u64, "a.bin", 42i64, false)
+    assert big.valid && big.big && big.parts == 21u64
+    let last = media_upload_part_range(big, 20u64)
+    assert last.0 == 10485760u64 && last.1 == 1u64
+    assert media_upload_part_range(big, 21u64).1 == 0u64
+    // Empty file: one zero-length small part.
+    let empty = media_upload_plan(0u64, "e", 1i64, false)
+    assert empty.valid && empty.parts == 1u64 && !empty.big
+    // Part-size rules: %1024 == 0 and 512KB % part_size == 0.
+    assert !media_upload_plan_sized(1000u64, "x", 1i64, 1000u64, 4000u64).valid
+    assert !media_upload_plan_sized(1000u64, "x", 1i64, 3072u64, 4000u64).valid
+    assert media_upload_plan_sized(1000u64, "x", 1i64, 131072u64, 4000u64).valid
+    assert media_upload_plan_sized(1000u64, "x", 0i64, 524288u64, 4000u64).reason == "file_id_zero"
+    // Part caps: 4000 default (2GB), 8000 premium.
+    assert media_upload_plan(4000u64 * 524288u64, "x", 1i64, false).valid
+    assert !media_upload_plan(4001u64 * 524288u64, "x", 1i64, false).valid
+    assert media_upload_plan(8000u64 * 524288u64, "x", 1i64, true).valid
+    assert !media_upload_plan(8001u64 * 524288u64, "x", 1i64, true).valid
+}
+
+test "upload simulated transport small file" {
+    provide { Native } {
+        let data = pattern_bytes(1200000u64, 3u64)
+        let plan = media_upload_plan(data.len(), "photo.jpg", 987654321i64, false)
+        assert plan.valid && plan.parts == 3u64
+        let st = upload_state_new(plan)
+        // MD5 streamed in file order while parts upload.
+        let md5s = md5_stream_new()
+        md5_stream_update(mut md5s, data[0..524288])
+        md5_stream_update(mut md5s, data[524288..1200000])
+        st.md5_hex = md5_stream_finish_hex(mut md5s)
+        // Fake server: reassemble from decoded saveFilePart bodies,
+        // ack in reverse claim order, one part fails once.
+        let received: Vec<Vec<u8>> = [[], [], []]
+        let claimed: Vec<u64> = []
+        while true {
+            let next = upload_claim_part(mut st)
+            if next is .None { break }
+            claimed.push(next ?? 0u64)
+        }
+        assert claimed.len() == 3u64
+        assert upload_claim_part(mut st) is .None
+        for idx in 0..3u64 {
+            let part = claimed[2u64 - idx]
+            let range = media_upload_part_range(st.plan, part)
+            let body = upload_build_part_request(st, part, data[range.0..range.0 + range.1])
+            assert body.len() > 0u64
+            assert rd32le(body, 0u64) == tl_upload_save_file_part_ctor_id()
+            let r = tl_reader_new(body[4..body.len()])
+            let decoded: Option<TlFnUploadSaveFilePart> =
+                try tl_dec_upload_save_file_part_fields(mut r)
+            assert decoded is .Some(_)
+            let req = decoded ?? TlFnUploadSaveFilePart {}
+            assert req.file_id == 987654321i64
+            assert req.file_part == part.to_i32()
+            received[part] = req.bytes.clone()
+            if part == 1u64 {
+                upload_on_part_result(mut st, part, false)
+                assert !upload_is_complete(st)
+                let retry = upload_claim_part(mut st)
+                assert (retry ?? 99u64) == 1u64
+            }
+            upload_on_part_result(mut st, part, true)
+        }
+        assert upload_is_complete(st)
+        assert st.acked_bytes == 1200000u64
+        assert st.failed_attempts == 1u64
+        let joined = concat2(concat2(received[0], received[1]), received[2])
+        assert bytes_eq(joined, data)
+        assert media_md5_hex(joined) == st.md5_hex
+        // Wrong part length is refused locally.
+        assert upload_build_part_request(st, 0u64, b"short").len() == 0u64
+        let input = upload_input_file(st)
+        assert input is .Some(_)
+        match input ?? TlInputFileEnum.InputFileBig(TlInputFileBig {}) {
+            .InputFile(f) => {
+                assert f.id == 987654321i64 && f.parts == 3i32
+                assert f.name == "photo.jpg"
+                assert f.md5_checksum == st.md5_hex
+            },
+            _ => assert false,
+        }
+        // Bool result parser.
+        let bw = std.bytes.Bytes.new()
+        tl_wr_bool(mut bw, true)
+        assert (media_parse_bool_result(bw.into_vec()) ?? false) == true
+    }
+}
+
+test "upload big file input file big" {
+    let plan = media_upload_plan(10485761u64, "movie.mp4", -555i64, false)
+    let st = upload_state_new(plan)
+    let body = media_build_save_big_file_part(-555i64, 20u64, 21u64, b"x")
+    assert rd32le(body, 0u64) == tl_upload_save_big_file_part_ctor_id()
+    let r = tl_reader_new(body[4..body.len()])
+    let decoded: Option<TlFnUploadSaveBigFilePart> =
+        try tl_dec_upload_save_big_file_part_fields(mut r)
+    let req = decoded ?? TlFnUploadSaveBigFilePart {}
+    assert req.file_total_parts == 21i32 && req.file_part == 20i32
+    for part in 0..21u64 {
+        upload_on_part_result(mut st, part, true)
+    }
+    assert upload_is_complete(st)
+    match upload_input_file(st) ?? TlInputFileEnum.InputFile(TlInputFile {}) {
+        .InputFileBig(f) => {
+            assert f.id == -555i64 && f.parts == 21i32 && f.name == "movie.mp4"
+        },
+        _ => assert false,
+    }
+}
+
+test "download planner and state fold" {
+    assert media_download_chunk_valid(0u64, 524288u64, false)
+    assert media_download_chunk_valid(524288u64, 524288u64, false)
+    assert !media_download_chunk_valid(524288u64, 1048576u64, false)
+    assert media_download_chunk_valid(4096u64, 524288u64, false)
+    assert !media_download_chunk_valid(528384u64, 524288u64, false)
+    assert !media_download_chunk_valid(0u64, 100000u64, false)
+    assert media_download_chunk_valid(100u64, 1000u64, true)
+    assert !media_download_chunk_valid(0u64, 2097152u64, true)
+    assert media_download_limit_for(0u64, 524288u64) == 524288u64
+    assert media_download_limit_for(524288u64, 1048576u64) == 524288u64
+    assert media_download_limit_for(1048576u64 - 4096u64, 524288u64) == 4096u64
+    assert media_download_limit_for(0u64, 1048576u64) == 1048576u64
+
+    let st = download_state_new(4i32, 600000i64, 0u64, 524288u64)
+    let req1 = download_next_request(st)
+    assert req1.0 == 0u64 && req1.1 == 524288u64
+    let chunk1 = download_on_file(mut st, TlUploadFileEnum.File(TlUploadFile {
+        type_: TlStorageFileTypeEnum.FilePartial(TlStorageFilePartial {}),
+        mtime: 0i32, bytes: pattern_bytes(524288u64, 1u64),
+    }), 524288u64)
+    assert chunk1.verdict == .Chunk && chunk1.offset == 0u64 && !st.done
+    let req2 = download_next_request(st)
+    assert req2.0 == 524288u64 && req2.1 == 524288u64
+    let chunk2 = download_on_file(mut st, TlUploadFileEnum.File(TlUploadFile {
+        type_: TlStorageFileTypeEnum.FilePartial(TlStorageFilePartial {}),
+        mtime: 0i32, bytes: pattern_bytes(75712u64, 2u64),
+    }), 524288u64)
+    assert chunk2.verdict == .Chunk && st.done && st.offset == 600000u64
+    assert download_next_request(st).1 == 0u64
+    // CDN redirect fold.
+    let st2 = download_state_new(2i32, -1i64, 0u64, 524288u64)
+    let redir = download_on_file(mut st2, TlUploadFileEnum.FileCdnRedirect(
+        TlUploadFileCdnRedirect { dc_id: 203i32 }), 524288u64)
+    assert redir.verdict == .CdnRedirect && redir.cdn_dc_id == 203i32
+    // getFile builder roundtrip.
+    let loc = TlInputFileLocationEnum.InputDocumentFileLocation(
+        TlInputDocumentFileLocation {
+            id: 111i64, access_hash: 222i64,
+            file_reference: [1u8, 2u8, 3u8], thumb_size: "",
+        })
+    let body = media_build_get_file(loc, 1048576u64, 524288u64, true, false)
+    assert rd32le(body, 0u64) == tl_upload_get_file_ctor_id()
+    let r = tl_reader_new(body[4..body.len()])
+    let decoded: Option<TlFnUploadGetFile> = try tl_dec_upload_get_file_fields(mut r)
+    let req = decoded ?? TlFnUploadGetFile {
+        location: TlInputFileLocationEnum.InputTakeoutFileLocation(
+            TlInputTakeoutFileLocation {}),
+    }
+    assert req.cdn_supported && !req.precise
+    assert req.offset == 1048576i64 && req.limit == 524288i32
+}
+
+test "cdn decrypt vector and hash verification" {
+    provide { Native } {
+        // Independent vector (openssl enc -aes-256-ctr): key
+        // 00..1f, iv 10..1f with last 4 bytes replaced by
+        // 4096/16 = 256 big-endian, plaintext 00..3f.
+        let key: Vec<u8> = Vec.filled(32u64, 0u8)
+        let iv: Vec<u8> = Vec.filled(16u64, 0u8)
+        for i in 0..32u64 { key[i] = i.to_u8() }
+        for i in 0..16u64 { iv[i] = (16u64 + i).to_u8() }
+        let plain: Vec<u8> = Vec.filled(64u64, 0u8)
+        for i in 0..64u64 { plain[i] = i.to_u8() }
+        let ct = hex_decode("f9317cc0e93b4f8bd9b635d53c6351bf1ca76cd3918344850b7f546420a20ad475664a4c4176fc2410c310313d6516bcb6de1b776128a0ac32a0b705e33c3eb8")
+        assert bytes_eq(media_cdn_decrypt(key, iv, 4096u64, ct), plain)
+        assert bytes_eq(media_cdn_decrypt(key, iv, 4096u64, plain), ct)
+        assert media_cdn_decrypt(key, iv, 4097u64, ct).len() == 0u64
+
+        // Full CDN fold: redirect -> chunk decrypt+verify,
+        // reupload-needed, hash missing/mismatch.
+        let file = pattern_bytes(262144u64, 9u64)
+        let hashes: Vec<TlFileHashEnum> = [
+            TlFileHashEnum.FileHash(TlFileHash {
+                offset: 0i64, limit: 131072i32,
+                hash: sha256_of(file[0..131072]),
+            }),
+            TlFileHashEnum.FileHash(TlFileHash {
+                offset: 131072i64, limit: 131072i32,
+                hash: sha256_of(file[131072..262144]),
+            }),
+        ]
+        let cdn = media_cdn_from_redirect(TlUploadFileCdnRedirect {
+            dc_id: 203i32, file_token: [9u8, 9u8, 9u8],
+            encryption_key: key.clone(), encryption_iv: iv.clone(),
+            file_hashes: hashes,
+        })
+        assert cdn.hashes.len() == 2u64
+        let enc0 = media_cdn_decrypt(key, iv, 0u64, file[0..131072])
+        let got0 = media_cdn_on_result(mut cdn, TlUploadCdnFileEnum.CdnFile(
+            TlUploadCdnFile { bytes: enc0 }), 0u64, 262144i64)
+        assert got0.verdict == .Chunk
+        assert bytes_eq(got0.bytes, file[0..131072])
+        // Tampered ciphertext fails the hash, bytes withheld.
+        let enc1 = media_cdn_decrypt(key, iv, 131072u64, file[131072..262144])
+        enc1[0] = enc1[0] ^ 255u8
+        let bad = media_cdn_on_result(mut cdn, TlUploadCdnFileEnum.CdnFile(
+            TlUploadCdnFile { bytes: enc1 }), 131072u64, 262144i64)
+        assert bad.verdict == .HashMismatch && bad.bytes.len() == 0u64
+        // Missing hash range.
+        let cdn2 = media_cdn_from_redirect(TlUploadFileCdnRedirect {
+            dc_id: 203i32, file_token: [1u8],
+            encryption_key: key.clone(), encryption_iv: iv.clone(),
+            file_hashes: [],
+        })
+        let enc2 = media_cdn_decrypt(key, iv, 0u64, file[0..131072])
+        let missing = media_cdn_on_result(mut cdn2, TlUploadCdnFileEnum.CdnFile(
+            TlUploadCdnFile { bytes: enc2 }), 0u64, 262144i64)
+        assert missing.verdict == .HashMissing && missing.hash_offset == 0u64
+        // Reupload needed carries the request token.
+        let reup = media_cdn_on_result(mut cdn, TlUploadCdnFileEnum.CdnFileReuploadNeeded(
+            TlUploadCdnFileReuploadNeeded { request_token: [7u8, 7u8] }),
+            0u64, 262144i64)
+        assert reup.verdict == .ReuploadNeeded
+        assert bytes_eq(reup.request_token, [7u8, 7u8])
+        assert cdn.reuploads == 1u64
+        // Builders roundtrip.
+        let body = media_build_get_cdn_file([9u8, 9u8], 131072u64, 131072u64)
+        assert rd32le(body, 0u64) == tl_upload_get_cdn_file_ctor_id()
+        let body2 = media_build_reupload_cdn_file([9u8], [7u8])
+        assert rd32le(body2, 0u64) == tl_upload_reupload_cdn_file_ctor_id()
+        let body3 = media_build_get_cdn_file_hashes([9u8], 262144u64)
+        assert rd32le(body3, 0u64) == tl_upload_get_cdn_file_hashes_ctor_id()
+    }
+}
+
+test "media error classification" {
+    assert media_classify_error(rpc_classify_error(400i32, "FILE_REFERENCE_EXPIRED")) == .FileReferenceExpired
+    assert media_classify_error(rpc_classify_error(400i32, "FILE_TOKEN_INVALID")) == .FileTokenInvalid
+    assert media_classify_error(rpc_classify_error(400i32, "REQUEST_TOKEN_INVALID")) == .RequestTokenInvalid
+    assert media_classify_error(rpc_classify_error(303i32, "FILE_MIGRATE_4")) == .FileMigrate
+    assert media_classify_error(rpc_classify_error(420i32, "FLOOD_WAIT_30")) == .FloodWait
+    assert media_classify_error(rpc_classify_error(400i32, "FILE_PART_SIZE_CHANGED")) == .PartInvalid
+    assert media_err_kind_name(.FileReferenceExpired) == "file_reference_expired"
+}
+
+test "resume decision table" {
+    let chunk = 524288u64
+    assert media_resume_decide(0u64, -1i64, 1000000i64, chunk).action == .Fresh
+    let aligned = media_resume_decide(524288u64, -1i64, 2000000i64, chunk)
+    assert aligned.action == .Resume && aligned.resume_offset == 524288u64
+    let torn = media_resume_decide(600000u64, -1i64, 2000000i64, chunk)
+    assert torn.action == .Resume && torn.resume_offset == 524288u64
+    assert torn.truncate_to == 524288u64
+    let over = media_resume_decide(3000000u64, -1i64, 2000000i64, chunk)
+    assert over.action == .RestartTruncate && over.truncate_to == 0u64
+    let exact = media_resume_decide(2000000u64, -1i64, 2000000i64, chunk)
+    assert exact.action == .VerifyAndFinish && exact.resume_offset == 2000000u64
+    let done = media_resume_decide(0u64, 2000000i64, 2000000i64, chunk)
+    assert done.action == .AlreadyComplete
+    // Unknown total still resumes at chunk boundary.
+    let unknown = media_resume_decide(600000u64, -1i64, -1i64, chunk)
+    assert unknown.action == .Resume && unknown.resume_offset == 524288u64
+}
+
+test "download to file sink with resume" {
+    provide { std.sys.Host } {
+        provide { Native } {
+            let dir = "/tmp/musegram-blood-media-sink"
+            std.sys.Fs.remove_tree(dir)?
+            std.sys.Fs.make_dir_all(dir)?
+            let loc = TlInputFileLocationEnum.InputDocumentFileLocation(
+                TlInputDocumentFileLocation {
+                    id: 1i64, access_hash: 2i64,
+                    file_reference: [3u8], thumb_size: "",
+                })
+            let job = download_job_new(77u64, 4i32, loc, 600000i64, "$dir/movie.mp4")
+            assert job.part_path == "$dir/movie.mp4.part"
+            assert download_job_location(job) is .Some(_)
+            // Simulate an interrupted download: torn tail chunk.
+            let file = pattern_bytes(600000u64, 5u64)
+            std.sys.Fs.write(job.part_path, slice_vec(file, 0u64, 600000u64))?
+            let decision = media_resume_decide(
+                media_sink_part_size(job)?, media_sink_dest_size(job)?,
+                job.total_size, job.chunk_limit)
+            assert decision.action == .VerifyAndFinish
+            // Torn: truncate to 599999 on disk, decision resumes
+            // at the 524288 boundary and drops the tail.
+            let path_bytes = std.bytes.of_str(job.part_path)
+            assert Native.truncate_file(path_bytes, path_bytes.len(), 599999u64) == 0i32
+            let decision2 = media_resume_decide(
+                media_sink_part_size(job)?, media_sink_dest_size(job)?,
+                job.total_size, job.chunk_limit)
+            assert decision2.action == .Resume
+            assert decision2.resume_offset == 524288u64
+            assert media_sink_prepare(job, decision2)?
+            assert media_sink_part_size(job)? == 524288u64
+            media_sink_append(job, file[524288..600000])?
+            assert media_sink_part_size(job)? == 600000u64
+            let progress = download_progress(job, 600000u64, 524288u64, 75712u64, "done")
+            assert progress.percent_x100 == 10000i64 && progress.tag == 77u64
+            assert media_sink_finish(job)?
+            assert media_sink_dest_size(job)? == 600000i64
+            assert bytes_eq(std.sys.Fs.read(job.dest_path)?, file)
+            std.sys.Fs.remove_tree(dir)?
+        }
+    }
+}
+
+test "ip parsing and formatting" {
+    assert bytes_eq(parse_ipv4("149.154.167.51") ?? [], [149u8, 154u8, 167u8, 51u8])
+    assert parse_ipv4("256.1.1.1") is .None
+    assert parse_ipv4("01.2.3.4") is .None
+    assert parse_ipv4("1.2.3") is .None
+    assert parse_ipv4("1.2.3.4.5") is .None
+    let v6 = parse_ipv6("2001:67c:4e8:f002::a") ?? []
+    assert v6.len() == 16u64
+    assert format_ipv6(v6) == "2001:67c:4e8:f002::a"
+    assert format_ipv6(parse_ipv6("::1") ?? []) == "::1"
+    assert format_ipv6(parse_ipv6("::") ?? []) == "::"
+    assert format_ipv6(parse_ipv6("2001:db8:0:0:1:0:0:1") ?? []) == "2001:db8::1:0:0:1"
+    assert format_ipv6(parse_ipv6("[2001:db8::ffff:192.0.2.1]") ?? []) == "2001:db8::ffff:c000:201"
+    assert parse_ipv6("2001:::1") is .None
+    assert parse_ipv6("12345::") is .None
+    assert parse_ipv6("1:2:3:4:5:6:7:8:9") is .None
+    assert parse_ipv6("fe80::1%eth0") is .None
+    assert parse_ipv6("2001:db8::g") is .None
+}
+
+priv fn dc_option(id: i32, ip: str, port: i32, ipv6: bool, media_only: bool, cdn: bool) -> TlDcOptionEnum {
+    TlDcOptionEnum.DcOption(TlDcOption {
+        ipv6: ipv6, media_only: media_only, cdn: cdn,
+        id: id, ip_address: ip.clone(), port: port,
+    })
+}
+
+test "dc endpoint selection and pool flow" {
+    let options: Vec<TlDcOptionEnum> = [
+        dc_option(2i32, "149.154.167.41", 443i32, false, false, false),
+        dc_option(2i32, "149.154.167.42", 443i32, false, true, false),
+        dc_option(2i32, "2001:67c:4e8:f002::a", 443i32, true, false, false),
+        dc_option(4i32, "149.154.167.92", 443i32, false, false, false),
+        dc_option(203i32, "91.108.56.200", 443i32, false, false, true),
+        dc_option(203i32, "bad-ip", 443i32, false, false, true),
+    ]
+    let main_ep = dc_select_endpoint(options, 2i32, false, false, false)
+    assert (main_ep ?? DcEndpoint {}).ip == "149.154.167.41"
+    let media_ep = dc_select_endpoint(options, 2i32, true, false, false)
+    assert (media_ep ?? DcEndpoint {}).ip == "149.154.167.42"
+    let v6_ep = dc_select_endpoint(options, 2i32, false, false, true)
+    assert (v6_ep ?? DcEndpoint {}).ipv6
+    let cdn_ep = dc_select_endpoint(options, 203i32, true, true, false)
+    assert (cdn_ep ?? DcEndpoint {}).ip == "91.108.56.200"
+    assert dc_select_endpoint(options, 5i32, false, false, false) is .None
+    assert (dc_default_endpoint(4i32, false) ?? DcEndpoint {}).ip == "149.154.167.92"
+    assert (dc_default_endpoint(4i32, true) ?? DcEndpoint {}).ipv6
+
+    let pool = dc_pool_new(2i32)
+    let home_idx = dc_pool_upsert(mut pool, main_ep ?? DcEndpoint {}, false, false)
+    let media_idx = dc_pool_upsert(mut pool, dc_select_endpoint(options, 4i32, true, false, false) ?? DcEndpoint {}, true, false)
+    let cdn_idx = dc_pool_upsert(mut pool, cdn_ep ?? DcEndpoint {}, true, true)
+    assert pool.slots.len() == 3u64
+    assert pool.slots[home_idx].is_home
+    // Media slot: connect -> auth key -> export -> import -> ready.
+    assert dc_auth_next_action(pool.slots[media_idx], false) == .ConnectTarget
+    dc_pool_mark(mut pool, media_idx, .AuthKeyReady, "")
+    assert dc_slot_needs_import(pool.slots[media_idx])
+    assert dc_auth_next_action(pool.slots[media_idx], false) == .ExportFromHome
+    assert dc_auth_next_action(pool.slots[media_idx], true) == .ImportOnTarget
+    dc_pool_mark(mut pool, media_idx, .Authorized, "")
+    assert dc_auth_next_action(pool.slots[media_idx], false) == .Ready
+    assert dc_slot_ready_for_media(pool.slots[media_idx])
+    // CDN slot needs no import.
+    dc_pool_mark(mut pool, cdn_idx, .AuthKeyReady, "")
+    assert !dc_slot_needs_import(pool.slots[cdn_idx])
+    assert dc_slot_ready_for_media(pool.slots[cdn_idx])
+    // Temp expiry margin.
+    pool.slots[media_idx].temp_expires_at = 100000i64
+    assert !dc_slot_temp_expiring(pool.slots[media_idx], 90000i64, 3600i64)
+    assert dc_slot_temp_expiring(pool.slots[media_idx], 97000i64, 3600i64)
+}
+
+test "export import authorization builders" {
+    let body = multidc_build_export_authorization(4i32)
+    assert rd32le(body, 0u64) == tl_auth_export_authorization_ctor_id()
+    let w = std.bytes.Bytes.new()
+    tl_enc_auth_exported_authorization_enum(
+        TlAuthExportedAuthorizationEnum.ExportedAuthorization(
+            TlAuthExportedAuthorization { id: 424242i64, bytes: [1u8, 2u8, 3u8] }),
+        mut w)
+    let exported = multidc_parse_exported(w.into_vec())
+    assert exported is .Some(_)
+    let exp = exported ?? ExportedAuth {}
+    assert exp.user_id == 424242i64 && bytes_eq(exp.bytes, [1u8, 2u8, 3u8])
+    let import_body = multidc_build_import_authorization(exp)
+    assert rd32le(import_body, 0u64) == tl_auth_import_authorization_ctor_id()
+    let aw = std.bytes.Bytes.new()
+    tl_enc_auth_authorization_enum(TlAuthAuthorizationEnum.Authorization(
+        TlAuthAuthorization {
+            user: TlUserEnum.UserEmpty(TlUserEmpty { id: 424242i64 }),
+        }), mut aw)
+    assert multidc_parse_import_user_id(aw.into_vec()) == 424242i64
+    // CDN config key lookup.
+    let cw = std.bytes.Bytes.new()
+    tl_enc_cdn_config_enum(TlCdnConfigEnum.CdnConfig(TlCdnConfig {
+        public_keys: [
+            TlCdnPublicKeyEnum.CdnPublicKey(TlCdnPublicKey {
+                dc_id: 203i32, public_key: "-----BEGIN RSA PUBLIC KEY-----x",
+            }),
+        ],
+    }), mut cw)
+    let cfg_body = cw.into_vec()
+    assert multidc_cdn_public_key(cfg_body, 203i32).len() > 0u64
+    assert multidc_cdn_public_key(cfg_body, 204i32) == ""
+    assert rd32le(multidc_build_get_cdn_config(), 0u64) == tl_help_get_cdn_config_ctor_id()
+}
+
+test "pfs bind temp auth key roundtrip" {
+    provide { Native } {
+        let perm_key = pattern_bytes(256u64, 11u64)
+        let plan = TempKeyPlan {
+            dc_id: 4i32, is_media: true, expires_in: 86400i32,
+            expires_at: 1800000000i64, temp_session_id: 1122334455u64,
+            nonce: -987654321i64,
+        }
+        let req = multidc_build_bind_temp_auth_key(
+            perm_key, 555000111u64, plan, 7654321000u64,
+            pattern_bytes(16u64, 1u64), pattern_bytes(16u64, 2u64))
+        assert req.body.len() > 0u64
+        assert rd32le(req.body, 0u64) == tl_auth_bind_temp_auth_key_ctor_id()
+        assert req.msg_id == 7654321000u64 && req.nonce == -987654321i64
+        // encrypted_message = perm_id(8) + msg_key(16) + cipher(80)
+        assert req.encrypted_message.len() == 104u64
+        let inner = multidc_bind_decrypt_verify(perm_key, req.encrypted_message)
+        assert inner is .Some(_)
+        let rec = inner ?? TlBindAuthKeyInner {}
+        assert rec.nonce == -987654321i64
+        assert rec.temp_auth_key_id == 555000111i64
+        assert rec.perm_auth_key_id == session_auth_key_id(perm_key).to_i64()
+        assert rec.temp_session_id == 1122334455i64
+        assert rec.expires_at == 1800000000i32
+        // Tamper and wrong key are rejected.
+        let tampered = req.encrypted_message.clone()
+        tampered[50] = tampered[50] ^ 1u8
+        assert multidc_bind_decrypt_verify(perm_key, tampered) is .None
+        assert multidc_bind_decrypt_verify(pattern_bytes(256u64, 99u64), req.encrypted_message) is .None
+        // Body fields decode.
+        let r = tl_reader_new(req.body[4..req.body.len()])
+        let decoded: Option<TlFnAuthBindTempAuthKey> =
+            try tl_dec_auth_bind_temp_auth_key_fields(mut r)
+        let fn_req = decoded ?? TlFnAuthBindTempAuthKey {}
+        assert fn_req.nonce == -987654321i64
+        assert fn_req.expires_at == 1800000000i32
+        assert bytes_eq(fn_req.encrypted_message, req.encrypted_message)
+        // pq inner temp dc encoding.
+        let pq_body = multidc_build_pq_inner_temp_dc(
+            [1u8, 2u8], [3u8], [4u8], pattern_bytes(16u64, 0u64),
+            pattern_bytes(16u64, 1u64), pattern_bytes(32u64, 2u64),
+            -4i32, 86400i32)
+        assert rd32le(pq_body, 0u64) == tl_p_q_inner_data_temp_dc_ctor_id()
+    }
+}
+
+test "obfuscated2 header and stream" {
+    provide { Native } {
+        let random64 = pattern_bytes(64u64, 17u64)
+        assert obfuscated_init_valid(random64)
+        let secret17 = concat2([221u8], pattern_bytes(16u64, 23u64))
+        let header = obfuscated_build_header(
+            random64, obfuscated_protocol_padded(), 4i32, true, false, secret17)
+        assert header.valid
+        assert header.wire.len() == 64u64
+        assert header.dc_wire == -4i32
+        // First 56 wire bytes are the plaintext init; protocol/dc
+        // tail is encrypted (differs from plaintext tail).
+        assert bytes_eq(header.wire[0..56], random64[0..56])
+        assert !bytes_eq(header.wire[56..64],
+            [221u8, 221u8, 221u8, 221u8, 252u8, 255u8, random64[62], random64[63]])
+        // Key derivation: enc from init, dec from reversed init,
+        // both SHA256(key + secret) with the dd prefix stripped.
+        let rev: Vec<u8> = Vec.filled(64u64, 0u8)
+        for i in 0..64u64 { rev[i] = header.wire[63u64 - i] }
+        // (rev of wire differs in the tail; derive from init:)
+        let init = random64.clone()
+        init[56] = 221u8
+        init[57] = 221u8
+        init[58] = 221u8
+        init[59] = 221u8
+        init[60] = 252u8
+        init[61] = 255u8
+        let rev_init: Vec<u8> = Vec.filled(64u64, 0u8)
+        for i in 0..64u64 { rev_init[i] = init[63u64 - i] }
+        let sec = pattern_bytes(16u64, 23u64)
+        assert bytes_eq(header.enc_key, sha256_of(concat2(init[8..40], sec)))
+        assert bytes_eq(header.enc_iv, init[40..56])
+        assert bytes_eq(header.dec_key, sha256_of(concat2(rev_init[8..40], sec)))
+        assert bytes_eq(header.dec_iv, rev_init[40..56])
+        let _ = rev
+        // Server side: decrypting wire tail with enc key/iv at
+        // offset 56 recovers protocol + dc.
+        let tail = aes_ctr_crypt_at(header.enc_key, header.enc_iv, 56u64, header.wire[56..64])
+        assert tail[0] == 221u8 && tail[3] == 221u8
+        assert tail[4] == 252u8 && tail[5] == 255u8
+        // Stream continues at enc_pos 64; chunked encrypt equals
+        // one-shot at the same offsets, server decrypt matches.
+        let stream = obfuscated_stream_new(header)
+        let frame = padded_frame(pattern_bytes(100u64, 4u64), [1u8, 2u8, 3u8], false)
+        let enc_a = obfuscated_encrypt(mut stream, frame[0..50])
+        let enc_b = obfuscated_encrypt(mut stream, frame[50..frame.len()])
+        let server_plain = aes_ctr_crypt_at(
+            header.enc_key, header.enc_iv, 64u64, concat2(enc_a, enc_b))
+        assert bytes_eq(server_plain, frame)
+        // Inbound: server encrypts with dec key/iv from pos 0.
+        let inbound = aes_ctr_crypt_at(header.dec_key, header.dec_iv, 0u64, frame)
+        assert bytes_eq(obfuscated_decrypt(mut stream, inbound), frame)
+        // Invalid randomness is rejected for regeneration.
+        let bad = random64.clone()
+        bad[0] = 239u8
+        assert !obfuscated_build_header(bad, obfuscated_protocol_padded(), 2i32, false, false, []).valid
+        let bad2 = random64.clone()
+        bad2[4] = 0u8
+        bad2[5] = 0u8
+        bad2[6] = 0u8
+        bad2[7] = 0u8
+        assert !obfuscated_init_valid(bad2)
+    }
+}
+
+test "padded intermediate framing" {
+    let frame = padded_frame(b"hello", [9u8, 9u8, 9u8], false)
+    assert frame.len() == 12u64
+    let info = padded_frame_parse(frame, 16777216u64)
+    assert info.kind == 8i64 && info.total_len == 12u64
+    assert padded_frame_parse(frame[0..6], 16777216u64).kind == -1i64
+    // Transport error payload.
+    let err_frame = padded_frame(hex_decode("6cfeffff"), [], false)
+    let err_info = padded_frame_parse(err_frame, 16777216u64)
+    assert err_info.kind == -2i64 && err_info.error_code == -404i64
+    // Quick ack packet: 0xffffffff + token + padding.
+    let ack_frame = padded_frame(hex_decode("ffffffff78563412"), [0u8, 0u8], false)
+    let ack_info = padded_frame_parse(ack_frame, 16777216u64)
+    assert ack_info.kind == -3i64 && ack_info.ack_token == 305419896u32
+}
+
+test "transport timeout keepalive backoff" {
+    let policy = transport_policy_default()
+    assert transport_read_verdict(policy, 1000u64, 900u64, 0u64, 100u64) == .Ok
+    assert transport_read_verdict(policy, 100000u64, 900u64, 0u64, 0u64) == .IdleTimeout
+    assert transport_read_verdict(policy, 40000u64, 39000u64, 5000u64, 100u64) == .FrameTimeout
+    assert transport_read_verdict(policy, 1000u64, 900u64, 0u64, 20000000u64) == .FrameTooLarge
+
+    let ka = KeepaliveState {}
+    assert transport_keepalive_due(mut ka, policy, 1000u64) == .SendPing
+    transport_keepalive_on_ping_sent(mut ka, 42u64, 1000u64)
+    assert transport_keepalive_due(mut ka, policy, 2000u64) == .None
+    assert !transport_keepalive_on_pong(mut ka, 43u64, 3000u64)
+    assert transport_keepalive_on_pong(mut ka, 42u64, 4000u64)
+    assert ka.pongs_seen == 1u64
+    // Next ping after the interval; unanswered ping past the
+    // pong timeout forces reconnect.
+    assert transport_keepalive_due(mut ka, policy, 61000u64) == .SendPing
+    transport_keepalive_on_ping_sent(mut ka, 44u64, 61000u64)
+    assert transport_keepalive_due(mut ka, policy, 77000u64) == .ReconnectDead
+    // ping_delay_disconnect builder.
+    let body = transport_build_ping_delay_disconnect(42u64, 75i32)
+    assert rd32le(body, 0u64) == tl_ping_delay_disconnect_ctor_id()
+
+    let backoff = backoff_new(1000u64, 60000u64)
+    assert backoff_next_delay(mut backoff, 0u64) == 1000u64
+    assert backoff_next_delay(mut backoff, 0u64) == 2000u64
+    assert backoff_next_delay(mut backoff, 500u64) == 6000u64
+    backoff_reset(mut backoff)
+    assert backoff_next_delay(mut backoff, 0u64) == 1000u64
+    backoff_note_flood(mut backoff)
+    assert backoff_next_delay(mut backoff, 0u64) >= 30000u64
+    let capped = backoff_new(1000u64, 60000u64)
+    capped.attempt = 20u64
+    assert backoff_next_delay(mut capped, 0u64) == 60000u64
+}
+
+test "transport error classification" {
+    assert transport_classify_error(-404i64).action == .RegenerateAuthKey
+    assert transport_classify_error(-429i64).action == .BackoffReconnect
+    assert transport_classify_error(-444i64).action == .FixDcId
+    assert transport_classify_error(-403i64).action == .Fatal
+    assert transport_classify_error(-500i64).action == .Reconnect
+    let from_payload = transport_error_from_payload(hex_decode("6cfeffff"))
+    assert from_payload is .Some(_)
+    assert (from_payload ?? TransportErrorInfo {}).code == -404i64
+    assert transport_error_from_payload(hex_decode("01000000")) is .None
+    assert transport_error_from_payload(b"longer payload") is .None
+}
+
+test "msgs state req and resend verdicts" {
+    let body = transport_build_msgs_state_req([111u64, 222u64])
+    assert rd32le(body, 0u64) == tl_msgs_state_req_ctor_id()
+    let resend = transport_build_msg_resend_req([333u64])
+    assert rd32le(resend, 0u64) == tl_msg_resend_req_ctor_id()
+    // Parse a synthetic msgs_state_info.
+    let w = std.bytes.Bytes.new()
+    w.push_u32_le(tl_msgs_state_info_ctor_id())
+    w.push_u64_le(999u64)
+    push_tl_bytes(mut w, [1u8, 2u8, 3u8, 4u8, 76u8, 140u8])
+    let parsed = transport_parse_msgs_state_info(w.into_vec())
+    assert parsed.ok && parsed.req_msg_id == 999u64
+    assert parsed.info.len() == 6u64
+    let verdicts = transport_msgs_state_verdicts(
+        [10u64, 20u64, 30u64, 40u64, 50u64, 60u64], parsed.info)
+    assert verdicts[0].action == .ResendUnknown
+    assert verdicts[1].action == .ResendNewMsgId
+    assert verdicts[2].action == .ResyncAndResend
+    assert verdicts[3].action == .WaitAnswer
+    // 0x4c = 4 + 8 (acked) + 64 (answer generated)
+    assert verdicts[4].acked && verdicts[4].answer_generated
+    assert verdicts[4].action == .DropAcked
+    // 0x8c = 4 + 8 + 128 (known received, acked)
+    assert verdicts[5].known_received && verdicts[5].action == .DropAcked
+    // Answer generated, not acked: request answer resend.
+    assert transport_msg_state_verdict(1u64, 68u8).action == .RequestAnswerResend
+    assert transport_msg_state_verdict(1u64, 36u8).processing
+    // State-req due selection + bookkeeping.
+    let policy = transport_policy_default()
+    let pending: Vec<PendingMsg> = [
+        PendingMsg { msg_id: 10u64, tag: 1u64, sent_ms: 0u64 },
+        PendingMsg { msg_id: 20u64, tag: 2u64, sent_ms: 9500u64 },
+    ]
+    let due = transport_state_req_due(pending, policy, 10000u64)
+    assert due.len() == 1u64 && due[0] == 10u64
+    transport_note_state_req(mut pending, due, 10000u64)
+    assert pending[0].state_reqs_sent == 1u64
+    assert transport_state_req_due(pending, policy, 10000u64).len() == 0u64
+}
+
+test "endpoint socket addr and connect timeout" {
+    let v6_ep = dc_endpoint_from_option(
+        dc_option(2i32, "2001:67c:4e8:f002::a", 443i32, true, false, false))
+    assert v6_ep.valid
+    let addr = dc_endpoint_socket_addr(v6_ep)
+    assert addr is .Some(_)
+    assert std.sys.SocketAddr.family(addr ?? std.sys.SocketAddr.localhost(443u16)) == .V6
+    let v4_ep = dc_endpoint_from_option(
+        dc_option(4i32, "149.154.167.92", 443i32, false, false, false))
+    assert v4_ep.valid
+    let addr4 = dc_endpoint_socket_addr(v4_ep)
+    assert std.sys.SocketAddr.family(addr4 ?? std.sys.SocketAddr.localhost(443u16)) == .V4
+    let timeout = transport_connect_timeout(transport_policy_default())
+    assert timeout is .Some(_)
+    let ts = timeout ?? std.os.Timespec { sec: 0i64, nsec: 0i64 }
+    assert ts.sec == 10i64 && ts.nsec == 0i64
+}

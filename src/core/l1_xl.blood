@@ -1,0 +1,824 @@
+namespace musegram.core
+
+// XL logic layer: pmcaptcha. Four layers, in production order:
+//   0. bot branch (initiated bots exempt 24h, never whitelisted)
+//   1. antiburst (threshold >= 100, whitelist/verified exempt,
+//      serial queue disposition)
+//   2. intercept policy: normal / no_common_group / reject_all
+//      (reject_all applies even to whitelisted senders; zen
+//      escalation warn/block counts with reset window)
+//   3. allow layer: whitelist, pending captcha, verified, history,
+//      common-group threshold, whitelist words (before blacklist
+//      words), premium strategy, no-avatar/no-username strategy
+//   4. verification: emoji (any sticker/emoji) or math, tries +
+//      timeout; disposition switches are independent, with
+//      archive+mute as the always-on baseline and report -> block
+//      -> delete ordering for the optional switches.
+// State paths match production; sample data only in tests.
+
+pub fn run_l1_xl_handler(mut d: Dispatcher, def: PluginDef, command: str, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    if def.name == "pmcaptcha" {
+        return h_pmcaptcha(mut d, parsed, msg, decision, move hooks)
+    }
+    if def.name == "shift" {
+        return h_shift(mut d, command, parsed, msg, decision, move hooks)
+    }
+    run_l1_d_handler(mut d, def, command, parsed, msg, decision, move hooks)
+}
+
+pub fn pmc_config_path() -> str { "assets/pmcaptcha/pmcaptcha_config.json" }
+pub fn pmc_data_path() -> str { "assets/pmcaptcha/pmcaptcha_data.json" }
+
+// Defaults + legacy migration + clamping, mirroring production
+// pmc_config: zen_mode/direct_reject -> reject_all (captcha mode
+// becomes emoji), reject_no_common_group -> no_common_group,
+// sticker -> emoji, antiburst threshold clamped to [100, 10000],
+// zen block_after must exceed warn_after.
+pub fn pmc_normalize_config(input: Obj) -> Obj {
+    let cfg = obj_clone(input)
+    let defaults_bool: Vec<str> = ["plugin_enabled", "auto_initiative", "reject_bot_users",
+        "auto_history_whitelist", "zen_escalation", "zen_antiburst"]
+    for i in 0..defaults_bool.len() {
+        if !obj_has(cfg, defaults_bool[i]) {
+            obj_set(mut cfg, defaults_bool[i], v_bool(true))
+        }
+    }
+    if !obj_has(cfg, "captcha_enabled") { obj_set(mut cfg, "captcha_enabled", v_bool(false)) }
+    if !obj_has(cfg, "captcha_mode") { obj_set(mut cfg, "captcha_mode", v_str("math")) }
+    if !obj_has(cfg, "captcha_timeout") { obj_set(mut cfg, "captcha_timeout", v_i64(30i64)) }
+    if !obj_has(cfg, "captcha_max_tries") { obj_set(mut cfg, "captcha_max_tries", v_i64(3i64)) }
+    if !obj_has(cfg, "captcha_fail_actions") { obj_set(mut cfg, "captcha_fail_actions", v_arr_str([])) }
+    if !obj_has(cfg, "captcha_prompt") { obj_set(mut cfg, "captcha_prompt", v_str("")) }
+    if !obj_has(cfg, "captcha_pass_actions") { obj_set(mut cfg, "captcha_pass_actions", v_arr_str([])) }
+    if !obj_has(cfg, "auto_history_count") { obj_set(mut cfg, "auto_history_count", v_i64(-1i64)) }
+    if !obj_has(cfg, "auto_groups_in_common") { obj_set(mut cfg, "auto_groups_in_common", v_i64(-1i64)) }
+    if !obj_has(cfg, "auto_whitelist_words") { obj_set(mut cfg, "auto_whitelist_words", v_arr_str([])) }
+    if !obj_has(cfg, "auto_blacklist_words") { obj_set(mut cfg, "auto_blacklist_words", v_arr_str([])) }
+    if !obj_has(cfg, "auto_premium") { obj_set(mut cfg, "auto_premium", v_str("none")) }
+    if !obj_has(cfg, "auto_no_avatar") { obj_set(mut cfg, "auto_no_avatar", v_str("none")) }
+    if !obj_has(cfg, "auto_no_username") { obj_set(mut cfg, "auto_no_username", v_str("none")) }
+    if !obj_has(cfg, "zen_warn_after") { obj_set(mut cfg, "zen_warn_after", v_i64(10i64)) }
+    if !obj_has(cfg, "zen_block_after") { obj_set(mut cfg, "zen_block_after", v_i64(20i64)) }
+    if !obj_has(cfg, "zen_reset_hours") { obj_set(mut cfg, "zen_reset_hours", v_i64(24i64)) }
+    if !obj_has(cfg, "zen_antiburst_threshold") { obj_set(mut cfg, "zen_antiburst_threshold", v_i64(100i64)) }
+    let policy = obj_get_str(cfg, "intercept_policy", "")
+    if policy != "normal" && policy != "no_common_group" && policy != "reject_all" {
+        let migrated = "normal"
+        if obj_get_bool(cfg, "zen_mode", false) {
+            migrated = "reject_all"
+        } else if obj_get_str(cfg, "captcha_mode", "") == "direct_reject" {
+            obj_set(mut cfg, "captcha_mode", v_str("emoji"))
+            migrated = "reject_all"
+        } else if obj_get_bool(cfg, "reject_no_common_group", false) {
+            migrated = "no_common_group"
+        }
+        obj_set(mut cfg, "intercept_policy", v_str(migrated))
+    }
+    let _ = obj_remove(mut cfg, "zen_mode")
+    let _ = obj_remove(mut cfg, "reject_no_common_group")
+    if obj_get_str(cfg, "captcha_mode", "") == "sticker" {
+        obj_set(mut cfg, "captcha_mode", v_str("emoji"))
+    }
+    pmc_clamp(mut cfg, "captcha_timeout", 0i64, 86400i64)
+    pmc_clamp(mut cfg, "captcha_max_tries", 0i64, 100i64)
+    pmc_clamp(mut cfg, "auto_history_count", -1i64, 1000i64)
+    pmc_clamp(mut cfg, "auto_groups_in_common", -1i64, 10000i64)
+    pmc_clamp(mut cfg, "zen_warn_after", 1i64, 1000i64)
+    pmc_clamp(mut cfg, "zen_block_after", 2i64, 1000i64)
+    pmc_clamp(mut cfg, "zen_reset_hours", 0i64, 8760i64)
+    pmc_clamp(mut cfg, "zen_antiburst_threshold", 100i64, 10000i64)
+    let warn = obj_get_i64(cfg, "zen_warn_after", 10i64)
+    let block = obj_get_i64(cfg, "zen_block_after", 20i64)
+    if block <= warn {
+        let next = warn + 1i64
+        obj_set(mut cfg, "zen_block_after", v_i64(if next > 1000i64 { 1000i64 } else { next }))
+    }
+    cfg
+}
+
+fn pmc_clamp(mut cfg: Obj, key: str, lo: i64, hi: i64) {
+    let cur = obj_get_i64(cfg, key, lo)
+    obj_set(mut cfg, key, v_i64(clamp_i64(cur, lo, hi)))
+}
+
+pub fn pmc_normalize_data(input: Obj) -> Obj {
+    let data = obj_clone(input)
+    let keys: Vec<str> = ["whitelist_user_ids", "verified_users", "failed_users",
+        "reported_users", "zen_counts", "zen_burst_queue",
+        "whitelist_added", "pm_log", "user_info_cache", "initiated_bot_ids"]
+    for i in 0..keys.len() {
+        if !obj_has(data, keys[i]) {
+            obj_set(mut data, keys[i], v_arr_str([]))
+        }
+    }
+    data
+}
+
+fn pmc_load_config(d: Dispatcher) -> Obj {
+    let cfg = cfg_obj(d, pmc_config_path())
+    if obj_len(cfg) == 0u64 {
+        let legacy = cfg_obj(d, "assets/pmcaptcha_userdata/pmcaptcha_config.json")
+        if obj_len(legacy) > 0u64 {
+            return pmc_normalize_config(legacy)
+        }
+    }
+    pmc_normalize_config(cfg)
+}
+
+fn pmc_load_data(d: Dispatcher) -> Obj {
+    let data = cfg_obj(d, pmc_data_path())
+    if obj_len(data) == 0u64 {
+        let legacy = cfg_obj(d, "assets/pmcaptcha_userdata/pmcaptcha_data.json")
+        if obj_len(legacy) > 0u64 {
+            return pmc_normalize_data(legacy)
+        }
+    }
+    pmc_normalize_data(data)
+}
+
+// --- data record helpers (pure over Obj) ---
+
+pub fn pmc_ids(data: Obj, key: str) -> Vec<i64> {
+    obj_arr_i64(data, key)
+}
+
+pub fn pmc_record_ids(data: Obj, key: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let records = obj_arr_obj(data, key)
+    for i in 0..records.len() {
+        out.push(obj_get_i64(records[i], "id", 0i64))
+    }
+    out
+}
+
+pub fn pmc_is_whitelisted(data: Obj, id: i64) -> bool {
+    contains_i64(pmc_ids(data, "whitelist_user_ids"), id)
+}
+
+pub fn pmc_is_verified(data: Obj, id: i64) -> bool {
+    contains_i64(pmc_record_ids(data, "verified_users"), id)
+}
+
+// Adding to the whitelist removes any verified record (production
+// semantics); whitelist_added is capped at 10000 entries.
+pub fn pmc_add_whitelist(mut data: Obj, id: i64, now_s: i64) {
+    obj_set(mut data, "whitelist_user_ids",
+        v_arr_i64(ids_with(pmc_ids(data, "whitelist_user_ids"), id)))
+    let verified: Vec<Obj> = []
+    let records = obj_arr_obj(data, "verified_users")
+    for i in 0..records.len() {
+        if obj_get_i64(records[i], "id", 0i64) != id {
+            verified.push(records[i].clone())
+        }
+    }
+    obj_set(mut data, "verified_users", v_arr_obj(verified))
+    let added = obj_arr_obj(data, "whitelist_added")
+    if !contains_i64(pmc_record_ids(data, "whitelist_added"), id) {
+        let entry = obj_empty()
+        obj_set(mut entry, "id", v_i64(id))
+        obj_set(mut entry, "time", v_i64(now_s))
+        added.push(entry)
+        while added.len() > 10000u64 {
+            let kept: Vec<Obj> = []
+            for i in 1..added.len() { kept.push(added[i].clone()) }
+            added = kept
+        }
+        obj_set(mut data, "whitelist_added", v_arr_obj(added))
+    }
+}
+
+pub fn pmc_remove_whitelist(mut data: Obj, id: i64) {
+    obj_set(mut data, "whitelist_user_ids",
+        v_arr_i64(ids_without(pmc_ids(data, "whitelist_user_ids"), [id])))
+    let keys: Vec<str> = ["verified_users", "whitelist_added"]
+    for k in 0..keys.len() {
+        let kept: Vec<Obj> = []
+        let records = obj_arr_obj(data, keys[k])
+        for i in 0..records.len() {
+            if obj_get_i64(records[i], "id", 0i64) != id {
+                kept.push(records[i].clone())
+            }
+        }
+        obj_set(mut data, keys[k], v_arr_obj(kept))
+    }
+}
+
+// Bots are purged from whitelist/verified and never enter either.
+pub fn pmc_purge_bot(mut data: Obj, id: i64) {
+    pmc_remove_whitelist(mut data, id)
+}
+
+pub fn pmc_add_verified(mut data: Obj, id: i64, name: str, username: str, now_s: i64) {
+    let kept: Vec<Obj> = []
+    let records = obj_arr_obj(data, "verified_users")
+    for i in 0..records.len() {
+        if obj_get_i64(records[i], "id", 0i64) != id {
+            kept.push(records[i].clone())
+        }
+    }
+    let entry = obj_empty()
+    obj_set(mut entry, "id", v_i64(id))
+    obj_set(mut entry, "name", v_str(name))
+    obj_set(mut entry, "username", v_str(username))
+    obj_set(mut entry, "time", v_i64(now_s))
+    kept.push(entry)
+    while kept.len() > 5000u64 {
+        let next: Vec<Obj> = []
+        for i in 1..kept.len() { next.push(kept[i].clone()) }
+        kept = next
+    }
+    obj_set(mut data, "verified_users", v_arr_obj(kept))
+    pmc_remove_failed(mut data, id)
+}
+
+pub fn pmc_add_failed(mut data: Obj, id: i64, name: str, username: str, reason: str, now_s: i64) {
+    let kept: Vec<Obj> = []
+    let records = obj_arr_obj(data, "failed_users")
+    for i in 0..records.len() {
+        if obj_get_i64(records[i], "id", 0i64) != id {
+            kept.push(records[i].clone())
+        }
+    }
+    let entry = obj_empty()
+    obj_set(mut entry, "id", v_i64(id))
+    obj_set(mut entry, "name", v_str(name))
+    obj_set(mut entry, "username", v_str(username))
+    obj_set(mut entry, "time", v_i64(now_s))
+    obj_set(mut entry, "reason", v_str(reason))
+    kept.push(entry)
+    while kept.len() > 5000u64 {
+        let next: Vec<Obj> = []
+        for i in 1..kept.len() { next.push(kept[i].clone()) }
+        kept = next
+    }
+    obj_set(mut data, "failed_users", v_arr_obj(kept))
+}
+
+pub fn pmc_remove_failed(mut data: Obj, id: i64) {
+    let kept: Vec<Obj> = []
+    let records = obj_arr_obj(data, "failed_users")
+    for i in 0..records.len() {
+        if obj_get_i64(records[i], "id", 0i64) != id {
+            kept.push(records[i].clone())
+        }
+    }
+    obj_set(mut data, "failed_users", v_arr_obj(kept))
+    obj_set(mut data, "reported_users",
+        v_arr_i64(ids_without(pmc_ids(data, "reported_users"), [id])))
+}
+
+// initiated_bot_ids: {id, expiresAt} records, 24h exemption;
+// legacy bare ids count as expiring 24h from now.
+pub fn pmc_initiated_expiry(data: Obj, id: i64, now_s: i64) -> i64 {
+    let bare = pmc_ids(data, "initiated_bot_ids")
+    if contains_i64(bare, id) { return now_s + 86400i64 }
+    let records = obj_arr_obj(data, "initiated_bot_ids")
+    for i in 0..records.len() {
+        if obj_get_i64(records[i], "id", 0i64) == id {
+            return obj_get_i64(records[i], "expiresAt", 0i64)
+        }
+    }
+    0i64
+}
+
+pub fn pmc_mark_initiated(mut data: Obj, id: i64, now_s: i64) {
+    let kept: Vec<Obj> = []
+    let records = obj_arr_obj(data, "initiated_bot_ids")
+    for i in 0..records.len() {
+        if obj_get_i64(records[i], "id", 0i64) != id {
+            kept.push(records[i].clone())
+        }
+    }
+    let entry = obj_empty()
+    obj_set(mut entry, "id", v_i64(id))
+    obj_set(mut entry, "expiresAt", v_i64(now_s + 86400i64))
+    kept.push(entry)
+    while kept.len() > 5000u64 {
+        let next: Vec<Obj> = []
+        for i in 1..kept.len() { next.push(kept[i].clone()) }
+        kept = next
+    }
+    obj_set(mut data, "initiated_bot_ids", v_arr_obj(kept))
+}
+
+// Black/white list refresh against Telegram's blocked list:
+// blocked peers merge into the displayed blacklist (deduped),
+// locally-recorded blocked peers missing from Telegram stay listed
+// (removal unblocks), and bots are purged from whitelist/verified.
+// Returns (whitelist, blacklist, purged_bots).
+pub fn pmc_refresh_lists(data: Obj, tg_blocked: Vec<i64>, bot_ids: Vec<i64>) -> (Vec<i64>, Vec<i64>, Vec<i64>) {
+    let wl = pmc_ids(data, "whitelist_user_ids")
+    let verified = pmc_record_ids(data, "verified_users")
+    let purged: Vec<i64> = []
+    let kept_wl: Vec<i64> = []
+    for i in 0..wl.len() {
+        if contains_i64(bot_ids, wl[i]) {
+            purged.push(wl[i])
+        } else {
+            kept_wl.push(wl[i])
+        }
+    }
+    for i in 0..verified.len() {
+        if contains_i64(bot_ids, verified[i]) && !contains_i64(purged, verified[i]) {
+            purged.push(verified[i])
+        }
+    }
+    let bl = pmc_record_ids(data, "failed_users")
+    for i in 0..tg_blocked.len() {
+        if !contains_i64(bl, tg_blocked[i]) {
+            bl.push(tg_blocked[i])
+        }
+    }
+    (kept_wl, bl, purged)
+}
+
+// --- disposition switches ---
+
+// Baseline archive+mute always run; optional switches run in
+// report -> block -> delete order. Each switch is independent:
+// enabling one never implies another.
+pub fn pmc_fail_actions(cfg: Obj) -> Vec<str> {
+    let chosen = obj_arr_str(cfg, "captcha_fail_actions")
+    let out: Vec<str> = ["archive", "mute"]
+    if contains_str(chosen, "report") { out.push("report") }
+    if contains_str(chosen, "block") { out.push("block") }
+    if contains_str(chosen, "delete") { out.push("delete") }
+    out
+}
+
+pub fn pmc_pass_actions(cfg: Obj) -> Vec<str> {
+    let chosen = obj_arr_str(cfg, "captcha_pass_actions")
+    let out: Vec<str> = []
+    if contains_str(chosen, "unmute") { out.push("unmute") }
+    if contains_str(chosen, "unarchive") { out.push("unarchive") }
+    if contains_str(chosen, "wl") { out.push("wl") }
+    out
+}
+
+// --- captcha ---
+
+pub fn pmc_math_question(seed: u64) -> (str, str) {
+    let a = (rand_next(seed) % 20u64).to_i64() + 1i64
+    let b = (rand_next(seed + 1u64) % 20u64).to_i64() + 1i64
+    if seed % 2u64 == 0u64 {
+        ("$a + $b = ?", "${a + b}")
+    } else {
+        let hi = if a > b { a } else { b }
+        let lo = if a > b { b } else { a }
+        ("$hi - $lo = ?", "${hi - lo}")
+    }
+}
+
+pub fn pmc_captcha_prompt(cfg: Obj, mode: str, question: str) -> str {
+    let custom = obj_get_str(cfg, "captcha_prompt", "")
+    let body = if !custom.is_empty() {
+        replace_first(custom, "{question}", question)
+    } else if mode == "emoji" {
+        "🔒 人机验证\n$question"
+    } else {
+        "🔒 人机验证\n请回复以下算式的答案：\n$question"
+    }
+    let timeout = obj_get_i64(cfg, "captcha_timeout", 30i64)
+    let tries = obj_get_i64(cfg, "captcha_max_tries", 3i64)
+    let footer: Vec<str> = []
+    if timeout > 0i64 { footer.push("$timeout 秒内回复") }
+    if tries > 0i64 { footer.push("最多尝试 $tries 次") }
+    body.push("\n（${std.text.join(footer, "，")}）")
+    body
+}
+
+// Reply verdict: "pass" / "retry:<remaining>" / "fail" / "ignore"
+// (non-text or overlong math replies do not consume a try; emoji
+// mode passes on any sticker/emoji, signalled by has_emoji).
+pub fn pmc_captcha_verdict(mode: str, answer: str, reply: str, has_emoji: bool, tries_so_far: i64, max_tries: i64) -> str {
+    if mode == "emoji" {
+        if has_emoji { return "pass" }
+    } else {
+        let text = reply.trim()
+        if text.is_empty() || char_len(text) > 64u64 { return "ignore" }
+        if text == answer { return "pass" }
+    }
+    let new_tries = tries_so_far + 1i64
+    if max_tries > 0i64 && new_tries >= max_tries { return "fail" }
+    if max_tries > 0i64 { return "retry:${max_tries - new_tries}" }
+    "retry:-1"
+}
+
+// --- zen escalation ---
+
+// Returns (new_count, verdict) where verdict is
+// "notice" / "warn" / "block" / "already_punished".
+pub fn pmc_zen_step(count: i64, punished: bool, last_time: i64, now_s: i64, cfg: Obj) -> (i64, str) {
+    let warn_after = obj_get_i64(cfg, "zen_warn_after", 10i64)
+    let block_after = obj_get_i64(cfg, "zen_block_after", 20i64)
+    let reset_hours = obj_get_i64(cfg, "zen_reset_hours", 24i64)
+    let base = count
+    let was_punished = punished
+    if reset_hours > 0i64 && last_time > 0i64 && now_s - last_time > reset_hours * 3600i64 {
+        base = 0i64
+        was_punished = false
+    }
+    let next = base + 1i64
+    if next > block_after {
+        if was_punished { return (next, "already_punished") }
+        return (next, "block")
+    }
+    if next > warn_after { return (next, "warn") }
+    (next, "notice")
+}
+
+// --- main decision ---
+
+pub struct PmcIncoming {
+    id: i64
+    is_bot: bool = false
+    is_self: bool = false
+    whitelisted: bool = false
+    verified: bool = false
+    pending_captcha: bool = false
+    initiated_expiry: i64 = 0i64
+    now_s: i64 = 0i64
+    has_outgoing_history: bool = false
+    history_count: i64 = 0i64
+    common_groups: i64 = -1i64
+    premium: bool = false
+    has_avatar: bool = true
+    has_username: bool = true
+    text: str = ""
+    burst_window_count: i64 = 0i64
+}
+
+// Decision codes: allow:<reason> / captcha:<mode> /
+// silent_archive_mute / reject:<reason> / burst_queue /
+// zen:<notice|warn|block|already_punished|notice_no_escalation> /
+// captcha_reply / disabled.
+pub fn pmc_decide(cfg_in: Obj, inc: PmcIncoming) -> str {
+    let cfg = pmc_normalize_config(cfg_in)
+    if !obj_get_bool(cfg, "plugin_enabled", true) { return "disabled" }
+    if inc.is_self { return "allow:self" }
+    let policy = obj_get_str(cfg, "intercept_policy", "normal")
+    // Bot branch: bots never enter whitelist/verified; initiated
+    // bots are exempt for 24h and stay out of both lists.
+    if inc.is_bot {
+        if policy == "reject_all" || !obj_get_bool(cfg, "reject_bot_users", true) {
+            return "allow:bot_unintercepted"
+        }
+        if inc.initiated_expiry > inc.now_s {
+            return "allow:initiated_bot"
+        }
+        if obj_get_bool(cfg, "auto_history_whitelist", true) && inc.has_outgoing_history {
+            return "allow:bot_history"
+        }
+        return "reject:bot"
+    }
+    // Antiburst: whitelist/verified exempt; threshold floor is 100
+    // (enforced by normalization). Queued work is disposed serially
+    // by the effectful layer, not dropped.
+    if obj_get_bool(cfg, "zen_antiburst", true)
+        && !inc.whitelisted && !inc.verified
+        && inc.burst_window_count >= obj_get_i64(cfg, "zen_antiburst_threshold", 100i64) {
+        return "burst_queue"
+    }
+    // reject_all applies even to whitelisted senders.
+    if policy == "reject_all" {
+        if !obj_get_bool(cfg, "zen_escalation", true) {
+            return "zen:notice_no_escalation"
+        }
+        return "zen:escalate"
+    }
+    if inc.whitelisted { return "allow:whitelist" }
+    if inc.pending_captcha { return "captcha_reply" }
+    if inc.verified { return "allow:verified" }
+    if obj_get_bool(cfg, "auto_history_whitelist", true) && inc.has_outgoing_history {
+        return "allow:history"
+    }
+    let history_threshold = obj_get_i64(cfg, "auto_history_count", -1i64)
+    if history_threshold > 0i64 && inc.history_count >= history_threshold {
+        return "allow:history_count"
+    }
+    if policy == "no_common_group" && inc.common_groups == 0i64 {
+        return "reject:no_common_group"
+    }
+    let groups_threshold = obj_get_i64(cfg, "auto_groups_in_common", -1i64)
+    if groups_threshold > 0i64 && inc.common_groups >= groups_threshold {
+        return "allow:common_groups"
+    }
+    let wl_words = obj_arr_str(cfg, "auto_whitelist_words")
+    for i in 0..wl_words.len() {
+        if !wl_words[i].is_empty() && inc.text.contains(wl_words[i]) {
+            return "allow:whitelist_word"
+        }
+    }
+    let bl_words = obj_arr_str(cfg, "auto_blacklist_words")
+    for i in 0..bl_words.len() {
+        if !bl_words[i].is_empty() && inc.text.contains(bl_words[i]) {
+            return "reject:blacklist_word"
+        }
+    }
+    let premium_strategy = obj_get_str(cfg, "auto_premium", "none")
+    if premium_strategy == "allow" && inc.premium { return "allow:premium" }
+    if premium_strategy == "ban" && inc.premium { return "reject:premium" }
+    if premium_strategy == "only" && !inc.premium { return "reject:non_premium" }
+    if premium_strategy == "only" && inc.premium { return "allow:premium" }
+    // No-avatar / no-username: strongest strategy wins
+    // (ban > verify > allow > none).
+    let best = "none"
+    let best_rank = 0i64
+    if !inc.has_avatar {
+        let s = obj_get_str(cfg, "auto_no_avatar", "none")
+        let rank = pmc_strategy_rank(s)
+        if rank > best_rank { best = s.clone(); best_rank = rank }
+    }
+    if !inc.has_username {
+        let s = obj_get_str(cfg, "auto_no_username", "none")
+        let rank = pmc_strategy_rank(s)
+        if rank > best_rank { best = s.clone(); best_rank = rank }
+    }
+    if best == "allow" { return "allow:no_avatar_username" }
+    if best == "ban" { return "reject:no_avatar_username" }
+    if obj_get_bool(cfg, "captcha_enabled", false) || best == "verify" {
+        return "captcha:${obj_get_str(cfg, "captcha_mode", "math")}"
+    }
+    "silent_archive_mute"
+}
+
+fn pmc_strategy_rank(s: str) -> i64 {
+    if s == "ban" { return 3i64 }
+    if s == "verify" { return 2i64 }
+    if s == "allow" { return 1i64 }
+    0i64
+}
+
+// --- command handler ---
+
+fn h_pmcaptcha(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let actions: Vec<str> = []
+    let sends: Vec<SendOp> = []
+    let sub = sub_of(parsed)
+    let cfg = pmc_load_config(d)
+    let data = pmc_load_data(d)
+    let now_s = d.env.now_ms / 1000i64
+    if sub.is_empty() || sub == "help" || sub == "h" {
+        return l1_out(decision, help_of(d, "pmcaptcha"), move hooks)
+    }
+    if sub == "on" || sub == "off" {
+        obj_set(mut cfg, "plugin_enabled", v_bool(sub == "on"))
+        cfg_save(mut d, pmc_config_path(), cfg, mut actions)
+        return l1_full(decision, "🛡 pmcaptcha 已${if sub == "on" { "开启" } else { "关闭" }}", sends, actions, "", move hooks)
+    }
+    if sub == "status" {
+        let wl = pmc_ids(data, "whitelist_user_ids").len()
+        let verified = pmc_record_ids(data, "verified_users").len()
+        let failed = pmc_record_ids(data, "failed_users").len()
+        return l1_out(decision,
+            "🛡 <b>pmcaptcha</b>：${if obj_get_bool(cfg, "plugin_enabled", true) { "开" } else { "关" }}，策略 ${obj_get_str(cfg, "intercept_policy", "normal")}，验证 ${if obj_get_bool(cfg, "captcha_enabled", false) { "开" } else { "关" }}/${obj_get_str(cfg, "captcha_mode", "math")}（${obj_get_i64(cfg, "captcha_timeout", 30i64)} 秒/${obj_get_i64(cfg, "captcha_max_tries", 3i64)} 次），防爆破 ${if obj_get_bool(cfg, "zen_antiburst", true) { "开" } else { "关" }}（阈值 ${obj_get_i64(cfg, "zen_antiburst_threshold", 100i64)}），白名单 $wl，已验证 $verified，已拦截 $failed",
+            move hooks)
+    }
+    if sub == "policy" {
+        let v = arg_at(parsed, 1u64)
+        let policy = if v == "normal" { "normal" }
+            else if v == "no_common_group" || v == "nogroup" { "no_common_group" }
+            else if v == "reject_all" || v == "all" || v == "zen" { "reject_all" }
+            else { "" }
+        if policy.is_empty() {
+            return l1_out(decision, "❌ 策略须为 normal/no_common_group/reject_all", move hooks)
+        }
+        obj_set(mut cfg, "intercept_policy", v_str(policy))
+        cfg_save(mut d, pmc_config_path(), cfg, mut actions)
+        if policy != "reject_all" {
+            obj_set(mut data, "zen_counts", v_arr_obj([]))
+            cfg_save(mut d, pmc_data_path(), data, mut actions)
+        }
+        return l1_full(decision, "✅ 拦截策略已设置：$policy", sends, actions, "", move hooks)
+    }
+    if sub == "captcha" {
+        let v = arg_at(parsed, 1u64)
+        if v == "on" || v == "off" {
+            obj_set(mut cfg, "captcha_enabled", v_bool(v == "on"))
+        } else if v == "math" || v == "emoji" {
+            obj_set(mut cfg, "captcha_mode", v_str(v))
+            obj_set(mut cfg, "captcha_enabled", v_bool(true))
+        } else if v.is_empty() {
+            return l1_out(decision, "🛡 验证：${if obj_get_bool(cfg, "captcha_enabled", false) { "开" } else { "关" }}/${obj_get_str(cfg, "captcha_mode", "math")}", move hooks)
+        } else {
+            return l1_out(decision, "❌ 用法：<code>.pmc captcha on|off|math|emoji</code>（验证方式只有表情与算数）", move hooks)
+        }
+        cfg_save(mut d, pmc_config_path(), cfg, mut actions)
+        return l1_full(decision, "✅ 验证已更新：${if obj_get_bool(cfg, "captcha_enabled", false) { "开" } else { "关" }}/${obj_get_str(cfg, "captcha_mode", "math")}", sends, actions, "", move hooks)
+    }
+    if sub == "burst" {
+        let v = arg_at(parsed, 1u64)
+        if v.is_empty() {
+            return l1_out(decision, "🛡 防爆破：${if obj_get_bool(cfg, "zen_antiburst", true) { "开" } else { "关" }}，阈值 ${obj_get_i64(cfg, "zen_antiburst_threshold", 100i64)}", move hooks)
+        }
+        if v == "on" || v == "off" {
+            obj_set(mut cfg, "zen_antiburst", v_bool(v == "on"))
+            cfg_save(mut d, pmc_config_path(), cfg, mut actions)
+            return l1_full(decision, "✅ 防爆破已${if v == "on" { "开启" } else { "关闭" }}", sends, actions, "", move hooks)
+        }
+        let n = parse_i64(v)
+        if n is .None || (n ?? 0i64) < 100i64 {
+            return l1_out(decision, "❌ 用法：<code>.pmc burst on|off|&lt;阈值≥100&gt;</code>", move hooks)
+        }
+        obj_set(mut cfg, "zen_antiburst_threshold", v_i64(n ?? 0i64))
+        cfg_save(mut d, pmc_config_path(), cfg, mut actions)
+        return l1_full(decision, "✅ 防爆破阈值已设置：${n ?? 0i64}", sends, actions, "", move hooks)
+    }
+    if sub == "set" {
+        return pmc_set(mut d, parsed, mut cfg, decision, move hooks)
+    }
+    if sub == "add" || sub == "del" {
+        let target = target_id(d, parsed, msg, 1u64)
+        if target == 0i64 {
+            return l1_out(decision, "❌ 请带 ID/@用户名或回复目标消息", move hooks)
+        }
+        // Bots never enter the whitelist.
+        for i in 0..d.env.members.len() {
+            if d.env.members[i].id == target && d.env.members[i].bot {
+                return l1_out(decision, "❌ Bot 不进白名单（主动启动 bot 走 24h 豁免）", move hooks)
+            }
+        }
+        if sub == "add" {
+            pmc_add_whitelist(mut data, target, now_s)
+            sends.push(op("unblock", target, "", "pmc whitelist add"))
+        } else {
+            pmc_remove_whitelist(mut data, target)
+        }
+        cfg_save(mut d, pmc_data_path(), data, mut actions)
+        return l1_full(decision, "✅ 白名单已${if sub == "add" { "添加" } else { "移除" }}：<code>$target</code>", sends, actions, "", move hooks)
+    }
+    if sub == "wl" {
+        let action = arg_at(parsed, 1u64)
+        if action.is_empty() || action == "list" {
+            let refreshed = pmc_refresh_lists(data, d.env.blocked_ids, pmc_bot_ids(d))
+            return l1_out(decision, "🛡 白名单 ${refreshed.0.len()} 人，黑名单（含 Telegram 已屏蔽）${refreshed.1.len()} 人，清理 Bot 记录 ${refreshed.2.len()} 条", move hooks)
+        }
+        if action == "add" || action == "del" || action == "pass" {
+            let target = target_id(d, parsed, msg, 2u64)
+            if target == 0i64 {
+                return l1_out(decision, "❌ 请带目标 ID/@用户名", move hooks)
+            }
+            if action == "del" {
+                pmc_remove_whitelist(mut data, target)
+            } else {
+                pmc_add_whitelist(mut data, target, now_s)
+                sends.push(op("unblock", target, "", "pmc wl $action"))
+                if action == "pass" {
+                    sends.push(op("unarchive", target, "", "pmc wl pass"))
+                    sends.push(op("unmute", target, "", "pmc wl pass"))
+                }
+            }
+            cfg_save(mut d, pmc_data_path(), data, mut actions)
+            return l1_full(decision, "✅ 白名单 $action：<code>$target</code>", sends, actions, "", move hooks)
+        }
+        return l1_out(decision, help_of(d, "pmcaptcha"), move hooks)
+    }
+    if sub == "record" {
+        let kind = arg_at(parsed, 1u64)
+        if kind == "del" {
+            let which = arg_at(parsed, 2u64)
+            let who = arg_at(parsed, 3u64)
+            if which != "verified" && which != "failed" {
+                return l1_out(decision, "❌ 用法：<code>.pmc record del verified|failed &lt;ID|all&gt;</code>", move hooks)
+            }
+            let key = if which == "verified" { "verified_users" } else { "failed_users" }
+            if who == "all" {
+                obj_set(mut data, key, v_arr_obj([]))
+            } else {
+                let id = parse_i64(who) ?? 0i64
+                if id == 0i64 {
+                    return l1_out(decision, "❌ 请带 ID 或 all", move hooks)
+                }
+                let kept: Vec<Obj> = []
+                let records = obj_arr_obj(data, key)
+                for i in 0..records.len() {
+                    if obj_get_i64(records[i], "id", 0i64) != id {
+                        kept.push(records[i].clone())
+                    }
+                }
+                obj_set(mut data, key, v_arr_obj(kept))
+                if which == "failed" {
+                    sends.push(op("unblock", id, "", "pmc record del failed"))
+                }
+            }
+            cfg_save(mut d, pmc_data_path(), data, mut actions)
+            return l1_full(decision, "✅ $which 记录已删除", sends, actions, "", move hooks)
+        }
+        let verified = pmc_record_ids(data, "verified_users")
+        let failed = pmc_record_ids(data, "failed_users")
+        if kind == "verified" {
+            return l1_out(decision, "🛡 已验证 ${verified.len()} 人", move hooks)
+        }
+        if kind == "failed" {
+            return l1_out(decision, "🛡 已拦截 ${failed.len()} 人", move hooks)
+        }
+        return l1_out(decision, "🛡 已验证 ${verified.len()} 人，已拦截 ${failed.len()} 人", move hooks)
+    }
+    l1_out(decision, "❌ 未知子命令：${esc_html(sub)}\n\n${help_of(d, "pmcaptcha")}", move hooks)
+}
+
+fn pmc_bot_ids(d: Dispatcher) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in 0..d.env.members.len() {
+        if d.env.members[i].bot { out.push(d.env.members[i].id) }
+    }
+    out
+}
+
+fn pmc_set(mut d: Dispatcher, parsed: Parsed, mut cfg: Obj, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let actions: Vec<str> = []
+    let sends: Vec<SendOp> = []
+    let key = arg_at(parsed, 1u64)
+    let value = arg_at(parsed, 2u64)
+    if key == "time" || key == "tries" {
+        let n = parse_i64(value)
+        if n is .None || (n ?? -1i64) < 0i64 {
+            return l1_out(decision, "❌ 用法：<code>.pmc set $key &lt;秒/次数&gt;</code>", move hooks)
+        }
+        obj_set(mut cfg, if key == "time" { "captcha_timeout" } else { "captcha_max_tries" }, v_i64(n ?? 0i64))
+        cfg_save(mut d, pmc_config_path(), pmc_normalize_config(cfg), mut actions)
+        return l1_full(decision, "✅ 验证 $key 已设置：${n ?? 0i64}", sends, actions, "", move hooks)
+    }
+    if key == "prompt" {
+        obj_set(mut cfg, "captcha_prompt", v_str(join_from(parsed, 2u64)))
+        cfg_save(mut d, pmc_config_path(), cfg, mut actions)
+        return l1_full(decision, "✅ 验证提示已更新", sends, actions, "", move hooks)
+    }
+    if key == "fail" || key == "pass" {
+        let chosen = args_from(parsed, 2u64)
+        let valid: Vec<str> = if key == "fail" {
+            ["block", "delete", "report", "mute", "archive"]
+        } else {
+            ["unmute", "unarchive", "wl"]
+        }
+        if contains_str(chosen, "none") {
+            obj_set(mut cfg, if key == "fail" { "captcha_fail_actions" } else { "captcha_pass_actions" }, v_arr_str([]))
+            cfg_save(mut d, pmc_config_path(), cfg, mut actions)
+            return l1_full(decision, "✅ $key 处置已清空${if key == "fail" { "（基线归档+静音仍执行）" } else { "" }}", sends, actions, "", move hooks)
+        }
+        for i in 0..chosen.len() {
+            if !contains_str(valid, chosen[i]) {
+                return l1_out(decision, "❌ $key 处置只能含 ${std.text.join(valid, "/")}|none，各开关独立", move hooks)
+            }
+        }
+        obj_set(mut cfg, if key == "fail" { "captcha_fail_actions" } else { "captcha_pass_actions" }, v_arr_str(chosen))
+        cfg_save(mut d, pmc_config_path(), cfg, mut actions)
+        return l1_full(decision, "✅ $key 处置已设置：${std.text.join(chosen, " ")}", sends, actions, "", move hooks)
+    }
+    let toggles: Vec<str> = ["initiative", "history-wl", "reject-bot", "zen", "nogroup"]
+    if contains_str(toggles, key) {
+        if value != "on" && value != "off" {
+            return l1_out(decision, "❌ 用法：<code>.pmc set $key on|off</code>", move hooks)
+        }
+        let field = if key == "initiative" { "auto_initiative" }
+            else if key == "history-wl" { "auto_history_whitelist" }
+            else if key == "reject-bot" { "reject_bot_users" }
+            else if key == "zen" { "zen_escalation" }
+            else { "intercept_policy" }
+        if key == "nogroup" {
+            obj_set(mut cfg, field, v_str(if value == "on" { "no_common_group" } else { "normal" }))
+        } else {
+            obj_set(mut cfg, field, v_bool(value == "on"))
+        }
+        cfg_save(mut d, pmc_config_path(), cfg, mut actions)
+        return l1_full(decision, "✅ $key 已${if value == "on" { "开启" } else { "关闭" }}", sends, actions, "", move hooks)
+    }
+    if key == "history" || key == "groups" {
+        let n = parse_i64(value)
+        if n is .None {
+            return l1_out(decision, "❌ 用法：<code>.pmc set $key &lt;n&gt;</code>", move hooks)
+        }
+        obj_set(mut cfg, if key == "history" { "auto_history_count" } else { "auto_groups_in_common" }, v_i64(n ?? 0i64))
+        cfg_save(mut d, pmc_config_path(), pmc_normalize_config(cfg), mut actions)
+        return l1_full(decision, "✅ $key 阈值已设置：${n ?? 0i64}", sends, actions, "", move hooks)
+    }
+    if key == "wl-words" || key == "bl-words" {
+        let words = args_from(parsed, 2u64)
+        let field = if key == "wl-words" { "auto_whitelist_words" } else { "auto_blacklist_words" }
+        if contains_str(words, "none") || words.is_empty() {
+            obj_set(mut cfg, field, v_arr_str([]))
+            cfg_save(mut d, pmc_config_path(), cfg, mut actions)
+            return l1_full(decision, "✅ $key 已清空", sends, actions, "", move hooks)
+        }
+        obj_set(mut cfg, field, v_arr_str(words))
+        cfg_save(mut d, pmc_config_path(), cfg, mut actions)
+        return l1_full(decision, "✅ $key 已设置：${words.len()} 个词", sends, actions, "", move hooks)
+    }
+    if key == "premium" {
+        if !contains_str(["allow", "ban", "only", "none"], value) {
+            return l1_out(decision, "❌ 用法：<code>.pmc set premium allow|ban|only|none</code>", move hooks)
+        }
+        obj_set(mut cfg, "auto_premium", v_str(value))
+        cfg_save(mut d, pmc_config_path(), cfg, mut actions)
+        return l1_full(decision, "✅ premium 策略已设置：$value", sends, actions, "", move hooks)
+    }
+    if key == "noavatar" || key == "nousername" {
+        if !contains_str(["none", "allow", "verify", "ban"], value) {
+            return l1_out(decision, "❌ 用法：<code>.pmc set $key none|allow|verify|ban</code>", move hooks)
+        }
+        obj_set(mut cfg, if key == "noavatar" { "auto_no_avatar" } else { "auto_no_username" }, v_str(value))
+        cfg_save(mut d, pmc_config_path(), cfg, mut actions)
+        return l1_full(decision, "✅ $key 策略已设置：$value", sends, actions, "", move hooks)
+    }
+    l1_out(decision, "❌ 未知 set 项：${esc_html(key)}\n\n${help_of(d, "pmcaptcha")}", move hooks)
+}

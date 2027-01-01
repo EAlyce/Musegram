@@ -1,0 +1,10 @@
+{
+  "apiId": 0,
+  "apiHash": "",
+  "sessionPath": "musegram.session",
+  "ownerId": 0,
+  "prefix": ".",
+  "root": ".",
+  "panelPort": 18787,
+  "shadowReplayPath": ""
+}

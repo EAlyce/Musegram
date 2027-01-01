@@ -1,0 +1,751 @@
+namespace musegram.core
+
+// L/XL batch tests: simulated messages, mock HTTP replay with URL
+// assertions, simulated Store at production paths (sample data
+// only), and pure-logic checks for the XL trio (pmcaptcha / shift /
+// aban+clean_member batch planning). Auto-side-effect plugins are
+// enabled explicitly here, as a user would after install.
+
+fn l1_fresh() -> Dispatcher {
+    let built = build_registry()
+    let d = dispatcher_new(DispatchConfig { me_id: 1000i64 }, built.0)
+    let names: Vec<str> = ["aban", "acron", "autodel", "autodelcmd", "autorepeat",
+        "checkin", "clean", "clean_member", "fbi", "git", "goodnight",
+        "google", "keyword", "lottery", "mode", "music", "music_bot",
+        "name", "openlist", "pmcaptcha", "sendat", "shift", "soutu",
+        "speedtest", "trace"]
+    for i in 0..names.len() {
+        let _ = registry_set_state(mut d.registry, names[i], PluginState.Enabled)
+    }
+    d
+}
+
+test "l1 catalog 25 plugins 71 commands no slots remain" {
+    let built = build_registry()
+    assert built.1 == ""
+    let counts = registry_counts(built.0)
+    assert counts.0 == 25u64 && counts.1 == 61u64 && counts.2 == 143u64
+    let defs = l1_plugin_defs()
+    assert defs.len() == 25u64
+    let cmds: u64 = 0u64
+    for i in 0..defs.len() {
+        cmds = cmds + defs[i].commands.len()
+        assert defs[i].handler == "l1:${defs[i].name}"
+        assert !defs[i].desc.is_empty() && !defs[i].help.is_empty()
+    }
+    assert cmds == 71u64
+    let slots: Vec<str> = []
+    for i in 0..built.0.plugins.len() {
+        if built.0.plugins[i].handler.is_empty() {
+            slots.push(built.0.plugins[i].name.clone())
+        }
+    }
+    assert slots.len() == 0u64
+    // Aliases resolve to canonical commands.
+    let pairs = [("gn", "goodnight"), ("g", "google"), ("acn", "name"),
+        ("op", "openlist"), ("pmc", "pmcaptcha"), ("st", "speedtest"),
+        ("sl", "speedlink"), ("kick", "kick"), ("sb", "sb"),
+        ("gitdeleterepo", "gitdeleterepo"), ("mbs", "mbs"),
+        ("netease", "netease"), ("shiftbackup", "shiftbackup")]
+    for i in 0..pairs.len() {
+        let resolved = registry_resolve(built.0, pairs[i].0)
+        assert resolved is .Some(_)
+        assert (resolved ?? (0u64, "")).1 == pairs[i].1
+    }
+    // git command surface: 29 flat commands.
+    let git_idx = registry_find(built.0, "git") ?? 0u64
+    assert built.0.plugins[git_idx].commands.len() == 29u64
+    // Auto-side-effect plugins start disabled on fresh install.
+    assert registry_state_of(built.0, "pmcaptcha") == .Some(PluginState.Disabled)
+    assert registry_state_of(built.0, "shift") == .Some(PluginState.Disabled)
+    assert registry_state_of(built.0, "trace") == .Some(PluginState.Disabled)
+    assert registry_state_of(built.0, "aban") == .Some(PluginState.Enabled)
+    assert registry_state_of(built.0, "git") == .Some(PluginState.Enabled)
+}
+
+test "aban single ops mute duration and ordinary group limit" {
+    let d = l1_fresh()
+    d.env.members = [Member { id: 42i64, name: "Bob", username: "bob" }]
+    let out = run_group(mut d, 1u64, ".kick @bob")
+    assert has(out.reply, "已踢出")
+    assert has(sends_detail(out), "kick")
+    let ban = run_group(mut d, 2u64, ".ban 42")
+    assert has(sends_detail(ban), "report_spam")
+    let mute = run_group(mut d, 3u64, ".mute 42 5m")
+    assert has(mute.reply, "300 秒")
+    let too_long = run_group(mut d, 4u64, ".mute 42 400d")
+    assert has(too_long.reply, "366")
+    let self_op = run_group(mut d, 5u64, ".ban 1000")
+    assert has(self_op.reply, "自己")
+    let m = msg(6u64, -55i64, 1000i64, ".mute 42 5m")
+    m.chat_kind = "group"
+    let ordinary = dispatcher_dispatch(mut d, m)
+    assert has(ordinary.reply, "普通群仅支持")
+}
+
+test "aban sb waves concurrency refresh cache" {
+    let d = l1_fresh()
+    d.env.admined = [
+        AdminedChat { title: "G1", id: -101i64 },
+        AdminedChat { title: "G2", id: -102i64 },
+        AdminedChat { title: "G3", id: -103i64 },
+        AdminedChat { title: "G4", id: -104i64 },
+        AdminedChat { title: "G5", id: -105i64 },
+    ]
+    let refresh = run1(mut d, 1u64, ".refresh")
+    assert store_has(refresh, "assets/aban/aban_cache.json")
+    assert has(refresh.reply, "5 个群")
+    let out = run1(mut d, 2u64, ".sb 42")
+    assert has(out.reply, "批量封禁")
+    assert has(out.reply, "并发 4")
+    // 5 groups at concurrency 4 = waves of 4 + 1, plus report_spam.
+    assert out.sends.len() == 6u64
+    assert has(sends_detail(out), "wave=2/2")
+    let unsb = run1(mut d, 3u64, ".unsb 42")
+    assert has(unsb.reply, "批量解封")
+    assert batch_concurrency(0i64) == 1u64
+    assert batch_concurrency(99i64) == 16u64
+    assert flood_wait_s("FLOOD_WAIT_30") == 30u64
+    assert batch_backoff_s(30u64) == 31u64
+    assert batch_backoff_s(99999u64) == 3600u64
+}
+
+test "acron cron validation create list disable rm" {
+    let d = l1_fresh()
+    let bad = run1(mut d, 1u64, ".acron send 0 0 25 * * * me")
+    assert has(bad.reply, "cron")
+    assert cron6_valid("0 0 8 * * 1-5")
+    assert cron6_valid("*/30 * * * * *")
+    assert !cron6_valid("0 8 * * *")
+    let m = msg(2u64, 7i64, 1000i64, ".acron send 0 0 8 * * * me morning")
+    m.reply_id = 9u64
+    m.reply_text = "hi"
+    let out = dispatcher_dispatch(mut d, m)
+    assert has(out.reply, "已创建")
+    assert store_has(out, "assets/acron/acron_config.json")
+    let list = run1(mut d, 3u64, ".acron list")
+    assert has(list.reply, "0 0 8")
+    let dis = run1(mut d, 4u64, ".acron disable 1")
+    assert has(dis.reply, "禁用")
+    let rm = run1(mut d, 5u64, ".acron rm 1")
+    assert has(rm.reply, "已删除")
+}
+
+test "autodel autodelcmd autorepeat state" {
+    let d = l1_fresh()
+    let too_small = run_group(mut d, 1u64, ".autodel 3s")
+    assert has(too_small.reply, "最小 5 秒")
+    let out = run_group(mut d, 2u64, ".autodel 5m")
+    assert store_has(out, "assets/autodel/autodel.json")
+    assert has(out.reply, "300 秒")
+    let global = run_group(mut d, 3u64, ".autodel 1h global")
+    assert has(global.reply, "全局")
+    let add = run1(mut d, 4u64, ".autodelcmd add ping 10 -r")
+    assert store_has(add, "assets/autodelcmd/config.json")
+    let on = run1(mut d, 5u64, ".autodelcmd on")
+    assert has(on.reply, "开启")
+    let reset = run1(mut d, 6u64, ".autodelcmd reset")
+    assert has(reset.reply, "confirm")
+    let rep = run_group(mut d, 7u64, ".autorepeat on")
+    assert store_has(rep, "assets/autorepeat/autorepeat.json")
+    let set = run_group(mut d, 8u64, ".autorepeat set 30 3")
+    assert has(set.reply, "30 秒内 3 人")
+    assert autorepeat_should(60i64, 3i64, [1i64, 2i64, 3i64], [1i64, 2i64, 3i64], false)
+    assert !autorepeat_should(60i64, 3i64, [1i64, 1i64, 2i64], [1i64, 2i64, 3i64], false)
+    assert !autorepeat_should(60i64, 3i64, [1i64, 2i64, 3i64], [1i64, 2i64, 3i64], true)
+}
+
+test "checkin add list toggle run delay validation" {
+    let d = l1_fresh()
+    let add = run1(mut d, 1u64, ".checkin add a1 Daily -100123")
+    assert store_has(add, "assets/checkin/checkin_config.json")
+    let dup = run1(mut d, 2u64, ".checkin add a1 Again -100124")
+    assert has(dup.reply, "已存在")
+    let run = run1(mut d, 3u64, ".checkin")
+    assert has(run.reply, "已执行 1 个")
+    assert run.sends.len() == 1u64
+    let delay = run1(mut d, 4u64, ".checkin delay 61")
+    assert has(delay.reply, "0-60")
+    let time = run1(mut d, 5u64, ".checkin time 08:30")
+    assert has(time.reply, "08:30")
+    let toggle = run1(mut d, 6u64, ".checkin toggle a1")
+    assert has(toggle.reply, "停用")
+    let run2 = run1(mut d, 7u64, ".checkin")
+    assert has(run2.reply, "无启用")
+}
+
+test "clean deleted blocked preview and execute" {
+    let d = l1_fresh()
+    d.env.deleted_ids = [11i64, 12i64]
+    d.env.blocked_ids = [21i64, 22i64]
+    d.env.banned_by_me = [31i64]
+    d.env.members = [
+        Member { id: 41i64, name: "Gone", deleted: true },
+        Member { id: 42i64, name: "Admin", admin: true, deleted: true },
+        Member { id: 21i64, name: "Botty", bot: true },
+    ]
+    let preview = run1(mut d, 1u64, ".clean deleted-pm")
+    assert has(preview.reply, "2 个")
+    assert preview.sends.len() == 0u64
+    let exec = run1(mut d, 2u64, ".clean deleted-pm rm")
+    assert exec.sends.len() == 2u64
+    let member_preview = run_group(mut d, 3u64, ".clean deleted-member")
+    assert has(member_preview.reply, "1 人")
+    let unblock = run1(mut d, 4u64, ".clean blocked-pm")
+    // Bot excluded without "all".
+    assert unblock.sends.len() == 1u64
+    let unblock_all = run1(mut d, 5u64, ".clean blocked-pm all")
+    assert unblock_all.sends.len() == 2u64
+    let member = run_group(mut d, 6u64, ".clean blocked-member")
+    assert member.sends.len() == 1u64
+}
+
+test "clean_member modes admin protection search limit" {
+    let members: Vec<Member> = [
+        Member { id: 1i64, name: "Admin", admin: true, last_online_days: 999i64 },
+        Member { id: 1000i64, name: "Owner", last_online_days: 999i64 },
+        Member { id: 2i64, name: "Old", last_online_days: 90i64, msg_count: 0i64 },
+        Member { id: 3i64, name: "Quiet", last_online_days: 1i64, msg_count: 2i64 },
+        Member { id: 4i64, name: "Gone", deleted: true },
+    ]
+    assert clean_member_select(members, 1i64, 30i64, 1000i64).len() == 1u64
+    assert clean_member_select(members, 3i64, 5i64, 1000i64).len() == 3u64
+    assert clean_member_select(members, 4i64, 0i64, 1000i64).len() == 1u64
+    assert clean_member_select(members, 5i64, 0i64, 1000i64).len() == 3u64
+    let d = l1_fresh()
+    d.env.members = members
+    let preview = run_group(mut d, 1u64, ".clean_member 5 search")
+    assert has(preview.reply, "命中 3 人")
+    assert preview.sends.len() == 0u64
+    let limited = run_group(mut d, 2u64, ".clean_member 5 limit:2")
+    assert limited.sends.len() == 2u64
+    let bad_mode = run_group(mut d, 3u64, ".clean_member 9")
+    assert has(bad_mode.reply, "1-5")
+}
+
+test "fbi watch cache ssv" {
+    let d = l1_fresh()
+    let sur = run1(mut d, 1u64, ".fbi sur 42")
+    assert store_has(sur, "assets/fbi/db.json")
+    assert has(sur.reply, "蹲守")
+    let cache = run1(mut d, 2u64, ".fbi cache limit 50")
+    assert store_has(cache, "assets/fbi/cache.json")
+    let ssv = run1(mut d, 3u64, ".fbi ssv")
+    assert has(ssv.reply, "终止所有蹲守")
+    let no_target = run1(mut d, 4u64, ".fbi det")
+    assert has(no_target.reply, "指定目标")
+}
+
+test "git login check repos mock urls" {
+    let d = l1_fresh()
+    let login = run1(mut d, 1u64, ".gitlogin a@b.c octo secret-token-value")
+    assert store_has(login, "assets/git/config.json")
+    assert !has(login.reply, "secret-token-value")
+    d.env.http_queue = [
+        HttpResp { body: "{\"login\":\"octo\"}" },
+        HttpResp { body: "{\"rate\":{\"remaining\":4999}}" },
+    ]
+    let check = run1(mut d, 2u64, ".gitcheck")
+    assert has(check.reply, "octo")
+    assert contains_str(d.env.http_log, "GET https://api.github.com/user")
+    assert contains_str(d.env.http_log, "GET https://api.github.com/rate_limit")
+    d.env.http_queue = [HttpResp { body: "[{\"full_name\":\"octo/repo\"}]" }]
+    let repos = run1(mut d, 3u64, ".gitrepos")
+    assert has(repos.reply, "octo/repo")
+    assert contains_str(d.env.http_log, "GET https://api.github.com/user/repos?per_page=100&sort=updated")
+}
+
+test "git deleterepo requires full name confirmation" {
+    let d = l1_fresh()
+    let no_confirm = run1(mut d, 1u64, ".gitdeleterepo octo/repo")
+    assert has(no_confirm.reply, "完整仓库名")
+    assert d.env.http_log.len() == 0u64
+    let wrong = run1(mut d, 2u64, ".gitdeleterepo octo/repo repo")
+    assert has(wrong.reply, "完整仓库名")
+    assert d.env.http_log.len() == 0u64
+    d.env.http_queue = [HttpResp { status: 204u64, body: "" }]
+    let ok = run1(mut d, 3u64, ".gitdeleterepo octo/repo octo/repo")
+    assert has(ok.reply, "已彻底删除")
+    assert contains_str(d.env.http_log, "DELETE https://api.github.com/repos/octo/repo")
+    let bad_repo = run1(mut d, 4u64, ".gitrepo not-a-repo")
+    assert has(bad_repo.reply, "owner/repo")
+    assert git_repo_valid("a/b") && !git_repo_valid("a") && !git_repo_valid("a/b/c")
+}
+
+test "git gist delete repeat id and mergeall confirm" {
+    let d = l1_fresh()
+    let no = run1(mut d, 1u64, ".gitgistdelete abc")
+    assert has(no.reply, "重复 id")
+    d.env.http_queue = [HttpResp { status: 204u64, body: "" }]
+    let ok = run1(mut d, 2u64, ".gitgistdelete abc abc")
+    assert has(ok.reply, "已删除")
+    let merge_no = run1(mut d, 3u64, ".gitmergeall octo/repo")
+    assert has(merge_no.reply, "confirm")
+    d.env.http_queue = [
+        HttpResp { body: "[{\"number\":1},{\"number\":2}]" },
+        HttpResp { body: "{}" },
+        HttpResp { body: "{}" },
+    ]
+    let merged = run1(mut d, 4u64, ".gitmergeall octo/repo confirm")
+    assert has(merged.reply, "2 个 PR")
+}
+
+test "goodnight toggle tz exact match" {
+    let d = l1_fresh()
+    let status = run_group(mut d, 1u64, ".gn")
+    assert has(status.reply, "已关闭")
+    let on = run_group(mut d, 2u64, ".goodnight on")
+    assert store_has(on, "assets/goodnight/data.json")
+    let tz = run_group(mut d, 3u64, ".goodnight utc-5")
+    assert has(tz.reply, "utc-5")
+    assert gn_kind("晚安") == "night"
+    assert gn_kind("早上好") == "morning"
+    assert gn_kind("晚安啦朋友") == ""
+    assert gn_should_reply(true, "晚安", false) == "night"
+    assert gn_should_reply(true, "晚安", true) == ""
+    assert gn_should_reply(false, "晚安", false) == ""
+}
+
+test "google direct parse and firecrawl fallback urls" {
+    let d = l1_fresh()
+    d.env.http_queue = [HttpResp { body: "<a href=\"/url?q=https://example.com/a&sa=U\">x</a>" }]
+    let out = run1(mut d, 1u64, ".g hello world -n 5")
+    assert has(out.reply, "example.com/a")
+    assert contains_str(d.env.http_log, "GET https://www.google.com/search?q=hello%20world&num=5")
+    d.env.http_queue = [
+        HttpResp { body: "<html>blocked</html>" },
+        HttpResp { body: "{\"data\":[{\"title\":\"T\",\"url\":\"https://example.org\"}]}" },
+    ]
+    let fb = run1(mut d, 2u64, ".google fallback")
+    assert has(fb.reply, "Firecrawl")
+    assert contains_str(d.env.http_log, "POST https://api.firecrawl.dev/v2/search")
+}
+
+test "keyword add match render rm alias" {
+    let d = l1_fresh()
+    let m = msg(1u64, -100123i64, 1000i64, ".keyword hello\n+++\nhi $$mention\n+++\nexact")
+    m.chat_kind = "supergroup"
+    let out = dispatcher_dispatch(mut d, m)
+    assert has(out.reply, "已添加")
+    assert store_has(out, "assets/keyword/keyword.json")
+    let list = run_group(mut d, 2u64, ".keyword list")
+    assert has(list.reply, "hello")
+    let task = obj_empty()
+    obj_set(mut task, "keyword", v_str("Hello"))
+    obj_set(mut task, "match", v_str("exact"))
+    assert keyword_matches(task, "hello", false)
+    assert !keyword_matches(task, "hello there", false)
+    obj_set(mut task, "ignore_forward", v_bool(true))
+    assert !keyword_matches(task, "hello", true)
+    assert keyword_render("hi $$mention $$code_id", "@bob", 42i64, "Bob", 0i64)
+        == "hi @bob <code>42</code>"
+    let rm = run_group(mut d, 3u64, ".keyword rm 1")
+    assert has(rm.reply, "已删除 1 个")
+}
+
+test "lottery create join rule draw claim prize" {
+    let d = l1_fresh()
+    d.env.members = [Member { id: 42i64, name: "Bob" }, Member { id: 43i64, name: "Ann" }]
+    let create = run_group(mut d, 1u64, ".lottery create Party join 10 1")
+    assert store_has(create, "assets/lottery/lottery.json")
+    assert lottery_can_join(true, "join", "join", [], 10i64, 42i64)
+    assert !lottery_can_join(true, "join", "join now", [], 10i64, 42i64)
+    assert !lottery_can_join(true, "join", "join", [42i64], 10i64, 42i64)
+    let winners = lottery_draw([42i64, 43i64, 44i64], 2u64, 42u64)
+    assert winners.len() == 2u64 && winners[0] != winners[1]
+    let status = run_group(mut d, 2u64, ".lottery status")
+    assert has(status.reply, "Party")
+    let prize = run1(mut d, 3u64, ".lottery prize create pool1")
+    assert has(prize.reply, "奖品库已创建")
+    let bad_create = run_group(mut d, 4u64, ".lottery create X y 2 5")
+    assert has(bad_create.reply, "用法")
+}
+
+test "mode set global format lists" {
+    let d = l1_fresh()
+    let out = run_group(mut d, 1u64, ".mode bold")
+    assert store_has(out, "assets/mode/config.json")
+    let current = run_group(mut d, 2u64, ".mode")
+    assert has(current.reply, "bold")
+    assert mode_format("bold", "a<b") == "<b>a&lt;b</b>"
+    assert mode_format("mask", "x") == "<tg-spoiler>x</tg-spoiler>"
+    assert mode_format("off", "x") == "x"
+    let bad = run_group(mut d, 3u64, ".mode sparkle")
+    assert has(bad.reply, "未知模式")
+}
+
+test "music config secrets masked set validation tool argv" {
+    let d = l1_fresh()
+    d.env.tools = ["yt-dlp", "ffmpeg"]
+    let set = run1(mut d, 1u64, ".music set api_key secret-key-value")
+    assert store_has(set, "assets/music/music_config.json")
+    assert !has(set.reply, "secret-key-value")
+    let config = run1(mut d, 2u64, ".music config")
+    assert has(config.reply, "已设置")
+    assert !has(config.reply, "secret-key-value")
+    let bad_proxy = run1(mut d, 3u64, ".music set proxy ftp://x")
+    assert has(bad_proxy.reply, "代理须以")
+    d.env.tool_output.insert("yt-dlp", "{\"title\":\"Song\"}")
+    let play = run1(mut d, 4u64, ".music Artist - Song")
+    assert has(play.reply, "Song")
+    assert contains_str(d.env.tool_log, "yt-dlp -x --audio-format mp3 --print-json ytsearch1:Artist - Song")
+}
+
+test "music_bot routes bots and netease id" {
+    assert music_bot_route("mbs", "song").0 == "@music_v1bot"
+    assert music_bot_route("mbs", "song").1 == "/search song"
+    assert music_bot_route("mbkg", "song").1 == "/kugou song"
+    assert music_bot_route("mbvk", "song").0 == "@vkmusic_bot"
+    assert music_bot_route("mbym", "song").1 == "song lyric】"
+    assert music_bot_route("netease", "12345").1 == "/music 12345"
+    assert music_bot_route("netease", "https://music.163.com/song?id=678").1 == "/music 678"
+    assert music_bot_route("netease", "hello").1 == "/search hello"
+    assert music_bot_route("music_bot", "qq hello").1 == "/qq hello"
+    let d = l1_fresh()
+    let out = run1(mut d, 1u64, ".mbne hello")
+    assert has(sends_detail(out), "@music_v1bot")
+    assert has(sends_detail(out), "/netease hello")
+}
+
+test "name save on text weather order" {
+    let d = l1_fresh()
+    let on_first = run1(mut d, 1u64, ".name on")
+    assert has(on_first.reply, "先")
+    let save = run1(mut d, 2u64, ".acn save")
+    assert store_has(save, "assets/name/name.json")
+    let on = run1(mut d, 3u64, ".name on")
+    assert has(on.reply, "开启")
+    let add = run1(mut d, 4u64, ".name text add hello")
+    assert has(add.reply, "已添加")
+    let weather = run1(mut d, 5u64, ".name weather set Liuzhou")
+    assert has(weather.reply, "Liuzhou")
+    let order = run1(mut d, 6u64, ".name order name,time,weather")
+    assert has(order.reply, "顺序")
+    let bad_order = run1(mut d, 7u64, ".name order name,bogus")
+    assert has(bad_order.reply, "order")
+}
+
+test "openlist saved gate login save mock urls" {
+    let d = l1_fresh()
+    let denied = run_group(mut d, 1u64, ".op status")
+    assert has(denied.reply, "收藏夹")
+    d.env.http_queue = [HttpResp { body: "{\"code\":200}" }]
+    let login = run_saved(mut d, 2u64, ".openlist login admin secret-pass")
+    assert store_has(login, "assets/openlist/credentials.json")
+    assert !has(login.reply, "secret-pass")
+    assert contains_str(d.env.http_log, "POST http://127.0.0.1:5244/api/auth/login")
+    let setdefault = run1(mut d, 3u64, ".openlist setdefault /media")
+    assert has(setdefault.reply, "/media")
+    d.env.http_queue = [HttpResp { body: "{}" }, HttpResp { body: "{}" }]
+    let m = msg(4u64, 7i64, 1000i64, ".openlist save")
+    m.reply_id = 5u64
+    m.reply_media = "video"
+    m.reply_media_name = "a.mp4"
+    let save = dispatcher_dispatch(mut d, m)
+    assert has(save.reply, "已保存")
+    assert contains_str(d.env.http_log, "PUT http://127.0.0.1:5244/api/fs/put")
+}
+
+test "pmcaptcha config migration clamps" {
+    let legacy = obj_empty()
+    obj_set(mut legacy, "zen_mode", v_bool(true))
+    obj_set(mut legacy, "zen_antiburst_threshold", v_i64(5i64))
+    obj_set(mut legacy, "zen_warn_after", v_i64(10i64))
+    obj_set(mut legacy, "zen_block_after", v_i64(10i64))
+    let cfg = pmc_normalize_config(legacy)
+    assert obj_get_str(cfg, "intercept_policy", "") == "reject_all"
+    assert obj_get_i64(cfg, "zen_antiburst_threshold", 0i64) == 100i64
+    assert obj_get_i64(cfg, "zen_block_after", 0i64) == 11i64
+    assert !obj_has(cfg, "zen_mode")
+    let direct = obj_empty()
+    obj_set(mut direct, "captcha_mode", v_str("direct_reject"))
+    let cfg2 = pmc_normalize_config(direct)
+    assert obj_get_str(cfg2, "intercept_policy", "") == "reject_all"
+    assert obj_get_str(cfg2, "captcha_mode", "") == "emoji"
+    let nogroup = obj_empty()
+    obj_set(mut nogroup, "reject_no_common_group", v_bool(true))
+    assert obj_get_str(pmc_normalize_config(nogroup), "intercept_policy", "") == "no_common_group"
+}
+
+test "pmcaptcha four layers decision order" {
+    let cfg = obj_empty()
+    obj_set(mut cfg, "captcha_enabled", v_bool(true))
+    obj_set(mut cfg, "captcha_mode", v_str("emoji"))
+    // Normal + captcha on -> emoji verification.
+    assert pmc_decide(cfg, PmcIncoming { id: 42i64 }) == "captcha:emoji"
+    // Whitelist / verified allow.
+    assert pmc_decide(cfg, PmcIncoming { id: 42i64, whitelisted: true }) == "allow:whitelist"
+    assert pmc_decide(cfg, PmcIncoming { id: 42i64, verified: true }) == "allow:verified"
+    // Antiburst at threshold 100 queues; whitelist exempt.
+    assert pmc_decide(cfg, PmcIncoming { id: 42i64, burst_window_count: 100i64 }) == "burst_queue"
+    assert pmc_decide(cfg, PmcIncoming { id: 42i64, burst_window_count: 100i64, whitelisted: true }) == "allow:whitelist"
+    // reject_all applies even to whitelisted.
+    obj_set(mut cfg, "intercept_policy", v_str("reject_all"))
+    assert pmc_decide(cfg, PmcIncoming { id: 42i64, whitelisted: true }) == "zen:escalate"
+    // Bot in reject_all is not intercepted; initiated bot exempt.
+    assert pmc_decide(cfg, PmcIncoming { id: 42i64, is_bot: true }) == "allow:bot_unintercepted"
+    obj_set(mut cfg, "intercept_policy", v_str("normal"))
+    assert pmc_decide(cfg, PmcIncoming { id: 42i64, is_bot: true, initiated_expiry: 2000i64, now_s: 1000i64 }) == "allow:initiated_bot"
+    assert pmc_decide(cfg, PmcIncoming { id: 42i64, is_bot: true, initiated_expiry: 500i64, now_s: 1000i64 }) == "reject:bot"
+    // no_common_group policy.
+    obj_set(mut cfg, "intercept_policy", v_str("no_common_group"))
+    assert pmc_decide(cfg, PmcIncoming { id: 42i64, common_groups: 0i64 }) == "reject:no_common_group"
+    assert pmc_decide(cfg, PmcIncoming { id: 42i64, common_groups: 2i64 }) == "captcha:emoji"
+    // Whitelist word beats blacklist word.
+    obj_set(mut cfg, "intercept_policy", v_str("normal"))
+    obj_set(mut cfg, "auto_whitelist_words", v_arr_str(["friend"]))
+    obj_set(mut cfg, "auto_blacklist_words", v_arr_str(["friend", "spam"]))
+    assert pmc_decide(cfg, PmcIncoming { id: 42i64, text: "friend spam" }) == "allow:whitelist_word"
+    assert pmc_decide(cfg, PmcIncoming { id: 42i64, text: "spam" }) == "reject:blacklist_word"
+    // Premium / avatar strategies, strongest wins.
+    obj_set(mut cfg, "auto_premium", v_str("only"))
+    assert pmc_decide(cfg, PmcIncoming { id: 42i64, premium: false }) == "reject:non_premium"
+    obj_set(mut cfg, "auto_premium", v_str("none"))
+    obj_set(mut cfg, "auto_no_avatar", v_str("verify"))
+    obj_set(mut cfg, "auto_no_username", v_str("ban"))
+    assert pmc_decide(cfg, PmcIncoming { id: 42i64, has_avatar: false, has_username: false }) == "reject:no_avatar_username"
+    // Captcha off + no force -> silent archive/mute.
+    obj_set(mut cfg, "captcha_enabled", v_bool(false))
+    obj_set(mut cfg, "auto_no_avatar", v_str("none"))
+    obj_set(mut cfg, "auto_no_username", v_str("none"))
+    assert pmc_decide(cfg, PmcIncoming { id: 42i64 }) == "silent_archive_mute"
+}
+
+test "pmcaptcha captcha verdict fail pass switches zen" {
+    assert pmc_captcha_verdict("emoji", "", "", true, 0i64, 3i64) == "pass"
+    assert pmc_captcha_verdict("emoji", "", "hi", false, 0i64, 3i64) == "retry:2"
+    assert pmc_captcha_verdict("math", "7", "7", false, 0i64, 3i64) == "pass"
+    assert pmc_captcha_verdict("math", "7", "", false, 0i64, 3i64) == "ignore"
+    assert pmc_captcha_verdict("math", "7", "8", false, 2i64, 3i64) == "fail"
+    let q = pmc_math_question(42u64)
+    assert !q.0.is_empty() && !q.1.is_empty()
+    let cfg = obj_empty()
+    obj_set(mut cfg, "captcha_fail_actions", v_arr_str(["block", "report"]))
+    let fail_list = pmc_fail_actions(cfg)
+    // Baseline archive+mute, then report -> block; delete absent.
+    assert fail_list.len() == 4u64
+    assert fail_list[0u64] == "archive" && fail_list[1u64] == "mute" && fail_list[2u64] == "report" && fail_list[3u64] == "block"
+    obj_set(mut cfg, "captcha_pass_actions", v_arr_str(["wl", "unmute"]))
+    let pass = pmc_pass_actions(cfg)
+    assert pass.len() == 2u64 && pass[0u64] == "unmute" && pass[1u64] == "wl"
+    let zen_cfg = pmc_normalize_config(obj_empty())
+    assert pmc_zen_step(0i64, false, 0i64, 1000i64, zen_cfg).1 == "notice"
+    assert pmc_zen_step(10i64, false, 900i64, 1000i64, zen_cfg).1 == "warn"
+    assert pmc_zen_step(20i64, false, 900i64, 1000i64, zen_cfg).1 == "block"
+    assert pmc_zen_step(30i64, true, 900i64, 1000i64, zen_cfg).1 == "already_punished"
+    // Reset window clears count and punishment.
+    let reset = pmc_zen_step(30i64, true, 1000i64, 91000i64, zen_cfg)
+    assert reset.0 == 1i64 && reset.1 == "notice"
+}
+
+test "pmcaptcha whitelist data initiated refresh command" {
+    let data = pmc_normalize_data(obj_empty())
+    pmc_add_verified(mut data, 42i64, "Bob", "bob", 1000i64)
+    assert pmc_is_verified(data, 42i64)
+    pmc_add_whitelist(mut data, 42i64, 1000i64)
+    assert pmc_is_whitelisted(data, 42i64)
+    assert !pmc_is_verified(data, 42i64)
+    pmc_mark_initiated(mut data, 99i64, 1000i64)
+    assert pmc_initiated_expiry(data, 99i64, 1000i64) == 87400i64
+    assert !pmc_is_whitelisted(data, 99i64)
+    let refreshed = pmc_refresh_lists(data, [55i64, 42i64], [42i64])
+    assert refreshed.0.len() == 0u64
+    assert contains_i64(refreshed.1, 55i64)
+    assert contains_i64(refreshed.2, 42i64)
+    let d = l1_fresh()
+    let policy = run1(mut d, 1u64, ".pmc policy no_common_group")
+    assert store_has(policy, "assets/pmcaptcha/pmcaptcha_config.json")
+    let captcha = run1(mut d, 2u64, ".pmc captcha emoji")
+    assert has(captcha.reply, "emoji")
+    let burst_bad = run1(mut d, 3u64, ".pmc burst 50")
+    assert has(burst_bad.reply, "≥100")
+    let fail = run1(mut d, 4u64, ".pmc set fail block report")
+    assert has(fail.reply, "block report")
+    let add = run1(mut d, 5u64, ".pmc add 42")
+    assert store_has(add, "assets/pmcaptcha/pmcaptcha_data.json")
+    let status = run1(mut d, 6u64, ".pmc status")
+    assert has(status.reply, "no_common_group")
+}
+
+test "shift set list pause cycle reject" {
+    let d = l1_fresh()
+    let set = run_group(mut d, 1u64, ".shift set -100123 -100999 text silent")
+    assert has(set.reply, "已设置")
+    assert store_has(set, "assets/shift/shift_v2.json")
+    let cycle = run_group(mut d, 2u64, ".shift set -100999 -100123")
+    assert has(cycle.reply, "循环")
+    let self_cycle = run_group(mut d, 3u64, ".shift set -100123 -100123")
+    assert has(self_cycle.reply, "循环")
+    let list = run_group(mut d, 4u64, ".shift list")
+    assert has(list.reply, "运行中")
+    let pause = run_group(mut d, 5u64, ".shift pause 1")
+    assert has(pause.reply, "暂停")
+    let list2 = run_group(mut d, 6u64, ".shift list")
+    assert has(list2.reply, "已暂停")
+    let unknown = run_group(mut d, 7u64, ".shift set -100555 -100666 bogusopt")
+    assert has(unknown.reply, "未知选项")
+}
+
+test "shift decide AND filters paused edited custom ext" {
+    let rule = obj_empty()
+    obj_set(mut rule, "target_id", v_i64(-100999i64))
+    obj_set(mut rule, "paused", v_bool(false))
+    obj_set(mut rule, "filters", v_arr_str(["spam"]))
+    shift_parse_options(["document", "ext:apk,zip", "sender:human", "minmb:1", "link:exclude"], mut rule)
+    let good = ShiftIncoming {
+        text: "hello", media_kind: "document", file_name: "a.apk",
+        size_mb: 2.0, sender_kind: "human",
+    }
+    assert shift_decide(rule, good) == "forward"
+    let bad_ext = ShiftIncoming {
+        text: "hello", media_kind: "document", file_name: "a.exe",
+        size_mb: 2.0, sender_kind: "human",
+    }
+    assert shift_decide(rule, bad_ext) == "skip:fine_filter"
+    let spam = ShiftIncoming {
+        text: "spam here", media_kind: "document", file_name: "a.apk",
+        size_mb: 2.0, sender_kind: "human",
+    }
+    assert shift_decide(rule, spam) == "skip:text_filter"
+    let edited = ShiftIncoming {
+        text: "hello", media_kind: "document", file_name: "a.apk",
+        size_mb: 2.0, sender_kind: "human", edited: true,
+    }
+    assert shift_decide(rule, edited) == "skip:edited"
+    obj_set(mut rule, "paused", v_bool(true))
+    assert shift_decide(rule, good) == "skip:paused"
+    assert shift_custom_ext_name("a.apk", "zip", false) == "a.zip"
+    assert shift_custom_ext_name("a.apk", "zip", true) == "a.apk.zip"
+    assert shift_custom_ext_name("noext", "zip", false) == "noext.zip"
+}
+
+test "shift chain plan paused stop export import cycle batch reject" {
+    let d = l1_fresh()
+    let _ = run_group(mut d, 1u64, ".shift set -1001 -1002")
+    let _ = run_group(mut d, 2u64, ".shift set -1002 -1003")
+    let _ = run_group(mut d, 3u64, ".shift set -1003 -1004")
+    let db = shift_load(d)
+    let plan = shift_chain_plan(db, -1001i64)
+    assert plan.len() == 3u64 && plan[0] == -1002i64 && plan[2] == -1004i64
+    let export = run_group(mut d, 4u64, ".shift export")
+    assert has(export.reply, "3 条")
+    // Importing a cyclic graph rejects the whole batch.
+    let cyclic = "{\"-1001\":{\"target_id\":-1002,\"paused\":true},\"-1002\":{\"target_id\":-1001}}"
+    let imp = run_group(mut d, 5u64, ".shift import $cyclic")
+    assert has(imp.reply, "整批拒绝")
+    let list = run_group(mut d, 6u64, ".shift list")
+    assert has(list.reply, "3）")
+    // Valid import preserves paused.
+    let valid = "{\"-2001\":{\"target_id\":-2002,\"paused\":true}}"
+    let imp2 = run_group(mut d, 7u64, ".shift import $valid")
+    assert has(imp2.reply, "已导入 1 条")
+    let list2 = run_group(mut d, 8u64, ".shift list")
+    assert has(list2.reply, "已暂停")
+    assert b64_encode_text("hello") == "aGVsbG8="
+}
+
+test "shift filter whitelist stats clean backup queue separation" {
+    let d = l1_fresh()
+    let _ = run_group(mut d, 1u64, ".shift set -1001 -1002")
+    let filter = run_group(mut d, 2u64, ".shift filter 1 add spam ad")
+    assert has(filter.reply, "2 个")
+    let wl = run_group(mut d, 3u64, ".shift whitelist 1 enable")
+    assert has(wl.reply, "白名单")
+    let backup = run_group(mut d, 4u64, ".shiftbackup -1001 -1002 photo 100")
+    assert has(backup.reply, "已排队")
+    let list = run_group(mut d, 5u64, ".shiftbackup list")
+    assert has(list.reply, "queued")
+    // Pausing the backup does not pause the rule.
+    let db = shift_load(d)
+    let backups = obj_child(db, "backups")
+    let backup_id = backups.order[0]
+    let pause_backup = run_group(mut d, 6u64, ".shiftbackup pause $backup_id")
+    assert has(pause_backup.reply, "paused")
+    let rules_list = run_group(mut d, 7u64, ".shift list")
+    assert has(rules_list.reply, "运行中")
+    // Deleting the rule does not touch the backup queue.
+    let del_rule = run_group(mut d, 8u64, ".shift del 1")
+    assert has(del_rule.reply, "删除")
+    let backup_list = run_group(mut d, 9u64, ".shiftbackup list")
+    assert has(backup_list.reply, "paused")
+    let stats = run_group(mut d, 10u64, ".shift stats")
+    assert has(stats.reply, "转发统计")
+}
+
+test "sendat parse add list pause rm" {
+    assert sendat_parse_spec("10 seconds").0 == "once"
+    assert sendat_parse_spec("every 30 minutes").1 == 1800i64
+    assert sendat_parse_spec("every date 08:00:00").0 == "daily"
+    assert sendat_parse_spec("date 08:00:00").0 == "once_date"
+    assert sendat_parse_spec("5 minutes 3 times").3 == 3i64
+    assert sendat_parse_spec("bogus").0 == ""
+    let d = l1_fresh()
+    let add = run1(mut d, 1u64, ".sendat every 30 minutes | hello")
+    assert store_has(add, "assets/sendat/tasks.json")
+    let list = run1(mut d, 2u64, ".sendat list")
+    assert has(list.reply, "hello")
+    let bad = run1(mut d, 3u64, ".sendat whenever | hello")
+    assert has(bad.reply, "无效")
+}
+
+test "soutu reply photo upload links" {
+    let d = l1_fresh()
+    let no_reply = run1(mut d, 1u64, ".soutu")
+    assert has(no_reply.reply, "回复一张图片")
+    d.env.http_queue = [HttpResp { body: "https://0x0.st/abc.jpg\n" }]
+    let m = msg(2u64, 7i64, 1000i64, ".soutu")
+    m.reply_id = 5u64
+    m.reply_media = "photo"
+    let out = dispatcher_dispatch(mut d, m)
+    assert has(out.reply, "lens.google.com")
+    assert has(out.reply, "yandex.com")
+    assert contains_str(d.env.http_log, "POST https://0x0.st")
+    let m2 = msg(3u64, 7i64, 1000i64, ".soutu")
+    m2.reply_id = 6u64
+    m2.reply_media = "document"
+    let not_photo = dispatcher_dispatch(mut d, m2)
+    assert has(not_photo.reply, "不是图片")
+}
+
+test "speedtest config set type run parse speedlink" {
+    let d = l1_fresh()
+    d.env.tools = ["speedtest"]
+    let set = run1(mut d, 1u64, ".speedtest set 1234")
+    assert store_has(set, "assets/speedtest/speedtest.json")
+    let type_out = run1(mut d, 2u64, ".st type photo")
+    assert has(type_out.reply, "photo")
+    let bad_type = run1(mut d, 3u64, ".speedtest type gif")
+    assert has(bad_type.reply, "photo|sticker|file|txt")
+    d.env.tool_output.insert("speedtest",
+        "{\"download\":{\"bandwidth\":12500000},\"upload\":{\"bandwidth\":6250000},\"ping\":{\"latency\":12.5}}")
+    let run = run1(mut d, 4u64, ".speedtest")
+    assert has(run.reply, "100.0 Mbps")
+    assert has(run.reply, "50.0 Mbps")
+    let link = run1(mut d, 5u64, ".sl")
+    assert has(link.reply, "多服务器")
+}
+
+test "trace user kw status reactions" {
+    let d = l1_fresh()
+    d.env.members = [Member { id: 42i64, name: "Bob" }]
+    let m = msg(1u64, -100123i64, 1000i64, ".trace 🔥 👍")
+    m.chat_kind = "supergroup"
+    m.reply_sender_id = 42i64
+    let out = dispatcher_dispatch(mut d, m)
+    assert has(out.reply, "已追踪")
+    assert store_has(out, "assets/trace/db.json")
+    let kw = run_group(mut d, 2u64, ".trace kw add hello 👋")
+    assert has(kw.reply, "关键字追踪已添加")
+    let cfg = cfg_obj(d, "assets/trace/db.json")
+    assert trace_reactions(cfg, 42i64, "anything").len() == 2u64
+    assert trace_reactions(cfg, 43i64, "say hello").len() == 1u64
+    assert trace_reactions(cfg, 43i64, "bye").len() == 0u64
+    let m2 = msg(3u64, -100123i64, 1000i64, ".trace")
+    m2.chat_kind = "supergroup"
+    m2.reply_sender_id = 42i64
+    let untrack = dispatcher_dispatch(mut d, m2)
+    assert has(untrack.reply, "取消追踪")
+    let clean = run_group(mut d, 4u64, ".trace clean")
+    assert has(clean.reply, "confirm")
+}
+

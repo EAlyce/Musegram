@@ -1,0 +1,509 @@
+namespace musegram.core
+
+// L/XL batch handlers, group B: fbi, git, goodnight, google.
+// GitHub/Google HTTP goes through env_http (mock replay in tests,
+// production URLs asserted); token values are stored, never echoed.
+
+pub fn run_l1_b_handler(mut d: Dispatcher, def: PluginDef, command: str, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let name = def.name.clone()
+    if name == "fbi" { return h_fbi(mut d, parsed, msg, decision, move hooks) }
+    if name == "git" { return h_git(mut d, command, parsed, msg, decision, move hooks) }
+    if name == "goodnight" { return h_goodnight(mut d, parsed, msg, decision, move hooks) }
+    if name == "google" { return h_google(mut d, parsed, msg, decision, move hooks) }
+    run_l1_c_handler(mut d, def, command, parsed, msg, decision, move hooks)
+}
+
+// --- fbi ---
+
+fn fbi_target(d: Dispatcher, parsed: Parsed, msg: Message) -> i64 {
+    target_id(d, parsed, msg, 1u64)
+}
+
+fn h_fbi(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let actions: Vec<str> = []
+    let sends: Vec<SendOp> = []
+    let sub = sub_of(parsed)
+    let db_path = "assets/fbi/db.json"
+    let db = cfg_obj(d, db_path)
+    if sub.is_empty() || sub == "help" {
+        return l1_out(decision, help_of(d, "fbi"), move hooks)
+    }
+    if sub == "cache" {
+        let cache = cfg_obj(d, "assets/fbi/cache.json")
+        let action = arg_at(parsed, 1u64)
+        if action == "limit" {
+            let n = parse_i64(arg_at(parsed, 2u64))
+            if n is .None || (n ?? 0i64) < 1i64 {
+                return l1_out(decision, "❌ 用法：<code>.fbi cache limit &lt;数量&gt;</code>", move hooks)
+            }
+            obj_set(mut cache, "chat_limit", v_i64(n ?? 0i64))
+            cfg_save(mut d, "assets/fbi/cache.json", cache, mut actions)
+            return l1_full(decision, "✅ FBI 缓存群组上限已设置：${n ?? 0i64}", sends, actions, "", move hooks)
+        }
+        if action == "rebuild" {
+            sends.push(op("fbi_cache_rebuild", msg.chat_id, "", "shards=assets/fbi/cache per_chat_max=3000 retention_days=30"))
+            return l1_full(decision, "✅ FBI 缓存重建已排队（每群最多 3000 条、保留 30 天）", sends, actions, "", move hooks)
+        }
+        let chats = obj_get_i64(cache, "chats", 0i64)
+        let limit = obj_get_i64(cache, "chat_limit", 100i64)
+        return l1_out(decision, "🕵️ FBI 缓存：$chats 个群（上限 $limit），每群最多 3000 条、保留 30 天", move hooks)
+    }
+    if sub == "ssv" {
+        obj_set(mut db, "watching", v_arr_i64([]))
+        cfg_save(mut d, db_path, db, mut actions)
+        return l1_full(decision, "✅ 已终止所有蹲守", sends, actions, "", move hooks)
+    }
+    let modes: Vec<str> = ["det", "detect", "sur", "surveil", "obs", "observation", "loc", "locate"]
+    if contains_str(modes, sub) {
+        let target = fbi_target(d, parsed, msg)
+        if target == 0i64 {
+            return l1_out(decision, "❌ 请指定目标（@用户名 / 用户ID / 回复消息）", move hooks)
+        }
+        let name = esc_html(member_name(d, target))
+        if sub == "det" || sub == "detect" {
+            sends.push(op("fbi_detect", msg.chat_id, "$target", "search_latest_across_cached_chats"))
+            return l1_full(decision, "🕵️ 正在勘察 $name（<code>$target</code>）最新消息…", sends, actions, "", move hooks)
+        }
+        if sub == "loc" || sub == "locate" {
+            sends.push(op("fbi_locate", msg.chat_id, "$target", "rank_chats_by_message_count"))
+            return l1_full(decision, "🕵️ 正在分析 $name（<code>$target</code>）最活跃群组…", sends, actions, "", move hooks)
+        }
+        // sur/obs: manual watch registration only, never automatic.
+        let watching = obj_arr_i64(db, "watching")
+        obj_set(mut db, "watching", v_arr_i64(ids_with(watching, target)))
+        cfg_save(mut d, db_path, db, mut actions)
+        let scope = if sub == "obs" || sub == "observation" { "本群内" } else { "任意群" }
+        sends.push(op("fbi_watch", msg.chat_id, "$target", "scope=$scope next_message_only=true"))
+        return l1_full(decision, "🕵️ 已蹲守 $name（<code>$target</code>）在$scope 的下一条消息（.fbi ssv 终止）", sends, actions, "", move hooks)
+    }
+    l1_out(decision, "❌ 未知子命令：${esc_html(sub)}\n\n${help_of(d, "fbi")}", move hooks)
+}
+
+// --- git ---
+
+pub fn git_repo_valid(s: str) -> bool {
+    let parts = s.split("/")
+    if parts.len() != 2u64 { return false }
+    if parts[0].trim().is_empty() || parts[1].trim().is_empty() { return false }
+    !s.contains(" ") && !s.contains("..")
+}
+
+fn git_cfg(d: Dispatcher) -> Obj {
+    cfg_obj(d, "assets/git/config.json")
+}
+
+fn git_base(d: Dispatcher) -> str {
+    let cfg = git_cfg(d)
+    let base = obj_get_str(cfg, "baseUrl", "")
+    if base.is_empty() { return "https://api.github.com" }
+    base
+}
+
+// One GitHub API call through the seam. Returns (status, body).
+fn gh(mut d: Dispatcher, method: str, path: str, body: str) -> (u64, str) {
+    let cfg = git_cfg(d)
+    let token = obj_get_str(cfg, "token", "")
+    let headers = "Accept: application/vnd.github+json"
+    if !token.is_empty() {
+        headers.push("\nAuthorization: Bearer ***")
+    }
+    let resp = env_http(mut d.env, HttpReq {
+        method: method.clone(),
+        url: "${git_base(d)}$path",
+        body: body.clone(),
+        headers,
+    })
+    (resp.status, resp.body.clone())
+}
+
+fn git_list_reply(body: str, fields: Vec<str>, limit: u64) -> str {
+    let v = jparse(body)
+    let lines: Vec<str> = []
+    for i in 0..v.len() {
+        if lines.len() >= limit { break }
+        let item: Option<std.json.Value> = try v.at(i)
+        if item is .Some(x) {
+            let parts: Vec<str> = []
+            for j in 0..fields.len() {
+                let s = jstr(x, fields[j])
+                if !s.is_empty() { parts.push(s) }
+                else {
+                    let n = jget(x, fields[j]).as_i64()
+                    if n is .Some(m) { parts.push("#$m") }
+                }
+            }
+            if !parts.is_empty() { lines.push("• ${esc_html(std.text.join(parts, " "))}") }
+        }
+    }
+    if lines.is_empty() { return "（无结果）" }
+    std.text.join(lines, "\n")
+}
+
+fn h_git(mut d: Dispatcher, command: str, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let actions: Vec<str> = []
+    let sends: Vec<SendOp> = []
+    let cfg = git_cfg(d)
+    if command == "git" {
+        let user = obj_get_str(cfg, "username", "")
+        let has_token = !obj_get_str(cfg, "token", "").is_empty()
+        let state = if user.is_empty() && !has_token {
+            "未登录（.gitlogin 或面板填 Token）"
+        } else {
+            "已登录：${esc_html(user)}（Token ${if has_token { "已设置" } else { "未设置" }}）"
+        }
+        return l1_out(decision, "${help_of(d, "git")}\n\n$state", move hooks)
+    }
+    if command == "gitlogin" {
+        if parsed.args.len() < 3u64 {
+            return l1_out(decision, "❌ 用法：<code>.gitlogin &lt;邮箱&gt; &lt;用户名&gt; &lt;Token&gt;</code>（推荐面板填 Token）", move hooks)
+        }
+        obj_set(mut cfg, "email", v_str(arg_at(parsed, 0u64)))
+        obj_set(mut cfg, "username", v_str(arg_at(parsed, 1u64)))
+        obj_set(mut cfg, "token", v_str(arg_at(parsed, 2u64)))
+        cfg_save(mut d, "assets/git/config.json", cfg, mut actions)
+        return l1_full(decision, "✅ GitHub 登录信息已保存：${esc_html(arg_at(parsed, 1u64))}（Token 不回显）", sends, actions, "", move hooks)
+    }
+    if command == "gitcheck" {
+        let me = gh(mut d, "GET", "/user", "")
+        if me.0 < 200u64 || me.0 >= 300u64 {
+            return l1_out(decision, "❌ GitHub API 检测失败（HTTP ${me.0}）", move hooks)
+        }
+        let rate = gh(mut d, "GET", "/rate_limit", "")
+        let login = jstr(jparse(me.1), "login")
+        let remaining = jf64(jget(jparse(rate.1), "rate"), "remaining")
+        return l1_out(decision, "✅ GitHub API 可用：账号 ${esc_html(login)}，限额剩余 ${fmt_fixed(remaining, 0u64)}", move hooks)
+    }
+    // Repository-scoped commands: first arg must be owner/repo.
+    let repo_cmds: Vec<str> = ["gitrepo", "gitprs", "gitpr", "gitmerge", "gitmergeall",
+        "gitissues", "gitissue", "gitreleases", "gitcommits", "gitbranches",
+        "gittags", "gitactions", "gitstar", "gitunstar", "gitfork",
+        "gitclose", "gitreopen", "gitdeleterepo"]
+    if contains_str(repo_cmds, command) {
+        let repo = arg_at(parsed, 0u64)
+        if !git_repo_valid(repo) {
+            return l1_out(decision, "❌ 仓库格式须为 owner/repo", move hooks)
+        }
+        let base = "/repos/$repo"
+        if command == "gitdeleterepo" {
+            // Destructive: second argument must repeat the full
+            // owner/repo name exactly, nothing else confirms.
+            if arg_at(parsed, 1u64) != repo {
+                return l1_out(decision, "❌ 删除仓库需确认：<code>.gitdeleterepo $repo $repo</code>（第二参数重复完整仓库名，需 delete_repo 权限）", move hooks)
+            }
+            let r = gh(mut d, "DELETE", base, "")
+            if r.0 >= 200u64 && r.0 < 300u64 {
+                return l1_out(decision, "✅ 仓库 $repo 已彻底删除", move hooks)
+            }
+            return l1_out(decision, "❌ 删除仓库失败（HTTP ${r.0}，检查 delete_repo 权限）", move hooks)
+        }
+        if command == "gitrepo" {
+            let r = gh(mut d, "GET", base, "")
+            if r.0 >= 300u64 { return l1_out(decision, "❌ 查询失败（HTTP ${r.0}）", move hooks) }
+            let v = jparse(r.1)
+            return l1_out(decision, "📦 <b>${esc_html(jstr(v, "full_name"))}</b>\n${esc_html(jstr(v, "description"))}\n⭐ ${fmt_fixed(jf64(v, "stargazers_count"), 0u64)} · ${esc_html(jstr(v, "html_url"))}", move hooks)
+        }
+        if command == "gitstar" || command == "gitunstar" {
+            let method = if command == "gitstar" { "PUT" } else { "DELETE" }
+            let r = gh(mut d, method, "/user/starred/$repo", "")
+            if r.0 >= 200u64 && r.0 < 300u64 {
+                return l1_out(decision, "✅ 已${if command == "gitstar" { "Star" } else { "取消 Star" }} $repo", move hooks)
+            }
+            return l1_out(decision, "❌ 操作失败（HTTP ${r.0}）", move hooks)
+        }
+        if command == "gitfork" {
+            let r = gh(mut d, "POST", "$base/forks", "")
+            if r.0 >= 200u64 && r.0 < 300u64 {
+                return l1_out(decision, "✅ 已 Fork $repo → ${esc_html(jstr(jparse(r.1), "full_name"))}", move hooks)
+            }
+            return l1_out(decision, "❌ Fork 失败（HTTP ${r.0}）", move hooks)
+        }
+        if command == "gitmergeall" {
+            if arg_at(parsed, 1u64) != "confirm" {
+                return l1_out(decision, "❌ 批量合并需确认：<code>.gitmergeall $repo confirm</code>", move hooks)
+            }
+            let list = gh(mut d, "GET", "$base/pulls?state=open&per_page=100", "")
+            let v = jparse(list.1)
+            let merged: u64 = 0u64
+            for i in 0..v.len() {
+                let item: Option<std.json.Value> = try v.at(i)
+                if item is .Some(x) {
+                    let n = jget(x, "number").as_i64() ?? 0i64
+                    let r = gh(mut d, "PUT", "$base/pulls/$n/merge", "")
+                    if r.0 >= 200u64 && r.0 < 300u64 { merged = merged + 1u64 }
+                }
+            }
+            return l1_out(decision, "✅ $repo 批量合并完成：$merged 个 PR", move hooks)
+        }
+        // Numbered PR/issue commands.
+        let numbered: Vec<str> = ["gitpr", "gitmerge", "gitissue", "gitclose", "gitreopen"]
+        if contains_str(numbered, command) {
+            let n = parse_i64(arg_at(parsed, 1u64))
+            if n is .None || (n ?? 0i64) < 1i64 {
+                return l1_out(decision, "❌ 请提供编号", move hooks)
+            }
+            let num = n ?? 0i64
+            if command == "gitmerge" {
+                let r = gh(mut d, "PUT", "$base/pulls/$num/merge", "")
+                if r.0 >= 200u64 && r.0 < 300u64 {
+                    return l1_out(decision, "✅ PR #$num 已合并（$repo）", move hooks)
+                }
+                return l1_out(decision, "❌ 合并失败（HTTP ${r.0}）", move hooks)
+            }
+            if command == "gitclose" || command == "gitreopen" {
+                let state = if command == "gitclose" { "closed" } else { "open" }
+                let r = gh(mut d, "PATCH", "$base/issues/$num", "{\"state\":\"$state\"}")
+                if r.0 >= 200u64 && r.0 < 300u64 {
+                    return l1_out(decision, "✅ #$num 已${if state == "closed" { "关闭" } else { "重开" }}（$repo）", move hooks)
+                }
+                return l1_out(decision, "❌ 操作失败（HTTP ${r.0}）", move hooks)
+            }
+            let kind = if command == "gitpr" { "pulls" } else { "issues" }
+            let r = gh(mut d, "GET", "$base/$kind/$num", "")
+            if r.0 >= 300u64 { return l1_out(decision, "❌ 查询失败（HTTP ${r.0}）", move hooks) }
+            let v = jparse(r.1)
+            return l1_out(decision, "#$num <b>${esc_html(jstr(v, "title"))}</b> [${esc_html(jstr(v, "state"))}]\n${esc_html(jstr(v, "html_url"))}", move hooks)
+        }
+        // List commands.
+        let state = arg_at(parsed, 1u64)
+        let state_q = if state == "open" || state == "closed" || state == "all" { state } else { "open" }
+        let path = ""
+        let fields: Vec<str> = ["number", "title", "state"]
+        if command == "gitprs" { path = "$base/pulls?state=$state_q&per_page=30" }
+        else if command == "gitissues" { path = "$base/issues?state=$state_q&per_page=30" }
+        else if command == "gitreleases" { path = "$base/releases?per_page=15"; fields = ["tag_name", "name"] }
+        else if command == "gitcommits" {
+            path = "$base/commits?per_page=15"
+            if !state.is_empty() { path.push("&sha=${pct_encode(state)}") }
+            fields = ["sha"]
+        }
+        else if command == "gitbranches" { path = "$base/branches?per_page=100"; fields = ["name"] }
+        else if command == "gittags" { path = "$base/tags?per_page=50"; fields = ["name"] }
+        else if command == "gitactions" { path = "$base/actions/runs?per_page=15"; fields = ["name", "status", "conclusion"] }
+        let r = gh(mut d, "GET", path, "")
+        if r.0 >= 300u64 { return l1_out(decision, "❌ 查询失败（HTTP ${r.0}）", move hooks) }
+        let body = if command == "gitactions" {
+            // workflow_runs is nested; render from the parsed value.
+            let runs = jget(jparse(r.1), "workflow_runs")
+            git_list_reply(runs.encode(), fields, 15u64)
+        } else {
+            git_list_reply(r.1, fields, 30u64)
+        }
+        return l1_out(decision, "📦 <b>$repo</b>\n$body", move hooks)
+    }
+    if command == "gitrepos" {
+        let user = arg_at(parsed, 0u64)
+        let path = if user.is_empty() {
+            "/user/repos?per_page=100&sort=updated"
+        } else {
+            "/users/${pct_encode(user)}/repos?per_page=100&sort=updated"
+        }
+        let r = gh(mut d, "GET", path, "")
+        if r.0 >= 300u64 { return l1_out(decision, "❌ 查询失败（HTTP ${r.0}）", move hooks) }
+        return l1_out(decision, "📦 <b>仓库列表</b>\n${git_list_reply(r.1, ["full_name"], 30u64)}", move hooks)
+    }
+    if command == "gitsearch" {
+        if parsed.arg_text.is_empty() {
+            return l1_out(decision, "❌ 用法：<code>.gitsearch &lt;关键词&gt;</code>", move hooks)
+        }
+        let r = gh(mut d, "GET", "/search/repositories?q=${pct_encode(parsed.arg_text)}&per_page=15", "")
+        if r.0 >= 300u64 { return l1_out(decision, "❌ 搜索失败（HTTP ${r.0}）", move hooks) }
+        let items = jget(jparse(r.1), "items")
+        return l1_out(decision, "🔍 <b>${esc_html(parsed.arg_text)}</b>\n${git_list_reply(items.encode(), ["full_name", "description"], 15u64)}", move hooks)
+    }
+    if command == "gitnotif" {
+        let r = gh(mut d, "GET", "/notifications?per_page=20", "")
+        if r.0 >= 300u64 { return l1_out(decision, "❌ 查询失败（HTTP ${r.0}）", move hooks) }
+        return l1_out(decision, "🔔 <b>未读通知</b>\n${git_list_reply(r.1, ["reason"], 20u64)}", move hooks)
+    }
+    if command == "gitgists" {
+        let r = gh(mut d, "GET", "/gists?per_page=100", "")
+        if r.0 >= 300u64 { return l1_out(decision, "❌ 查询失败（HTTP ${r.0}）", move hooks) }
+        return l1_out(decision, "📝 <b>Gist 列表</b>\n${git_list_reply(r.1, ["id", "description"], 30u64)}", move hooks)
+    }
+    if command == "gitgist" {
+        let id = arg_at(parsed, 0u64)
+        if id.is_empty() { return l1_out(decision, "❌ 用法：<code>.gitgist &lt;id&gt;</code>", move hooks) }
+        let r = gh(mut d, "GET", "/gists/${pct_encode(id)}", "")
+        if r.0 >= 300u64 { return l1_out(decision, "❌ 查询失败（HTTP ${r.0}）", move hooks) }
+        let v = jparse(r.1)
+        return l1_out(decision, "📝 Gist <code>${esc_html(jstr(v, "id"))}</code> ${esc_html(jstr(v, "description"))}\n${esc_html(jstr(v, "html_url"))}", move hooks)
+    }
+    if command == "gitgistcreate" {
+        let vis = arg_at(parsed, 0u64)
+        let file = arg_at(parsed, 1u64)
+        let content = join_from(parsed, 2u64)
+        if (vis != "public" && vis != "private") || file.is_empty() || content.is_empty() {
+            return l1_out(decision, "❌ 用法：<code>.gitgistcreate &lt;public|private&gt; &lt;文件名&gt; &lt;内容&gt;</code>", move hooks)
+        }
+        let body = "{\"public\":${vis == "public"},\"files\":{\"${esc_json(file)}\":{\"content\":\"${esc_json(content)}\"}}}"
+        let r = gh(mut d, "POST", "/gists", body)
+        if r.0 >= 200u64 && r.0 < 300u64 {
+            return l1_out(decision, "✅ Gist 已创建：${esc_html(jstr(jparse(r.1), "html_url"))}", move hooks)
+        }
+        return l1_out(decision, "❌ 创建失败（HTTP ${r.0}）", move hooks)
+    }
+    if command == "gitgistedit" {
+        let id = arg_at(parsed, 0u64)
+        let file = arg_at(parsed, 1u64)
+        let content = join_from(parsed, 2u64)
+        if id.is_empty() || file.is_empty() || content.is_empty() {
+            return l1_out(decision, "❌ 用法：<code>.gitgistedit &lt;id&gt; &lt;文件名&gt; &lt;内容&gt;</code>", move hooks)
+        }
+        let body = "{\"files\":{\"${esc_json(file)}\":{\"content\":\"${esc_json(content)}\"}}}"
+        let r = gh(mut d, "PATCH", "/gists/${pct_encode(id)}", body)
+        if r.0 >= 200u64 && r.0 < 300u64 {
+            return l1_out(decision, "✅ Gist $id 已更新", move hooks)
+        }
+        return l1_out(decision, "❌ 编辑失败（HTTP ${r.0}）", move hooks)
+    }
+    if command == "gitgistdelete" {
+        let id = arg_at(parsed, 0u64)
+        if id.is_empty() || arg_at(parsed, 1u64) != id {
+            return l1_out(decision, "❌ 删除 Gist 需重复 id 确认：<code>.gitgistdelete &lt;id&gt; &lt;id&gt;</code>", move hooks)
+        }
+        let r = gh(mut d, "DELETE", "/gists/${pct_encode(id)}", "")
+        if r.0 >= 200u64 && r.0 < 300u64 {
+            return l1_out(decision, "✅ Gist $id 已删除", move hooks)
+        }
+        return l1_out(decision, "❌ 删除失败（HTTP ${r.0}）", move hooks)
+    }
+    l1_out(decision, help_of(d, "git"), move hooks)
+}
+
+// --- goodnight ---
+
+pub fn gn_kind(text: str) -> str {
+    let t = text.trim()
+    let nights: Vec<str> = ["晚安", "睡觉", "睡了", "去睡了", "睡觉了", "晚安啦", "good night", "gn"]
+    let mornings: Vec<str> = ["早", "早上好", "早安", "起床", "起床了", "早啊", "good morning", "gm"]
+    if contains_str(nights, lower_ascii(t)) { return "night" }
+    if contains_str(mornings, lower_ascii(t)) { return "morning" }
+    ""
+}
+
+fn h_goodnight(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let actions: Vec<str> = []
+    let sends: Vec<SendOp> = []
+    let sub = sub_of(parsed)
+    let path = "assets/goodnight/data.json"
+    let cfg = cfg_obj(d, path)
+    let chats = obj_child(cfg, "chats")
+    let chat = obj_child(chats, "${msg.chat_id}")
+    if sub == "help" {
+        return l1_out(decision, help_of(d, "goodnight"), move hooks)
+    }
+    if sub == "on" || sub == "off" {
+        obj_set(mut chat, "enabled", v_bool(sub == "on"))
+        obj_set_child(mut chats, "${msg.chat_id}", chat)
+        obj_set_child(mut cfg, "chats", chats)
+        cfg_save(mut d, path, cfg, mut actions)
+        return l1_full(decision, "🌙 本群早晚安统计已${if sub == "on" { "开启" } else { "关闭" }}", sends, actions, "", move hooks)
+    }
+    if sub.starts_with("utc") {
+        let rest = sub[3u64..sub.len()].clone()
+        let offset = parse_i64(rest)
+        if offset is .None || (offset ?? 0i64) < -12i64 || (offset ?? 0i64) > 14i64 {
+            return l1_out(decision, "❌ 时区格式如 utc+8 / utc-5", move hooks)
+        }
+        obj_set(mut chat, "utc_offset", v_i64(offset ?? 0i64))
+        obj_set_child(mut chats, "${msg.chat_id}", chat)
+        obj_set_child(mut cfg, "chats", chats)
+        cfg_save(mut d, path, cfg, mut actions)
+        return l1_full(decision, "🌙 本群时区已设置：utc${rest}", sends, actions, "", move hooks)
+    }
+    if sub.is_empty() {
+        let on = obj_get_bool(chat, "enabled", false)
+        let offset = obj_get_i64(chat, "utc_offset", 8i64)
+        return l1_out(decision, "🌙 本群早晚安统计：${if on { "已开启" } else { "已关闭（默认）" }}，时区 utc${if offset >= 0i64 { "+$offset" } else { "$offset" }}", move hooks)
+    }
+    l1_out(decision, help_of(d, "goodnight"), move hooks)
+}
+
+// Pure on_message decision: exact-match greeting in an enabled
+// chat, once per user per day per kind.
+pub fn gn_should_reply(enabled: bool, text: str, already_today: bool) -> str {
+    if !enabled || already_today { return "" }
+    gn_kind(text)
+}
+
+// --- google ---
+
+fn h_google(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let limit: u64 = 8u64
+    let words: Vec<str> = []
+    let i: u64 = 0u64
+    while i < parsed.args.len() {
+        let a = parsed.args[i]
+        if (a == "-n" || a == "--num") && i + 1u64 < parsed.args.len() {
+            let n = parse_u64(parsed.args[i + 1u64]) ?? 8u64
+            limit = if n < 1u64 { 1u64 } else if n > 15u64 { 15u64 } else { n }
+            i = i + 2u64
+        } else {
+            words.push(a.clone())
+            i = i + 1u64
+        }
+    }
+    let query = if !words.is_empty() { std.text.join(words, " ") } else { msg.reply_text.trim().clone() }
+    if query.is_empty() || query == "help" {
+        return l1_out(decision, help_of(d, "google"), move hooks)
+    }
+    let cfg = cfg_obj(d, "assets/google/config.json")
+    let firecrawl_on = obj_get_bool(cfg, "firecrawl", true)
+    let resp = env_http(mut d.env, HttpReq {
+        url: "https://www.google.com/search?q=${pct_encode(query)}&num=$limit",
+    })
+    let results = google_parse_results(resp.body, limit)
+    if !results.is_empty() {
+        return l1_out(decision, "🔍 <b>${esc_html(query)}</b>\n$results\n🌐 https://www.google.com/search?q=${pct_encode(query)}", move hooks)
+    }
+    if firecrawl_on {
+        let fc = env_http(mut d.env, HttpReq {
+            method: "POST",
+            url: "https://api.firecrawl.dev/v2/search",
+            body: "{\"query\":\"${esc_json(query)}\",\"limit\":$limit}",
+        })
+        let fc_results = firecrawl_parse_results(fc.body, limit)
+        if !fc_results.is_empty() {
+            return l1_out(decision, "🔍 <b>${esc_html(query)}</b>（Firecrawl 回退）\n$fc_results", move hooks)
+        }
+    }
+    l1_out(decision, "❌ Google 搜索无结果或被拦截（Firecrawl 回退${if firecrawl_on { "已尝试" } else { "已关闭" }}）", move hooks)
+}
+
+// Extract result titles/links from a Google results page (mock
+// pages in tests use the same /url?q= anchor shape).
+pub fn google_parse_results(html: str, limit: u64) -> str {
+    let lines: Vec<str> = []
+    let rest = html.clone()
+    while lines.len() < limit {
+        let pos = find_sub(rest, "/url?q=")
+        if pos < 0i64 { break }
+        let after = rest[pos.to_u64() + 7u64..rest.len()].clone()
+        let amp = find_sub(after, "&")
+        let url = if amp >= 0i64 { after[0..amp.to_u64()].clone() } else { after.clone() }
+        if url.starts_with("http") {
+            lines.push("${lines.len() + 1u64}. ${esc_html(url)}")
+        }
+        rest = after
+        if rest.is_empty() { break }
+    }
+    std.text.join(lines, "\n")
+}
+
+pub fn firecrawl_parse_results(body: str, limit: u64) -> str {
+    let v = jparse(body)
+    let data = jget(v, "data")
+    let lines: Vec<str> = []
+    for i in 0..data.len() {
+        if lines.len() >= limit { break }
+        let item: Option<std.json.Value> = try data.at(i)
+        if item is .Some(x) {
+            let title = jstr(x, "title")
+            let url = jstr(x, "url")
+            if !url.is_empty() {
+                lines.push("${lines.len() + 1u64}. ${esc_html(title)}\n${esc_html(url)}")
+            }
+        }
+    }
+    std.text.join(lines, "\n")
+}

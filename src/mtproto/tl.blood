@@ -1,0 +1,168 @@
+namespace mtproto
+
+// TL runtime for the generated codecs in tl_gen.blood (layer 238).
+// Wire format per core.telegram.org/mtproto/serialize: little-endian
+// int/long/double, length-prefixed padded string/bytes, boxed Bool,
+// Vector<T> = vector#1cb5c415 + count + elements; bare vector<T> =
+// count + elements; conditional fields gated by flags/flags2 bits,
+// `true` fields carry no bytes.
+
+pub enum TlBad {
+    Bad { at: u64, ctor: u32 },
+}
+
+pub struct TlReader {
+    data: Vec<u8> = []
+    pos: u64 = 0u64
+}
+
+pub fn tl_reader_new(data: [u8]) -> TlReader {
+    TlReader { data: data.to_vec(), pos: 0u64 }
+}
+
+pub fn tl_reader_remaining(r: TlReader) -> u64 {
+    if r.pos >= r.data.len() { return 0u64 }
+    r.data.len() - r.pos
+}
+
+pub fn tl_reader_done(r: TlReader) -> bool {
+    r.pos == r.data.len()
+}
+
+priv fn tl_rd_need(mut r: TlReader, n: u64) fails { TlBad } {
+    if r.pos + n > r.data.len() {
+        fail .Bad { at: r.pos, ctor: 0u32 }
+    }
+}
+
+pub fn tl_rd_u32(mut r: TlReader) -> u32 fails { TlBad } {
+    tl_rd_need(mut r, 4u64)?
+    let v = r.data[r.pos].to_u32() | (r.data[r.pos + 1u64].to_u32() << 8u32) |
+        (r.data[r.pos + 2u64].to_u32() << 16u32) | (r.data[r.pos + 3u64].to_u32() << 24u32)
+    r.pos = r.pos + 4u64
+    v
+}
+
+pub fn tl_rd_i32(mut r: TlReader) -> i32 fails { TlBad } {
+    tl_rd_u32(mut r)?.to_i32()
+}
+
+pub fn tl_rd_u64(mut r: TlReader) -> u64 fails { TlBad } {
+    let lo = tl_rd_u32(mut r)?.to_u64()
+    let hi = tl_rd_u32(mut r)?.to_u64()
+    lo | (hi << 32u64)
+}
+
+pub fn tl_rd_i64(mut r: TlReader) -> i64 fails { TlBad } {
+    tl_rd_u64(mut r)?.to_i64()
+}
+
+pub fn tl_rd_f64(mut r: TlReader) -> f64 fails { TlBad } {
+    std.f64.from_bits(tl_rd_u64(mut r)?)
+}
+
+pub fn tl_rd_bool(mut r: TlReader) -> bool fails { TlBad } {
+    let ctor = tl_rd_u32(mut r)?
+    if ctor == 2574415285u32 { return true }
+    if ctor == 3162085175u32 { return false }
+    fail .Bad { at: r.pos, ctor: ctor }
+}
+
+pub fn tl_rd_raw(mut r: TlReader, n: u64) -> Vec<u8> fails { TlBad } {
+    tl_rd_need(mut r, n)?
+    let out = r.data[r.pos..r.pos + n].to_vec()
+    r.pos = r.pos + n
+    out
+}
+
+pub fn tl_rd_bytes(mut r: TlReader) -> Vec<u8> fails { TlBad } {
+    tl_rd_need(mut r, 1u64)?
+    let first = r.data[r.pos].to_u64()
+    let hdr: u64 = 1u64
+    let len: u64 = first
+    if first == 254u64 {
+        tl_rd_need(mut r, 4u64)?
+        hdr = 4u64
+        len = r.data[r.pos + 1u64].to_u64() | (r.data[r.pos + 2u64].to_u64() << 8u64) |
+            (r.data[r.pos + 3u64].to_u64() << 16u64)
+    }
+    if first == 255u64 {
+        fail .Bad { at: r.pos, ctor: 255u32 }
+    }
+    let total = hdr + len
+    let pad = (4u64 - (total % 4u64)) % 4u64
+    tl_rd_need(mut r, total + pad)?
+    let out = r.data[r.pos + hdr..r.pos + hdr + len].to_vec()
+    r.pos = r.pos + total + pad
+    out
+}
+
+pub fn tl_rd_string(mut r: TlReader) -> str fails { TlBad } {
+    let raw = tl_rd_bytes(mut r)?
+    let s: Option<str> = try std.text.from_utf8(raw)
+    if s is .Some(x) { return x }
+    fail .Bad { at: r.pos, ctor: 0u32 }
+}
+
+// Peek the next constructor id without consuming it (0 if short).
+pub fn tl_peek_ctor(r: TlReader) -> u32 {
+    if r.pos + 4u64 > r.data.len() { return 0u32 }
+    r.data[r.pos].to_u32() | (r.data[r.pos + 1u64].to_u32() << 8u32) |
+        (r.data[r.pos + 2u64].to_u32() << 16u32) | (r.data[r.pos + 3u64].to_u32() << 24u32)
+}
+
+pub fn tl_wr_i32(mut w: std.bytes.Bytes, v: i32) {
+    w.push_u32_le(v.to_u32())
+}
+
+pub fn tl_wr_i64(mut w: std.bytes.Bytes, v: i64) {
+    w.push_u64_le(v.to_u64())
+}
+
+pub fn tl_wr_f64(mut w: std.bytes.Bytes, v: f64) {
+    w.push_u64_le(v.to_bits())
+}
+
+pub fn tl_wr_bool(mut w: std.bytes.Bytes, v: bool) {
+    if v {
+        w.push_u32_le(2574415285u32)
+    } else {
+        w.push_u32_le(3162085175u32)
+    }
+}
+
+pub fn tl_wr_bytes(mut w: std.bytes.Bytes, d: [u8]) {
+    if d.len() < 254u64 {
+        w.push_byte(d.len().to_u8())
+    } else {
+        w.push_byte(254u8)
+        w.push_byte((d.len() & 255u64).to_u8())
+        w.push_byte(((d.len() >> 8u64) & 255u64).to_u8())
+        w.push_byte(((d.len() >> 16u64) & 255u64).to_u8())
+    }
+    w.push_bytes(d)
+    let total = (if d.len() < 254u64 { 1u64 } else { 4u64 }) + d.len()
+    let pad = (4u64 - (total % 4u64)) % 4u64
+    for _i in 0..pad { w.push_byte(0u8) }
+}
+
+pub fn tl_wr_string(mut w: std.bytes.Bytes, s: str) {
+    tl_wr_bytes(mut w, std.bytes.of_str(s))
+}
+
+// int128/int256: exactly n raw bytes; short input zero-pads on the
+// right, long input truncates (generated structs hold Vec<u8>).
+pub fn tl_wr_raw_fixed(mut w: std.bytes.Bytes, d: [u8], n: u64) {
+    for i in 0..n {
+        if i < d.len() {
+            w.push_byte(d[i])
+        } else {
+            w.push_byte(0u8)
+        }
+    }
+}
+
+pub fn tl_wr_empty_vector(mut w: std.bytes.Bytes) {
+    w.push_u32_le(481674261u32)
+    w.push_u32_le(0u32)
+}

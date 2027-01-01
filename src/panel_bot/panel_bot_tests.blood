@@ -1,0 +1,225 @@
+namespace panel_bot
+
+// 纯逻辑测试：update 解析、菜单/键盘构造、指纹、offset 恢复、
+// setMyName 决策、退避、API 响应解析、重启标记。命令分发/按钮
+// 回调/防重放的端到端回放在 fake_bot_api_test.py（假 Bot API）。
+
+test "config parse jsonl merge and defaults" {
+    let cfg = parse_bot_config("{\"enabled\":true,\"botToken\":\" 123:TEST \",\"ownerId\":424242,\"displayName\":\"Old\",\"publicBaseUrl\":\"https://panel.example.com:8443/\"}\n{\"displayName\":\"New Panel\"}\n")
+    assert cfg.enabled
+    assert cfg.bot_token == "123:TEST"
+    assert cfg.owner_id == 424242i64
+    assert cfg.display_name == "New Panel"
+    assert cfg.public_base_url == "https://panel.example.com:8443"
+    assert web_app_url(cfg) == "https://panel.example.com:8443/"
+    let empty = parse_bot_config("")
+    assert !empty.enabled && empty.display_name == "Musegram Panel"
+    assert web_app_url(empty).is_empty()
+    let http_cfg = parse_bot_config("{\"publicBaseUrl\":\"http://panel.example.com\"}")
+    assert web_app_url(http_cfg).is_empty()
+}
+
+test "owner only gate" {
+    let cfg = parse_bot_config("{\"ownerId\":424242,\"admins\":[{\"userId\":777}]}")
+    assert is_owner(cfg, 424242i64)
+    assert !is_owner(cfg, 777i64)
+    assert !is_owner(cfg, 0i64)
+    let no_owner = parse_bot_config("{}")
+    assert !is_owner(no_owner, 424242i64)
+}
+
+test "fingerprint changes with token name url owner" {
+    let a = parse_bot_config("{\"botToken\":\"1:A\",\"ownerId\":1,\"displayName\":\"P\",\"publicBaseUrl\":\"https://a.example.com\"}")
+    let same = parse_bot_config("{\"botToken\":\"1:A\",\"ownerId\":1,\"displayName\":\"P\",\"publicBaseUrl\":\"https://a.example.com/\"}")
+    assert config_fingerprint(a) == config_fingerprint(same)
+    let token_changed = parse_bot_config("{\"botToken\":\"2:B\",\"ownerId\":1,\"displayName\":\"P\",\"publicBaseUrl\":\"https://a.example.com\"}")
+    assert config_fingerprint(a) != config_fingerprint(token_changed)
+    let name_changed = parse_bot_config("{\"botToken\":\"1:A\",\"ownerId\":1,\"displayName\":\"Q\",\"publicBaseUrl\":\"https://a.example.com\"}")
+    assert config_fingerprint(a) != config_fingerprint(name_changed)
+    let url_changed = parse_bot_config("{\"botToken\":\"1:A\",\"ownerId\":1,\"displayName\":\"P\",\"publicBaseUrl\":\"https://b.example.com\"}")
+    assert config_fingerprint(a) != config_fingerprint(url_changed)
+    let owner_changed = parse_bot_config("{\"botToken\":\"1:A\",\"ownerId\":2,\"displayName\":\"P\",\"publicBaseUrl\":\"https://a.example.com\"}")
+    assert config_fingerprint(a) != config_fingerprint(owner_changed)
+    // 指纹不含 token 原文
+    assert !config_fingerprint(a).contains("1:A")
+    assert token_hash("1:A").len() == 16u64
+}
+
+test "state roundtrip offset restore and set name decision" {
+    let st = default_bot_state()
+    st.token_hash = token_hash("1:A")
+    st.offset = 105i64
+    st.last_restart_update_id = 104i64
+    st.fingerprint = "abc"
+    let back = parse_bot_state(serialize_bot_state(st))
+    assert back.offset == 105i64
+    assert back.last_restart_update_id == 104i64
+    assert back.fingerprint == "abc"
+    let cfg_a = parse_bot_config("{\"botToken\":\"1:A\",\"displayName\":\"P\"}")
+    let cfg_b = parse_bot_config("{\"botToken\":\"2:B\",\"displayName\":\"P\"}")
+    assert restored_offset(back, cfg_a) == 105i64
+    assert restored_offset(back, cfg_b) == 0i64
+    // setMyName：未记录执行、成功跳过、退避跳过、退避过后执行
+    assert set_name_decision(back, cfg_a, 1000i64) == 0i64
+    back.set_name_name = "P"
+    back.set_name_token_hash = token_hash("1:A")
+    back.set_name_ok = true
+    assert set_name_decision(back, cfg_a, 1000i64) == 1i64
+    back.set_name_ok = false
+    back.set_name_retry_after_ms = 5000i64
+    assert set_name_decision(back, cfg_a, 1000i64) == 2i64
+    assert set_name_decision(back, cfg_a, 6000i64) == 0i64
+    assert set_name_decision(back, cfg_b, 1000i64) == 0i64
+}
+
+test "backoff policy" {
+    assert backoff_sec(429i64, 17i64, 1u64) == 17u64
+    assert backoff_sec(401i64, 0i64, 1u64) == 30u64
+    assert backoff_sec(404i64, 0i64, 9u64) == 30u64
+    assert backoff_sec(409i64, 0i64, 1u64) == 2u64
+    assert backoff_sec(500i64, 0i64, 3u64) == 8u64
+    assert backoff_sec(0i64, 0i64, 10u64) == 60u64
+    assert backoff_sec(0i64, 0i64, 31u64) == 64u64
+    assert backoff_sec(0i64, 0i64, 100u64) == 64u64
+}
+
+test "api base validation loopback only http" {
+    assert normalize_api_base("https://api.telegram.org") == "https://api.telegram.org"
+    assert normalize_api_base("https://api.telegram.org/") == "https://api.telegram.org"
+    assert normalize_api_base("http://127.0.0.1:18099") == "http://127.0.0.1:18099"
+    assert normalize_api_base("http://localhost:18099/") == "http://localhost:18099"
+    assert normalize_api_base("http://[::1]:18099") == "http://[::1]:18099"
+    assert normalize_api_base("http://api.telegram.org").is_empty()
+    assert normalize_api_base("http://127.0.0.1.evil.com").is_empty()
+    assert normalize_api_base("http://localhostevil.com").is_empty()
+    assert normalize_api_base("ftp://x").is_empty()
+    assert normalize_api_base("").is_empty()
+}
+
+test "keyboards menu and commands shape" {
+    let cfg = parse_bot_config("{\"ownerId\":424242,\"publicBaseUrl\":\"https://panel.example.com:8443\"}")
+    let inline = inline_keyboard_json(cfg)
+    assert inline.contains("\"callback_data\":\"panel:status\"")
+    assert inline.contains("\"callback_data\":\"panel:restart\"")
+    assert inline.contains("\"callback_data\":\"panel:logs\"")
+    assert inline.contains("\"callback_data\":\"panel:help\"")
+    assert inline.contains("\"web_app\":{\"url\":\"https://panel.example.com:8443/\"}")
+    let reply = reply_keyboard_json(cfg)
+    assert reply.contains("\"keyboard\"")
+    assert reply.contains("◉ 状态") && reply.contains("↻ 重启")
+    let confirm = restart_confirm_keyboard_json()
+    assert confirm.contains("panel:restart:confirm")
+    assert confirm.contains("panel:restart:cancel")
+    let no_url = parse_bot_config("{\"ownerId\":424242}")
+    assert !inline_keyboard_json(no_url).contains("web_app")
+    assert menu_button_json(no_url) == "{\"type\":\"default\"}"
+    assert menu_button_json(cfg).contains("\"type\":\"web_app\"")
+    let menu_params = set_menu_button_params(cfg)
+    assert menu_params.len() == 2u64
+    assert menu_params[1].contains("\"chat_id\":424242")
+    let cmd_params = set_commands_params()
+    assert cmd_params.len() == 4u64
+    assert cmd_params[0].contains("\"command\":\"start\"")
+    assert cmd_params[1].contains("\"language_code\":\"zh\"")
+    assert cmd_params[2].contains("all_private_chats")
+    assert cmd_params[3].contains("all_private_chats")
+    assert cmd_params[3].contains("\"language_code\":\"zh\"")
+}
+
+test "parse action commands and reply keyboard text" {
+    assert parse_action("/start") == "start"
+    assert parse_action("/panel") == "panel"
+    assert parse_action("/status") == "status"
+    assert parse_action("/plugins") == "plugins"
+    assert parse_action("/logs") == "logs"
+    assert parse_action("/restart") == "restart"
+    assert parse_action("/whoami") == "whoami"
+    assert parse_action("/help") == "help"
+    assert parse_action("/status@MusegramBot extra") == "status"
+    assert parse_action("/STATUS") == "status"
+    assert parse_action("◉ 状态") == "status"
+    assert parse_action("📊 状态") == "status"
+    assert parse_action("▤ 日志") == "logs"
+    assert parse_action("◈ 帮助") == "help"
+    assert parse_action("↻ 重启") == "restart"
+    assert parse_action("/unknown").is_empty()
+    assert parse_action("hello").is_empty()
+    assert parse_action("").is_empty()
+    assert parse_callback("panel:status") == "status"
+    assert parse_callback("panel:restart") == "restart"
+    assert parse_callback("panel:logs") == "logs"
+    assert parse_callback("panel:help") == "help"
+    assert parse_callback("panel:restart:confirm") == "restart:confirm"
+    assert parse_callback("panel:restart:cancel") == "restart:cancel"
+    assert parse_callback("panel:nope").is_empty()
+}
+
+test "parse update message and callback" {
+    let msg = parse_update("{\"update_id\":101,\"message\":{\"message_id\":7,\"from\":{\"id\":424242,\"username\":\"owner\",\"first_name\":\"Ar\"},\"chat\":{\"id\":424242,\"type\":\"private\"},\"text\":\"/status\"}}")
+    assert msg.update_id == 101i64
+    assert msg.kind == "message"
+    assert msg.user_id == 424242i64
+    assert msg.username == "owner"
+    assert msg.chat_id == 424242i64
+    assert msg.message_id == 7i64
+    assert msg.text == "/status"
+    let cb = parse_update("{\"update_id\":102,\"callback_query\":{\"id\":\"cb1\",\"from\":{\"id\":999},\"message\":{\"message_id\":8,\"chat\":{\"id\":999}},\"data\":\"panel:restart:confirm\"}}")
+    assert cb.kind == "callback_query"
+    assert cb.callback_id == "cb1"
+    assert cb.callback_data == "panel:restart:confirm"
+    assert cb.user_id == 999i64
+    assert cb.message_id == 8i64
+    let other = parse_update("{\"update_id\":103,\"edited_message\":{\"message_id\":9}}")
+    assert other.update_id == 103i64 && other.kind.is_empty()
+    let list = parse_updates_result("[{\"update_id\":1},{\"update_id\":2}]")
+    assert list.len() == 2u64
+    assert parse_updates_result("[]").len() == 0u64
+}
+
+test "api response parse ok error retry" {
+    let ok = parse_api_response("{\"ok\":true,\"result\":{\"message_id\":55}}")
+    assert ok.ok && result_message_id(ok.result_raw) == 55i64
+    let err = parse_api_response("{\"ok\":false,\"error_code\":429,\"description\":\"Too Many Requests\",\"parameters\":{\"retry_after\":17}}")
+    assert !err.ok && err.code == 429i64 && err.retry_after == 17i64
+    assert err.description == "Too Many Requests"
+    let bad = parse_api_response("not json")
+    assert !bad.ok && bad.description == "响应不是 JSON"
+}
+
+test "restart marker and done text" {
+    let marker = parse_restart_marker(restart_marker_json(424242i64, 8i64, 1700000000000i64, 102i64))
+    assert marker.valid && marker.chat_id == 424242i64 && marker.message_id == 8i64
+    assert marker.update_id == 102i64
+    let sec_marker = parse_restart_marker("{\"chatId\":1,\"messageId\":2,\"time\":1700000000}")
+    assert sec_marker.time_ms == 1700000000000i64
+    assert !parse_restart_marker("{}").valid
+    assert restart_done_text(1000i64, 2500i64) == "✅ 重启完成，耗时 1.5 秒"
+    assert restart_done_text(0i64, 125000i64).contains("2分5秒")
+}
+
+test "text builders help plugins whoami logs status" {
+    let cfg = parse_bot_config("{\"displayName\":\"Test Panel\",\"publicBaseUrl\":\"https://panel.example.com\"}")
+    assert help_text(cfg).contains("/whoami")
+    assert help_text(cfg).contains("打开小程序")
+    assert plugins_text(cfg).contains("小程序商城")
+    let no_url = parse_bot_config("{}")
+    assert plugins_text(no_url).contains("未配置 publicBaseUrl")
+    assert whoami_text(424242i64, "owner", "Ar").contains("权限: owner")
+    let html = logs_html("musegram.log", "line <x> & y\nlast")
+    assert html.contains("<pre>line &lt;x&gt; &amp; y\nlast</pre>")
+    assert fmt_uptime(90061u64) == "1天1小时1分"
+    assert fmt_uptime(61u64) == "1分1秒"
+    assert fmt_bytes(1610612736u64) == "1.5 GiB"
+    assert fmt_bytes(10485760u64) == "10 MiB"
+    let info = StatusInfo {
+        uptime_sec: 61u64, mtproto_connected: true, mtproto_known: true,
+        cpu_percent: 12i64, cpu_cores: 4u64, proc_cpu_percent: 3i64,
+        mem_used: 1073741824u64, mem_total: 2147483648u64,
+        disk_used: 1073741824u64, disk_total: 10737418240u64,
+        disk_percent: 10u64, rss: 67108864u64, pid: 123i64,
+    }
+    let status = status_text(cfg, info)
+    assert status.contains("MTProto ✅ 已连接")
+    assert status.contains("CPU 12%（4 核）")
+    assert status.contains("访问 仅主人")
+}

@@ -1,0 +1,699 @@
+namespace panel_bot
+
+// Panel bot 纯逻辑：配置/状态解析、指纹、键盘与菜单构造、命令解析、
+// update 解析、Bot API 响应解析、退避与文案。IO（HTTP/文件//proc）在
+// api.blood 与 main.blood。语义对照 Rust panel_bot.rs（1,062 行），
+// 差异：只认主人 ID（admins 不放行，本批任务口径）、指纹与 offset
+// 持久化在 bot_state.json（重启不重跑 setup、不重放 update）。
+
+pub const VERSION: str = "2.0.0"
+pub const REPLY_KEYBOARD_VERSION: i64 = 4i64
+pub const POLL_TIMEOUT_SEC: u64 = 25u64
+
+// ---------------------------------------------------------------- 基础
+
+pub fn json_escape(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 34u8 { out.push_str("\\\"") }
+        else if c == 92u8 { out.push_str("\\\\") }
+        else if c == 10u8 { out.push_str("\\n") }
+        else if c == 13u8 { out.push_str("\\r") }
+        else if c == 9u8 { out.push_str("\\t") }
+        else if c < 32u8 {
+            out.push_str("\\u00")
+            let digits = "0123456789abcdef"
+            let v = c.to_u64()
+            out.push_str(digits[(v / 16u64)..(v / 16u64 + 1u64)])
+            out.push_str(digits[(v % 16u64)..(v % 16u64 + 1u64)])
+        } else {
+            out.push_byte(c)
+        }
+    }
+    let r: Option<str> = try out.to_str()
+    r ?? ""
+}
+
+pub fn lower_ascii(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 65u8 && c <= 90u8 { out.push_byte(c + 32u8) } else { out.push_byte(c) }
+    }
+    let r: Option<str> = try out.to_str()
+    r ?? s.clone()
+}
+
+priv fn bytes_to_str(d: [u8]) -> str {
+    let r: Option<str> = try std.text.from_utf8_slice(d)
+    r ?? ""
+}
+
+priv fn cur_str(cur: std.json.Cursor, key: str, fallback: str) -> str {
+    let r: Option<Option<str>> = try cur.opt_str(key)
+    match r {
+        .Some(v) => v ?? fallback,
+        .None => fallback,
+    }
+}
+
+priv fn cur_i64(cur: std.json.Cursor, key: str, fallback: i64) -> i64 {
+    let r: Option<Option<i64>> = try cur.opt_i64(key)
+    match r {
+        .Some(v) => v ?? fallback,
+        .None => fallback,
+    }
+}
+
+priv fn cur_bool(cur: std.json.Cursor, key: str, fallback: bool) -> bool {
+    let r: Option<Option<bool>> = try cur.opt_bool(key)
+    match r {
+        .Some(v) => v ?? fallback,
+        .None => fallback,
+    }
+}
+
+priv fn cur_field(cur: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    let r: Option<Option<std.json.Cursor>> = try cur.opt_field(key)
+    match r {
+        .Some(v) => v,
+        .None => .None,
+    }
+}
+
+priv fn cur_raw(cur: std.json.Cursor) -> str {
+    let r: Option<[u8]> = try cur.raw()
+    bytes_to_str(r ?? b"null")
+}
+
+// ---------------------------------------------------------------- 配置
+
+pub struct BotConfig {
+    enabled: bool,
+    bot_token: str,
+    owner_id: i64,
+    display_name: str,
+    public_base_url: str,
+    reply_keyboard_version: i64,
+}
+
+pub fn default_bot_config() -> BotConfig {
+    BotConfig {
+        enabled: false,
+        bot_token: "",
+        owner_id: 0i64,
+        display_name: "Musegram Panel",
+        public_base_url: "",
+        reply_keyboard_version: 0i64,
+    }
+}
+
+// config.jsonl 口径（同 Rust/store）：逐行 JSON 对象浅合并，后行覆盖
+// 前行同名字段；单行 config.json 自然兼容。合并在字段 raw 层做，
+// 未知字段不影响解析。
+pub fn merge_config_lines(text: str) -> str {
+    let keys: Vec<str> = Vec.new()
+    let raws: Vec<str> = Vec.new()
+    for line in text.split("\n") {
+        let t = line.trim()
+        if t.is_empty() { continue }
+        let walk = std.json.Cursor.new(std.bytes.of_str(t))
+        let guard: u64 = 0u64
+        while guard < 10000u64 {
+            guard = guard + 1u64
+            let f: Option<Option<std.json.Field>> = try walk.next_field()
+            match f {
+                .Some(.Some(field)) => {
+                    let key = bytes_to_str(field.key_raw)
+                    let raw = cur_raw(field.value)
+                    let found: i64 = -1i64
+                    for i in 0..keys.len() {
+                        if keys[i] == key { found = i.to_i64() }
+                    }
+                    if found >= 0i64 {
+                        raws[found.to_u64()] = raw
+                    } else {
+                        keys.push(key)
+                        raws.push(raw)
+                    }
+                },
+                _ => break,
+            }
+        }
+    }
+    let out = "{"
+    for i in 0..keys.len() {
+        if i > 0u64 { out.push(",") }
+        out.push("\"${json_escape(keys[i])}\":${raws[i]}")
+    }
+    out.push("}")
+    out
+}
+
+pub fn parse_bot_config(text: str) -> BotConfig {
+    let cfg = default_bot_config()
+    if text.trim().is_empty() { return cfg }
+    let merged = merge_config_lines(text)
+    let cur = std.json.Cursor.new(std.bytes.of_str(merged))
+    cfg.enabled = cur_bool(cur, "enabled", false)
+    cfg.bot_token = cur_str(cur, "botToken", "").trim().clone()
+    cfg.owner_id = cur_i64(cur, "ownerId", 0i64)
+    cfg.display_name = cur_str(cur, "displayName", "").trim().clone()
+    if cfg.display_name.is_empty() { cfg.display_name = "Musegram Panel" }
+    cfg.public_base_url = trim_trailing_slash(cur_str(cur, "publicBaseUrl", "").trim())
+    cfg.reply_keyboard_version = cur_i64(cur, "replyKeyboardVersion", 0i64)
+    cfg
+}
+
+pub fn trim_trailing_slash(s: str) -> str {
+    let end = s.len()
+    while end > 0u64 && s.byte(end - 1u64) == 47u8 { end = end - 1u64 }
+    s[0u64..end].clone()
+}
+
+// web_app 按钮/菜单按钮 URL；非 https 返回空串（Bot API 要求 https）。
+pub fn web_app_url(cfg: BotConfig) -> str {
+    let base = trim_trailing_slash(cfg.public_base_url.trim())
+    if base.starts_with("https://") && base.len() > 8u64 {
+        return "${base}/"
+    }
+    ""
+}
+
+// 只认主人 ID：owner_id 未配置（<=0）或 user 不等一律拒绝。
+pub fn is_owner(cfg: BotConfig, user_id: i64) -> bool {
+    cfg.owner_id > 0i64 && user_id == cfg.owner_id
+}
+
+// ---------------------------------------------------------------- 指纹/状态
+
+// FNV-1a 64 指纹（非安全用途，区分 token 是否变化，不存原文；同 Rust）。
+@overflow(wrap)
+pub fn token_hash(token: str) -> str {
+    let h: u64 = 14695981039346656037u64
+    for i in 0..token.len() {
+        h = h ^ token.byte(i).to_u64()
+        h = h * 1099511628211u64
+    }
+    let digits = "0123456789abcdef"
+    let out = ""
+    let shift: u64 = 60u64
+    while true {
+        let nib = (h >> shift) & 15u64
+        out.push(digits[nib..(nib + 1u64)])
+        if shift == 0u64 { break }
+        shift = shift - 4u64
+    }
+    out
+}
+
+// 配置指纹：token/displayName/publicBaseUrl/owner 任一变化重跑
+// deleteWebhook/setMyName/setMyCommands/setChatMenuButton。
+// 指纹只存 hash，不落 token 原文。
+pub fn config_fingerprint(cfg: BotConfig) -> str {
+    token_hash("${cfg.bot_token}\n${cfg.display_name}\n${cfg.public_base_url}\n${cfg.owner_id}")
+}
+
+pub struct BotState {
+    token_hash: str,
+    offset: i64,
+    last_restart_update_id: i64,
+    fingerprint: str,
+    reply_keyboard_version: i64,
+    set_name_name: str,
+    set_name_token_hash: str,
+    set_name_ok: bool,
+    set_name_retry_after_ms: i64,
+}
+
+pub fn default_bot_state() -> BotState {
+    BotState {
+        token_hash: "",
+        offset: 0i64,
+        last_restart_update_id: -1i64,
+        fingerprint: "",
+        reply_keyboard_version: 0i64,
+        set_name_name: "",
+        set_name_token_hash: "",
+        set_name_ok: false,
+        set_name_retry_after_ms: 0i64,
+    }
+}
+
+pub fn parse_bot_state(text: str) -> BotState {
+    let st = default_bot_state()
+    if text.trim().is_empty() { return st }
+    let cur = std.json.Cursor.new(std.bytes.of_str(text.trim()))
+    st.token_hash = cur_str(cur, "tokenHash", "")
+    st.offset = cur_i64(cur, "offset", 0i64)
+    if st.offset < 0i64 { st.offset = 0i64 }
+    st.last_restart_update_id = cur_i64(cur, "lastRestartUpdateId", -1i64)
+    st.fingerprint = cur_str(cur, "fingerprint", "")
+    st.reply_keyboard_version = cur_i64(cur, "replyKeyboardVersion", 0i64)
+    let rec = cur_field(cur, "setMyName")
+    if rec is .Some(r) {
+        st.set_name_name = cur_str(r, "name", "")
+        st.set_name_token_hash = cur_str(r, "tokenHash", "")
+        st.set_name_ok = cur_bool(r, "ok", false)
+        st.set_name_retry_after_ms = cur_i64(r, "retryAfter", 0i64)
+    }
+    st
+}
+
+pub fn serialize_bot_state(st: BotState) -> str {
+    let ok = if st.set_name_ok { "true" } else { "false" }
+    "{\"tokenHash\":\"${json_escape(st.token_hash)}\",\"offset\":${st.offset},\"lastRestartUpdateId\":${st.last_restart_update_id},\"fingerprint\":\"${json_escape(st.fingerprint)}\",\"replyKeyboardVersion\":${st.reply_keyboard_version},\"setMyName\":{\"name\":\"${json_escape(st.set_name_name)}\",\"tokenHash\":\"${json_escape(st.set_name_token_hash)}\",\"ok\":${ok},\"retryAfter\":${st.set_name_retry_after_ms}}}"
+}
+
+// 同 token 才恢复 offset；换 token 从 0 开始（同 Rust）。
+pub fn restored_offset(st: BotState, cfg: BotConfig) -> i64 {
+    if st.token_hash == token_hash(cfg.bot_token) { st.offset } else { 0i64 }
+}
+
+// setMyName 决策：0=执行，1=已同步跳过，2=退避中跳过。
+pub fn set_name_decision(st: BotState, cfg: BotConfig, now_ms: i64) -> i64 {
+    let same = st.set_name_name == cfg.display_name
+        && st.set_name_token_hash == token_hash(cfg.bot_token)
+    if same && st.set_name_ok { return 1i64 }
+    if same && st.set_name_retry_after_ms > now_ms { return 2i64 }
+    0i64
+}
+
+// getUpdates 失败退避秒数：retry_after 优先；401/404 等配置修正 30s；
+// 其余指数 2..60s，连续失败 >30 次封顶 300s（同 Rust）。
+pub fn backoff_sec(code: i64, retry_after: i64, failures: u64) -> u64 {
+    if retry_after > 0i64 { return retry_after.to_u64() }
+    if code == 401i64 || code == 404i64 { return 30u64 }
+    let cap: u64 = if failures > 30u64 { 300u64 } else { 60u64 }
+    let exp: u64 = if failures > 6u64 { 6u64 } else { failures }
+    let delay: u64 = 1u64
+    for _i in 0..exp { delay = delay * 2u64 }
+    if delay > cap { cap } else { delay }
+}
+
+// API base 合法性：https 任意主机；http 只放行 loopback（本地假服务
+// 回放），防 token 明文发往公网。返回规范化 base（去尾斜杠），非法空串。
+pub fn normalize_api_base(base: str) -> str {
+    let b = trim_trailing_slash(base.trim())
+    if b.is_empty() { return "" }
+    for i in 0..b.len() {
+        let c = b.byte(i)
+        if c <= 32u8 || c == 127u8 || c == 34u8 { return "" }
+    }
+    if b.starts_with("https://") && b.len() > 8u64 { return b }
+    if b.starts_with("http://127.0.0.1") || b.starts_with("http://localhost")
+        || b.starts_with("http://[::1]") {
+        // loopback 后必须是端口/路径/结尾，防 127.0.0.1.evil.com
+        let rest_at: u64 = if b.starts_with("http://[::1]") { 12u64 }
+            else if b.starts_with("http://localhost") { 16u64 } else { 16u64 }
+        if b.len() == rest_at { return b }
+        let c = b.byte(rest_at)
+        if c == 58u8 || c == 47u8 { return b }
+    }
+    ""
+}
+
+// ---------------------------------------------------------------- 键盘/菜单
+
+pub fn reply_keyboard_json(cfg: BotConfig) -> str {
+    let rows = "[[{\"text\":\"◉ 状态\"},{\"text\":\"↻ 重启\"}],[{\"text\":\"▤ 日志\"},{\"text\":\"◈ 帮助\"}]"
+    let url = web_app_url(cfg)
+    if !url.is_empty() {
+        rows.push(",[{\"text\":\"打开小程序\",\"web_app\":{\"url\":\"${json_escape(url)}\"}}]")
+    }
+    rows.push("]")
+    "{\"keyboard\":${rows},\"resize_keyboard\":true,\"is_persistent\":false,\"one_time_keyboard\":false}"
+}
+
+pub fn inline_keyboard_json(cfg: BotConfig) -> str {
+    let rows = "[[{\"text\":\"◉ 状态\",\"callback_data\":\"panel:status\"},{\"text\":\"↻ 重启\",\"callback_data\":\"panel:restart\"}],[{\"text\":\"▤ 日志\",\"callback_data\":\"panel:logs\"},{\"text\":\"◈ 帮助\",\"callback_data\":\"panel:help\"}]"
+    let url = web_app_url(cfg)
+    if !url.is_empty() {
+        rows.push(",[{\"text\":\"打开小程序\",\"web_app\":{\"url\":\"${json_escape(url)}\"}}]")
+    }
+    rows.push("]")
+    "{\"inline_keyboard\":${rows}}"
+}
+
+pub fn restart_confirm_keyboard_json() -> str {
+    "{\"inline_keyboard\":[[{\"text\":\"确认重启\",\"callback_data\":\"panel:restart:confirm\"},{\"text\":\"取消\",\"callback_data\":\"panel:restart:cancel\"}]]}"
+}
+
+pub fn bot_commands_json() -> str {
+    "[{\"command\":\"start\",\"description\":\"打开面板菜单\"},{\"command\":\"status\",\"description\":\"查看状态（CPU/内存/硬盘）\"},{\"command\":\"restart\",\"description\":\"重启进程（需确认）\"},{\"command\":\"logs\",\"description\":\"查看日志尾部\"},{\"command\":\"help\",\"description\":\"查看帮助\"}]"
+}
+
+// setMyCommands 四种范围参数（默认/zh/all_private_chats/组合，同 Rust）。
+pub fn set_commands_params() -> Vec<str> {
+    let cmds = bot_commands_json()
+    let v: Vec<str> = Vec.new()
+    v.push("{\"commands\":${cmds}}")
+    v.push("{\"commands\":${cmds},\"language_code\":\"zh\"}")
+    v.push("{\"commands\":${cmds},\"scope\":{\"type\":\"all_private_chats\"}}")
+    v.push("{\"commands\":${cmds},\"scope\":{\"type\":\"all_private_chats\"},\"language_code\":\"zh\"}")
+    v
+}
+
+// 菜单按钮：有 https URL 绑 web_app（文本「·」最小文本），否则 default。
+pub fn menu_button_json(cfg: BotConfig) -> str {
+    let url = web_app_url(cfg)
+    if url.is_empty() { return "{\"type\":\"default\"}" }
+    "{\"type\":\"web_app\",\"text\":\"·\",\"web_app\":{\"url\":\"${json_escape(url)}\"}}"
+}
+
+pub fn set_menu_button_params(cfg: BotConfig) -> Vec<str> {
+    let btn = menu_button_json(cfg)
+    let v: Vec<str> = Vec.new()
+    v.push("{\"menu_button\":${btn}}")
+    v.push("{\"chat_id\":${cfg.owner_id},\"menu_button\":${btn}}")
+    v
+}
+
+// ---------------------------------------------------------------- 文案
+
+pub fn help_text(cfg: BotConfig) -> str {
+    let s = "${cfg.display_name}\n\n/start 打开面板菜单\n/panel 打开面板\n/status 查看状态（CPU/内存/硬盘）\n/plugins 插件管理\n/logs 查看日志尾部\n/restart 重启进程（需确认）\n/whoami 查看我的 ID 与权限\n/help 查看帮助"
+    if !web_app_url(cfg).is_empty() {
+        s.push("\n\n点「打开小程序」进入完整面板（商城/设置/日志）。")
+    }
+    s
+}
+
+pub fn plugins_text(cfg: BotConfig) -> str {
+    if !web_app_url(cfg).is_empty() {
+        return "插件安装、启用、更新请在小程序商城里操作，点下方「打开小程序」进入。"
+    }
+    "插件安装、启用、更新请在面板小程序商城里操作。\n当前未配置 publicBaseUrl，小程序入口不可用。"
+}
+
+pub fn restart_confirm_text() -> str {
+    "⚠️ 确认重启 Musegram 进程？\n重启期间面板与命令短暂不可用，完成后会在此消息回报耗时。"
+}
+
+pub fn fmt_uptime(sec: u64) -> str {
+    let d = sec / 86400u64
+    let h = sec % 86400u64 / 3600u64
+    let m = sec % 3600u64 / 60u64
+    let s = sec % 60u64
+    if d > 0u64 { return "${d}天${h}小时${m}分" }
+    if h > 0u64 { return "${h}小时${m}分${s}秒" }
+    if m > 0u64 { return "${m}分${s}秒" }
+    "${s}秒"
+}
+
+pub fn fmt_bytes(n: u64) -> str {
+    let gib: u64 = 1073741824u64
+    let mib: u64 = 1048576u64
+    if n >= gib {
+        let tenths = n * 10u64 / gib
+        return "${tenths / 10u64}.${tenths % 10u64} GiB"
+    }
+    let m = (n + mib / 2u64) / mib
+    "${m} MiB"
+}
+
+pub struct StatusInfo {
+    uptime_sec: u64,
+    mtproto_connected: bool,
+    mtproto_known: bool,
+    cpu_percent: i64,
+    cpu_cores: u64,
+    proc_cpu_percent: i64,
+    mem_used: u64,
+    mem_total: u64,
+    disk_used: u64,
+    disk_total: u64,
+    disk_percent: u64,
+    rss: u64,
+    pid: i64,
+}
+
+pub fn status_text(cfg: BotConfig, info: StatusInfo) -> str {
+    let lines: Vec<str> = Vec.new()
+    lines.push("🟢 ${cfg.display_name}")
+    lines.push("版本 v${VERSION}")
+    lines.push("运行 ${fmt_uptime(info.uptime_sec)}")
+    if info.mtproto_known {
+        if info.mtproto_connected {
+            lines.push("MTProto ✅ 已连接")
+        } else {
+            lines.push("MTProto ❌ 探活失败")
+        }
+    } else {
+        lines.push("MTProto 未知（未接面板后端注入）")
+    }
+    if info.cpu_percent >= 0i64 {
+        lines.push("CPU ${info.cpu_percent}%（${info.cpu_cores} 核）")
+    } else {
+        lines.push("CPU 未知")
+    }
+    if info.mem_total > 0u64 {
+        let pct = info.mem_used * 100u64 / info.mem_total
+        lines.push("内存 ${fmt_bytes(info.mem_used)} / ${fmt_bytes(info.mem_total)}（${pct}%）")
+    }
+    if info.disk_total > 0u64 {
+        lines.push("硬盘 ${fmt_bytes(info.disk_used)} / ${fmt_bytes(info.disk_total)}（${info.disk_percent}%）")
+    }
+    let proc_cpu = if info.proc_cpu_percent >= 0i64 {
+        "${info.proc_cpu_percent}%"
+    } else { "未知" }
+    let rss = if info.rss > 0u64 { fmt_bytes(info.rss) } else { "未知" }
+    lines.push("进程 CPU ${proc_cpu} · RSS ${rss} · PID ${info.pid}")
+    lines.push("访问 仅主人")
+    if !cfg.public_base_url.is_empty() {
+        lines.push("面板 ${cfg.public_base_url}")
+    }
+    let out = ""
+    for i in 0..lines.len() {
+        if i > 0u64 { out.push("\n") }
+        out.push(lines[i])
+    }
+    out
+}
+
+pub fn whoami_text(user_id: i64, username: str, first_name: str) -> str {
+    let s = "ID: ${user_id}\n权限: owner"
+    if !username.is_empty() { s.push("\n用户名: @${username}") }
+    if !first_name.is_empty() { s.push("\n昵称: ${first_name}") }
+    s
+}
+
+// 日志尾部 HTML：尾 30 行 / 3200 字（按字节截尾并切到换行，中文
+// 边界用 floor_char_boundary 保护），<pre> 转义（同 Rust 口径）。
+pub fn logs_html(file_name: str, tail_text: str) -> str {
+    let lines = tail_text.split("\n")
+    let start: u64 = if lines.len() > 30u64 { lines.len() - 30u64 } else { 0u64 }
+    let text = ""
+    for i in start..lines.len() {
+        if i > start { text.push("\n") }
+        text.push(lines[i])
+    }
+    if text.len() > 3200u64 {
+        let cut = text.len() - 3200u64
+        let safe = text.floor_char_boundary(cut)
+        text = text[safe..text.len()].clone()
+        let nl: Option<u64> = try text.find("\n")
+        if nl is .Some(at) {
+            text = text[(at + 1u64)..text.len()].clone()
+        }
+    }
+    if text.trim().is_empty() { text = "（日志为空）" }
+    let escaped = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    "📜 ${file_name}（尾 30 行）\n<pre>${escaped}</pre>"
+}
+
+// ---------------------------------------------------------------- 命令/update
+
+// 动作名：start/panel/status/plugins/logs/help/whoami/restart，空=未知。
+pub fn parse_action(text: str) -> str {
+    let t = text.trim()
+    if t == "◉ 状态" || t == "📊 状态" { return "status" }
+    if t == "▤ 日志" || t == "📜 日志" { return "logs" }
+    if t == "◈ 帮助" || t == "❓ 帮助" { return "help" }
+    if t == "↻ 重启" { return "restart" }
+    let first = t.split(" ")[0].split("\n")[0].split("\t")[0]
+    if !first.starts_with("/") { return "" }
+    let cmd = first[1u64..first.len()].clone().split("@")[0].clone()
+    let lower = lower_ascii(cmd)
+    for known in ["start", "panel", "status", "plugins", "logs", "help", "whoami", "restart"] {
+        if lower == known { return known.clone() }
+    }
+    ""
+}
+
+// callback_data -> 动作名；restart:confirm/cancel 原样返回供上层分发。
+pub fn parse_callback(data: str) -> str {
+    if data == "panel:status" { return "status" }
+    if data == "panel:plugins" { return "plugins" }
+    if data == "panel:logs" { return "logs" }
+    if data == "panel:help" { return "help" }
+    if data == "panel:restart" { return "restart" }
+    if data == "panel:restart:confirm" { return "restart:confirm" }
+    if data == "panel:restart:cancel" { return "restart:cancel" }
+    ""
+}
+
+pub struct Update {
+    update_id: i64,
+    kind: str,
+    user_id: i64,
+    username: str,
+    first_name: str,
+    chat_id: i64,
+    message_id: i64,
+    text: str,
+    callback_id: str,
+    callback_data: str,
+}
+
+pub fn empty_update() -> Update {
+    Update {
+        update_id: 0i64, kind: "", user_id: 0i64, username: "",
+        first_name: "", chat_id: 0i64, message_id: 0i64, text: "",
+        callback_id: "", callback_data: "",
+    }
+}
+
+priv fn fill_user(mut u: Update, from: Option<std.json.Cursor>) {
+    if from is .Some(f) {
+        u.user_id = cur_i64(f, "id", 0i64)
+        u.username = cur_str(f, "username", "")
+        u.first_name = cur_str(f, "first_name", "")
+    }
+}
+
+priv fn fill_chat(mut u: Update, msg: std.json.Cursor) {
+    let chat = cur_field(msg, "chat")
+    if chat is .Some(c) { u.chat_id = cur_i64(c, "id", 0i64) }
+    u.message_id = cur_i64(msg, "message_id", 0i64)
+}
+
+// 解析单个 update 对象 raw JSON；message 与 callback_query 两种，
+// 其余 kind 为空（上层仍推进 offset）。
+pub fn parse_update(raw: str) -> Update {
+    let u = empty_update()
+    let cur = std.json.Cursor.new(std.bytes.of_str(raw))
+    u.update_id = cur_i64(cur, "update_id", 0i64)
+    let msg = cur_field(cur, "message")
+    if msg is .Some(m) {
+        u.kind = "message"
+        fill_user(mut u, cur_field(m, "from"))
+        fill_chat(mut u, m)
+        u.text = cur_str(m, "text", "")
+        return u
+    }
+    let cb = cur_field(cur, "callback_query")
+    if cb is .Some(c) {
+        u.kind = "callback_query"
+        u.callback_id = cur_str(c, "id", "")
+        u.callback_data = cur_str(c, "data", "")
+        fill_user(mut u, cur_field(c, "from"))
+        let inner = cur_field(c, "message")
+        if inner is .Some(m) { fill_chat(mut u, m) }
+        return u
+    }
+    u
+}
+
+// getUpdates result 数组 -> 每个 update 的 raw JSON 列表。
+pub fn parse_updates_result(result_raw: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let cur = std.json.Cursor.new(std.bytes.of_str(result_raw))
+    let i: u64 = 0u64
+    while i < 1000u64 {
+        let elem: Option<std.json.Cursor> = try cur.index(i)
+        match elem {
+            .Some(e) => out.push(cur_raw(e)),
+            .None => break,
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+// ---------------------------------------------------------------- Bot API 响应
+
+pub struct ApiResponse {
+    ok: bool,
+    result_raw: str,
+    code: i64,
+    description: str,
+    retry_after: i64,
+}
+
+pub fn parse_api_response(body: str) -> ApiResponse {
+    if !body.trim().starts_with("{") {
+        return ApiResponse {
+            ok: false, result_raw: "", code: 0i64,
+            description: "响应不是 JSON", retry_after: 0i64,
+        }
+    }
+    let cur = std.json.Cursor.new(std.bytes.of_str(body))
+    let ok = cur_bool(cur, "ok", false)
+    if ok {
+        let result = cur_field(cur, "result")
+        let raw = if result is .Some(r) { cur_raw(r) } else { "null" }
+        return ApiResponse {
+            ok: true, result_raw: raw, code: 0i64,
+            description: "", retry_after: 0i64,
+        }
+    }
+    let retry: i64 = 0i64
+    let params = cur_field(cur, "parameters")
+    if params is .Some(p) { retry = cur_i64(p, "retry_after", 0i64) }
+    ApiResponse {
+        ok: false,
+        result_raw: "",
+        code: cur_i64(cur, "error_code", 0i64),
+        description: cur_str(cur, "description", "未知错误"),
+        retry_after: retry,
+    }
+}
+
+pub fn result_message_id(result_raw: str) -> i64 {
+    let cur = std.json.Cursor.new(std.bytes.of_str(result_raw))
+    cur_i64(cur, "message_id", 0i64)
+}
+
+// ---------------------------------------------------------------- 重启标记
+
+pub struct RestartMarker {
+    chat_id: i64,
+    message_id: i64,
+    time_ms: i64,
+    update_id: i64,
+    valid: bool,
+}
+
+pub fn parse_restart_marker(text: str) -> RestartMarker {
+    let cur = std.json.Cursor.new(std.bytes.of_str(text.trim()))
+    let chat_id = cur_i64(cur, "chatId", 0i64)
+    let message_id = cur_i64(cur, "messageId", 0i64)
+    let time_ms = cur_i64(cur, "time", 0i64)
+    // time 为 ms epoch（旧版 Date.now()）；秒级也兼容（同 Rust）。
+    if time_ms > 0i64 && time_ms < 100000000000i64 {
+        time_ms = time_ms * 1000i64
+    }
+    RestartMarker {
+        chat_id,
+        message_id,
+        time_ms,
+        update_id: cur_i64(cur, "updateId", 0i64),
+        valid: chat_id != 0i64 && message_id != 0i64,
+    }
+}
+
+pub fn restart_marker_json(chat_id: i64, message_id: i64, time_ms: i64, update_id: i64) -> str {
+    "{\"chatId\":${chat_id},\"messageId\":${message_id},\"time\":${time_ms},\"updateId\":${update_id}}"
+}
+
+pub fn restart_done_text(started_ms: i64, now_ms: i64) -> str {
+    let elapsed_ms = now_ms - started_ms
+    if elapsed_ms < 0i64 { elapsed_ms = 0i64 }
+    if elapsed_ms < 60000i64 {
+        let tenths = elapsed_ms / 100i64
+        return "✅ 重启完成，耗时 ${tenths / 10i64}.${tenths % 10i64} 秒"
+    }
+    "✅ 重启完成，耗时 ${fmt_uptime((elapsed_ms / 1000i64).to_u64())}"
+}

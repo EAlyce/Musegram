@@ -1,0 +1,845 @@
+namespace panel
+
+// D5 tools 13 端点（全部 owner，dispatch 门禁；ssh/passwd 另有
+// fallback 守卫）：speedtest/status、ssh/status、ssh/passwd、
+// sub/status、sub/restore、entities、sunremove/groups|preview|run、
+// files/link|delete|download、run。语义对照现行 Rust panel.rs 工具段。
+//
+// MTProto 依赖面（entities/sunremove/run 执行）为模拟接口，同 D2
+// help/run 口径：响应形状不变、带 simulated:true，测试数据经
+// PANEL_ENTITIES_FILE / PANEL_SUNREMOVE_FILE 注入假数据，接真实
+// MTProto 后替换实现。系统命令面（sshd/systemctl/fail2ban/chpasswd/
+// tar/docker）走子进程；测试注入点：PANEL_SSH_PASSWD_CMD（默认
+// chpasswd）、PANEL_SUB_DATA_DIR（默认 /root/sub-store-data）、
+// PANEL_SUB_MODE（node/docker/none，默认探测）、
+// PANEL_SUB_FRONTEND_PORT/BACKEND_PORT（默认 3001/3000）。
+// ssh 私钥永不读取/显示：status 只读 authorized_keys 公钥行并算指纹。
+
+priv fn tool_json_resp(status: u16, move body: str) -> http.Response {
+    http.Response.text(status, move body)
+        .with_content_type("application/json; charset=utf-8")
+        .with_header("Cache-Control", "no-store")
+}
+
+priv fn tool_err_resp(status: u16, msg: str) -> http.Response {
+    tool_json_resp(status, "{\"error\":\"${json_escape(msg)}\"}")
+}
+
+// 插件门禁：目录不存在 404（同 Rust tool_plugin_gate）；
+// 已卸载（remote）同样视为未安装。
+priv fn tool_gate(root: str, plugin: str) -> Option<http.Response>
+    needs { std.sys.Fs }
+{
+    if catalog_plugin(plugin) is .None || plugin_remote(root, plugin) {
+        return .Some(tool_err_resp(404u16, "插件 ${plugin} 未安装"))
+    }
+    .None
+}
+
+priv fn run_out(program: str, args: Vec<str>) -> Option<str>
+    needs { std.sys.Process }
+{
+    run_quiet(program, args)
+}
+
+priv fn args_of(items: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for i in items { out.push(i.clone()) }
+    out
+}
+
+// ---- speedtest/status ----
+
+priv fn tools_speedtest_status(root: str) -> http.Response
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let gate = tool_gate(root, "speedtest")
+    if gate is .Some(r) { return r }
+    let local = "${root}/assets/speedtest/speedtest"
+    let cli = false
+    let version = ""
+    let system = false
+    if file_exists(local) {
+        cli = true
+        let out = run_out(local, args_of(["--version"]))
+        version = (out ?? "").trim().clone()
+    } else {
+        let out = run_out("speedtest", args_of(["--version"]))
+        if out is .Some(v) {
+            cli = true
+            version = v.trim().clone()
+            system = true
+        }
+    }
+    tool_json_resp(200u16,
+        "{\"cliInstalled\":${bool_s(cli)},\"cliVersion\":${quoted(version)},\"systemCli\":${bool_s(system)}}")
+}
+
+// ---- ssh/status（只读公钥指纹，私钥不读不显示） ----
+
+priv fn sshd_value(text: str, key: str) -> str {
+    for line in text.split("\n") {
+        let lower = lower_ascii(line)
+        if lower.starts_with("${key} ") {
+            let parts: Vec<str> = Vec.new()
+            for part in line.replace("\t", " ").split(" ") {
+                if !part.trim().is_empty() {
+                    parts.push(part.trim().clone())
+                }
+            }
+            if parts.len() >= 2u64 { return parts[1].clone() }
+            return ""
+        }
+    }
+    ""
+}
+
+priv fn tools_ssh_status(root: str) -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+{
+    let gate = tool_gate(root, "ssh")
+    if gate is .Some(r) { return r }
+    let sshd_t = run_out("sshd", args_of(["-T"])) ?? ""
+    let service = ""
+    for name in ["ssh", "sshd"] {
+        let out = run_out("systemctl", args_of(["is-active", name.clone()]))
+        if (out ?? "").trim() == "active" {
+            service = name.clone()
+            break
+        }
+    }
+    let keys = "["
+    let key_count: u64 = 0u64
+    let home = std.sys.Env.var("HOME") ?? ""
+    if !home.is_empty() {
+        let ak = "${home}/.ssh/authorized_keys"
+        let text = read_or_empty(ak)
+        let fingerprints = run_out("ssh-keygen",
+            args_of(["-lf", ak.clone()])) ?? ""
+        let fp_lines = fingerprints.split("\n")
+        for line in text.split("\n") {
+            let t = line.trim()
+            if t.is_empty() || t.starts_with("#") { continue }
+            let parts: Vec<str> = Vec.new()
+            for part in t.split(" ") {
+                if !part.trim().is_empty() {
+                    parts.push(part.trim().clone())
+                }
+            }
+            if parts.len() < 2u64 { continue }
+            let comment = if parts.len() >= 3u64 { parts[2].clone() } else { "" }
+            let fingerprint = ""
+            if key_count < fp_lines.len() {
+                let fp_parts: Vec<str> = Vec.new()
+                for part in fp_lines[key_count].split(" ") {
+                    if !part.trim().is_empty() {
+                        fp_parts.push(part.trim().clone())
+                    }
+                }
+                if fp_parts.len() >= 2u64 {
+                    fingerprint = fp_parts[1].clone()
+                }
+            }
+            if key_count > 0u64 { keys.push(",") }
+            key_count = key_count + 1u64
+            keys.push("{\"type\":${quoted(parts[0])},\"comment\":${quoted(comment)},\"fingerprint\":${quoted(fingerprint)}}")
+        }
+    }
+    keys.push("]")
+    let banned: i64 = 0i64
+    let fb = run_out("fail2ban-client", args_of(["status", "sshd"])) ?? ""
+    for line in fb.split("\n") {
+        if line.contains("Currently banned") {
+            let parts = line.split(":")
+            if parts.len() >= 2u64 {
+                let n: Option<i64> = try std.num.parse_i64(parts[1].trim())
+                banned = n ?? 0i64
+            }
+        }
+    }
+    let port_parsed: Option<i64> = try std.num.parse_i64(sshd_value(sshd_t, "port"))
+    let port = port_parsed ?? 22i64
+    tool_json_resp(200u16,
+        "{\"service\":${quoted(service)},\"port\":${port},\"passwordAuth\":${bool_s(sshd_value(sshd_t, "passwordauthentication") == "yes")},\"pubkeyAuth\":${bool_s(sshd_value(sshd_t, "pubkeyauthentication") == "yes")},\"permitRootLogin\":${quoted(sshd_value(sshd_t, "permitrootlogin"))},\"keys\":${keys},\"bannedCount\":${banned}}")
+}
+
+// ---- ssh/passwd（fallback 守卫在 dispatch；密码不进 argv/日志） ----
+
+priv fn current_uid() -> i64 needs { std.sys.Fs } {
+    for line in read_or_empty("/proc/self/status").split("\n") {
+        if line.starts_with("Uid:") {
+            let parts: Vec<str> = Vec.new()
+            for part in line.replace("\t", " ").split(" ") {
+                if !part.trim().is_empty() {
+                    parts.push(part.trim().clone())
+                }
+            }
+            // Uid:\t<real>\t<effective>... 首个数字为 real uid，
+            // 与 Rust 取 nth(1)（含 "Uid:" 本身）口径一致
+            if parts.len() >= 2u64 {
+                let n: Option<i64> = try std.num.parse_i64(parts[1].trim())
+                return n ?? 1i64
+            }
+        }
+    }
+    1i64
+}
+
+priv fn tools_ssh_passwd(root: str, body: [u8]) -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    let gate = tool_gate(root, "ssh")
+    if gate is .Some(r) { return r }
+    if !body_obj_ok(body) {
+        return tool_err_resp(400u16, "JSON 解析失败")
+    }
+    let password = jstr(body_value(body), "password")
+    if char_count(password) < 8u64 || password.contains("\n")
+        || password.contains(":") {
+        return tool_err_resp(400u16, "密码至少 8 位且不能含换行或冒号")
+    }
+    if current_uid() != 0i64 {
+        return tool_err_resp(403u16, "仅 root 运行进程可改 root 密码")
+    }
+    // 密码经 0600 临时文件 stdin 重定向给 chpasswd，不进 argv/日志，
+    // 用后即删（Blood Process 无 stdin 面，同 OpenList 临时文件路线）
+    let cmd_name = std.sys.Env.var("PANEL_SSH_PASSWD_CMD") ?? "chpasswd"
+    let tmp_dir = std.sys.Env.var("PANEL_TMP_DIR") ?? "/tmp"
+    let rand_r: Option<Vec<u8>> = try std.sys.Random.bytes(8u64)
+    let tmp = "${tmp_dir}/musegram-passwd-${hex_encode(rand_r ?? Vec.new())}"
+    if !ol_write_bytes(tmp, std.bytes.of_str("root:${password}\n")) {
+        return tool_err_resp(500u16, "chpasswd 启动失败")
+    }
+    let out = run_out("sh", args_of(["-c",
+        "exec \"$1\" < \"$2\"", "sh", cmd_name.clone(), tmp.clone()]))
+    ol_remove_file(tmp)
+    if out is .None {
+        return tool_err_resp(500u16, "chpasswd 执行失败")
+    }
+    tool_json_resp(200u16, "{\"ok\":true}")
+}
+
+// ---- sub/status + sub/restore ----
+
+priv fn sub_data_dir(root: str) -> str needs { std.sys.Env } {
+    let override = std.sys.Env.var("PANEL_SUB_DATA_DIR") ?? ""
+    if !override.is_empty() { return override }
+    let _ = root
+    "/root/sub-store-data"
+}
+
+priv fn dir_size(path: str, depth: u64) -> u64
+    needs { std.sys.Fs }
+{
+    if depth > 32u64 { return 0u64 }
+    let total: u64 = 0u64
+    let entries: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(path)
+    for e in entries ?? Vec.new() {
+        let child = "${path}/${e.name}"
+        let st: Option<std.sys.Stat> = try std.sys.Fs.stat(child)
+        if st is .Some(s) {
+            // 目录 stat len 为目录项大小；以 list 是否成功判目录
+            let sub: Option<Vec<std.sys.DirEntry>> =
+                try std.sys.Fs.list(child)
+            if sub is .Some {
+                total = total + dir_size(child, depth + 1u64)
+            } else {
+                total = total + s.len
+            }
+        }
+    }
+    total
+}
+
+priv fn probe_port(port: str) -> u64 needs { std.sys.Process } {
+    let out = run_out("curl", args_of(["-s", "-o", "/dev/null",
+        "--max-time", "3", "-w", "%{http_code}",
+        "http://127.0.0.1:${port}/"]))
+    let code: Option<u64> = try std.num.parse_u64((out ?? "").trim())
+    code ?? 0u64
+}
+
+priv fn tools_sub_status(root: str) -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+{
+    let gate = tool_gate(root, "sub")
+    if gate is .Some(r) { return r }
+    let frontend_port = std.sys.Env.var("PANEL_SUB_FRONTEND_PORT") ?? "3001"
+    let backend_port = std.sys.Env.var("PANEL_SUB_BACKEND_PORT") ?? "3000"
+    let frontend = probe_port(frontend_port)
+    let backend = probe_port(backend_port)
+    let which = run_out("which", args_of(["docker"])) ?? ""
+    let docker = !which.trim().is_empty()
+    let data_dir = sub_data_dir(root)
+    let exists = file_exists(data_dir)
+    let mode = if frontend > 0u64 || backend > 0u64 { "node" }
+        else if docker { "docker" } else { "none" }
+    tool_json_resp(200u16,
+        "{\"mode\":${quoted(mode)},\"version\":\"\",\"frontend\":${frontend},\"backend\":${backend},\"autoupdate\":false,\"dataSize\":${dir_size(data_dir, 0u64)},\"dataExists\":${bool_s(exists)},\"dockerInstalled\":${bool_s(docker)}}")
+}
+
+priv fn sub_run_mode() -> str needs { std.sys.Env, std.sys.Process } {
+    let override = std.sys.Env.var("PANEL_SUB_MODE") ?? ""
+    if override == "node" || override == "docker" || override == "none" {
+        return override
+    }
+    let out = run_out("systemctl", args_of(["is-active", "sub-store-node"]))
+    if (out ?? "").trim() == "active" { return "node" }
+    let ps = run_out("docker", args_of(["ps", "--format", "{{.Names}}"])) ?? ""
+    for line in ps.split("\n") {
+        if line.trim() == "sub-store" { return "docker" }
+    }
+    "none"
+}
+
+priv fn sub_service_cmd(mode: str, action: str) -> bool
+    needs { std.sys.Process }
+{
+    if mode == "node" {
+        return run_out("systemctl",
+            args_of([action.clone(), "sub-store-node"])) is .Some
+    }
+    if mode == "docker" {
+        return run_out("docker",
+            args_of([action.clone(), "sub-store"])) is .Some
+    }
+    true
+}
+
+// 校验 .tgz 条目：全在 sub-store-data/ 下、无链接/特殊文件、
+// 条目 ≤20000、解压 ≤2GB（同 Rust sub_restore_blocking）。
+pub fn sub_tgz_validate(listing: str, verbose: str) -> str {
+    let paths: Vec<str> = Vec.new()
+    for line in listing.split("\n") {
+        if !line.trim().is_empty() { paths.push(line.trim().clone()) }
+    }
+    if paths.is_empty() || paths.len() > 20000u64 {
+        return "备份条目数异常"
+    }
+    for path in paths {
+        if path.starts_with("/") {
+            return "备份含非法路径: ${path}"
+        }
+        let segs: Vec<str> = Vec.new()
+        for seg in path.split("/") {
+            if seg == ".." || seg == "." {
+                return "备份含非法路径: ${path}"
+            }
+            if !seg.is_empty() { segs.push(seg.clone()) }
+        }
+        if segs.is_empty() || segs[0] != "sub-store-data" {
+            return "备份含非法路径: ${path}"
+        }
+    }
+    let total: u64 = 0u64
+    let vcount: u64 = 0u64
+    for line in verbose.split("\n") {
+        if line.trim().is_empty() { continue }
+        vcount = vcount + 1u64
+        let kind = line.byte(0u64)
+        if kind != 45u8 && kind != 100u8 {
+            return "备份含链接/特殊文件，已拒绝"
+        }
+        // GNU tar -tv: mode owner/group size date time name
+        let parts: Vec<str> = Vec.new()
+        for part in line.split(" ") {
+            if !part.trim().is_empty() { parts.push(part.trim().clone()) }
+        }
+        if parts.len() >= 3u64 {
+            let size: Option<u64> = try std.num.parse_u64(parts[2])
+            total = total + (size ?? 0u64)
+            if total > 2147483648u64 {
+                return "解压后数据过大（>2GB），已拒绝"
+            }
+        }
+    }
+    if vcount != paths.len() {
+        return "备份读取失败"
+    }
+    ""
+}
+
+priv fn tools_sub_restore(root: str, body: [u8], now_ms: i64)
+    -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    let gate = tool_gate(root, "sub")
+    if gate is .Some(r) { return r }
+    if current_uid() != 0i64 {
+        return tool_err_resp(403u16, "需要 Linux root 权限")
+    }
+    if body.len() == 0u64 {
+        return tool_err_resp(400u16, "备份文件为空")
+    }
+    if body.len() > 536870912u64 {
+        return tool_err_resp(413u16, "备份文件过大（上限 512MB）")
+    }
+    let data_dir = sub_data_dir(root)
+    let parent = parent_dir(data_dir)
+    let rand_r: Option<Vec<u8>> = try std.sys.Random.bytes(4u64)
+    let staging = "${parent}/.sub-restore-${now_ms}-${hex_encode(rand_r ?? Vec.new())}"
+    let archive = "${staging}.tgz"
+    ensure_dir(staging)
+    let chmod_args: Vec<str> = Vec.new()
+    chmod_args.push("700")
+    chmod_args.push(staging.clone())
+    let _ = run_out("chmod", chmod_args)
+    if !ol_write_bytes(archive, body) {
+        ol_remove_file(archive)
+        let _ = run_out("rm", args_of(["-rf", staging.clone()]))
+        return tool_err_resp(500u16, "创建暂存目录失败")
+    }
+    let listing = run_out("tar", args_of(["-tzf", archive.clone()]))
+    if listing is .None {
+        ol_remove_file(archive)
+        let _ = run_out("rm", args_of(["-rf", staging.clone()]))
+        return tool_err_resp(400u16, "备份不是有效的 .tgz")
+    }
+    let verbose = run_out("tar", args_of(["-tvzf", archive.clone()])) ?? ""
+    let invalid = sub_tgz_validate(listing ?? "", verbose)
+    if !invalid.is_empty() {
+        ol_remove_file(archive)
+        let _ = run_out("rm", args_of(["-rf", staging.clone()]))
+        return tool_err_resp(400u16, invalid)
+    }
+    let extracted = run_out("tar", args_of(["-xzf", archive.clone(),
+        "-C", staging.clone(), "--no-same-owner", "--no-same-permissions"]))
+    ol_remove_file(archive)
+    let staged = "${staging}/sub-store-data"
+    if extracted is .None || !file_exists(staged) {
+        let _ = run_out("rm", args_of(["-rf", staging.clone()]))
+        if extracted is .None {
+            return tool_err_resp(400u16, "备份解压失败")
+        }
+        return tool_err_resp(400u16, "备份内无 sub-store-data 目录")
+    }
+    let mode = sub_run_mode()
+    if mode == "node" && !sub_service_cmd(mode, "stop") {
+        let _ = run_out("rm", args_of(["-rf", staging.clone()]))
+        return tool_err_resp(500u16, "停止 Sub-Store 服务失败，未动数据")
+    }
+    if mode == "docker" {
+        let _ = sub_service_cmd(mode, "stop")
+    }
+    let old_backup = "${data_dir}.bak-restore-${now_ms}"
+    let had_old = file_exists(data_dir)
+    let swap_ok = true
+    if had_old {
+        let r: Option<()> = try std.sys.Fs.rename(data_dir, old_backup)
+        if r is .None { swap_ok = false }
+    }
+    if swap_ok {
+        let r: Option<()> = try std.sys.Fs.rename(staged, data_dir)
+        if r is .None { swap_ok = false }
+    }
+    let start_ok = swap_ok && sub_service_cmd(mode, "start")
+    if !swap_ok || !start_ok {
+        let _ = run_out("rm", args_of(["-rf", data_dir.clone()]))
+        if had_old && file_exists(old_backup) {
+            let _r: Option<()> = try std.sys.Fs.rename(old_backup, data_dir)
+        }
+        let _ = sub_service_cmd(mode, "start")
+        let _ = run_out("rm", args_of(["-rf", staging.clone()]))
+        if !swap_ok {
+            return tool_err_resp(500u16, "替换数据目录失败，已回滚旧数据")
+        }
+        return tool_err_resp(500u16, "恢复后启动 Sub-Store 失败，已回滚旧数据")
+    }
+    if had_old {
+        let _ = run_out("rm", args_of(["-rf", old_backup.clone()]))
+    }
+    let _ = run_out("rm", args_of(["-rf", staging.clone()]))
+    tool_json_resp(200u16, "{\"ok\":true}")
+}
+
+// ---- entities（模拟接口：PANEL_ENTITIES_FILE 注入假数据） ----
+
+pub fn entities_filter(items_raw: str, kind: str) -> str {
+    let v = jparse(items_raw)
+    let out = "["
+    let count: u64 = 0u64
+    for i in 0..v.len() {
+        if count >= 500u64 { break }
+        let item: Option<std.json.Value> = try v.at(i)
+        if item is .None { continue }
+        let iv = item ?? std.json.Value.Null
+        let k = jstr(iv, "kind")
+        let keep = true
+        if kind == "groups" {
+            keep = k.contains("chat") || k.contains("channel")
+        } else if kind == "channels" {
+            keep = k.contains("channel")
+        } else if kind == "users" {
+            keep = k.contains("user")
+        }
+        if !keep { continue }
+        if count > 0u64 { out.push(",") }
+        count = count + 1u64
+        out.push(iv.encode())
+    }
+    out.push("]")
+    out
+}
+
+priv fn tools_entities(query: Vec<QueryPair>) -> http.Response
+    needs { std.sys.Fs, std.sys.Env }
+{
+    let kind = query_get(query, "kind") ?? ""
+    let file = std.sys.Env.var("PANEL_ENTITIES_FILE") ?? ""
+    let raw = if file.is_empty() { "[]" } else { read_or_empty(file) }
+    let items = entities_filter(
+        if raw.trim().is_empty() { "[]" } else { raw }, kind)
+    tool_json_resp(200u16, "{\"items\":${items},\"simulated\":true}")
+}
+
+// ---- sunremove（模拟接口：PANEL_SUNREMOVE_FILE 注入假数据） ----
+
+priv fn sunremove_data() -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env }
+{
+    let file = std.sys.Env.var("PANEL_SUNREMOVE_FILE") ?? ""
+    if file.is_empty() { return jparse("{}") }
+    jparse(read_or_empty(file))
+}
+
+pub fn valid_chat_id(chat_id: str) -> bool {
+    if chat_id.is_empty() { return false }
+    for i in 0..chat_id.len() {
+        let c = chat_id.byte(i)
+        let digit = c >= 48u8 && c <= 57u8
+        if !digit && !(i == 0u64 && c == 45u8) { return false }
+    }
+    // bot_api_dialog_id 口径：频道/超级群为 -100 前缀
+    chat_id.starts_with("-100") && chat_id.len() > 4u64
+}
+
+priv fn sunremove_targets(data: std.json.Value, chat_id: str)
+    -> Option<Vec<str>>
+{
+    let groups = jget(data, "groups")
+    let found = false
+    for i in 0..groups.len() {
+        let item: Option<std.json.Value> = try groups.at(i)
+        if item is .Some(iv) && jstr(iv, "id") == chat_id {
+            found = true
+        }
+    }
+    if !found { return .None }
+    let targets = jget(jget(data, "targets"), chat_id)
+    let out: Vec<str> = Vec.new()
+    for i in 0..targets.len() {
+        let item: Option<std.json.Value> = try targets.at(i)
+        if item is .Some(iv) { out.push(iv.encode()) }
+    }
+    .Some(out)
+}
+
+priv fn tools_sunremove_groups(root: str) -> http.Response
+    needs { std.sys.Fs, std.sys.Env }
+{
+    let gate = tool_gate(root, "sunremove")
+    if gate is .Some(r) { return r }
+    let data = sunremove_data()
+    let groups = jget(data, "groups")
+    let items = if groups.is_array() { groups.encode() } else { "[]" }
+    tool_json_resp(200u16, "{\"items\":${items},\"simulated\":true}")
+}
+
+priv fn tools_sunremove_preview(root: str, query: Vec<QueryPair>)
+    -> http.Response
+    needs { std.sys.Fs, std.sys.Env }
+{
+    let gate = tool_gate(root, "sunremove")
+    if gate is .Some(r) { return r }
+    let chat_id = query_get(query, "chatId") ?? ""
+    if !valid_chat_id(chat_id) {
+        return tool_err_resp(400u16, "群组 ID 无效")
+    }
+    let targets = sunremove_targets(sunremove_data(), chat_id)
+    if targets is .None {
+        return tool_err_resp(403u16,
+            "无权限：你不是该群组/频道的管理员，或没有封禁管理权限")
+    }
+    let list = targets ?? Vec.new()
+    let items = "["
+    let shown: u64 = 0u64
+    for raw in list {
+        if shown >= 200u64 { break }
+        if shown > 0u64 { items.push(",") }
+        shown = shown + 1u64
+        let v = jparse(raw)
+        let id_raw = field_get_raw(jfields(v), "id") ?? "\"\""
+        let id_text = if jparse(id_raw).is_str() {
+            raw_str(id_raw)
+        } else {
+            id_raw.clone()
+        }
+        items.push("{\"id\":${quoted(id_text)},\"name\":${quoted(jstr(v, "name"))},\"username\":${quoted(jstr(v, "username"))}}")
+    }
+    items.push("]")
+    tool_json_resp(200u16,
+        "{\"count\":${list.len()},\"items\":${items},\"truncated\":${bool_s(list.len() > 200u64)},\"simulated\":true}")
+}
+
+priv fn tools_sunremove_run(root: str, body: [u8]) -> http.Response
+    needs { std.sys.Fs, std.sys.Env }
+{
+    let gate = tool_gate(root, "sunremove")
+    if gate is .Some(r) { return r }
+    if !body_obj_ok(body) {
+        return tool_err_resp(400u16, "JSON 解析失败")
+    }
+    let v = body_value(body)
+    let chat_raw = field_get_raw(jfields(v), "chatId") ?? "\"\""
+    let chat_id = if jparse(chat_raw).is_str() {
+        raw_str(chat_raw)
+    } else {
+        chat_raw.clone()
+    }
+    if !valid_chat_id(chat_id) {
+        return tool_err_resp(400u16, "群组 ID 无效")
+    }
+    let targets = sunremove_targets(sunremove_data(), chat_id)
+    if targets is .None {
+        return tool_err_resp(403u16,
+            "无权限：你不是该群组/频道的管理员，或没有封禁管理权限")
+    }
+    let list = targets ?? Vec.new()
+    tool_json_resp(200u16,
+        "{\"count\":${list.len()},\"failed\":0,\"total\":${list.len()},\"simulated\":true}")
+}
+
+// ---- files：结果文件窗（下载/分享/删除三点操作语义） ----
+// 目录 temp/panel-results/（700），文件名为 <id>__<原名>；
+// link 生成 30 分钟签名下载链（分享），delete 删除，download
+// 签名或 owner session 二选一（dispatch 放行后在此判定）。
+
+priv fn results_dir(root: str) -> str needs { std.sys.Process } {
+    let dir = "${root}/temp/panel-results"
+    ensure_dir(dir)
+    let args: Vec<str> = Vec.new()
+    args.push("700")
+    args.push(dir.clone())
+    let _ = run_quiet("chmod", args)
+    dir
+}
+
+pub fn valid_result_id(id: str) -> bool {
+    if id.is_empty() { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        let ok = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8)
+            || (c >= 48u8 && c <= 57u8) || c == 95u8 || c == 45u8
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn result_file_name(root: str, id: str) -> Option<str>
+    needs { std.sys.Fs, std.sys.Process }
+{
+    if !valid_result_id(id) { return .None }
+    let dir = results_dir(root)
+    let entries: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    for e in entries ?? Vec.new() {
+        if e.name.starts_with("${id}__")
+            && !e.name.contains("/") && !e.name.contains("\\") {
+            return .Some(e.name.clone())
+        }
+    }
+    .None
+}
+
+pub fn result_display_name(file_name: str) -> str {
+    let at: Option<u64> = try file_name.find("__")
+    if at is .Some(i) {
+        let name = file_name[(i + 2u64)..file_name.len()]
+        if !name.is_empty() { return name.clone() }
+    }
+    "file"
+}
+
+pub fn signed_result_url(secret: str, id: str, now_ms: i64) -> str {
+    let exp = now_ms + 30i64 * 60i64 * 1000i64
+    let sig = hex_encode(hmac256(std.bytes.of_str(secret),
+        std.bytes.of_str("result-file\n${id}\n${exp}")))
+    "/api/tools/files/download?id=${ol_url_encode(id)}&exp=${exp}&sig=${sig}"
+}
+
+priv fn tools_files_link(root: str, cfg: PanelConfig, body: [u8],
+                          now_ms: i64) -> http.Response
+    needs { std.sys.Fs, std.sys.Process }
+{
+    if !body_obj_ok(body) {
+        return tool_err_resp(400u16, "JSON 解析失败")
+    }
+    let id = jstr(body_value(body), "id")
+    let name = result_file_name(root, id)
+    if name is .None {
+        return tool_err_resp(404u16, "文件不存在")
+    }
+    let file_name = name ?? ""
+    tool_json_resp(200u16,
+        "{\"url\":${quoted(signed_result_url(cfg.session_secret, id, now_ms))},\"name\":${quoted(result_display_name(file_name))}}")
+}
+
+priv fn tools_files_delete(root: str, body: [u8]) -> http.Response
+    needs { std.sys.Fs, std.sys.Process }
+{
+    if !body_obj_ok(body) {
+        return tool_err_resp(400u16, "JSON 解析失败")
+    }
+    let id = jstr(body_value(body), "id")
+    let name = result_file_name(root, id)
+    if name is .None {
+        return tool_err_resp(404u16, "文件不存在")
+    }
+    let file_name = name ?? ""
+    let path = "${results_dir(root)}/${file_name}"
+    ol_remove_file(path)
+    if file_exists(path) {
+        return tool_err_resp(500u16, "删除失败")
+    }
+    tool_json_resp(200u16, "{\"ok\":true}")
+}
+
+priv fn tools_files_download(root: str, cfg: PanelConfig,
+                              query: Vec<QueryPair>, session_uid: i64,
+                              now_ms: i64) -> http.Response
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let id = query_get(query, "id") ?? ""
+    let exp_parsed: Option<i64> = try std.num.parse_i64(
+        query_get(query, "exp") ?? "")
+    let exp = exp_parsed ?? 0i64
+    let sig = query_get(query, "sig") ?? ""
+    let expect = hex_encode(hmac256(std.bytes.of_str(cfg.session_secret),
+        std.bytes.of_str("result-file\n${id}\n${exp}")))
+    let signed_ok = exp > now_ms
+        && ct_eq(std.bytes.of_str(expect), std.bytes.of_str(sig))
+    if !signed_ok && !is_owner(cfg, session_uid) {
+        return tool_err_resp(404u16, "文件不存在或链接已过期")
+    }
+    let name = result_file_name(root, id)
+    if name is .None {
+        return tool_err_resp(404u16, "文件不存在或链接已过期")
+    }
+    let file_name = name ?? ""
+    let bytes_r: Option<Vec<u8>> = try std.sys.Fs.read(
+        "${results_dir(root)}/${file_name}")
+    if bytes_r is .None {
+        return tool_err_resp(404u16, "文件不存在或链接已过期")
+    }
+    let display = result_display_name(file_name)
+    http.Response.bytes(200u16, move bytes_r ?? Vec.new())
+        .with_content_type("application/octet-stream")
+        .with_header("Cache-Control", "private, no-store")
+        .with_header("Content-Disposition",
+            "attachment; filename*=UTF-8''${ol_url_encode(display)}")
+}
+
+// ---- tools/run（白名单 + 危险子命令二次确认 + 模拟执行） ----
+
+pub fn tool_args_dangerous(command: str, args: str) -> bool {
+    let first = args.trim().split(" ")[0].trim()
+    if command == "speedtest" || command == "st" {
+        return first == "fix" || first == "update"
+    }
+    if command == "ssh" {
+        for verb in ["restart", "rootlogin", "port", "gen", "close"] {
+            if first == verb { return true }
+        }
+        return args.trim().starts_with("keys clear")
+    }
+    if command == "sub" {
+        for verb in ["node-up", "node-update", "node-clean", "up",
+                     "update", "fix-docker", "clean"] {
+            if first == verb { return true }
+        }
+    }
+    false
+}
+
+priv fn tools_run(root: str, body: [u8]) -> http.Response
+    needs { std.sys.Fs, std.sys.Process }
+{
+    if !body_obj_ok(body) {
+        return tool_err_resp(400u16, "JSON 解析失败")
+    }
+    let v = body_value(body)
+    let command = jstr(v, "command")
+    let allowed = false
+    for c in ["speedtest", "st", "ssh", "sub"] {
+        if command == c { allowed = true }
+    }
+    if !allowed {
+        return tool_err_resp(400u16, "命令不在工具白名单内")
+    }
+    let plugin = if command == "st" { "speedtest" } else { command.clone() }
+    let gate = tool_gate(root, plugin)
+    if gate is .Some(r) { return r }
+    let args = jstr(v, "args")
+    if char_count(args) > 500u64 || args.contains("\n") {
+        return tool_err_resp(400u16, "args 过长或含换行")
+    }
+    if tool_args_dangerous(command, args)
+        && !(jget(v, "confirm").as_bool() ?? false) {
+        return tool_err_resp(400u16, "危险指令需要二次确认")
+    }
+    // 插件未启用门禁（同 Rust run_command plugin_enabled）
+    let state = load_state(root)
+    let recorded = recorded_state(state, plugin)
+    if recorded == "disabled" || recorded == "uninstalled" {
+        return tool_err_resp(403u16, "插件 ${plugin} 未启用")
+    }
+    // 模拟执行接口：真实 MTProto 分发接通后替换，形状同现行
+    tool_json_resp(200u16,
+        "{\"command\":${quoted(command)},\"text\":\"\",\"result\":\"\",\"messageId\":0,\"files\":[],\"simulated\":true}")
+}
+
+pub fn tools_handle(ep: Endpoint, body: [u8], query: Vec<QueryPair>,
+                     root: str, cfg: PanelConfig, session_uid: i64,
+                     now_ms: i64) -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random }
+{
+    if ep.pattern == "/api/tools/speedtest/status" {
+        return tools_speedtest_status(root)
+    }
+    if ep.pattern == "/api/tools/ssh/status" {
+        return tools_ssh_status(root)
+    }
+    if ep.pattern == "/api/tools/ssh/passwd" {
+        return tools_ssh_passwd(root, body)
+    }
+    if ep.pattern == "/api/tools/sub/status" {
+        return tools_sub_status(root)
+    }
+    if ep.pattern == "/api/tools/sub/restore" {
+        return tools_sub_restore(root, body, now_ms)
+    }
+    if ep.pattern == "/api/tools/entities" {
+        return tools_entities(query)
+    }
+    if ep.pattern == "/api/tools/sunremove/groups" {
+        return tools_sunremove_groups(root)
+    }
+    if ep.pattern == "/api/tools/sunremove/preview" {
+        return tools_sunremove_preview(root, query)
+    }
+    if ep.pattern == "/api/tools/sunremove/run" {
+        return tools_sunremove_run(root, body)
+    }
+    if ep.pattern == "/api/tools/files/link" {
+        return tools_files_link(root, cfg, body, now_ms)
+    }
+    if ep.pattern == "/api/tools/files/delete" {
+        return tools_files_delete(root, body)
+    }
+    if ep.pattern == "/api/tools/files/download" {
+        return tools_files_download(root, cfg, query, session_uid, now_ms)
+    }
+    if ep.pattern == "/api/tools/run" {
+        return tools_run(root, body)
+    }
+    tool_json_resp(501u16, "{\"error\":\"not_implemented\",\"endpoint\":\"${ep.method} ${ep.pattern}\",\"batch\":\"${ep.batch}\"}")
+}

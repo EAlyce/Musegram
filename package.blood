@@ -1,0 +1,20 @@
+Package {
+    name: "musegram-blood"
+    version: "2.0.0"
+    entry: "musegram.main.main"
+    src: "src"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+    ffi: Ffi {
+        symbols: ["kitt_js_start", "kitt_js_resume", "kitt_js_pump", "kitt_js_logs", "kitt_js_steps", "kitt_js_abort", "mt_aes_ige_encrypt", "mt_aes_ige_decrypt", "mt_rsa_raw", "mt_modpow", "mt_is_prime_be", "mt_dh_check", "mt_gunzip", "mt_write_file600", "mt_sha1", "mt_sha256", "mt_rand", "mt_now_ns", "mt_factor64", "mt_sha512", "mt_pbkdf2_hmac_sha512", "mt_bn_modmul", "mt_bn_modsub", "mt_bn_mul_add", "mt_aes_ctr_crypt_at", "mt_md5_init", "mt_md5_update", "mt_md5_final", "mt_md5", "mt_sha256_init", "mt_sha256_update", "mt_sha256_final", "mt_truncate_file", "mt_fsync_file"]
+        common: Link { c_sources: ["src/core/kittshim.c", "src/mtproto/mtshim.c"], include_dirs: ["vendor/quickjs/include"], c_flags: ["-std=c11", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-deprecated-declarations"], libs: ["quickjs", "m", "pthread", "crypto", "z"], lib_dirs: ["vendor/quickjs/lib"] }
+    }
+}

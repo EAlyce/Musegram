@@ -1,0 +1,37 @@
+namespace musegram.core
+
+// Smoke entry: build the 86-plugin registry, run simulated
+// messages through dispatch, plan one collectbot save, and run one
+// kitt JS action through the QuickJS shim with a host reply. No
+// Telegram login, no production data.
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let built = build_registry()
+    let counts = registry_counts(built.0)
+    std.sys.Stdio.write_out("registry builtin=${counts.0} official=${counts.1} commands=${counts.2} error=${built.1}\n")?
+    let cfg = DispatchConfig { me_id: 1000i64 }
+    let d = dispatcher_new(cfg, built.0)
+    let started = dispatcher_start(mut d)
+    std.sys.Stdio.write_out("on_start started=$started\n")?
+    let ping = dispatcher_dispatch(mut d, Message { id: 1u64, chat_id: 7i64, sender_id: 1000i64, text: ".ping" })
+    std.sys.Stdio.write_out("ping decision=${ping.decision} reply=${ping.reply}\n")?
+    let stranger = dispatcher_dispatch(mut d, Message { id: 2u64, chat_id: 7i64, sender_id: 2000i64, text: ".ping" })
+    std.sys.Stdio.write_out("stranger decision=${stranger.decision}\n")?
+    let plan = collect_plan_save(
+        CollectConfig { bot_id: 777i64, owner_id: 1000i64 },
+        obj_empty(),
+        CollectMedia {
+            id: 10u64, chat_id: 777i64, outgoing: true,
+            kind: "video", file_name: "movie.avi", size: 2048u64,
+        },
+        [], 1767225600000i64, "abc123")
+    std.sys.Stdio.write_out("collectbot action=${plan.action} dest=${plan.job.dest_path}\n")?
+    provide { KittNative } {
+        let m = Message { id: 3u64, chat_id: 7i64, sender_id: 42i64, text: "hello kitt" }
+        d.env.members = [Member { id: 42i64, name: "Bob", username: "bob" }]
+        let input = kitt_input_json(d, m)
+        let run = kitt_run_js(mut d, m, input,
+            "const sent = await msg.reply('hi'); return msg.message.includes('kitt') && sent.id > 0",
+            kitt_action_limits())
+        std.sys.Stdio.write_out("kitt truthy=${run.truthy} error=${run.error} sends=${run.sends.len()}\n")?
+    }
+}

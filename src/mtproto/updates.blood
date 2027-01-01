@@ -1,0 +1,204 @@
+namespace mtproto
+
+// Updates state machine skeleton (stage 2): pure logic over
+// pts/qts/seq/date, no account, no network. Semantics per
+// core.telegram.org/api/updates: an update with pts_count applies
+// iff pts == state.pts + pts_count; smaller is a duplicate, larger
+// is a gap (fetch updates.getDifference). qts advances by 1 the same
+// way. The Updates container seq applies iff seq == state.seq + 1
+// (seq == 0 carries no ordering). differenceSlice means call
+// getDifference again from intermediate_state; differenceTooLong
+// means reset via updates.getState.
+
+pub struct UpdatesState {
+    pts: i32 = 0i32
+    qts: i32 = 0i32
+    date: i32 = 0i32
+    seq: i32 = 0i32
+    initialized: bool = false
+}
+
+pub fn updates_state_from_tl(s: TlUpdatesState) -> UpdatesState {
+    UpdatesState {
+        pts: s.pts, qts: s.qts, date: s.date, seq: s.seq,
+        initialized: true,
+    }
+}
+
+pub fn updates_state_from_enum(s: TlUpdatesStateEnum) -> UpdatesState {
+    match s {
+        .State(x) => updates_state_from_tl(x),
+    }
+}
+
+@derive(std.Eq) pub enum SeqVerdict {
+    Apply,
+    Duplicate,
+    Gap,
+    Unordered,
+}
+
+pub fn updates_check_pts(st: UpdatesState, pts: i32, pts_count: i32) -> SeqVerdict {
+    if pts < 0i32 || pts_count <= 0i32 { return .Unordered }
+    let expected = st.pts + pts_count
+    if pts == expected { return .Apply }
+    if pts < expected { return .Duplicate }
+    .Gap
+}
+
+pub fn updates_check_qts(st: UpdatesState, qts: i32) -> SeqVerdict {
+    if qts < 0i32 { return .Unordered }
+    if qts == st.qts + 1i32 { return .Apply }
+    if qts <= st.qts { return .Duplicate }
+    .Gap
+}
+
+pub fn updates_check_seq(st: UpdatesState, seq: i32) -> SeqVerdict {
+    if seq == 0i32 { return .Unordered }
+    if seq == st.seq + 1i32 { return .Apply }
+    if seq <= st.seq { return .Duplicate }
+    .Gap
+}
+
+// Advance state for one applied update. pts/qts only move forward.
+pub fn updates_apply_seq(mut st: UpdatesState, pts: i32, qts: i32, date: i32) {
+    if pts > st.pts { st.pts = pts }
+    if qts > st.qts { st.qts = qts }
+    if date > st.date { st.date = date }
+}
+
+pub fn updates_apply_container(mut st: UpdatesState, seq: i32, date: i32) {
+    if seq > st.seq { st.seq = seq }
+    if date > st.date { st.date = date }
+}
+
+// One sequenced update as extracted by tl_update_seq plus its date
+// (0 when the constructor carries none).
+pub struct SeqItem {
+    pts: i32 = -1i32
+    pts_count: i32 = 0i32
+    qts: i32 = -1i32
+    date: i32 = 0i32
+}
+
+pub fn updates_seq_item(u: TlUpdateEnum, date: i32) -> SeqItem {
+    let s = tl_update_seq(u)
+    SeqItem { pts: s.0, pts_count: s.1, qts: s.2, date: date }
+}
+
+// Reorder buffer: gap items wait for the missing predecessors;
+// duplicates drop; overflow asks the caller to reset via getState.
+pub struct UpdatesBuffer {
+    state: UpdatesState = UpdatesState {}
+    pending: Vec<SeqItem> = []
+    applied: u64 = 0u64
+    duplicates: u64 = 0u64
+    cap: u64 = 1000u64
+}
+
+@derive(std.Eq) pub enum PushVerdict {
+    Applied,
+    Buffered,
+    Duplicate,
+    Overflow,
+}
+
+priv fn updates_item_verdict(st: UpdatesState, item: SeqItem) -> SeqVerdict {
+    let pv = updates_check_pts(st, item.pts, item.pts_count)
+    if pv == .Gap || pv == .Duplicate { return pv }
+    let qv = updates_check_qts(st, item.qts)
+    if qv == .Gap || qv == .Duplicate { return qv }
+    if pv == .Apply || qv == .Apply { return .Apply }
+    .Unordered
+}
+
+priv fn updates_drain(mut buf: UpdatesBuffer) {
+    let progress: bool = true
+    while progress {
+        progress = false
+        let kept: Vec<SeqItem> = []
+        for i in 0..buf.pending.len() {
+            let item = buf.pending[i]
+            let v = updates_item_verdict(buf.state, item)
+            if v == .Apply || v == .Unordered {
+                updates_apply_seq(mut buf.state, item.pts, item.qts, item.date)
+                buf.applied = buf.applied + 1u64
+                progress = true
+            } else if v == .Duplicate {
+                buf.duplicates = buf.duplicates + 1u64
+                progress = true
+            } else {
+                kept.push(item.clone())
+            }
+        }
+        buf.pending = kept
+    }
+}
+
+pub fn updates_buffer_push(mut buf: UpdatesBuffer, item: SeqItem) -> PushVerdict {
+    let v = updates_item_verdict(buf.state, item)
+    if v == .Duplicate {
+        buf.duplicates = buf.duplicates + 1u64
+        return .Duplicate
+    }
+    if v == .Gap {
+        if buf.pending.len() >= buf.cap { return .Overflow }
+        buf.pending.push(item.clone())
+        return .Buffered
+    }
+    updates_apply_seq(mut buf.state, item.pts, item.qts, item.date)
+    buf.applied = buf.applied + 1u64
+    updates_drain(mut buf)
+    .Applied
+}
+
+@derive(std.Eq) pub enum DiffAction {
+    Applied,
+    NeedMore,
+    TooLong,
+    Empty,
+}
+
+// Fold one getDifference result into state. Slice: state moves to
+// intermediate_state and the caller must call getDifference again.
+// TooLong: state is stale; caller resets via getState (pts hint kept).
+pub fn updates_apply_difference(mut st: UpdatesState, diff: TlUpdatesDifferenceEnum) -> DiffAction {
+    match diff {
+        .Difference(x) => {
+            st = updates_state_from_enum(x.state)
+            .Applied
+        },
+        .DifferenceSlice(x) => {
+            st = updates_state_from_enum(x.intermediate_state)
+            .NeedMore
+        },
+        .DifferenceEmpty(x) => {
+            if x.date > st.date { st.date = x.date }
+            if x.seq > st.seq { st.seq = x.seq }
+            .Empty
+        },
+        .DifferenceTooLong(x) => {
+            st.pts = x.pts
+            st.initialized = false
+            .TooLong
+        },
+    }
+}
+
+pub fn updates_build_get_state() -> Vec<u8> {
+    let w = std.bytes.Bytes.new()
+    tl_enc_updates_get_state(TlFnUpdatesGetState {}, mut w)
+    w.into_vec()
+}
+
+pub fn updates_build_get_difference(st: UpdatesState, pts_limit: i32) -> Vec<u8> {
+    let req = TlFnUpdatesGetDifference {
+        pts: st.pts, date: st.date, qts: st.qts,
+    }
+    if pts_limit > 0i32 {
+        req.pts_limit = .Some(pts_limit)
+    }
+    let w = std.bytes.Bytes.new()
+    tl_enc_updates_get_difference(req, mut w)
+    w.into_vec()
+}

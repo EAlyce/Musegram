@@ -1,0 +1,155 @@
+namespace panel
+
+// 插件目录（D2 help/plugins 数据源）：86 插件扁平命令清单。
+// 同步方式：本文件为 src/core/catalog.blood（81 slot）+ src/core/samples.blood
+// （5 样本，含 desc/help/alias）的机械复制——panel 与 core 是两个独立
+// Blood package、无跨包依赖，故复制清单而非引用；core 目录变更时须同步
+// 本文件，panel_tests 断言 86/25/61 与命令总数防漂移。slot 插件 desc/help
+// 在 core 转写完成前为空（与 core 现状一致），命令名 = 插件名（reload 例外
+// 只有 restart、无别名）。
+
+pub struct CatalogCommand {
+    name: str,
+    alias: str,
+    desc: str,
+}
+
+pub struct CatalogPlugin {
+    name: str,
+    desc: str,
+    help: str,
+    builtin: bool,
+    core: bool,
+    auto_side_effect: bool,
+    commands: Vec<CatalogCommand>,
+}
+
+priv fn cp(name: str, desc: str, help: str, builtin: bool, core: bool,
+            auto: bool, cmd: str, alias: str, cmd_desc: str) -> CatalogPlugin {
+    let cmds: Vec<CatalogCommand> = Vec.new()
+    cmds.push(CatalogCommand { name: cmd.clone(), alias: alias.clone(), desc: cmd_desc.clone() })
+    CatalogPlugin {
+        name: name.clone(), desc: desc.clone(), help: help.clone(),
+        builtin, core, auto_side_effect: auto, commands: cmds,
+    }
+}
+
+pub fn catalog() -> Vec<CatalogPlugin> {
+    let v: Vec<CatalogPlugin> = Vec.new()
+    v.push(cp("ping", "网络延迟测试", "ping [目标] - 网络延迟测试", true, true, false, "ping", "", "网络延迟测试"))
+    v.push(cp("help", "命令帮助", "help [命令] - 命令帮助", true, true, false, "help", "h", "命令帮助"))
+    v.push(cp("prefix", "命令前缀", "prefix [新前缀] - 查看或修改命令前缀", true, true, false, "prefix", "", "查看或修改命令前缀"))
+    v.push(cp("alias", "命令别名", "alias [别名 目标命令|del 别名] - 管理自定义命令别名", true, true, false, "alias", "", "管理自定义命令别名"))
+    v.push(cp("loglevel", "日志级别", "loglevel [trace|debug|info|warn|error] - 查看或修改日志级别", true, true, false, "loglevel", "", "查看或修改日志级别"))
+    v.push(cp("bf", "", "", true, false, false, "bf", "", ""))
+    v.push(cp("debug", "", "", true, false, false, "debug", "", ""))
+    v.push(cp("dig", "", "", true, false, false, "dig", "", ""))
+    v.push(cp("exec", "", "", true, false, false, "exec", "", ""))
+    v.push(cp("keep_online", "", "", true, false, true, "keep_online", "", ""))
+    v.push(cp("re", "", "", true, false, false, "re", "", ""))
+    v.push(cp("reload", "", "", true, true, false, "restart", "", ""))
+    v.push(cp("sendlog", "", "", true, false, false, "sendlog", "", ""))
+    v.push(cp("update", "", "", true, false, false, "update", "", ""))
+    v.push(cp("watchdog", "", "", true, false, true, "watchdog", "", ""))
+    v.push(cp("memory", "", "", true, false, false, "memory", "", ""))
+    v.push(cp("collectbot", "", "", true, false, true, "collectbot", "", ""))
+    v.push(cp("kitt", "", "", true, false, false, "kitt", "", ""))
+    v.push(cp("leech", "", "", true, false, false, "leech", "", ""))
+    v.push(cp("panel", "", "", true, false, false, "panel", "", ""))
+    v.push(cp("sudo", "", "", true, false, false, "sudo", "", ""))
+    v.push(cp("sure", "", "", true, false, false, "sure", "", ""))
+    v.push(cp("switch", "", "", true, false, false, "switch", "", ""))
+    v.push(cp("theme", "", "", true, false, false, "theme", "", ""))
+    v.push(cp("tpm", "", "", true, false, false, "tpm", "", ""))
+    v.push(cp("aban", "", "", false, false, false, "aban", "", ""))
+    v.push(cp("acron", "", "", false, false, true, "acron", "", ""))
+    v.push(cp("admin_board", "", "", false, false, false, "admin_board", "", ""))
+    v.push(cp("aff", "", "", false, false, false, "aff", "", ""))
+    v.push(cp("annualreport", "", "", false, false, false, "annualreport", "", ""))
+    v.push(cp("atadmins", "", "", false, false, false, "atadmins", "", ""))
+    v.push(cp("atall", "", "", false, false, false, "atall", "", ""))
+    v.push(cp("audio_to_voice", "", "", false, false, false, "audio_to_voice", "", ""))
+    v.push(cp("autodel", "", "", false, false, true, "autodel", "", ""))
+    v.push(cp("autodelcmd", "", "", false, false, true, "autodelcmd", "", ""))
+    v.push(cp("autorepeat", "", "", false, false, true, "autorepeat", "", ""))
+    v.push(cp("bin", "", "", false, false, false, "bin", "", ""))
+    v.push(cp("checkin", "", "", false, false, true, "checkin", "", ""))
+    v.push(cp("clean", "", "", false, false, false, "clean", "", ""))
+    v.push(cp("clean_member", "", "", false, false, false, "clean_member", "", ""))
+    v.push(cp("clear_sticker", "", "", false, false, false, "clear_sticker", "", ""))
+    v.push(cp("convert", "", "", false, false, false, "convert", "", ""))
+    v.push(cp("copy_sticker_set", "", "", false, false, false, "copy_sticker_set", "", ""))
+    v.push(cp("da", "", "", false, false, false, "da", "", ""))
+    v.push(cp("dc", "", "", false, false, false, "dc", "", ""))
+    v.push(cp("diss", "", "", false, false, false, "diss", "", ""))
+    v.push(cp("dme", "", "", false, false, false, "dme", "", ""))
+    v.push(cp("eat", "", "", false, false, false, "eat", "", ""))
+    v.push(cp("eatgif", "", "", false, false, false, "eatgif", "", ""))
+    v.push(cp("encode", "", "", false, false, false, "encode", "", ""))
+    v.push(cp("fbi", "", "", false, false, false, "fbi", "", ""))
+    v.push(cp("getstickers", "", "", false, false, false, "getstickers", "", ""))
+    v.push(cp("gif", "", "", false, false, false, "gif", "", ""))
+    v.push(cp("git", "", "", false, false, false, "git", "", ""))
+    v.push(cp("goodnight", "", "", false, false, true, "goodnight", "", ""))
+    v.push(cp("google", "", "", false, false, false, "google", "", ""))
+    v.push(cp("gt", "", "", false, false, false, "gt", "", ""))
+    v.push(cp("his", "", "", false, false, false, "his", "", ""))
+    v.push(cp("ids", "", "", false, false, false, "ids", "", ""))
+    v.push(cp("keyword", "", "", false, false, true, "keyword", "", ""))
+    v.push(cp("listusernames", "", "", false, false, false, "listusernames", "", ""))
+    v.push(cp("lottery", "", "", false, false, false, "lottery", "", ""))
+    v.push(cp("manage_admin", "", "", false, false, false, "manage_admin", "", ""))
+    v.push(cp("mode", "", "", false, false, true, "mode", "", ""))
+    v.push(cp("music", "", "", false, false, false, "music", "", ""))
+    v.push(cp("music_bot", "", "", false, false, false, "music_bot", "", ""))
+    v.push(cp("name", "", "", false, false, true, "name", "", ""))
+    v.push(cp("openlist", "", "", false, false, false, "openlist", "", ""))
+    v.push(cp("oxost", "", "", false, false, false, "oxost", "", ""))
+    v.push(cp("parsehub", "", "", false, false, false, "parsehub", "", ""))
+    v.push(cp("pic_to_sticker", "", "", false, false, false, "pic_to_sticker", "", ""))
+    v.push(cp("pmcaptcha", "", "", false, false, true, "pmcaptcha", "", ""))
+    v.push(cp("qr", "", "", false, false, false, "qr", "", ""))
+    v.push(cp("rate", "", "", false, false, false, "rate", "", ""))
+    v.push(cp("sendat", "", "", false, false, true, "sendat", "", ""))
+    v.push(cp("shift", "", "", false, false, true, "shift", "", ""))
+    v.push(cp("soutu", "", "", false, false, false, "soutu", "", ""))
+    v.push(cp("speedtest", "", "", false, false, false, "speedtest", "", ""))
+    v.push(cp("ssh", "", "", false, false, false, "ssh", "", ""))
+    v.push(cp("sticker", "", "", false, false, false, "sticker", "", ""))
+    v.push(cp("sticker_to_pic", "", "", false, false, false, "sticker_to_pic", "", ""))
+    v.push(cp("sub", "", "", false, false, false, "sub", "", ""))
+    v.push(cp("sunremove", "", "", false, false, false, "sunremove", "", ""))
+    v.push(cp("trace", "", "", false, false, false, "trace", "", ""))
+    v.push(cp("warp", "", "", false, false, false, "warp", "", ""))
+    v.push(cp("weather", "", "", false, false, false, "weather", "", ""))
+    v
+}
+
+// 命令总数口径同现行：commands + alias（help/status commandCount）。
+pub fn catalog_command_count(plugins: Vec<CatalogPlugin>) -> u64 {
+    let n: u64 = 0u64
+    for p in plugins {
+        for c in p.commands {
+            n = n + 1u64
+            if !c.alias.is_empty() { n = n + 1u64 }
+        }
+    }
+    n
+}
+
+pub fn catalog_builtin_count(plugins: Vec<CatalogPlugin>) -> u64 {
+    let n: u64 = 0u64
+    for p in plugins { if p.builtin { n = n + 1u64 } }
+    n
+}
+
+// 按命令名或别名找插件下标（help/{command}、help/run）。
+pub fn catalog_find_command(plugins: Vec<CatalogPlugin>, token: str) -> Option<u64> {
+    for i in 0..plugins.len() {
+        for c in plugins[i].commands {
+            if c.name == token { return .Some(i) }
+            if !c.alias.is_empty() && c.alias == token { return .Some(i) }
+        }
+    }
+    .None
+}

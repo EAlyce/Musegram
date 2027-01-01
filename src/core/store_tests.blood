@@ -1,0 +1,220 @@
+namespace musegram.core
+
+fn fresh_dir(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = "/tmp/musegram-blood-store-$name"
+    std.sys.Fs.remove_tree(dir)?
+    std.sys.Fs.make_dir_all(dir)?
+    dir
+}
+
+test "logical path maps json to jsonl" {
+    assert logical_to_actual_name("tpm/plugins.json") == "tpm/plugins.jsonl"
+    assert logical_to_actual_name("shift/shift_v2.jsonl") == "shift/shift_v2.jsonl"
+    assert logical_to_actual_name("pmcaptcha/config") == "pmcaptcha/config.jsonl"
+}
+
+test "save load roundtrip single line snapshot" {
+    provide { std.sys.Host } {
+        let dir = fresh_dir("roundtrip")?
+        let s = store_new(dir)
+        let o = obj_empty()
+        obj_set(mut o, "version", v_u64(2u64))
+        obj_set(mut o, "rules", obj_to_value(obj_empty()))
+        let inner = obj_empty()
+        obj_set(mut inner, "paused", v_bool(false))
+        obj_set(mut o, "config", obj_to_value(inner))
+        store_save(mut s, "shift/shift_v2.json", o)?
+        let raw = std.sys.Fs.read_text("$dir/shift/shift_v2.jsonl")?
+        assert raw.lines().len() == 1u64
+        let back = store_load_fresh(mut s, "shift/shift_v2.json")?
+        assert obj_get_u64(back, "version", 0u64) == 2u64
+        assert obj_encode(back) == obj_encode(o)
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "snapshot plus merge lines shallow merge" {
+    provide { std.sys.Host } {
+        let dir = fresh_dir("merge")?
+        std.sys.Fs.make_dir_all("$dir/pmcaptcha")?
+        // Production-shaped sample, invented values: snapshot line then
+        // patch lines; nested object is replaced wholesale (shallow).
+        let text = "{\"plugin_enabled\":true,\"captcha_timeout\":60,\"nested\":{\"a\":1,\"b\":2}}\n{\"captcha_timeout\":1}\n{\"nested\":{\"a\":9}}\n"
+        std.sys.Fs.write("$dir/pmcaptcha/pmcaptcha_config.jsonl", std.bytes.of_str(text))?
+        let s = store_new(dir)
+        let o = store_load(mut s, "pmcaptcha/pmcaptcha_config.json")?
+        assert obj_get_bool(o, "plugin_enabled", false)
+        assert obj_get_u64(o, "captcha_timeout", 0u64) == 1u64
+        let nested = obj_get(o, "nested")
+        assert nested is .Some(_)
+        let nv = nested ?? v_null()
+        assert nv.encode() == "{\"a\":9}"
+        // Saving collapses back to one snapshot line.
+        store_save(mut s, "pmcaptcha/pmcaptcha_config.json", o)?
+        let raw = std.sys.Fs.read_text("$dir/pmcaptcha/pmcaptcha_config.jsonl")?
+        assert raw.lines().len() == 1u64
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "append patch then load merges" {
+    provide { std.sys.Host } {
+        let dir = fresh_dir("append")?
+        let s = store_new(dir)
+        let base = obj_empty()
+        obj_set(mut base, "a", v_u64(1u64))
+        store_save(mut s, "x.json", base)?
+        let patch = obj_empty()
+        obj_set(mut patch, "b", v_u64(2u64))
+        store_append_patch(mut s, "x.json", patch)?
+        let raw = std.sys.Fs.read_text("$dir/x.jsonl")?
+        assert raw.lines().len() == 2u64
+        let o = store_load_fresh(mut s, "x.json")?
+        assert obj_get_u64(o, "a", 0u64) == 1u64
+        assert obj_get_u64(o, "b", 0u64) == 2u64
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "torn tail line and leftover tmp do not lose snapshot" {
+    provide { std.sys.Host } {
+        let dir = fresh_dir("torn")?
+        let s = store_new(dir)
+        let o = obj_empty()
+        obj_set(mut o, "keep", v_str("yes"))
+        store_save(mut s, "x.json", o)?
+        // Simulate a crash: half-written tmp beside the snapshot, and a
+        // torn appended line at the end of the jsonl.
+        std.sys.Fs.write("$dir/x.jsonl.tmp", std.bytes.of_str("{\"keep\":\"no"))?
+        {
+            let fd = std.sys.Fs.open("$dir/x.jsonl", std.sys.OpenHow.Append)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, b"{\"keep\":\"tor")?
+        }
+        let back = store_load_fresh(mut s, "x.json")?
+        assert obj_get_str(back, "keep", "") == "yes"
+        assert s.last_skipped == 1u64
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "plain json file keeps exact name" {
+    provide { std.sys.Host } {
+        let dir = fresh_dir("plain")?
+        let s = store_new(dir)
+        let o = obj_empty()
+        let entry = obj_empty()
+        obj_set(mut entry, "done", v_bool(true))
+        obj_set(mut o, "179291", obj_to_value(entry))
+        store_save_plain(mut s, "collectbot/processed.json", o)?
+        assert std.sys.Fs.exists("$dir/collectbot/processed.json")?
+        assert !std.sys.Fs.exists("$dir/collectbot/processed.jsonl")?
+        let back = store_load_plain(mut s, "collectbot/processed.json")?
+        assert obj_has(back, "179291")
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "cache hit and external change invalidation" {
+    provide { std.sys.Host } {
+        let dir = fresh_dir("cache")?
+        let s = store_new(dir)
+        let o = obj_empty()
+        obj_set(mut o, "n", v_u64(1u64))
+        store_save(mut s, "x.json", o)?
+        let first = store_load(mut s, "x.json")?
+        assert obj_get_u64(first, "n", 0u64) == 1u64
+        assert s.hits >= 1u64
+        // External writer replaces the file; size+mtime validation must
+        // see it instead of serving the stale cache entry.
+        std.sys.Fs.write("$dir/x.jsonl", std.bytes.of_str("{\"n\":22222}\n"))?
+        let second = store_load(mut s, "x.json")?
+        assert obj_get_u64(second, "n", 0u64) == 22222u64
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "file over cache limit is not cached" {
+    provide { std.sys.Host } {
+        let dir = fresh_dir("big")?
+        let s = store_new(dir)
+        let big = ""
+        for _i in 0..60000 {
+            big.push("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+        }
+        let o = obj_empty()
+        obj_set(mut o, "blob", v_str(big))
+        store_save(mut s, "big.json", o)?
+        assert store_cache_entries(s) == 0u64
+        let back = store_load(mut s, "big.json")?
+        assert obj_get_str(back, "blob", "").len() == big.len()
+        assert store_cache_entries(s) == 0u64
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "concurrent transact increments lose nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = fresh_dir("conc")?
+        let s0 = store_new(dir)
+        let o = obj_empty()
+        obj_set(mut o, "n", v_u64(0u64))
+        store_save(mut s0, "counter.json", o)?
+        scope {
+            let t1 = fork { bump_many(dir, 25u64) }
+            let t2 = fork { bump_many(dir, 25u64) }
+            let t3 = fork { bump_many(dir, 25u64) }
+            let t4 = fork { bump_many(dir, 25u64) }
+            std.tasks.Task.join_ok(move t1)
+            std.tasks.Task.join_ok(move t2)
+            std.tasks.Task.join_ok(move t3)
+            std.tasks.Task.join_ok(move t4)
+        }
+        let back = store_load_fresh(mut s0, "counter.json")?
+        assert obj_get_u64(back, "n", 0u64) == 100u64
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+fn bump_many(dir: str, times: u64) needs { std.sys.Fs } {
+    let s = store_new(dir)
+    for _i in 0..times {
+        let r: Option<Obj> = try store_transact(mut s, "counter.json", { cur =>
+            let next = obj_clone(cur)
+            obj_set(mut next, "n", v_u64(obj_get_u64(cur, "n", 0u64) + 1u64))
+            next
+        })
+        let _ = r
+    }
+}
+
+test "concurrent patches to different keys lose nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = fresh_dir("keys")?
+        let s0 = store_new(dir)
+        store_save(mut s0, "x.json", obj_empty())?
+        scope {
+            let t1 = fork { patch_key(dir, "a") }
+            let t2 = fork { patch_key(dir, "b") }
+            let t3 = fork { patch_key(dir, "c") }
+            let t4 = fork { patch_key(dir, "d") }
+            std.tasks.Task.join_ok(move t1)
+            std.tasks.Task.join_ok(move t2)
+            std.tasks.Task.join_ok(move t3)
+            std.tasks.Task.join_ok(move t4)
+        }
+        let back = store_load_fresh(mut s0, "x.json")?
+        assert obj_has(back, "a") && obj_has(back, "b") && obj_has(back, "c") && obj_has(back, "d")
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+fn patch_key(dir: str, key: str) needs { std.sys.Fs } {
+    let s = store_new(dir)
+    for _i in 0..10 {
+        let patch = obj_empty()
+        obj_set(mut patch, key, v_u64(1u64))
+        let r: Option<Obj> = try store_patch(mut s, "x.json", patch)
+        let _ = r
+    }
+}

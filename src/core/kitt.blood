@@ -1,0 +1,854 @@
+namespace musegram.core
+
+// kitt (builtin, K.I.T.T trigger): user JavaScript match -> action,
+// semantics transcribed from the Rust build (builtin_hard.rs Kitt +
+// kitt_js.rs). Tasks live in assets/kitt/kitt_config.json
+// ({tasks:[{id,remark,match,action,status}], index:"<n>"}; status
+// "0" = disabled, absent = enabled; new tasks start disabled).
+// Match/action are async JS function bodies with msg/chat/sender/
+// trigger/reply/client/_/axios/formatEntity/sleep/dayjs/run/Api/
+// isEdited in scope (prelude in kitt_prelude.blood, lodash/dayjs/
+// axios subsets included). Sandbox: fresh QuickJS runtime per run,
+// no fs/process/require/import/module loader, memory 32MiB, stack
+// 512KiB, match timeout 10s / action 60s, plus a step budget
+// enforced by the shim interrupt handler.
+//
+// Host bridge: Blood FFI cannot take a Blood closure as a C
+// callback, so kittshim.c inverts it — __kitt_host(op, argJson)
+// returns an unresolved Promise and queues the call; this runner
+// performs the op (SendOp list / env_http / sleep record) and
+// resumes the shim with an envelope JSON, resolving the Promise.
+// Parallel host calls queue and are fulfilled sequentially (sleep
+// in Promise.all therefore serializes; results are unchanged).
+// JS CPU execution serializes across sessions inside the shim
+// (one interpreter at a time); host fulfillment happens outside it.
+//
+// Known limitations (same as Rust unless noted): isEdited is
+// always false (core dispatch does not deliver edit events yet);
+// Api.* TL constructors and client.invoke throw explicit
+// unsupported errors; reply/trigger messages are read-only
+// snapshots (their reply/edit/delete throw); msg.entities is []
+// and media is a bare {className:"MessageMedia"} marker until the
+// MTProto layer fills the full input; sleep is recorded in the
+// logic layer and actually waited out by the effectful layer,
+// capped by the JS deadline; trailing setTimeout work drains only
+// while host calls keep coming, bounded by the deadline and the
+// runner's host-call cap.
+
+pub extern service KittNative {
+    fn js_start(@ptr input: [u8], input_len: u64, @ptr prelude: [u8], prelude_len: u64, @ptr code: [u8], code_len: u64, timeout_ms: u64, memory_bytes: u64, stack_bytes: u64, max_steps: u64, mut handle: u64, @ptr mut out: [u8], out_cap: u64, mut out_len: u64) -> i32 = "kitt_js_start"
+    fn js_resume(handle: u64, @ptr envelope: [u8], envelope_len: u64, @ptr mut out: [u8], out_cap: u64, mut out_len: u64) -> i32 = "kitt_js_resume"
+    fn js_pump(handle: u64, @ptr mut out: [u8], out_cap: u64, mut out_len: u64) -> i32 = "kitt_js_pump"
+    fn js_logs(handle: u64, @ptr mut out: [u8], out_cap: u64, mut out_len: u64) -> i32 = "kitt_js_logs"
+    fn js_steps(handle: u64) -> u64 = "kitt_js_steps"
+    fn js_abort(handle: u64) -> i32 = "kitt_js_abort"
+}
+
+pub fn kitt_cfg_path() -> str { "assets/kitt/kitt_config.json" }
+pub fn kitt_http_max_bytes() -> u64 { 4194304u64 }
+pub fn kitt_host_call_cap() -> u64 { 10000u64 }
+
+pub struct KittLimits {
+    timeout_ms: u64 = 60000u64
+    memory_bytes: u64 = 33554432u64
+    stack_bytes: u64 = 524288u64
+    // Interrupt-handler invocations; generous so only runaway
+    // loops trip it before the wall-clock deadline.
+    max_steps: u64 = 500000000u64
+}
+
+pub fn kitt_match_limits() -> KittLimits {
+    KittLimits { timeout_ms: 10000u64, max_steps: 100000000u64 }
+}
+
+pub fn kitt_action_limits() -> KittLimits {
+    KittLimits {}
+}
+
+pub struct KittTask {
+    id: str = ""
+    remark: str = ""
+    match_src: str = ""
+    action_src: str = ""
+    // "0" disabled; anything else (incl. absent -> "") enabled.
+    status: str = ""
+}
+
+pub fn kitt_task_enabled(task: KittTask) -> bool {
+    task.status != "0"
+}
+
+pub fn kitt_tasks(db: Obj) -> Vec<KittTask> {
+    let out: Vec<KittTask> = []
+    let tasks = obj_arr_obj(db, "tasks")
+    for i in 0..tasks.len() {
+        out.push(KittTask {
+            id: obj_get_str(tasks[i], "id", ""),
+            remark: obj_get_str(tasks[i], "remark", ""),
+            match_src: obj_get_str(tasks[i], "match", ""),
+            action_src: obj_get_str(tasks[i], "action", ""),
+            status: obj_get_str(tasks[i], "status", ""),
+        })
+    }
+    out
+}
+
+fn kitt_task_obj(task: KittTask, keep_status: bool) -> Obj {
+    let o = obj_empty()
+    obj_set(mut o, "id", v_str(task.id))
+    obj_set(mut o, "remark", v_str(task.remark))
+    obj_set(mut o, "match", v_str(task.match_src))
+    obj_set(mut o, "action", v_str(task.action_src))
+    if keep_status {
+        obj_set(mut o, "status", v_str(task.status))
+    }
+    o
+}
+
+pub fn kitt_plugin_def() -> PluginDef {
+    PluginDef {
+        name: "kitt",
+        desc: "K.I.T.T 高级触发器：JS 匹配 -> 执行",
+        origin: Origin.Builtin,
+        commands: [cmd1("kitt", "K.I.T.T 高级触发器：JS 匹配 -> 执行")],
+        help: ".kitt add [备注] - 添加任务（新任务默认禁用；三行式：备注/匹配逻辑/执行逻辑）\n.kitt ls [-v] - 列出任务\n.kitt rm [id] - 移除\n.kitt on [id] - 启用\n.kitt off [id] - 禁用\n匹配/执行均为 JavaScript（async 函数体，可 return/await；可用 msg/chat/sender/reply/client/_/axios/formatEntity/sleep/dayjs/run/Api/isEdited；沙箱无 fs/process，匹配 10s/执行 60s 超时）",
+        handler: "hard:kitt",
+        on_message: true,
+        on_start: false,
+    }
+}
+
+// .kitt add/ls/rm/on/off. add reads the raw three-line message.
+pub fn run_kitt_command(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let db = cfg_obj(d, kitt_cfg_path())
+    if obj_len(db) == 0u64 {
+        obj_set(mut db, "tasks", v_arr_obj([]))
+        obj_set(mut db, "index", v_str("0"))
+    }
+    let sub = sub_of(parsed)
+    let actions: Vec<str> = []
+    if sub == "add" {
+        let lines = msg.text.lines()
+        if lines.len() < 3u64 {
+            return m1_out(decision,
+                "❌ 三行式格式：第一行 .kitt add [备注]，第二行匹配逻辑，第三行执行逻辑",
+                move hooks)
+        }
+        // Remark comes from the first line only (Rust: args of
+        // lines[0]); parsed.args spans the whole three-line text.
+        let first_parts: Vec<str> = []
+        let raw_parts = lines[0].split(" ")
+        for i in 0..raw_parts.len() {
+            if !raw_parts[i].trim().is_empty() {
+                first_parts.push(raw_parts[i].trim().clone())
+            }
+        }
+        let remark_parts: Vec<str> = []
+        for i in 2..first_parts.len() {
+            remark_parts.push(first_parts[i].clone())
+        }
+        let remark = std.text.join(remark_parts, " ")
+        let index = parse_i64(obj_get_str(db, "index", "0")) ?? 0i64
+        let idx = index + 1i64
+        obj_set(mut db, "index", v_str("$idx"))
+        let tasks = kitt_tasks(db)
+        tasks.push(KittTask {
+            id: "$idx",
+            remark: remark.clone(),
+            match_src: lines[1].trim().clone(),
+            action_src: lines[2].trim().clone(),
+            status: "0",
+        })
+        let objs: Vec<Obj> = []
+        for i in 0..tasks.len() {
+            objs.push(kitt_task_obj(tasks[i], tasks[i].status == "0"))
+        }
+        obj_set(mut db, "tasks", v_arr_obj(objs))
+        cfg_save(mut d, kitt_cfg_path(), db, mut actions)
+        let reply = "任务 <code>$idx</code> 已添加（默认禁用，发 <code>.kitt on $idx</code> 启用）"
+        return m1_full(decision, reply, [], actions, "kitt:add", move hooks)
+    }
+    if sub == "ls" {
+        let verbose = arg_at(parsed, 1u64) == "-v" ||
+            arg_at(parsed, 1u64) == "--verbose"
+        let tasks = kitt_tasks(db)
+        if tasks.is_empty() {
+            return m1_out(decision, "当前没有任何任务", move hooks)
+        }
+        let enabled: Vec<str> = []
+        let disabled: Vec<str> = []
+        for i in 0..tasks.len() {
+            let t = tasks[i]
+            let line = "- [<code>${t.id}</code>] ${esc_html(t.remark)}"
+            if verbose {
+                line.push("\n<pre>.kitt add ${esc_html(t.remark)}\n${esc_html(t.match_src)}\n${esc_html(t.action_src)}</pre>")
+            }
+            if kitt_task_enabled(t) {
+                enabled.push(line.clone())
+            } else {
+                disabled.push(line.clone())
+            }
+        }
+        let text = ""
+        if !verbose {
+            text.push("💡 可使用 <code>.kitt ls -v</code> 查看详情(⚠️ 可能包含隐私)\n\n")
+        }
+        if !enabled.is_empty() {
+            text.push("🔛 已启用的任务：\n\n${std.text.join(enabled, "\n")}")
+        }
+        if !disabled.is_empty() {
+            if !text.is_empty() && !text.ends_with("\n\n") {
+                text.push("\n\n")
+            }
+            text.push("⏹ 已禁用的任务：\n\n${std.text.join(disabled, "\n")}")
+        }
+        return m1_full(decision, text, [], actions, "kitt:ls", move hooks)
+    }
+    if sub == "rm" || sub == "on" || sub == "off" {
+        let id = arg_at(parsed, 1u64)
+        if id.is_empty() {
+            return m1_out(decision, "用法: .kitt $sub [id]", move hooks)
+        }
+        let tasks = kitt_tasks(db)
+        let pos: i64 = -1i64
+        for i in 0..tasks.len() {
+            if tasks[i].id == id { pos = i.to_i64(); break }
+        }
+        if pos < 0i64 {
+            return m1_out(decision, "任务 <code>$id</code> 不存在", move hooks)
+        }
+        let kept: Vec<Obj> = []
+        for i in 0..tasks.len() {
+            if i.to_i64() == pos {
+                if sub == "rm" { continue }
+                let t = tasks[i].clone()
+                t.status = if sub == "off" { "0" } else { "" }
+                kept.push(kitt_task_obj(t, sub == "off"))
+            } else {
+                kept.push(kitt_task_obj(tasks[i], tasks[i].status == "0"))
+            }
+        }
+        obj_set(mut db, "tasks", v_arr_obj(kept))
+        cfg_save(mut d, kitt_cfg_path(), db, mut actions)
+        let verb = if sub == "rm" { "已删除" }
+            else if sub == "off" { "已禁用" } else { "已启用" }
+        return m1_full(decision, "任务 <code>$id</code> $verb", [], actions,
+            "kitt:$sub", move hooks)
+    }
+    let head = if sub.is_empty() {
+        ""
+    } else {
+        "❌ 未知子命令: <code>${esc_html(sub)}</code>\n\n"
+    }
+    m1_out(decision, "$head${kitt_plugin_def().help}", move hooks)
+}
+
+// --- JS input construction (msg/chat/sender/reply JSON) ---
+
+fn kitt_peer_class(chat_kind: str) -> str {
+    if chat_kind == "group" { return "Chat" }
+    if chat_kind == "supergroup" || chat_kind == "channel" {
+        return "Channel"
+    }
+    "User"
+}
+
+fn kitt_peer_obj_json(id: i64, class_name: str) -> str {
+    if class_name == "Chat" {
+        return "{\"className\":\"PeerChat\",\"chatId\":\"$id\"}"
+    }
+    if class_name == "Channel" {
+        return "{\"className\":\"PeerChannel\",\"channelId\":\"$id\"}"
+    }
+    "{\"className\":\"PeerUser\",\"userId\":\"$id\"}"
+}
+
+pub fn kitt_entity_json(d: Dispatcher, id: i64) -> str {
+    if id == d.cfg.me_id {
+        return "{\"id\":\"$id\",\"markedId\":\"$id\",\"username\":\"${esc_json(d.env.me_username)}\",\"usernames\":[],\"className\":\"User\",\"firstName\":\"${esc_json(d.env.me_name)}\",\"lastName\":null,\"bot\":false,\"self\":true,\"verified\":false,\"deleted\":false,\"contact\":false,\"mutualContact\":false,\"scam\":false,\"phone\":null,\"langCode\":null}"
+    }
+    for i in 0..d.env.members.len() {
+        let m = d.env.members[i]
+        if m.id == id {
+            let username = if m.username.is_empty() {
+                "null"
+            } else {
+                "\"${esc_json(m.username)}\""
+            }
+            return "{\"id\":\"$id\",\"markedId\":\"$id\",\"username\":$username,\"usernames\":[],\"className\":\"User\",\"firstName\":\"${esc_json(m.name)}\",\"lastName\":null,\"bot\":${m.bot},\"self\":false,\"verified\":false,\"deleted\":${m.deleted},\"contact\":false,\"mutualContact\":false,\"scam\":false,\"phone\":null,\"langCode\":null}"
+        }
+    }
+    "{\"id\":\"$id\",\"markedId\":\"$id\",\"username\":null,\"usernames\":[],\"className\":\"User\",\"firstName\":null,\"lastName\":null,\"bot\":false,\"self\":false,\"verified\":false,\"deleted\":false,\"contact\":false,\"mutualContact\":false,\"scam\":false,\"phone\":null,\"langCode\":null}"
+}
+
+fn kitt_chat_json(d: Dispatcher, msg: Message) -> str {
+    let class_name = kitt_peer_class(msg.chat_kind)
+    if class_name == "User" {
+        return kitt_entity_json(d, msg.chat_id)
+    }
+    let megagroup = msg.chat_kind == "supergroup"
+    let broadcast = msg.chat_kind == "channel"
+    "{\"id\":\"${msg.chat_id}\",\"markedId\":\"${msg.chat_id}\",\"username\":null,\"usernames\":[],\"className\":\"$class_name\",\"title\":\"${esc_json(d.env.chat_title)}\",\"megagroup\":$megagroup,\"broadcast\":$broadcast}"
+}
+
+pub fn kitt_msg_json(d: Dispatcher, msg: Message) -> str {
+    let class_name = kitt_peer_class(msg.chat_kind)
+    let out = msg.sender_id == d.cfg.me_id
+    let reply_to = if msg.reply_id > 0u64 { "${msg.reply_id}" } else { "null" }
+    let media = if msg.media.is_empty() {
+        "null"
+    } else {
+        "{\"className\":\"MessageMedia\"}"
+    }
+    "{\"id\":${msg.id},\"message\":\"${esc_json(msg.text)}\",\"out\":$out,\"mentioned\":false,\"silent\":false,\"pinned\":false,\"post\":false,\"date\":${d.env.now_ms / 1000i64},\"editDate\":null,\"views\":null,\"forwards\":null,\"replies\":null,\"replyToMsgId\":$reply_to,\"chatId\":\"${msg.chat_id}\",\"senderId\":\"${msg.sender_id}\",\"peerId\":${kitt_peer_obj_json(msg.chat_id, class_name)},\"fromId\":${kitt_peer_obj_json(msg.sender_id, "User")},\"fwdFrom\":null,\"viaBotId\":null,\"groupedId\":null,\"postAuthor\":null,\"media\":$media,\"entities\":[]}"
+}
+
+// Full __kitt_input_json. isEdited is always false (see header).
+pub fn kitt_input_json(d: Dispatcher, msg: Message) -> str {
+    let reply = if msg.reply_id > 0u64 {
+        let reply_msg = Message {
+            id: msg.reply_id,
+            chat_id: msg.chat_id,
+            sender_id: msg.reply_sender_id,
+            text: msg.reply_text.clone(),
+            chat_kind: msg.chat_kind.clone(),
+            media: msg.reply_media.clone(),
+        }
+        kitt_msg_json(d, reply_msg)
+    } else {
+        "null"
+    }
+    "{\"msg\":${kitt_msg_json(d, msg)},\"chat\":${kitt_chat_json(d, msg)},\"sender\":${kitt_entity_json(d, msg.sender_id)},\"reply\":$reply,\"trigger\":null,\"isEdited\":false}"
+}
+
+// --- parseMode html/md -> plain text + entity summary ---
+// The effectful MTProto layer rebuilds real entities from the
+// SendOp detail; offsets here are character offsets (UTF-16 units
+// for BMP text, matching Telegram).
+
+pub fn kitt_unesc(s: str) -> str {
+    let out = s.clone()
+    out = replace_all(out, "&lt;", "<")
+    out = replace_all(out, "&gt;", ">")
+    out = replace_all(out, "&quot;", "\"")
+    out = replace_all(out, "&#39;", "'")
+    replace_all(out, "&amp;", "&")
+}
+
+pub struct KittPlain {
+    text: str = ""
+    entities: Vec<str> = []
+}
+
+fn kitt_entity_kind(tag: str) -> str {
+    if tag == "b" || tag == "strong" { return "bold" }
+    if tag == "i" || tag == "em" { return "italic" }
+    if tag == "u" { return "underline" }
+    if tag == "s" || tag == "strike" || tag == "del" { return "strike" }
+    if tag == "code" { return "code" }
+    if tag == "pre" { return "pre" }
+    if tag == "blockquote" { return "blockquote" }
+    if tag == "spoiler" { return "spoiler" }
+    if tag == "a" { return "text_url" }
+    ""
+}
+
+pub fn kitt_html_plain(html: str) -> KittPlain {
+    let plain = KittPlain {}
+    let stack_tags: Vec<str> = []
+    let stack_at: Vec<u64> = []
+    let rest = html.clone()
+    while !rest.is_empty() {
+        if rest.starts_with("<") {
+            let end = find_sub(rest, ">")
+            if end > 0i64 {
+                let tag_raw = rest[1u64..end.to_u64()].clone()
+                rest = rest[end.to_u64() + 1u64..rest.len()].clone()
+                let closing = tag_raw.starts_with("/")
+                let body = tag_raw.trim()
+                if closing {
+                    body = body[1u64..body.len()].trim().clone()
+                }
+                let name = lower_ascii(body.split(" ")[0].clone())
+                if name == "br" {
+                    if !closing { plain.text.push("\n") }
+                    continue
+                }
+                if !closing {
+                    stack_tags.push(name.clone())
+                    stack_at.push(char_len(plain.text))
+                } else {
+                    let pos: i64 = -1i64
+                    for i in 0..stack_tags.len() {
+                        if stack_tags[i] == name { pos = i.to_i64() }
+                    }
+                    if pos >= 0i64 {
+                        let offset = stack_at[pos.to_u64()]
+                        let length = char_len(plain.text) - offset
+                        let kind = kitt_entity_kind(name)
+                        if length > 0u64 && !kind.is_empty() {
+                            plain.entities.push("$kind:$offset:$length")
+                        }
+                        let kept_tags: Vec<str> = []
+                        let kept_at: Vec<u64> = []
+                        for i in 0..stack_tags.len() {
+                            if i.to_i64() != pos {
+                                kept_tags.push(stack_tags[i].clone())
+                                kept_at.push(stack_at[i])
+                            }
+                        }
+                        stack_tags = kept_tags
+                        stack_at = kept_at
+                    }
+                }
+                continue
+            }
+        }
+        let next = find_sub(rest[1u64..rest.len()].clone(), "<")
+        let take = if next < 0i64 {
+            rest.clone()
+        } else {
+            rest[0..next.to_u64() + 1u64].clone()
+        }
+        plain.text.push(kitt_unesc(take))
+        rest = rest[take.len()..rest.len()].clone()
+    }
+    plain
+}
+
+pub fn kitt_md_plain(md: str) -> KittPlain {
+    let plain = KittPlain {}
+    let marks = ["```", "**", "__", "~~", "`"]
+    let kinds = ["pre", "bold", "italic", "strike", "code"]
+    let rest = md.clone()
+    while !rest.is_empty() {
+        if rest.starts_with("[") {
+            let close = find_sub(rest, "](")
+            if close > 0i64 {
+                let tail = rest[close.to_u64() + 2u64..rest.len()].clone()
+                let end = find_sub(tail, ")")
+                if end >= 0i64 {
+                    let label = rest[1u64..close.to_u64()].clone()
+                    let offset = char_len(plain.text)
+                    plain.text.push(label)
+                    plain.entities.push("text_url:$offset:${char_len(label)}")
+                    rest = tail[end.to_u64() + 1u64..tail.len()].clone()
+                    continue
+                }
+            }
+        }
+        let matched = false
+        for i in 0..marks.len() {
+            if rest.starts_with(marks[i]) {
+                let after = rest[marks[i].len()..rest.len()].clone()
+                let end = find_sub(after, marks[i])
+                if end > 0i64 {
+                    let inner = after[0..end.to_u64()].clone()
+                    let offset = char_len(plain.text)
+                    plain.text.push(inner)
+                    plain.entities.push("${kinds[i]}:$offset:${char_len(inner)}")
+                    rest = after[end.to_u64() + marks[i].len()..after.len()].clone()
+                    matched = true
+                    break
+                }
+            }
+        }
+        if matched { continue }
+        let lead = rest.byte(0u64)
+        let width = if lead < 128u8 { 1u64 }
+            else if lead < 224u8 { 2u64 }
+            else if lead < 240u8 { 3u64 } else { 4u64 }
+        let take = if width > rest.len() { rest.len() } else { width }
+        plain.text.push(rest[0..take])
+        rest = rest[take..rest.len()].clone()
+    }
+    plain
+}
+
+fn kitt_send_plain(arg: Obj) -> KittPlain {
+    let text = obj_get_str(arg, "text", "")
+    let mode = obj_get_str(arg, "parseMode", "")
+    if mode == "html" { return kitt_html_plain(text) }
+    if mode == "md" || mode == "markdown" { return kitt_md_plain(text) }
+    KittPlain { text }
+}
+
+fn kitt_send_detail(arg: Obj, plain: KittPlain) -> str {
+    let detail = "parseMode=${obj_get_str(arg, "parseMode", "")} entities=[${std.text.join(plain.entities, ",")}]"
+    if obj_get_bool(arg, "silent", false) {
+        detail.push(" silent=true")
+    }
+    if obj_has(arg, "linkPreview") && !obj_get_bool(arg, "linkPreview", true) {
+        detail.push(" linkPreview=false")
+    }
+    if obj_has(arg, "replyTo") {
+        detail.push(" replyTo=${obj_get_i64(arg, "replyTo", 0i64)}")
+    }
+    detail
+}
+
+// --- host op dispatch (Blood side of the bridge) ---
+
+fn kitt_envelope_ok(value_json: str) -> str {
+    "{\"ok\":true,\"value\":$value_json}"
+}
+
+fn kitt_envelope_err(error: str) -> str {
+    "{\"ok\":false,\"error\":\"${esc_json(error)}\"}"
+}
+
+fn kitt_resolve_target_id(d: Dispatcher, target: std.json.Value) -> Option<i64> {
+    if target is .Null { return .None }
+    let s = target.as_str()
+    if s is .Some(text) {
+        let n = parse_i64(text.trim())
+        if n is .Some(v) { return .Some(v) }
+        let name = if text.starts_with("@") {
+            text[1u64..text.len()].clone()
+        } else {
+            text.clone()
+        }
+        for i in 0..d.env.members.len() {
+            if d.env.members[i].username == name {
+                return .Some(d.env.members[i].id)
+            }
+        }
+        return .None
+    }
+    let n = target.as_i64()
+    if n is .Some(v) { return .Some(v) }
+    let inner = obj_from_value(target)
+    if inner is .Some(o) {
+        let username = obj_get_str(o, "username", "")
+        if !username.is_empty() {
+            for i in 0..d.env.members.len() {
+                if d.env.members[i].username == username {
+                    return .Some(d.env.members[i].id)
+                }
+            }
+        }
+        let id_text = obj_get_str(o, "id", "")
+        let parsed = parse_i64(id_text)
+        if parsed is .Some(v) { return .Some(v) }
+        return .Some(obj_get_i64(o, "id", 0i64))
+    }
+    .None
+}
+
+fn kitt_sent_msg_json(mut d: Dispatcher, chat_id: i64, text: str) -> str {
+    let id = d.env.kitt_next_msg_id
+    d.env.kitt_next_msg_id = id + 1u64
+    "{\"id\":$id,\"message\":\"${esc_json(text)}\",\"out\":true,\"chatId\":\"$chat_id\",\"senderId\":\"${d.cfg.me_id}\",\"entities\":[]}"
+}
+
+fn kitt_format_entity(mut d: Dispatcher, arg: Obj) -> str {
+    let target = obj_get(arg, "target") ?? v_null()
+    if target is .Null {
+        return kitt_envelope_err("无效的目标")
+    }
+    let mention = obj_get_bool(arg, "mention", false)
+    let throw_error = obj_get_bool(arg, "throwErrorIfFailed", false)
+    let entity_json = ""
+    let entity = obj_empty()
+    let inner = obj_from_value(target)
+    if inner is .Some(o) {
+        // __target() only forwards id/username/className, so an
+        // object without firstName/title is resolved through the
+        // member table instead of being treated as a full entity.
+        if obj_has(o, "className") &&
+            (obj_has(o, "firstName") || obj_has(o, "title")) {
+            entity = obj_clone(o)
+            entity_json = obj_encode(o)
+        }
+    }
+    if entity_json.is_empty() {
+        let resolved = kitt_resolve_target_id(d, target)
+        if resolved is .Some(id) {
+            entity_json = kitt_entity_json(d, id)
+            entity = obj_parse(entity_json) ?? obj_empty()
+        } else if throw_error {
+            let label = target.as_str() ?? "target"
+            return kitt_envelope_err("无法获取 $label 的 entity: 无法获取 entity")
+        }
+    }
+    let parts: Vec<str> = []
+    let id_out = "null"
+    if !entity_json.is_empty() {
+        let title = obj_get_str(entity, "title", "")
+        if !title.is_empty() { parts.push(esc_html(title)) }
+        let first = obj_get_str(entity, "firstName", "")
+        if !first.is_empty() { parts.push(esc_html(first)) }
+        let last = obj_get_str(entity, "lastName", "")
+        if !last.is_empty() { parts.push(esc_html(last)) }
+        let username = obj_get_str(entity, "username", "")
+        if !username.is_empty() {
+            if mention {
+                parts.push(esc_html("@$username"))
+            } else {
+                parts.push("<code>@${esc_html(username)}</code>")
+            }
+        }
+        let id = obj_get_str(entity, "id", "")
+        if !id.is_empty() {
+            id_out = "\"${esc_json(id)}\""
+            if obj_get_str(entity, "className", "") == "User" {
+                parts.push("<a href=\"tg://user?id=$id\">$id</a>")
+            } else {
+                parts.push("<a href=\"https://t.me/c/$id\">$id</a>")
+            }
+        }
+    } else {
+        let label = target.as_str() ?? ""
+        if !label.is_empty() {
+            parts.push("<code>${esc_html(label)}</code>")
+        }
+    }
+    let display = std.text.join(parts, " ").trim()
+    let entity_value = if entity_json.is_empty() { "null" } else { entity_json }
+    kitt_envelope_ok("{\"id\":$id_out,\"entity\":$entity_value,\"display\":\"${esc_json(display)}\"}")
+}
+
+fn kitt_host_http(mut d: Dispatcher, arg: Obj) -> str {
+    let method = obj_get_str(arg, "method", "GET")
+    let url = obj_get_str(arg, "url", "")
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return kitt_envelope_err("axios: 不支持的 URL: $url")
+    }
+    let headers_obj = obj_child(arg, "headers")
+    let header_lines: Vec<str> = []
+    for i in 0..headers_obj.order.len() {
+        let key = headers_obj.order[i]
+        header_lines.push("$key: ${obj_get_str(headers_obj, key, "")}")
+    }
+    let data = obj_get(arg, "data") ?? v_null()
+    let body = data.as_str() ?? ""
+    let resp = env_http(mut d.env, HttpReq {
+        method: method.clone(),
+        url: url.clone(),
+        body,
+        headers: std.text.join(header_lines, " "),
+    })
+    if !resp.error.is_empty() && resp.status == 0u64 {
+        return kitt_envelope_err("axios: 请求失败: ${resp.error}")
+    }
+    if resp.body.len() > kitt_http_max_bytes() {
+        return kitt_envelope_err("axios: 响应体超过 4MiB 上限")
+    }
+    kitt_envelope_ok("{\"status\":${resp.status},\"statusText\":\"\",\"headers\":{},\"data\":\"${esc_json(resp.body)}\",\"dataBase64\":\"\"}")
+}
+
+// Perform one host op; returns the envelope JSON to resume with.
+// Sends accumulate in `sends` (the effectful layer executes them).
+pub fn kitt_host_call(mut d: Dispatcher, msg: Message, op_name: str, arg_text: str, mut sends: Vec<SendOp>) -> str {
+    let arg = obj_parse(arg_text) ?? obj_empty()
+    if op_name == "sleep" {
+        let ms = obj_get_u64(arg, "ms", 0u64)
+        d.env.kitt_sleeps.push(ms)
+        return kitt_envelope_ok("null")
+    }
+    if op_name == "msg.reply" || op_name == "msg.respond" {
+        let plain = kitt_send_plain(arg)
+        sends.push(op(if op_name == "msg.reply" { "reply" } else { "send" },
+            msg.chat_id, plain.text, kitt_send_detail(arg, plain)))
+        return kitt_envelope_ok(kitt_sent_msg_json(mut d, msg.chat_id, plain.text))
+    }
+    if op_name == "msg.edit" {
+        let plain = kitt_send_plain(arg)
+        sends.push(op("edit", msg.chat_id, plain.text,
+            "message_id=${msg.id} ${kitt_send_detail(arg, plain)}"))
+        return kitt_envelope_ok("true")
+    }
+    if op_name == "msg.delete" || op_name == "msg.pin" ||
+        op_name == "msg.unpin" || op_name == "msg.markAsRead" {
+        let kind = if op_name == "msg.delete" { "delete" }
+            else if op_name == "msg.pin" { "pin" }
+            else if op_name == "msg.unpin" { "unpin" }
+            else { "mark_read" }
+        sends.push(op(kind, msg.chat_id, "", "message_id=${msg.id}"))
+        return kitt_envelope_ok("true")
+    }
+    if op_name == "client.sendMessage" {
+        let peer = obj_get(arg, "peer") ?? v_null()
+        let chat_id = msg.chat_id
+        if !(peer is .Null) {
+            let resolved = kitt_resolve_target_id(d, peer)
+            if resolved is .None {
+                return kitt_envelope_err("无法获取 entity")
+            }
+            chat_id = resolved ?? msg.chat_id
+        }
+        let plain = kitt_send_plain(arg)
+        sends.push(op("send", chat_id, plain.text, kitt_send_detail(arg, plain)))
+        return kitt_envelope_ok(kitt_sent_msg_json(mut d, chat_id, plain.text))
+    }
+    if op_name == "client.getEntity" {
+        let target = obj_get(arg, "target") ?? v_null()
+        let resolved = kitt_resolve_target_id(d, target)
+        if resolved is .None {
+            return kitt_envelope_err("无法获取 entity")
+        }
+        return kitt_envelope_ok(kitt_entity_json(d, resolved ?? 0i64))
+    }
+    if op_name == "client.getMe" {
+        return kitt_envelope_ok(kitt_entity_json(d, d.cfg.me_id))
+    }
+    if op_name == "run" {
+        let text = obj_get_str(arg, "text", "")
+        sends.push(op("send_own", msg.chat_id, text, "kitt run"))
+        return kitt_envelope_ok("true")
+    }
+    if op_name == "formatEntity" {
+        return kitt_format_entity(mut d, arg)
+    }
+    if op_name == "http" {
+        return kitt_host_http(mut d, arg)
+    }
+    kitt_envelope_err("不支持的 kitt 宿主操作: $op_name")
+}
+
+// --- JS runner over the shim ---
+
+pub struct KittRun {
+    truthy: bool = false
+    value_json: str = "null"
+    error: str = ""
+    host_calls: Vec<str> = []
+    sends: Vec<SendOp> = []
+    steps: u64 = 0u64
+    logs: str = ""
+}
+
+fn kitt_buffer_text(buf: Vec<u8>, len: u64) -> str {
+    let slice: Vec<u8> = []
+    for i in 0..len { slice.push(buf[i]) }
+    let text: Option<str> = try std.text.from_utf8(slice)
+    text ?? ""
+}
+
+// Run one match/action body. Host ops are performed through
+// kitt_host_call as the shim queues them; trailing timer host
+// calls drain after the main result (bounded by the cap).
+pub fn kitt_run_js(mut d: Dispatcher, msg: Message, input_json: str, code: str, limits: KittLimits) -> KittRun needs { KittNative } {
+    let run = KittRun {}
+    let cap: u64 = 1048576u64
+    let out: Vec<u8> = Vec.filled(cap, 0u8)
+    let out_len: u64 = 0u64
+    let handle: u64 = 0u64
+    let input_bytes = std.bytes.of_str(input_json)
+    let prelude = kitt_prelude_js()
+    let prelude_bytes = std.bytes.of_str(prelude)
+    let code_bytes = std.bytes.of_str(code)
+    let status = KittNative.js_start(input_bytes, input_bytes.len(),
+        prelude_bytes, prelude_bytes.len(), code_bytes, code_bytes.len(),
+        limits.timeout_ms, limits.memory_bytes, limits.stack_bytes,
+        limits.max_steps, mut handle, mut out, cap, mut out_len)
+    let result_text = ""
+    let calls: u64 = 0u64
+    while true {
+        if status == 3i32 {
+            // Buffer too small: grow once to the needed size and pump.
+            if out_len > 16777216u64 {
+                run.error = "kitt JS 输出超过 16MiB 上限"
+                break
+            }
+            cap = out_len
+            out = Vec.filled(cap, 0u8)
+            status = KittNative.js_pump(handle, mut out, cap, mut out_len)
+            continue
+        }
+        let text = kitt_buffer_text(out, out_len)
+        if status == 0i32 {
+            result_text = text.clone()
+            break
+        }
+        if status == 4i32 {
+            result_text = text.clone()
+            status = KittNative.js_pump(handle, mut out, cap, mut out_len)
+            continue
+        }
+        if status == 2i32 {
+            run.error = text.clone()
+            break
+        }
+        if status != 1i32 {
+            run.error = "kitt shim 未知状态: $status"
+            break
+        }
+        // HOST_CALL: {"op":"...","arg":<raw JSON>}
+        calls = calls + 1u64
+        if calls > kitt_host_call_cap() {
+            run.error = "kitt 宿主调用超过上限（${kitt_host_call_cap()} 次）"
+            break
+        }
+        let call_obj = obj_parse(text) ?? obj_empty()
+        let op_name = obj_get_str(call_obj, "op", "")
+        let arg_value = obj_get(call_obj, "arg") ?? v_null()
+        run.host_calls.push(op_name.clone())
+        let envelope = kitt_host_call(mut d, msg, op_name,
+            arg_value.encode(), mut run.sends)
+        let envelope_bytes = std.bytes.of_str(envelope)
+        status = KittNative.js_resume(handle, envelope_bytes,
+            envelope_bytes.len(), mut out, cap, mut out_len)
+    }
+    run.steps = KittNative.js_steps(handle)
+    let log_buf: Vec<u8> = Vec.filled(65536u64, 0u8)
+    let log_len: u64 = 0u64
+    let _ = KittNative.js_logs(handle, mut log_buf, 65536u64, mut log_len)
+    run.logs = kitt_buffer_text(log_buf, log_len)
+    d.env.kitt_logs = run.logs.clone()
+    let _ = KittNative.js_abort(handle)
+    if run.error.is_empty() && !result_text.is_empty() {
+        let result = obj_parse(result_text) ?? obj_empty()
+        if obj_get_bool(result, "ok", false) {
+            run.truthy = obj_get_bool(result, "truthy", false)
+            let value = obj_get(result, "value") ?? v_null()
+            run.value_json = value.encode()
+        } else {
+            run.error = obj_get_str(result, "error", "未知 JS 错误")
+        }
+    }
+    run
+}
+
+// on_message trigger execution: enabled tasks in order, match
+// (10s) then action (60s) on truthy. Returns Rust-shaped log lines
+// plus accumulated sends. The effectful layer calls this for every
+// incoming message when the plugin is enabled.
+pub struct KittTriggerResult {
+    logs: Vec<str> = []
+    sends: Vec<SendOp> = []
+    matched: u64 = 0u64
+}
+
+pub fn kitt_run_triggers(mut d: Dispatcher, msg: Message) -> KittTriggerResult needs { KittNative } {
+    let result = KittTriggerResult {}
+    let db = cfg_obj(d, kitt_cfg_path())
+    let tasks = kitt_tasks(db)
+    if tasks.is_empty() { return result }
+    let input = kitt_input_json(d, msg)
+    for i in 0..tasks.len() {
+        let task = tasks[i]
+        if !kitt_task_enabled(task) { continue }
+        let match_run = kitt_run_js(mut d, msg, input, task.match_src,
+            kitt_match_limits())
+        for j in 0..match_run.sends.len() {
+            result.sends.push(match_run.sends[j].clone())
+        }
+        if !match_run.error.is_empty() {
+            result.logs.push("[KITT] 任务 ${task.id} ${task.remark} 匹配时出错: ${match_run.error}")
+            continue
+        }
+        if !match_run.truthy { continue }
+        result.matched = result.matched + 1u64
+        result.logs.push("[KITT] 任务 ${task.id} ${task.remark} 匹配成功")
+        let action_run = kitt_run_js(mut d, msg, input, task.action_src,
+            kitt_action_limits())
+        for j in 0..action_run.sends.len() {
+            result.sends.push(action_run.sends[j].clone())
+        }
+        if !action_run.error.is_empty() {
+            result.logs.push("[KITT] 任务 ${task.id} ${task.remark} 执行时出错: ${action_run.error}")
+        }
+    }
+    result
+}

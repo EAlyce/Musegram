@@ -1,0 +1,772 @@
+namespace musegram.core
+
+// M-tier batch 1 handlers, official group: annualreport, admin_board,
+// convert, copy_sticker_set, da, dme, getstickers, his, ids,
+// manage_admin, sticker, sunremove. MTProto effects are SendOp
+// values; external HTTP is env_http (mock replay in tests); tool argv
+// is built and logged through env_tool, never executed here.
+
+pub fn run_m1_remote_handler(mut d: Dispatcher, def: PluginDef, command: str, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let name = def.name.clone()
+    if name == "annualreport" { return h_annual(mut d, parsed, msg, decision, move hooks) }
+    if name == "admin_board" { return h_admin_board(mut d, parsed, msg, decision, move hooks) }
+    if name == "convert" { return h_convert(mut d, parsed, msg, decision, move hooks) }
+    if name == "copy_sticker_set" { return h_css(mut d, parsed, msg, decision, move hooks) }
+    if name == "da" { return h_da(mut d, parsed, msg, decision, move hooks) }
+    if name == "dme" { return h_dme(mut d, parsed, msg, decision, move hooks) }
+    if name == "getstickers" { return h_getstickers(mut d, parsed, msg, decision, move hooks) }
+    if name == "his" { return h_his(mut d, parsed, msg, decision, move hooks) }
+    if name == "ids" { return h_ids(mut d, parsed, msg, decision, move hooks) }
+    if name == "manage_admin" { return h_manage_admin(mut d, parsed, msg, decision, move hooks) }
+    if name == "sticker" { return h_sticker(mut d, parsed, msg, decision, move hooks) }
+    if name == "sunremove" { return h_sunremove(mut d, parsed, msg, decision, move hooks) }
+    run_m1_sys_handler(mut d, def, command, parsed, msg, decision, move hooks)
+}
+
+fn help_of(d: Dispatcher, name: str) -> str {
+    let idx = registry_find(d.registry, name)
+    if idx is .Some(i) { return d.registry.plugins[i].help.clone() }
+    ""
+}
+
+// --- annualreport ---
+
+fn h_annual(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    if !parsed.arg_text.trim().is_empty() {
+        return m1_out(decision, "❌ 该命令不需要参数", move hooks)
+    }
+    let actions: Vec<str> = []
+    let path = "assets/annualreport/stats.json"
+    let cfg = cfg_obj(d, path)
+    let start = obj_get_i64(cfg, "startTime", d.env.now_ms)
+    let count = obj_get_i64(cfg, "reportCount", 0i64) + 1i64
+    obj_set(mut cfg, "startTime", v_i64(start))
+    obj_set(mut cfg, "reportCount", v_i64(count))
+    cfg_save(mut d, path, cfg, mut actions)
+    let year = if d.env.now_month == 1i64 { d.env.now_year - 1i64 } else { d.env.now_year }
+    let days = (d.env.now_ms - start) / 86400000i64
+    let quote = "“生活明朗，万物可爱。” —— 季羡林"
+    let resp = env_http(mut d.env, HttpReq { url: "https://v1.hitokoto.cn/?charset=utf-8" })
+    if resp.status >= 200u64 && resp.status < 300u64 {
+        let v = jparse(resp.body)
+        let hitokoto = jstr(v, "hitokoto")
+        if !hitokoto.is_empty() {
+            quote = "“$hitokoto” —— ${jstr(v, "from_who")}「${jstr(v, "from")}」"
+        }
+    }
+    let counts = d.env.dialog_counts.split(",")
+    let privates = if counts.len() > 0u64 { counts[0] } else { "0" }
+    let groups = if counts.len() > 1u64 { counts[1] } else { "0" }
+    let channels = if counts.len() > 2u64 { counts[2] } else { "0" }
+    let bots = if counts.len() > 3u64 { counts[3] } else { "0" }
+    let display = if d.env.me_username.is_empty() { d.env.me_name.clone() } else { "@${d.env.me_username}" }
+    let premium_text = if d.env.premium { "，尊贵的 Premium 会员" } else { "" }
+    let blocked_text = if d.env.blocked_count < 20i64 { "你的账户真的很干净" } else { "愿明年的spam少一些" }
+    let text = "🎉 <b>$year 年度报告</b>\n\n你好，${esc_html(display)}$premium_text\n这是 Musegram 陪伴你的第 <b>$days</b> 天\n已安装插件 <b>${d.env.plugin_count}</b> 个，这是第 <b>$count</b> 次生成年度报告\n\n📬 对话概览\n• 私聊联系人：$privates\n• 群组：$groups\n• 频道：$channels\n• Bot：$bots\n• 已拉黑：${d.env.blocked_count}（$blocked_text）\n\n${esc_html(quote)}\n\n#$year年度报告"
+    m1_full(decision, text, [], actions, "", move hooks)
+}
+
+// --- admin_board ---
+
+fn board_locks(d: Dispatcher, chat_id: i64) -> Vec<i64> {
+    let cfg = cfg_obj(d, "assets/admin_board/seat_locks.json")
+    let seats = obj_get(cfg, "lockedSeats")
+    if seats is .Some(v) {
+        let inner = obj_from_value(v)
+        if inner is .Some(io) { return obj_arr_i64(io, "$chat_id") }
+    }
+    []
+}
+
+fn board_save_locks(mut d: Dispatcher, chat_id: i64, locks: Vec<i64>, mut actions: Vec<str>) {
+    let cfg = cfg_obj(d, "assets/admin_board/seat_locks.json")
+    let seats = obj_empty()
+    let existing = obj_get(cfg, "lockedSeats")
+    if existing is .Some(v) {
+        let inner = obj_from_value(v)
+        if inner is .Some(io) { obj_merge_into(mut seats, io) }
+    }
+    obj_set(mut seats, "$chat_id", v_arr_i64(locks))
+    obj_set(mut cfg, "lockedSeats", obj_to_value(seats))
+    cfg_save(mut d, "assets/admin_board/seat_locks.json", cfg, mut actions)
+}
+
+fn board_admins(d: Dispatcher) -> Vec<Member> {
+    let out: Vec<Member> = []
+    for i in 0..d.env.members.len() {
+        if d.env.members[i].admin && !d.env.members[i].bot {
+            out.push(d.env.members[i].clone())
+        }
+    }
+    out
+}
+
+fn board_render(d: Dispatcher, title: str, admins: Vec<Member>, locks: Vec<i64>) -> str {
+    let lines: Vec<str> = ["📋 <b>$title</b>（${admins.len()} 名管理员）"]
+    for i in 0..admins.len() {
+        let lock = if contains_i64(locks, admins[i].id) { " 🔒" } else { "" }
+        lines.push("${i + 1u64}. ${esc_html(admins[i].name)} (<code>${admins[i].id}</code>)$lock")
+    }
+    std.text.join(lines, "\n")
+}
+
+fn h_admin_board(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let actions: Vec<str> = []
+    let sub = sub_of(parsed)
+    if sub.is_empty() || sub == "help" {
+        return m1_out(decision, help_of(d, "admin_board"), move hooks)
+    }
+    let locks = board_locks(d, msg.chat_id)
+    let admins = board_admins(d)
+    if sub == "ls" {
+        let cache = cfg_obj(d, "assets/admin_board/avg_cache.json")
+        obj_set(mut cache, "${msg.chat_id}", v_u64(admins.len()))
+        cfg_save(mut d, "assets/admin_board/avg_cache.json", cache, mut actions)
+        return m1_full(decision, board_render(d, "管理员活跃榜", admins, locks), [], actions, "", move hooks)
+    }
+    if sub == "tail" {
+        let n = parse_u64(arg_at(parsed, 1u64)) ?? 10u64
+        let unlocked: Vec<Member> = []
+        for i in 0..admins.len() {
+            if !contains_i64(locks, admins[i].id) { unlocked.push(admins[i].clone()) }
+        }
+        let tail: Vec<Member> = []
+        let start = if unlocked.len() > n { unlocked.len() - n } else { 0u64 }
+        for i in start..unlocked.len() { tail.push(unlocked[i].clone()) }
+        return m1_out(decision, board_render(d, "末尾 ${tail.len()} 名（未锁定）", tail, locks), move hooks)
+    }
+    if sub == "rm" {
+        let n = parse_u64(arg_at(parsed, 1u64))
+        if n is .None || (n ?? 0u64) < 1u64 || (n ?? 0u64) > 200u64 {
+            return m1_out(decision, "❌ 用法：<code>.admin_board rm N [目标] [confirm]</code>，N 为 1-200", move hooks)
+        }
+        let count = n ?? 0u64
+        let candidates: Vec<Member> = []
+        for i in 0..admins.len() {
+            if !contains_i64(locks, admins[i].id) && admins[i].id != d.cfg.me_id {
+                candidates.push(admins[i].clone())
+            }
+        }
+        if candidates.is_empty() {
+            return m1_out(decision, "ℹ️ 没有可撤销的管理员（均已锁定/群主/本人）", move hooks)
+        }
+        let take = if candidates.len() > count { count } else { candidates.len() }
+        let victims: Vec<Member> = []
+        for i in candidates.len() - take..candidates.len() { victims.push(candidates[i].clone()) }
+        let confirm = contains_str(parsed.args, "confirm")
+        if !confirm {
+            return m1_out(decision, "${board_render(d, "将撤销末尾 $take 名（未锁定）", victims, locks)}\n\n确认执行请重发并带 <code>confirm</code>", move hooks)
+        }
+        let sends: Vec<SendOp> = []
+        for i in 0..victims.len() {
+            sends.push(op("demote_admin", msg.chat_id, "", "user_id=${victims[i].id}"))
+        }
+        return m1_full(decision, "✅ 已撤销 $take 名管理员", sends, actions, "", move hooks)
+    }
+    if sub == "lock" || sub == "unlock" {
+        if parsed.args.len() < 2u64 {
+            return m1_out(decision, "❌ 用法：<code>.admin_board lock &lt;用户列表&gt; [目标]</code>", move hooks)
+        }
+        let ids: Vec<i64> = []
+        let raw = replace_all(join_from(parsed, 1u64), ",", " ").split(" ")
+        for i in 0..raw.len() {
+            let token = raw[i].trim()
+            if token.is_empty() { continue }
+            let n = parse_i64(token)
+            if n is .Some(v) { ids.push(v) }
+            else {
+                let name = if token.starts_with("@") { token[1..token.len()].clone() } else { token.clone() }
+                for j in 0..d.env.members.len() {
+                    if d.env.members[j].username == name { ids.push(d.env.members[j].id) }
+                }
+            }
+        }
+        if ids.len() > 100u64 {
+            return m1_out(decision, "❌ 一次最多处理 100 个用户", move hooks)
+        }
+        let set = locks.clone()
+        let changed: u64 = 0u64
+        for i in 0..ids.len() {
+            if sub == "lock" && !contains_i64(set, ids[i]) {
+                set.push(ids[i])
+                changed = changed + 1u64
+            }
+            if sub == "unlock" && contains_i64(set, ids[i]) {
+                let kept: Vec<i64> = []
+                for j in 0..set.len() {
+                    if set[j] != ids[i] { kept.push(set[j]) }
+                }
+                set = kept
+                changed = changed + 1u64
+            }
+        }
+        board_save_locks(mut d, msg.chat_id, set, mut actions)
+        let verb = if sub == "lock" { "锁定" } else { "解锁" }
+        return m1_full(decision, "✅ 已$verb $changed 个席位，当前锁定 ${set.len()} 个", [], actions, "", move hooks)
+    }
+    if sub == "clear" {
+        let cache = cfg_obj(d, "assets/admin_board/avg_cache.json")
+        let removed = if obj_remove(mut cache, "${msg.chat_id}") { 1u64 } else { 0u64 }
+        cfg_save(mut d, "assets/admin_board/avg_cache.json", cache, mut actions)
+        return m1_full(decision, "✅ 已清除该群 $removed 条活跃缓存（锁定席位不受影响）", [], actions, "", move hooks)
+    }
+    m1_out(decision, help_of(d, "admin_board"), move hooks)
+}
+
+// --- convert ---
+
+pub fn safe_filename(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let bytes = std.bytes.of_str(s)
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b == 47u8 || b == 92u8 || b == 58u8 || b == 42u8 || b == 63u8
+            || b == 34u8 || b == 60u8 || b == 62u8 || b == 124u8 {
+            out.push_byte(95u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    let text: Option<str> = try out.to_str()
+    let name = (text ?? "").trim()
+    if name.is_empty() { return "audio" }
+    name.clone()
+}
+
+fn h_convert(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let actions: Vec<str> = []
+    let sub = sub_of(parsed)
+    let cfg_path = "assets/convert/gemini_config.db"
+    if sub == "help" || (parsed.args.is_empty() && msg.reply_id == 0u64) {
+        return m1_out(decision, help_of(d, "convert"), move hooks)
+    }
+    if sub == "clear" {
+        if d.env.busy {
+            return m1_out(decision, "⏳ 正在转换中，clear 已跳过以免删在途文件，转换完再清理", move hooks)
+        }
+        let sends: Vec<SendOp> = [op("clean_dir", msg.chat_id, "", "dir=temp/convert")]
+        return m1_full(decision, "✅ 临时文件已清理", sends, actions, "", move hooks)
+    }
+    if sub == "apikey" {
+        let cfg = cfg_obj(d, cfg_path)
+        let v = arg_at(parsed, 1u64)
+        if v.is_empty() {
+            let cur = obj_get_str(cfg, "convert_gemini_api_key", "")
+            if cur.is_empty() { return m1_out(decision, "❌ 未设置 API Key。", move hooks) }
+            let tail = if cur.len() > 4u64 { cur[cur.len() - 4u64..cur.len()].clone() } else { cur.clone() }
+            return m1_out(decision, "🔑 当前 API Key: ...$tail", move hooks)
+        }
+        if v == "clear" {
+            let _ = obj_remove(mut cfg, "convert_gemini_api_key")
+            cfg_save(mut d, cfg_path, cfg, mut actions)
+            return m1_full(decision, "✅ API Key 已清除。", [], actions, "", move hooks)
+        }
+        obj_set(mut cfg, "convert_gemini_api_key", v_str(v))
+        cfg_save(mut d, cfg_path, cfg, mut actions)
+        return m1_full(decision, "✅ API Key 已保存。", [], actions, "", move hooks)
+    }
+    if d.env.busy {
+        return m1_out(decision, "⏳ 已有转换在进行中，等它完成再发下一条", move hooks)
+    }
+    for i in 0..2u64 {
+        let bin = if i == 0u64 { "ffmpeg" } else { "ffprobe" }
+        if !env_has_tool(d.env, bin) {
+            return m1_out(decision, "❌ 依赖缺失：服务器未安装 $bin，无法转换", move hooks)
+        }
+    }
+    if msg.reply_id == 0u64 || !(msg.reply_media == "video" || msg.reply_media == "document") {
+        return m1_out(decision, "❌ 使用错误\n\n请回复一个视频消息后再使用此命令。", move hooks)
+    }
+    if msg.reply_media_size > 524288000u64 {
+        return m1_out(decision, "❌ 视频过大（上限 500 MB）", move hooks)
+    }
+    let use_ai = sub == "u"
+    let query = if use_ai { join_from(parsed, 1u64) } else { parsed.arg_text.trim() }
+    let _ = env_tool(mut d.env, "ffmpeg", "-i temp/convert/input.mp4 -vn -acodec libmp3lame -q:a 2 -y temp/convert/output.mp3")
+    if tool_exit_code(d, "ffmpeg") != 0i64 {
+        return m1_out(decision, "❌ 转换失败\n\n错误: 视频转换失败，请检查 FFmpeg 是否已安装", move hooks)
+    }
+    let title = query.clone()
+    let artist = ""
+    let album = ""
+    if use_ai && !query.is_empty() {
+        let cfg = cfg_obj(d, cfg_path)
+        let api_key = obj_get_str(cfg, "convert_gemini_api_key", "")
+        if api_key.is_empty() {
+            return m1_out(decision, "❌ 转换失败\n\n错误: Gemini API Key 未设置。\n请使用 .convert apikey <key> 命令设置。", move hooks)
+        }
+        let model = obj_get_str(cfg, "GEMINI_MODEL", "gemini-1.5-flash-latest")
+        let resp = env_http(mut d.env, HttpReq {
+            method: "POST",
+            url: "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent",
+            body: "{\"contents\":[{\"parts\":[{\"text\":\"歌曲: ${esc_json(query)}\"}]}]}",
+            headers: "x-goog-api-key: $api_key\nContent-Type: application/json",
+        })
+        if resp.status >= 200u64 && resp.status < 300u64 {
+            let v = jparse(resp.body)
+            let t = jstr(v, "title")
+            if !t.is_empty() { title = t }
+            artist = jstr(v, "artist")
+            album = jstr(v, "album")
+        }
+        let cover = env_http(mut d.env, HttpReq {
+            url: "https://itunes.apple.com/search?term=${pct_encode(query)}&entity=song&limit=1",
+        })
+        let _ = cover
+        if !artist.is_empty() {
+            let _ = env_tool(mut d.env, "ffmpeg", "-i temp/convert/output.mp3 -metadata title=${safe_filename(title)} -metadata artist=${safe_filename(artist)} -metadata album=${safe_filename(album)} -c copy -y temp/convert/final.mp3")
+        }
+    }
+    let duration = env_tool(mut d.env, "ffprobe", "-v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 temp/convert/input.mp4")
+    let audio_name = if use_ai && !artist.is_empty() {
+        "${safe_filename(title)} - ${safe_filename(artist)}.mp3"
+    } else if !query.is_empty() {
+        "${safe_filename(query)}.mp3"
+    } else if !msg.reply_media_name.is_empty() {
+        "${safe_filename(msg.reply_media_name)}.mp3"
+    } else {
+        "audio.mp3"
+    }
+    let sends: Vec<SendOp> = [op("audio", msg.chat_id, "", "file=$audio_name title=$title artist=$artist duration=${duration.trim()}")]
+    let reply = if use_ai && !artist.is_empty() {
+        "🎵 AI 识别结果:\n歌名: $title\n歌手: $artist\n\n✅ 转换完成: $audio_name"
+    } else {
+        "✅ 转换完成: $audio_name"
+    }
+    m1_full(decision, reply, sends, actions, "", move hooks)
+}
+
+// --- copy_sticker_set ---
+
+pub fn css_parse(args: Vec<str>) -> (str, str, u64, str) {
+    // (set name, custom title, limit, error)
+    let set_name = ""
+    let title_parts: Vec<str> = []
+    let limit: u64 = 100u64
+    for i in 0..args.len() {
+        let token = args[i]
+        if token.starts_with("limit=") {
+            let raw = token[6..token.len()].clone()
+            let n = parse_u64(raw)
+            if n is .None || (n ?? 0u64) == 0u64 {
+                return ("", "", 0u64, "❌ 参数错误\n\nlimit 写法无效：$token，请使用 limit=正整数（最大120）")
+            }
+            limit = n ?? 100u64
+            if limit > 120u64 {
+                return ("", "", 0u64, "❌ 参数错误\n\n平台限制：最多 120 张贴纸。请调整 limit 小于等于 120\n\n使用 .copy_sticker_set 查看帮助")
+            }
+            continue
+        }
+        if set_name.is_empty() {
+            set_name = token.clone()
+        } else {
+            title_parts.push(token.clone())
+        }
+    }
+    if set_name.contains("t.me/addstickers/") {
+        let idx = find_sub(set_name, "t.me/addstickers/")
+        set_name = set_name[idx.to_u64() + 16u64..set_name.len()].clone()
+        let slash = find_sub(set_name, "/")
+        if slash >= 0i64 { set_name = set_name[0..slash.to_u64()].clone() }
+    } else if set_name.contains("://") || set_name.contains("/") {
+        return ("", "", 0u64, "❌ 链接格式错误\n\n无效的贴纸包链接格式\n\n使用 .copy_sticker_set 查看帮助")
+    }
+    (set_name, std.text.join(title_parts, " "), limit, "")
+}
+
+fn h_css(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    if parsed.args.is_empty() {
+        return m1_out(decision, help_of(d, "copy_sticker_set"), move hooks)
+    }
+    if d.env.busy {
+        return m1_out(decision, "⏳ 已有复制任务在进行中，等它完成再发下一条", move hooks)
+    }
+    let parsed_css = css_parse(parsed.args)
+    if !parsed_css.3.is_empty() {
+        return m1_out(decision, parsed_css.3, move hooks)
+    }
+    let set_name = parsed_css.0
+    let limit = parsed_css.2
+    if !d.env.sticker_set_exists {
+        return m1_out(decision, "❌ 贴纸包不存在\n\n无法找到贴纸包：$set_name\n请检查贴纸包名称是否正确\n\n使用 .copy_sticker_set 查看帮助", move hooks)
+    }
+    if d.env.sticker_set_count == 0u64 {
+        return m1_out(decision, "❌ 贴纸包为空\n\n贴纸包中没有贴纸\n\n使用 .copy_sticker_set 查看帮助", move hooks)
+    }
+    let take = if d.env.sticker_set_count > limit { limit } else { d.env.sticker_set_count }
+    let title = if parsed_css.1.is_empty() {
+        if d.env.sticker_set_title.is_empty() { set_name.clone() } else { d.env.sticker_set_title.clone() }
+    } else {
+        parsed_css.1.clone()
+    }
+    let new_short = "${set_name}_copy_${d.env.now_ms}"
+    let sends: Vec<SendOp> = [op("create_sticker_set", msg.chat_id, "", "from=$set_name title=$title short_name=$new_short count=$take limit=$limit")]
+    let orig_title = if d.env.sticker_set_title.is_empty() { set_name.clone() } else { d.env.sticker_set_title.clone() }
+    m1_full(decision, "✅ 贴纸包复制成功！\n\n📦 原贴纸包：$orig_title\n🆕 新贴纸包：$title\n🔗 链接：https://t.me/addstickers/$new_short\n📊 贴纸数量：$take（limit=$limit）\n\n点击链接添加到 Telegram！", sends, [], "", move hooks)
+}
+
+// --- da ---
+
+fn da_tasks(d: Dispatcher) -> Vec<Obj> {
+    obj_arr_obj(cfg_obj(d, "assets/da/database.json"), "tasks")
+}
+
+fn da_save(mut d: Dispatcher, tasks: Vec<Obj>, mut actions: Vec<str>) {
+    let cfg = obj_empty()
+    obj_set(mut cfg, "tasks", v_arr_obj(tasks))
+    cfg_save(mut d, "assets/da/database.json", cfg, mut actions)
+}
+
+fn h_da(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    if !is_group(msg) {
+        return m1_out(decision, "❌ 仅群组可用", move hooks)
+    }
+    let sub = sub_of(parsed)
+    if sub.is_empty() || sub == "help" || sub == "h" {
+        return m1_out(decision, help_of(d, "da"), move hooks)
+    }
+    let actions: Vec<str> = []
+    let tasks = da_tasks(d)
+    let idx: i64 = -1i64
+    for i in 0..tasks.len() {
+        if obj_get_str(tasks[i], "chatId", "") == "${msg.chat_id}" { idx = i.to_i64() }
+    }
+    if sub == "stop" {
+        if idx >= 0i64 {
+            let task = tasks[idx.to_u64()].clone()
+            obj_set(mut task, "isRunning", v_bool(false))
+            obj_set(mut task, "isPaused", v_bool(true))
+            tasks[idx.to_u64()] = task
+            da_save(mut d, tasks, mut actions)
+        }
+        let sends: Vec<SendOp> = [op("delete", msg.chat_id, "", "message_id=${msg.id}"),
+                     op("send", d.cfg.me_id, "da 已手动停止（${msg.chat_id}）", "saved")]
+        return m1_full(decision, "", sends, actions, "", move hooks)
+    }
+    if sub == "status" {
+        let sends: Vec<SendOp> = [op("delete", msg.chat_id, "", "message_id=${msg.id}")]
+        if idx < 0i64 {
+            sends.push(op("send", d.cfg.me_id, "da 状态查询：当前群无任务", "saved"))
+            return m1_full(decision, "", sends, actions, "", move hooks)
+        }
+        let task = tasks[idx.to_u64()].clone()
+        let stale = obj_get_bool(task, "isRunning", false) && !d.env.busy
+        if stale {
+            obj_set(mut task, "isRunning", v_bool(false))
+            obj_set(mut task, "isPaused", v_bool(true))
+            tasks[idx.to_u64()] = task.clone()
+            da_save(mut d, tasks, mut actions)
+        }
+        sends.push(op("send", d.cfg.me_id, "da 状态查询：已删 ${obj_get_i64(task, "deletedMessages", 0i64)}，运行中 ${obj_get_bool(task, "isRunning", false)}", "saved"))
+        return m1_full(decision, "", sends, actions, "", move hooks)
+    }
+    if sub != "true" {
+        return m1_out(decision, "❌ 未知命令", move hooks)
+    }
+    if idx >= 0i64 && obj_get_bool(tasks[idx.to_u64()], "isRunning", false) && d.env.busy {
+        let sends: Vec<SendOp> = [op("delete", msg.chat_id, "", "message_id=${msg.id}")]
+        return m1_full(decision, "", sends, actions, "", move hooks)
+    }
+    let task = obj_empty()
+    obj_set(mut task, "chatId", v_str("${msg.chat_id}"))
+    obj_set(mut task, "chatName", v_str(d.env.chat_title))
+    obj_set(mut task, "startTime", v_i64(d.env.now_ms))
+    obj_set(mut task, "deletedMessages", v_u64(d.env.own_msg_ids.len()))
+    obj_set(mut task, "isRunning", v_bool(false))
+    obj_set(mut task, "isPaused", v_bool(false))
+    obj_set(mut task, "lastUpdate", v_i64(d.env.now_ms))
+    obj_set(mut task, "errors", v_arr_str([]))
+    if idx >= 0i64 { tasks[idx.to_u64()] = task } else { tasks.push(task) }
+    da_save(mut d, tasks, mut actions)
+    let sends: Vec<SendOp> = [op("delete", msg.chat_id, "", "message_id=${msg.id}"),
+                 op("delete_own_history", msg.chat_id, "", "count=${d.env.own_msg_ids.len()}"),
+                 op("send", d.cfg.me_id, "da 任务完成：已删 ${d.env.own_msg_ids.len()} 条", "saved")]
+    m1_full(decision, "", sends, actions, "da", move hooks)
+}
+
+// --- dme ---
+
+pub fn dme_unlimited(count: i64) -> bool {
+    count == 999i64 || count == 999999i64
+}
+
+fn h_dme(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let sub = sub_of(parsed)
+    if sub.is_empty() || sub == "help" || sub == "h" {
+        return m1_out(decision, help_of(d, "dme"), move hooks)
+    }
+    let anti = sub == "-f"
+    let count_raw = if anti { arg_at(parsed, 1u64) } else { arg_at(parsed, 0u64) }
+    let count = parse_i64(count_raw)
+    if count is .None || (count ?? 0i64) <= 0i64 {
+        if anti && parsed.args.len() < 2u64 {
+            return m1_out(decision, "❌ 参数错误: 请指定删除数量\n\n💡 使用 .dme -f [数量]", move hooks)
+        }
+        return m1_out(decision, "❌ 参数错误: 删除数量必须为正整数\n\n💡 使用 .dme [数量] 或 .dme -f [数量]", move hooks)
+    }
+    if d.env.busy {
+        return m1_out(decision, "❌ 当前会话已有 DME 删除任务正在执行，请等待任务完成", move hooks)
+    }
+    let n = count ?? 0i64
+    let effective = if dme_unlimited(n) { n } else if n > 2000i64 { 2000i64 } else { n }
+    let available = d.env.own_msg_ids.len().to_i64()
+    let deleted = if dme_unlimited(n) { available } else if effective > available { available } else { effective }
+    let sends: Vec<SendOp> = [op("delete", msg.chat_id, "", "message_id=${msg.id}")]
+    if anti && !is_saved(d, msg) {
+        sends.push(op("replace_media_then_delete", msg.chat_id, "", "count=$deleted troll=assets/dme/dme_troll_image.png"))
+    } else {
+        sends.push(op("delete_own", msg.chat_id, "", "count=$deleted"))
+    }
+    m1_full(decision, "", sends, [], "dme", move hooks)
+}
+
+// --- getstickers ---
+
+fn h_getstickers(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    if d.env.busy {
+        return m1_out(decision, "⏳ 已有贴纸包正在处理，请等它完成", move hooks)
+    }
+    if !env_has_tool(d.env, "ffmpeg") {
+        return m1_out(decision, "❌ 未检测到 FFmpeg，请先安装:\n• Windows: choco install ffmpeg\n• macOS: brew install ffmpeg\n• Linux: sudo apt install ffmpeg", move hooks)
+    }
+    if msg.reply_id == 0u64 || msg.reply_media != "sticker" {
+        return m1_out(decision, "请回复一张贴纸。", move hooks)
+    }
+    if !d.env.sticker_set_exists {
+        return m1_out(decision, "回复的贴纸不属于任何贴纸包。", move hooks)
+    }
+    if d.env.sticker_set_count == 0u64 {
+        return m1_out(decision, "回复的贴纸不存在于任何贴纸包中。", move hooks)
+    }
+    let total = if d.env.sticker_set_count > 250u64 { 250u64 } else { d.env.sticker_set_count }
+    let name = if d.env.sticker_set_title.is_empty() { "stickers" } else { safe_filename(d.env.sticker_set_title) }
+    let _ = env_tool(mut d.env, "ffmpeg", "-i assets/getstickers/$name/sticker.webp assets/getstickers/$name/sticker.gif")
+    let _ = env_tool(mut d.env, "python3", "-m zipfile -c assets/getstickers/$name.zip assets/getstickers/$name")
+    let sends: Vec<SendOp> = [op("doc", msg.chat_id, "", "file=$name.zip count=$total pack_txt=true skip_over_mb=10")]
+    m1_full(decision, "下载完毕，打包上传中。", sends, [], "", move hooks)
+}
+
+// --- his / ids ---
+
+fn h_his(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    if sub_of(parsed) == "help" {
+        return m1_out(decision, help_of(d, "his"), move hooks)
+    }
+    if parsed.args.len() > 2u64 {
+        return m1_out(decision, "❌ 参数过多，用法：<code>.his [@用户名/ID] [数量]</code>", move hooks)
+    }
+    let target: i64 = 0i64
+    let count: u64 = 30u64
+    if parsed.args.is_empty() {
+        if msg.reply_sender_id == 0i64 {
+            return m1_out(decision, "❌ 请回复目标用户的消息，或带上 @用户名/ID", move hooks)
+        }
+        target = msg.reply_sender_id
+    } else {
+        let first_num = parse_u64(parsed.args[0])
+        if first_num is .Some(n) && msg.reply_sender_id != 0i64 && parsed.args.len() == 1u64 {
+            target = msg.reply_sender_id
+            count = n
+        } else {
+            target = target_id(d, parsed, msg, 0u64)
+            if target == 0i64 {
+                return m1_out(decision, "❌ 请回复目标用户的消息，或带上 @用户名/ID", move hooks)
+            }
+            if parsed.args.len() >= 2u64 {
+                let n = parse_u64(parsed.args[1])
+                if n is .None {
+                    return m1_out(decision, "❌ 数量必须是数字", move hooks)
+                }
+                count = n ?? 30u64
+            }
+        }
+    }
+    if count < 1u64 || count > 100u64 {
+        return m1_out(decision, "❌ 数量需在 1-100 之间", move hooks)
+    }
+    let shown = if d.env.history_texts.len() > count { count } else { d.env.history_texts.len() }
+    let lines: Vec<str> = ["📜 <b>${esc_html(member_name(d, target))}</b> 在本聊天的最近 $shown 条消息（请求 $count 条，扫描 ${d.env.history_texts.len()} 条）"]
+    for i in 0..shown {
+        let id = if i < d.env.history_ids.len() { d.env.history_ids[i] } else { 0u64 }
+        lines.push("<code>$id</code> ${esc_html(trunc_ellipsis(d.env.history_texts[i], 120u64))}")
+    }
+    m1_out(decision, std.text.join(lines, "\n"), move hooks)
+}
+
+pub fn ids_reg_estimate(id: i64) -> str {
+    if id < 100000000i64 { return "2013 之前" }
+    if id < 500000000i64 { return "2016-06 前后" }
+    if id < 1000000000i64 { return "2017-06 前后" }
+    if id < 2000000000i64 { return "2018-06 前后" }
+    "2019 之后"
+}
+
+fn h_ids(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    if sub_of(parsed) == "help" {
+        return m1_out(decision, help_of(d, "ids"), move hooks)
+    }
+    let arg = parsed.arg_text.trim()
+    if arg.contains("t.me/") {
+        let after = arg[(find_sub(arg, "t.me/") + 5i64).to_u64()..arg.len()].clone()
+        let name = after.split("/")[0]
+        let target = target_id(d, Parsed { command: "ids", args: ["@$name"] }, msg, 0u64)
+        if target == 0i64 {
+            return m1_out(decision, "❌ 无法获取用户信息", move hooks)
+        }
+        return m1_out(decision, "🆔 <b>${esc_html(member_name(d, target))}</b>\n· ID: <code>$target</code>\n· 用户名: @$name\n· 注册估算: ${ids_reg_estimate(target)}", move hooks)
+    }
+    let target = if arg.is_empty() {
+        if msg.reply_sender_id != 0i64 { msg.reply_sender_id } else { d.cfg.me_id }
+    } else {
+        target_id(d, parsed, msg, 0u64)
+    }
+    if target == 0i64 {
+        return m1_out(decision, "❌ 无法获取用户信息", move hooks)
+    }
+    if target == d.cfg.me_id {
+        return m1_out(decision, "🆔 <b>${esc_html(d.env.me_name)}</b>\n· ID: <code>$target</code>\n· 用户名: @${esc_html(d.env.me_username)}\n· Premium: ${d.env.premium}\n· 注册估算: ${ids_reg_estimate(target)}", move hooks)
+    }
+    let bot = false
+    let admin = false
+    for i in 0..d.env.members.len() {
+        if d.env.members[i].id == target {
+            bot = d.env.members[i].bot
+            admin = d.env.members[i].admin
+        }
+    }
+    m1_out(decision, "🆔 <b>${esc_html(member_name(d, target))}</b>\n· ID: <code>$target</code>\n· Bot: $bot\n· 管理员: $admin\n· 注册估算: ${ids_reg_estimate(target)}", move hooks)
+}
+
+// --- manage_admin ---
+
+fn h_manage_admin(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    if !is_group(msg) {
+        return m1_out(decision, "❌ 请在群组/频道内使用", move hooks)
+    }
+    let sub = sub_of(parsed)
+    if sub.is_empty() || sub == "help" {
+        return m1_out(decision, help_of(d, "manage_admin"), move hooks)
+    }
+    if sub == "ls" {
+        let admins = board_admins(d)
+        if admins.is_empty() {
+            return m1_out(decision, "👑 暂无管理员", move hooks)
+        }
+        return m1_out(decision, board_render(d, "管理员列表", admins, []), move hooks)
+    }
+    if sub == "add" || sub == "rm" {
+        let target = target_id(d, parsed, msg, 1u64)
+        if target == 0i64 {
+            return m1_out(decision, "❌ 请回复目标消息或带上 ID/@用户名", move hooks)
+        }
+        if sub == "rm" {
+            let sends: Vec<SendOp> = [op("demote_admin", msg.chat_id, "", "user_id=$target")]
+            return m1_full(decision, "✅ 已撤销 ${esc_html(member_name(d, target))} 的管理员", sends, [], "", move hooks)
+        }
+        let title = join_from(parsed, 2u64)
+        if char_len(title) > 16u64 {
+            return m1_out(decision, "❌ 头衔≤16字", move hooks)
+        }
+        let sends: Vec<SendOp> = [op("promote_admin", msg.chat_id, "", "user_id=$target rights=ban title=$title")]
+        let reply = "✅ 已将 ${esc_html(member_name(d, target))} 设为管理员（仅 ban 权限）"
+        if !title.is_empty() { reply.push("，头衔: ${esc_html(title)}") }
+        return m1_full(decision, reply, sends, [], "", move hooks)
+    }
+    m1_out(decision, help_of(d, "manage_admin"), move hooks)
+}
+
+// --- sticker ---
+
+pub fn sticker_pack_valid(name: str) -> bool {
+    if name.is_empty() || name.len() > 64u64 { return false }
+    let first = name.byte(0u64)
+    if !((first >= 65u8 && first <= 90u8) || (first >= 97u8 && first <= 122u8)) { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let ok = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8)
+            || (c >= 48u8 && c <= 57u8) || c == 95u8
+        if !ok { return false }
+    }
+    true
+}
+
+fn h_sticker(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let actions: Vec<str> = []
+    let path = "assets/sticker/config.json"
+    let cfg = cfg_obj(d, path)
+    let args = parsed.arg_text.trim()
+    if args == "help" || args == "h" {
+        return m1_out(decision, help_of(d, "sticker"), move hooks)
+    }
+    let is_sticker_reply = msg.reply_id != 0u64 && msg.reply_media == "sticker"
+    if !is_sticker_reply {
+        if args.is_empty() {
+            let cur = obj_get_str(cfg, "sticker_default_pack", "")
+            let shown = if cur.is_empty() { "（未设置，自动生成）" } else { "<code>${esc_html(cur)}</code>" }
+            return m1_out(decision, "🎨 <b>贴纸收藏配置</b>\n默认包：$shown\n\n${help_of(d, "sticker")}", move hooks)
+        }
+        if args == "cancel" {
+            let _ = obj_remove(mut cfg, "sticker_default_pack")
+            cfg_save(mut d, path, cfg, mut actions)
+            return m1_full(decision, "✅ 已取消默认贴纸包", [], actions, "", move hooks)
+        }
+        let pack = arg_at(parsed, 0u64)
+        if !sticker_pack_valid(pack) {
+            return m1_out(decision, "❌ 包名格式错误（字母开头，字母/数字/下划线，≤64）", move hooks)
+        }
+        if !d.env.sticker_set_exists {
+            return m1_out(decision, "❌ 贴纸包不存在：<code>${esc_html(pack)}</code>", move hooks)
+        }
+        obj_set(mut cfg, "sticker_default_pack", v_str(pack))
+        cfg_save(mut d, path, cfg, mut actions)
+        return m1_full(decision, "✅ 默认贴纸包已设为 <code>${esc_html(pack)}</code>", [], actions, "", move hooks)
+    }
+    let kind = if msg.reply_media_mime == "application/x-tgsticker" { "animated" }
+        else if msg.reply_media_mime == "video/webm" { "video" } else { "static" }
+    let pack = ""
+    if parsed.args.len() >= 2u64 && lower_ascii(parsed.args[0]) == "to" {
+        pack = parsed.args[1].clone()
+    } else {
+        pack = obj_get_str(cfg, "sticker_default_pack", "")
+    }
+    if pack.is_empty() {
+        if d.env.me_username.is_empty() {
+            return m1_out(decision, "❌ 无用户名且未设置默认包，请先 <code>.sticker &lt;包名&gt;</code> 设置默认包", move hooks)
+        }
+        pack = "${d.env.me_username}_${kind}_1"
+    }
+    if !sticker_pack_valid(pack) {
+        return m1_out(decision, "❌ 包名格式错误", move hooks)
+    }
+    if d.env.sticker_set_exists && d.env.sticker_set_count >= 120u64 {
+        return m1_out(decision, "❌ 保存失败: 贴纸包已满（120 张）", move hooks)
+    }
+    let sends: Vec<SendOp> = []
+    if d.env.sticker_set_exists {
+        sends.push(op("send_to_bot", msg.chat_id, "/addsticker", "bot=@Stickers pack=$pack"))
+        sends.push(op("forward", msg.chat_id, "", "to=@Stickers reply_id=${msg.reply_id}"))
+        sends.push(op("send_to_bot", msg.chat_id, "🙂", "bot=@Stickers"))
+        sends.push(op("send_to_bot", msg.chat_id, "/done", "bot=@Stickers"))
+        return m1_full(decision, "✅ 贴纸已保存到 <code>${esc_html(pack)}</code>\nhttps://t.me/addstickers/$pack", sends, actions, "", move hooks)
+    }
+    sends.push(op("create_sticker_set", msg.chat_id, "", "short_name=$pack kind=$kind"))
+    m1_full(decision, "✅ 已创建贴纸包并保存\n<code>${esc_html(pack)}</code>\nhttps://t.me/addstickers/$pack", sends, actions, "", move hooks)
+}
+
+// --- sunremove ---
+
+fn h_sunremove(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    if !is_channel(msg) {
+        return m1_out(decision, "❌ 只能在超级群/频道中使用", move hooks)
+    }
+    if d.env.banned_by_me.is_empty() {
+        return m1_out(decision, "✅ 没有由你封禁的用户", move hooks)
+    }
+    let total = if d.env.banned_by_me.len() > 10000u64 { 10000u64 } else { d.env.banned_by_me.len() }
+    let sends: Vec<SendOp> = []
+    for i in 0..total {
+        sends.push(op("unban", msg.chat_id, "", "user_id=${d.env.banned_by_me[i]} rights=empty"))
+    }
+    sends.push(op("delete", msg.chat_id, "", "message_id=${msg.id} delay_s=2"))
+    m1_full(decision, "✅ 已解除 $total 个用户的封禁", sends, [], "", move hooks)
+}

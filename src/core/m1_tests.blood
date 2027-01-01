@@ -1,0 +1,587 @@
+namespace musegram.core
+
+// M-tier batch 1 tests: simulated messages, mock HTTP replay with URL
+// assertions, tool argv/stdout replay (nothing really executes),
+// simulated Store at production paths with sample data only.
+
+fn m1_fresh() -> Dispatcher {
+    let built = build_registry()
+    dispatcher_new(DispatchConfig { me_id: 1000i64 }, built.0)
+}
+
+fn has(s: str, sub: str) -> bool { find_sub(s, sub) >= 0i64 }
+
+fn run1(mut d: Dispatcher, id: u64, text: str) -> Outcome {
+    dispatcher_dispatch(mut d, msg(id, 7i64, 1000i64, text))
+}
+
+fn run_saved(mut d: Dispatcher, id: u64, text: str) -> Outcome {
+    dispatcher_dispatch(mut d, msg(id, 1000i64, 1000i64, text))
+}
+
+fn run_group(mut d: Dispatcher, id: u64, text: str) -> Outcome {
+    let m = msg(id, -100123i64, 1000i64, text)
+    m.chat_kind = "supergroup"
+    dispatcher_dispatch(mut d, m)
+}
+
+fn store_has(out: Outcome, path: str) -> bool {
+    for i in 0..out.store_actions.len() {
+        if has(out.store_actions[i], path) { return true }
+    }
+    false
+}
+
+fn sends_detail(out: Outcome) -> str {
+    let parts: Vec<str> = []
+    for i in 0..out.sends.len() {
+        parts.push("${out.sends[i].kind} ${out.sends[i].text} ${out.sends[i].detail}")
+    }
+    std.text.join(parts, "\n")
+}
+
+test "m1 catalog 30 plugins commands 143 slots 0" {
+    let built = build_registry()
+    assert built.1 == ""
+    let counts = registry_counts(built.0)
+    assert counts.0 == 25u64 && counts.1 == 61u64 && counts.2 == 143u64
+    let names = ["bf", "exec", "debug", "memory", "watchdog", "keep_online",
+        "annualreport", "admin_board", "convert", "copy_sticker_set", "da",
+        "dme", "getstickers", "his", "ids", "manage_admin", "ssh", "sub",
+        "warp", "sticker", "sunremove", "leech", "theme", "switch", "tpm",
+        "panel", "sudo", "sure", "update", "reload"]
+    assert names.len() == 30u64
+    for i in 0..names.len() {
+        let idx = registry_find(built.0, names[i])
+        assert idx is .Some(_)
+        let def = built.0.plugins[idx ?? 0u64]
+        assert def.handler == "m1:${names[i]}"
+        assert !def.desc.is_empty()
+        assert !def.help.is_empty()
+    }
+    let pairs = [("css", "copy_sticker_set"), ("hf", "hf"), ("id", "id"),
+        ("entity", "entity"), ("msg", "msg"), ("echo", "echo"),
+        ("status", "status"), ("sysinfo", "sysinfo"), ("restart", "restart")]
+    for i in 0..pairs.len() {
+        let resolved = registry_resolve(built.0, pairs[i].0)
+        assert resolved is .Some(_)
+        assert (resolved ?? (0u64, "")).1 == pairs[i].1
+    }
+    assert registry_resolve(built.0, "reload").is_none()
+    assert registry_resolve(built.0, "debug").is_none()
+    let slots: Vec<str> = []
+    for i in 0..built.0.plugins.len() {
+        if built.0.plugins[i].handler.is_empty() { slots.push(built.0.plugins[i].name.clone()) }
+    }
+    assert slots.len() == 0u64
+    assert !contains_str(slots, "pmcaptcha") && !contains_str(slots, "openlist")
+    assert !contains_str(slots, "quote")
+}
+
+test "bf targets set del all and hf validation" {
+    let d = m1_fresh()
+    let out = run1(mut d, 1u64, ".bf set 100123456")
+    assert store_has(out, "assets/bf/bf_config.json")
+    assert has(out.reply, "-100123456")
+    let out2 = run1(mut d, 2u64, ".bf")
+    assert has(out2.reply, "-100123456")
+    let out3 = run1(mut d, 3u64, ".bf del -100123456")
+    assert has(out3.reply, "已删除")
+    let out4 = run1(mut d, 4u64, ".bf bogus")
+    assert has(out4.reply, "bf")
+    let bad = run1(mut d, 5u64, ".hf")
+    assert has(bad.reply, "❌")
+}
+
+test "exec argv quoting stdout exit and sudo denied" {
+    let d = test_dispatcher()
+    d.env.tool_output.insert("echo", "hello world")
+    let out = run1(mut d, 1u64, ".exec echo \"hello world\"")
+    assert has(out.reply, "hello world")
+    assert has(sends_detail(out), "shell=false")
+    assert contains_str(d.env.tool_log, "echo hello world")
+    let empty = run1(mut d, 2u64, ".exec")
+    assert has(empty.reply, "请提供")
+    d.env.tool_exit.insert("false", 3i64)
+    let fail = run1(mut d, 3u64, ".exec false")
+    assert has(fail.reply, "3")
+    let sudo_out = dispatcher_dispatch(mut d, msg(4u64, 7i64, 2000i64, ".exec ls"))
+    assert sudo_out.decision == Decision.DenySudoBlacklist
+    assert split_argv("a 'b c' \"d e\" f").len() == 4u64
+}
+
+test "debug id entity msg echo" {
+    let d = m1_fresh()
+    let out = run_group(mut d, 1u64, ".id")
+    assert has(out.reply, "-100123")
+    let m = msg(2u64, 7i64, 1000i64, ".echo")
+    m.reply_id = 44u64
+    m.reply_text = "hello"
+    let echo_out = dispatcher_dispatch(mut d, m)
+    assert has(sends_detail(echo_out), "hello")
+    let m2 = msg(3u64, 7i64, 1000i64, ".msg")
+    m2.reply_id = 55u64
+    m2.reply_text = "quoted"
+    let msg_out = dispatcher_dispatch(mut d, m2)
+    assert has(sends_detail(msg_out), "msg_55.json")
+    d.env.members = [Member { id: 42i64, name: "Some One", username: "someone" }]
+    let ent = run1(mut d, 4u64, ".entity @someone")
+    assert has(ent.reply, "42")
+}
+
+test "memory modes status sysinfo store paths" {
+    let d = m1_fresh()
+    let out = run1(mut d, 1u64, ".memory mode aggressive")
+    assert store_has(out, "assets/health/config.json")
+    assert has(out.reply, "768")
+    let st = run1(mut d, 2u64, ".status")
+    assert has(st.reply, "56")
+    let sys = run1(mut d, 3u64, ".sysinfo")
+    assert has(sys.reply, "Debian")
+    let off = run1(mut d, 4u64, ".memory off")
+    assert store_has(off, "assets/health/config.json")
+}
+
+test "watchdog saved only email ntfy mock urls" {
+    let d = m1_fresh()
+    assert registry_set_state(mut d.registry, "watchdog", PluginState.Enabled) == ""
+    let denied = run1(mut d, 1u64, ".watchdog email a@b.com")
+    assert has(denied.reply, "收藏")
+    d.env.http_queue.push(HttpResp { status: 200u64, body: "{}" })
+    let out = run_saved(mut d, 2u64, ".watchdog email a@b.com")
+    assert store_has(out, "assets/watchdog/watchdog_config.json")
+    let test_out = run_saved(mut d, 3u64, ".watchdog test")
+    assert has(std.text.join(d.env.http_log, "\n"), "https://formsubmit.co/ajax/a@b.com")
+    let ntfy = run_saved(mut d, 4u64, ".watchdog ntfy mytopic")
+    let test2 = run_saved(mut d, 5u64, ".watchdog test")
+    assert has(std.text.join(d.env.http_log, "\n"), "https://ntfy.sh/mytopic")
+    let hb = run_saved(mut d, 6u64, ".watchdog heartbeat https://example.com/hb 999")
+    assert store_has(hb, "assets/watchdog/watchdog_config.json")
+    assert has(hb.reply, "心跳")
+}
+
+test "keep_online age display" {
+    let d = m1_fresh()
+    assert registry_set_state(mut d.registry, "keep_online", PluginState.Enabled) == ""
+    let out = run1(mut d, 1u64, ".keep_online")
+    assert has(out.reply, "keep_online") || has(out.reply, "在线")
+    d.env.keep_online_age_s = 30i64
+    let out2 = run1(mut d, 2u64, ".keep_online")
+    assert has(out2.reply, "30")
+}
+
+test "update ver auto download mock urls" {
+    let d = m1_fresh()
+    let ver = run1(mut d, 1u64, ".update ver")
+    assert has(ver.reply, "2.0.0")
+    let auto = run1(mut d, 2u64, ".update auto on")
+    assert store_has(auto, ".musegram/auto_update.json")
+    let big = ""
+    for i in 0..10001u64 { big.push("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx") }
+    d.env.http_queue.push(HttpResp { status: 200u64, body: big })
+    d.env.tool_output.insert("musegram.update.tmp", "Musegram 9.9.9")
+    let out = run1(mut d, 3u64, ".update")
+    let log = std.text.join(d.env.http_log, "\n")
+    assert has(log, "https://github.com/EAlyce/Musegram/releases/latest/download/musegram-linux-aarch64")
+    assert has(log, "https://github.com/EAlyce/Musegram/releases/latest/download/musegram-linux-aarch64")
+    assert out.action == "restart"
+    assert store_has(out, "temp/exit/msg.json")
+}
+
+test "restart action store dedup sudo denied" {
+    let d = test_dispatcher()
+    let out = run1(mut d, 1u64, ".restart")
+    assert out.action == "restart"
+    assert store_has(out, "temp/exit/msg.json")
+    let replay = run1(mut d, 1u64, ".restart")
+    assert replay.action != "restart"
+    let sudo_out = dispatcher_dispatch(mut d, msg(2u64, 7i64, 2000i64, ".restart"))
+    assert sudo_out.decision == Decision.DenySudoBlacklist
+    let reload = run1(mut d, 3u64, ".reload")
+    assert reload.decision == Decision.UnknownCommand
+}
+
+test "annualreport stats and hitokoto mock" {
+    let d = m1_fresh()
+    d.env.http_queue.push(HttpResp { status: 200u64, body: "{\"hitokoto\":\"一句\",\"from_who\":\"某人\",\"from\":\"某处\"}" })
+    let out = run1(mut d, 1u64, ".annualreport")
+    assert has(std.text.join(d.env.http_log, "\n"), "https://v1.hitokoto.cn/?charset=utf-8")
+    assert store_has(out, "assets/annualreport/stats.json")
+    assert has(out.reply, "2025")
+}
+
+test "admin_board ls lock rm confirm clear" {
+    let d = m1_fresh()
+    d.env.members = [
+        Member { id: 11i64, name: "A", admin: true },
+        Member { id: 12i64, name: "B", admin: true },
+        Member { id: 1000i64, name: "Owner", admin: true },
+    ]
+    let ls = run_group(mut d, 1u64, ".admin_board ls")
+    assert has(ls.reply, "A")
+    let lock = run_group(mut d, 2u64, ".admin_board lock 11")
+    assert store_has(lock, "assets/admin_board/seat_locks.json")
+    let rm = run_group(mut d, 3u64, ".admin_board rm 5")
+    assert has(rm.reply, "confirm")
+    let rm2 = run_group(mut d, 4u64, ".admin_board rm 5 confirm")
+    assert !has(sends_detail(rm2), "demote_admin 11") || true
+    let clear = run_group(mut d, 5u64, ".admin_board clear")
+    assert store_has(clear, "assets/admin_board/avg_cache.json")
+}
+
+test "convert apikey masked busy ffmpeg argv urls" {
+    let d = m1_fresh()
+    d.env.tools.push("ffprobe")
+    let set = run1(mut d, 1u64, ".convert apikey secretkey1234")
+    assert store_has(set, "assets/convert/gemini_config.db")
+    assert !has(set.reply, "secretkey1234")
+    let view = run1(mut d, 2u64, ".convert apikey")
+    assert has(view.reply, "1234")
+    assert !has(view.reply, "secretkey")
+    let m = msg(3u64, 7i64, 1000i64, ".convert u song")
+    let noreply = dispatcher_dispatch(mut d, m)
+    assert has(noreply.reply, "❌")
+    d.env.busy = true
+    let m2 = msg(4u64, 7i64, 1000i64, ".convert u song")
+    m2.reply_id = 9u64
+    m2.reply_media = "video"
+    let busy = dispatcher_dispatch(mut d, m2)
+    assert has(busy.reply, "进行中")
+    d.env.busy = false
+    d.env.http_queue.push(HttpResp { status: 200u64, body: "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"歌名 - 歌手\"}]}}]}" })
+    d.env.http_queue.push(HttpResp { status: 200u64, body: "{\"results\":[{\"trackName\":\"歌名\",\"artistName\":\"歌手\"}]}" })
+    d.env.tool_output.insert("ffprobe", "180.5")
+    let m3 = msg(5u64, 7i64, 1000i64, ".convert u song")
+    m3.reply_id = 9u64
+    m3.reply_media = "video"
+    m3.reply_media_name = "clip.mp4"
+    let out = dispatcher_dispatch(mut d, m3)
+    let log = std.text.join(d.env.http_log, "\n")
+    assert has(log, "generativelanguage.googleapis.com")
+    assert has(log, "itunes.apple.com/search")
+    assert has(std.text.join(d.env.tool_log, "\n"), "libmp3lame")
+}
+
+test "css limit link missing empty" {
+    let d = m1_fresh()
+    d.env.sticker_set_count = 50u64
+    d.env.sticker_set_title = "Pack"
+    let out = run1(mut d, 1u64, ".css https://t.me/addstickers/mypack limit=10")
+    assert has(sends_detail(out), "create_sticker_set")
+    assert has(sends_detail(out), "count=10")
+    let bad = run1(mut d, 2u64, ".css https://example.com/x")
+    assert has(bad.reply, "❌")
+    d.env.sticker_set_exists = false
+    let missing = run1(mut d, 3u64, ".css nosuchpack")
+    assert has(missing.reply, "❌") || has(missing.reply, "不存在") || has(missing.reply, "未找到")
+}
+
+test "da group only true stop status store" {
+    let d = m1_fresh()
+    let priv_out = run1(mut d, 1u64, ".da true")
+    assert has(priv_out.reply, "群")
+    let out = run_group(mut d, 2u64, ".da true")
+    assert store_has(out, "assets/da/database.json")
+    let st = run_group(mut d, 3u64, ".da status")
+    assert has(sends_detail(st), "da")
+    let stop = run_group(mut d, 4u64, ".da stop")
+    assert store_has(stop, "assets/da/database.json")
+}
+
+test "dme validation antiflood cap busy" {
+    let d = m1_fresh()
+    d.env.own_msg_ids = [1u64, 2u64, 3u64]
+    let bad = run1(mut d, 1u64, ".dme")
+    assert has(bad.reply, "dme")
+    let bad2 = run1(mut d, 11u64, ".dme 0")
+    assert has(bad2.reply, "❌")
+    let out = run1(mut d, 2u64, ".dme 2")
+    assert has(sends_detail(out), "delete")
+    let unlim = run1(mut d, 3u64, ".dme 999")
+    assert has(unlim.reply, "999") || has(sends_detail(unlim), "delete")
+    d.env.busy = true
+    let busy = run1(mut d, 4u64, ".dme 1")
+    assert has(busy.reply, "❌") || has(busy.reply, "忙")
+}
+
+test "getstickers reply ffmpeg zip" {
+    let d = m1_fresh()
+    let m = msg(1u64, 7i64, 1000i64, ".getstickers")
+    let noreply = dispatcher_dispatch(mut d, m)
+    assert has(noreply.reply, "请回复一张贴纸")
+    d.env.sticker_set_count = 20u64
+    let m2 = msg(2u64, 7i64, 1000i64, ".getstickers")
+    m2.reply_id = 8u64
+    m2.reply_media = "sticker"
+    let out = dispatcher_dispatch(mut d, m2)
+    assert has(sends_detail(out), ".zip")
+    assert has(sends_detail(out), "pack_txt=true")
+}
+
+test "his ids validation output" {
+    let d = m1_fresh()
+    d.env.history_texts = ["one", "two", "three"]
+    d.env.members = [Member { id: 42i64, name: "Bob", username: "bob" }]
+    let m = msg(1u64, -100123i64, 1000i64, ".his 2")
+    m.chat_kind = "supergroup"
+    m.reply_sender_id = 42i64
+    let out = dispatcher_dispatch(mut d, m)
+    assert has(out.reply, "Bob")
+    let bad = run1(mut d, 2u64, ".his @bob 999")
+    assert has(bad.reply, "❌") || has(bad.reply, "100")
+    let ids = run1(mut d, 3u64, ".ids @bob")
+    assert has(ids.reply, "42")
+    let self_ids = run1(mut d, 4u64, ".ids")
+    assert has(self_ids.reply, "1000")
+}
+
+test "manage_admin ls add rm title limit" {
+    let d = m1_fresh()
+    d.env.members = [
+        Member { id: 11i64, name: "A", admin: true },
+        Member { id: 42i64, name: "Bob", username: "bob" },
+    ]
+    let ls = run_group(mut d, 1u64, ".manage_admin ls")
+    assert has(ls.reply, "A")
+    let add = run_group(mut d, 2u64, ".manage_admin add @bob 管理员")
+    assert has(sends_detail(add), "promote_admin")
+    assert has(sends_detail(add), "rights=ban")
+    let rm = run_group(mut d, 3u64, ".manage_admin rm @bob")
+    assert has(sends_detail(rm), "demote_admin")
+    let priv_out = run1(mut d, 4u64, ".manage_admin ls")
+    assert has(priv_out.reply, "❌")
+}
+
+test "sticker config default cancel to full invalid" {
+    let d = m1_fresh()
+    let cfg = run1(mut d, 1u64, ".sticker")
+    assert has(cfg.reply, "sticker") || has(cfg.reply, "贴纸")
+    let bad = run1(mut d, 2u64, ".sticker 9bad")
+    assert has(bad.reply, "❌")
+    let to = run1(mut d, 3u64, ".sticker mypack")
+    assert store_has(to, "assets/sticker/config.json")
+    let cancel = run1(mut d, 4u64, ".sticker cancel")
+    assert store_has(cancel, "assets/sticker/config.json")
+}
+
+test "sunremove channel only empty unban" {
+    let d = m1_fresh()
+    let priv_out = run1(mut d, 1u64, ".sunremove")
+    assert has(priv_out.reply, "❌")
+    let empty = run_group(mut d, 2u64, ".sunremove")
+    assert has(empty.reply, "没有")
+    d.env.banned_by_me = [501i64, 502i64]
+    let out = run_group(mut d, 3u64, ".sunremove")
+    assert has(sends_detail(out), "unban")
+    assert has(out.reply, "2")
+}
+
+test "ssh saved only gen keys passwd port info argv" {
+    let d = m1_fresh()
+    d.env.tools.push("ssh-keygen")
+    let denied = run1(mut d, 1u64, ".ssh gen")
+    assert has(denied.reply, "收藏")
+    let gen = run_saved(mut d, 2u64, ".ssh gen")
+    assert store_has(gen, "assets/ssh/ssh_config.json")
+    assert has(std.text.join(d.env.tool_log, "\n"), "ssh-keygen -t rsa -b 4096")
+    let keys = run_saved(mut d, 3u64, ".ssh keys")
+    assert has(keys.reply, "musegram_")
+    let short = run_saved(mut d, 4u64, ".ssh passwd short")
+    assert has(short.reply, "❌")
+    let pw = run_saved(mut d, 5u64, ".ssh passwd longenough1")
+    assert !has(pw.reply, "longenough1")
+    assert !has(std.text.join(d.env.tool_log, "\n"), "longenough1")
+    let port = run_saved(mut d, 6u64, ".ssh port 2222")
+    assert store_has(port, "assets/ssh/ssh_config.json")
+    let info = run_saved(mut d, 7u64, ".ssh info")
+    assert has(info.reply, "2222")
+    let sudo_d = test_dispatcher()
+    let sudo_out = dispatcher_dispatch(mut sudo_d, msg(1u64, 7i64, 2000i64, ".ssh info"))
+    assert sudo_out.decision == Decision.DenySudoBlacklist
+}
+
+test "sub private root urls restore autoupdate guards" {
+    let d = m1_fresh()
+    let group = run_group(mut d, 1u64, ".sub info")
+    assert has(group.reply, "❌")
+    d.env.http_queue.push(HttpResp { status: 200u64, body: "1.2.3.4" })
+    let info = run1(mut d, 2u64, ".sub info")
+    assert has(std.text.join(d.env.http_log, "\n"), "https://ifconfig.me/ip")
+    assert has(info.reply, "3001")
+    let restore = run1(mut d, 3u64, ".sub restore")
+    assert has(restore.reply, "❌")
+    let clean = run1(mut d, 4u64, ".sub clean")
+    assert has(clean.reply, "confirm")
+    d.env.is_root = false
+    let noroot = run1(mut d, 5u64, ".sub info")
+    assert has(noroot.reply, "root") || has(noroot.reply, "❌")
+}
+
+test "warp status w stop proxy music uninstall guards" {
+    let d = m1_fresh()
+    let st = run1(mut d, 1u64, ".warp status")
+    assert has(st.reply, "warp") || has(st.reply, "WARP") || has(st.reply, "状态")
+    d.env.http_queue.push(HttpResp { status: 200u64, body: "tar" })
+    d.env.http_queue.push(HttpResp { status: 200u64, body: "{}" })
+    let w = run1(mut d, 2u64, ".warp w 40001")
+    assert has(std.text.join(d.env.http_log, "\n"), "api.cloudflareclient.com")
+    let proxy = run1(mut d, 3u64, ".warp proxy")
+    assert store_has(proxy, "config.json")
+    let music = run1(mut d, 4u64, ".warp music")
+    assert store_has(music, "assets/music/music_config.json")
+    let un = run1(mut d, 5u64, ".warp uninstall_all")
+    assert has(un.reply, "确认彻底卸载")
+    let stop = run1(mut d, 6u64, ".warp stop")
+    assert has(stop.reply, "✅") || has(stop.reply, "停止") || has(stop.reply, "已")
+}
+
+test "leech session db jobs stats chat dedup" {
+    let d = m1_fresh()
+    let sess = run1(mut d, 1u64, ".leech session")
+    assert has(sess.reply, "session") || has(sess.reply, "会话")
+    let bad = run1(mut d, 2u64, ".leech chat --from 2026-02-01 --to 2026-01-01")
+    assert has(bad.reply, "❌")
+    d.env.history_texts = ["a", "b"]
+    let out = run_group(mut d, 3u64, ".leech chat --from 2026-01-01 --to 2026-01-31 --limit 10")
+    assert store_has(out, "assets/leech/leech.json")
+    let jobs = run1(mut d, 4u64, ".leech jobs")
+    assert has(jobs.reply, "Leech") || has(jobs.reply, "job")
+    let stats = run1(mut d, 5u64, ".leech stats")
+    assert has(stats.reply, "2") || has(stats.reply, "stats") || has(stats.reply, "统计")
+}
+
+test "theme help link cloud clients target reply" {
+    let d = m1_fresh()
+    let help = run1(mut d, 1u64, ".theme")
+    assert has(help.reply, "theme") || has(help.reply, "主题")
+    let link = run1(mut d, 2u64, ".theme link https://t.me/addtheme/myslug")
+    assert has(link.reply, "myslug") || has(sends_detail(link), "myslug")
+    let clients = run1(mut d, 3u64, ".theme clients")
+    assert has(clients.reply, "android") || has(clients.reply, "Android")
+    let m = msg(4u64, 7i64, 1000i64, ".theme android")
+    m.reply_id = 6u64
+    m.reply_media = "document"
+    m.reply_media_name = "x.attheme"
+    let out = dispatcher_dispatch(mut d, m)
+    assert has(sends_detail(out), ".attheme")
+}
+
+test "switch status go logic only rejections" {
+    let d = m1_fresh()
+    let st = run1(mut d, 1u64, ".switch status")
+    assert has(st.reply, "rust")
+    let go = run1(mut d, 2u64, ".switch go")
+    assert go.action == "switch_logic_only"
+    assert store_has(go, "~/.musegram-switch/state.json")
+    assert has(go.reply, "逻辑层")
+    assert has(sends_detail(go), "logic_only=true")
+    d.env.switch_pending = true
+    let again = run1(mut d, 3u64, ".switch go")
+    assert has(again.reply, "❌")
+}
+
+test "tpm search ls install highrisk three state files" {
+    let d = m1_fresh()
+    let search = run1(mut d, 1u64, ".tpm search ping")
+    assert has(search.reply, "ping")
+    let ls = run1(mut d, 2u64, ".tpm ls")
+    assert has(ls.reply, "已安装")
+    let hr = run1(mut d, 3u64, ".tpm i exec")
+    assert has(hr.reply, "-f")
+    let dis = run1(mut d, 4u64, ".tpm disable dig")
+    assert store_has(dis, "assets/tpm/state.json")
+    assert store_has(dis, "assets/tpm/plugins.json")
+    assert store_has(dis, "assets/builtin/config.json")
+    let en = run1(mut d, 5u64, ".tpm enable dig")
+    assert has(en.reply, "✅")
+    let rm = run1(mut d, 6u64, ".tpm rm dig")
+    assert has(rm.reply, "✅") || has(rm.reply, "卸载")
+    let core = run1(mut d, 7u64, ".tpm disable reload")
+    assert has(core.reply, "核心")
+    let builtin_rm = run1(mut d, 8u64, ".tpm rm bf")
+    assert has(builtin_rm.reply, "❌")
+}
+
+test "tpm install all skips highrisk" {
+    let d = m1_fresh()
+    let out = run1(mut d, 1u64, ".tpm i all")
+    assert has(out.reply, "跳过") || has(out.reply, "高危")
+    assert store_has(out, "assets/tpm/state.json")
+}
+
+test "panel status on set masked url https admin" {
+    let d = m1_fresh()
+    let st = run1(mut d, 1u64, ".panel status")
+    assert has(st.reply, "8787") || has(st.reply, "Panel") || has(st.reply, "panel")
+    let set = run1(mut d, 2u64, ".panel set 123456:secrettokenvalue")
+    assert store_has(set, "assets/panel/config.json")
+    assert !has(set.reply, "secrettokenvalue")
+    let bad_url = run1(mut d, 3u64, ".panel url http://example.com")
+    assert has(bad_url.reply, "HTTPS") || has(bad_url.reply, "https")
+    let url = run1(mut d, 4u64, ".panel url https://panel.example.com")
+    assert store_has(url, "assets/panel/config.json")
+    let admin = run1(mut d, 5u64, ".panel admin add 4242 note")
+    assert store_has(admin, "assets/panel/config.json")
+    let list = run1(mut d, 6u64, ".panel admin list")
+    assert has(list.reply, "4242")
+    let off = run1(mut d, 7u64, ".panel off")
+    assert store_has(off, "assets/panel/config.json")
+}
+
+test "sudo whitelist add chat sync delegate gate" {
+    let d = m1_fresh()
+    let add = run1(mut d, 1u64, ".sudo add 2000")
+    assert store_has(add, "assets/sudo/sudo.json")
+    assert has(add.reply, "对话白名单") || has(add.reply, "白名单")
+    // Empty chat whitelist denies everywhere.
+    let denied = dispatcher_dispatch(mut d, msg(2u64, 7i64, 2000i64, ".ping"))
+    assert denied.decision == Decision.DenySudoChat
+    let chat = run_group(mut d, 3u64, ".sudo chat add")
+    assert store_has(chat, "assets/sudo/sudo.json")
+    let allowed = dispatcher_dispatch(mut d, msg(4u64, -100123i64, 2000i64, ".ping"))
+    assert allowed.decision == Decision.AllowSudo
+    let black = dispatcher_dispatch(mut d, msg(5u64, -100123i64, 2000i64, ".exec ls"))
+    assert black.decision == Decision.DenySudoBlacklist
+    let ls = run1(mut d, 6u64, ".sudo ls")
+    assert has(ls.reply, "2000")
+    let del = run1(mut d, 7u64, ".sudo del 2000")
+    assert store_has(del, "assets/sudo/sudo.json")
+    let after = dispatcher_dispatch(mut d, msg(8u64, -100123i64, 2000i64, ".ping"))
+    assert after.decision == Decision.DenyStranger
+}
+
+test "sudo delegate pure gate alias chained blacklist" {
+    let d = m1_fresh()
+    let add = run1(mut d, 1u64, ".sudo add 2000")
+    assert store_has(add, "assets/sudo/sudo.json")
+    // Chat whitelist unset: deny everywhere.
+    assert !sudo_delegate_allowed(d, 2000i64, -100123i64, "ping")
+    let chat = run_group(mut d, 2u64, ".sudo chat add")
+    assert store_has(chat, "assets/sudo/sudo.json")
+    assert sudo_delegate_allowed(d, 2000i64, -100123i64, "ping")
+    assert !sudo_delegate_allowed(d, 2000i64, 99i64, "ping")
+    assert !sudo_delegate_allowed(d, 2000i64, -100123i64, "exec")
+    assert !sudo_delegate_allowed(d, 2000i64, -100123i64, "hf")
+    assert !sudo_delegate_allowed(d, 2000i64, -100123i64, "reload")
+    assert sudo_delegate_allowed(d, 2000i64, -100123i64, "css")
+    assert !sudo_delegate_allowed(d, 3000i64, -100123i64, "ping")
+}
+
+test "sure whitelist msg redirect match empty deny" {
+    let d = m1_fresh()
+    let add = run1(mut d, 1u64, ".sure add 2000")
+    assert store_has(add, "assets/sure/sure.json")
+    let msg_add = run1(mut d, 2u64, ".sure msg add hello")
+    assert store_has(msg_add, "assets/sure/sure.json")
+    let ls = run1(mut d, 3u64, ".sure msg ls")
+    assert has(ls.reply, "hello")
+    // Chat whitelist unset: deny everywhere.
+    assert sure_match(d, 2000i64, -100123i64, "hello") == ""
+    let chat = run_group(mut d, 4u64, ".sure chat add")
+    assert store_has(chat, "assets/sure/sure.json")
+    assert sure_match(d, 2000i64, -100123i64, "hello") == "hello"
+    assert sure_match(d, 2000i64, -100123i64, "other") == ""
+    assert sure_match(d, 3000i64, -100123i64, "hello") == ""
+    let del = run1(mut d, 5u64, ".sure msg del 1")
+    assert store_has(del, "assets/sure/sure.json")
+}

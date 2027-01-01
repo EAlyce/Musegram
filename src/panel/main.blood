@@ -1,0 +1,1127 @@
+namespace panel
+
+// Panel HTTP 服务：67 路由注册、尾斜杠规范化、CORS、600MB body 上限、
+// JSON 约定 {error} / no-store、静态占位、鉴权门禁（401→403 admin→403 owner）。
+// D1：配置写回（原子落盘+0600、sessionSecret 自动生成）、admins 增删查、
+// config GET/PUT 脱敏白名单、app-token 轮换/撤销（轮换 sessionSecret 使
+// 旧会话失效）、auth/app IP 限流、fallback 隧道守卫。
+// D2：status（模拟运行时接口 + 真实 /proc 资源）、logs（文件尾部+脱敏）、
+// help 全套（catalog 86 插件）、plugins 列表。
+// D3：TPM 14 端点在 tpm.blood（三态状态文件/待编译目录/SSE 更新）。
+// D4：OpenList 18 端点在 openlist.blood（本机直连/手动 token/账密、
+// 回收站、签名链、Range、zip 打包、600MB 上传）。
+// D5：tools 13 端点在 tools.blood（owner 门禁、文件窗签名链、
+// MTProto 面模拟接口）。D6：settings 3 端点在 settings.blood
+// （16 providers + panelAdapter，Store .jsonl 写回）。
+// 前端 7,475 行原样迁入 webapp/，静态服务在 static.blood
+// （ETag/gzip/SPA fallback/app-manifest，VERSION 单一来源）。
+// 配置每请求重读（PANEL_CONFIG，默认 panel-config.json）；测试端口默认
+// 18787（PANEL_PORT 可改），不碰生产 8787。
+
+priv const MAX_BODY: u64 = 629145600u64
+priv const JSON_LIMIT: u64 = 2097152u64
+priv const VERSION: str = "2.0.0"
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1000000i64
+}
+
+priv fn config_path() -> str needs { std.sys.Env } {
+    std.sys.Env.var("PANEL_CONFIG") ?? "panel-config.json"
+}
+
+priv fn panel_root() -> str needs { std.sys.Env } {
+    std.sys.Env.var("PANEL_ROOT") ?? "."
+}
+
+priv fn rand_bytes(n: u64) -> Vec<u8> needs { std.sys.Random } {
+    let r: Option<Vec<u8>> = try std.sys.Random.bytes(n)
+    r ?? Vec.new()
+}
+
+// 原子写文本：sibling tmp（先 chmod 600 再写内容）+ rename；per-path 锁。
+priv fn save_text_atomic(path: str, text: str) -> bool
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let lock_path = "${path}.lock"
+    let lock_r: Option<std.sys.Fs.Lock> = try std.sys.Fs.lock_path(lock_path)
+    let lock = match lock_r {
+        .Some(l) => l,
+        .None => return false,
+    }
+    let ok = save_text_locked(path, text)
+    std.sys.Fs.Lock.release(move lock)
+    ok
+}
+
+priv fn save_text_locked(path: str, text: str) -> bool
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let tmp = "${path}.tmp"
+    let fd_r: Option<std.os.Fd> = try std.sys.Fs.open(tmp, std.sys.OpenHow.Truncate)
+    let fd = match fd_r {
+        .Some(f) => f,
+        .None => return false,
+    }
+    // 内容落盘前先收紧权限，避免 secret 以 0644 短暂存在
+    let cmd = std.sys.command("chmod")
+    cmd.args.push("600")
+    cmd.args.push(tmp.clone())
+    let _chmod: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let w: Option<()> = try std.sys.Fs.write_all(fd, std.bytes.of_str(text))
+    std.sys.Fs.close_quiet(move fd)
+    if w is .None { return false }
+    let r: Option<()> = try std.sys.Fs.rename(tmp, path)
+    r is .Some
+}
+
+// 保存配置并返回序列化文本（失败 .None）；规范化在 serialize_config。
+priv fn save_config(mut cfg: PanelConfig) -> Option<str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process }
+{
+    let text = serialize_config(mut cfg, now_ms())
+    if save_text_atomic(config_path(), text) { return .Some(text) }
+    .None
+}
+
+priv fn load_config() -> PanelConfig
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process }
+{
+    let text: Option<str> = try std.sys.Fs.read_text(config_path())
+    let cfg = parse_config(text ?? "")
+    // sessionSecret 缺失或过短自动生成落盘（同现行 panel_cfg；保存失败
+    // 仍用内存值，与现行忽略保存错误一致）
+    if cfg.session_secret.len() < 24u64 {
+        cfg.session_secret = hex_encode(rand_bytes(32u64))
+        cfg_set_str(mut cfg, "sessionSecret", cfg.session_secret)
+        let _ = save_config(mut cfg)
+    }
+    cfg
+}
+
+priv fn json_resp(status: u16, move body: str) -> http.Response {
+    http.Response.text(status, move body)
+        .with_content_type("application/json; charset=utf-8")
+        .with_header("Cache-Control", "no-store")
+}
+
+priv fn err_resp(status: u16, msg: str) -> http.Response {
+    json_resp(status, "{\"error\":\"${json_escape(msg)}\"}")
+}
+
+priv fn with_cors(move resp: http.Response, origin: Option<str>) -> http.Response {
+    match origin {
+        .Some(o) => resp
+            .with_header("Access-Control-Allow-Origin", o)
+            .with_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Telegram-Init-Data")
+            .with_header("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
+            .with_header("Vary", "Origin"),
+        .None => resp,
+    }
+}
+
+// body_obj 语义：空体 = {}，非对象/非法 JSON = 400（同现行）。
+priv fn body_is_obj(body: [u8]) -> bool {
+    if body.len() == 0u64 { return true }
+    let cur = std.json.Cursor.new(body)
+    let k: Option<std.json.Kind> = try cur.kind()
+    match k {
+        .Some(kind) => kind == std.json.Kind.Object,
+        .None => false,
+    }
+}
+
+priv fn body_str(body: [u8], key: str) -> str {
+    let cur = std.json.Cursor.new(body)
+    let r: Option<Option<str>> = try cur.opt_str(key)
+    match r {
+        .Some(v) => v ?? "",
+        .None => "",
+    }
+}
+
+priv fn body_i64(body: [u8], key: str) -> i64 {
+    let cur = std.json.Cursor.new(body)
+    let r: Option<Option<i64>> = try cur.opt_i64(key)
+    match r {
+        .Some(v) => v ?? 0i64,
+        .None => 0i64,
+    }
+}
+
+priv fn body_bool(body: [u8], key: str) -> bool {
+    let cur = std.json.Cursor.new(body)
+    let r: Option<Option<bool>> = try cur.opt_bool(key)
+    match r {
+        .Some(v) => v ?? false,
+        .None => false,
+    }
+}
+
+priv fn body_field_count(body: [u8]) -> u64 {
+    let walk = std.json.Cursor.new(body)
+    let n: u64 = 0u64
+    while n < 10000u64 {
+        let f: Option<Option<std.json.Field>> = try walk.next_field()
+        match f {
+            .Some(.Some(_field)) => n = n + 1u64,
+            _ => break,
+        }
+    }
+    n
+}
+
+priv fn body_raw_field(body: [u8], key: str) -> Option<str> {
+    let cur = std.json.Cursor.new(body)
+    let f: Option<Option<std.json.Cursor>> = try cur.opt_field(key)
+    match f {
+        .Some(.Some(v)) => {
+            let raw: Option<[u8]> = try v.raw()
+            match raw {
+                .Some(bytes) => {
+                    let s: Option<str> = try std.text.from_utf8_slice(bytes)
+                    s
+                },
+                .None => .None,
+            }
+        },
+        _ => .None,
+    }
+}
+
+priv fn placeholder_index() -> str {
+    "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Musegram Panel</title></head><body><p>Musegram Panel (Blood) — 前端后续批次原样迁入。</p></body></html>"
+}
+
+// fallback 守卫覆盖面（同现行）：app-token GET/POST、admins POST/DELETE、
+// settings PUT、tools/ssh/passwd；config PUT 在 handler 内特殊放行
+// {fallbackTunnelEnabled:false}；app-token DELETE 现行无守卫，保持一致。
+priv fn fallback_guarded(ep: Endpoint) -> bool {
+    if ep.pattern == "/api/app-token" && ep.method != "DELETE" { return true }
+    if ep.pattern == "/api/admins" && ep.method == "POST" { return true }
+    if ep.pattern == "/api/admins/{userId}" { return true }
+    if ep.pattern == "/api/settings/{id}" && ep.method == "PUT" { return true }
+    if ep.pattern == "/api/tools/ssh/passwd" { return true }
+    false
+}
+
+priv fn dispatch(mut req: http.Request) -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, http.Client }
+{
+    let cfg = load_config()
+    let raw_path: Option<str> = try std.text.from_utf8_slice(req.path())
+    let path = normalize_path(raw_path ?? "/")
+    let method = method_name(req.method())
+    let origin = cors_origin(req.header("Origin"), req.header("Host"))
+    if method == "OPTIONS" {
+        return with_cors(http.Response.empty(204u16), origin)
+    }
+    let body = req.body_bytes()
+    if body.len() > MAX_BODY {
+        return with_cors(err_resp(413u16, "请求体过大"), origin)
+    }
+    if !path.starts_with("/api") {
+        let resp = static_handle(panel_root(), VERSION, path,
+            req.header("Accept-Encoding") ?? "",
+            req.header("If-None-Match") ?? "")
+        return with_cors(resp, origin)
+    }
+    let found: Option<Endpoint> = .None
+    let params: Vec<str> = Vec.new()
+    let path_known = false
+    for e in endpoints() {
+        let m = match_pattern(e.pattern, path)
+        if m is .Some(p) {
+            path_known = true
+            if e.method == method && (found is .None || p.is_empty()) {
+                // 精确段优先于 {param} 段（/api/help/all 不被 {command} 吞）
+                found = .Some(Endpoint { id: e.id, method: e.method.clone(), pattern: e.pattern.clone(), auth: e.auth.clone(), batch: e.batch.clone() })
+                params = p
+            }
+        }
+    }
+    if found is .None {
+        if path.starts_with("/api") {
+            let status: u16 = if path_known { 405u16 } else { 404u16 }
+            let sess = req.bearer() ?? ""
+            let uid = match verify_session(cfg.session_secret, sess, now_ms()) {
+                .Some(s) => s.uid,
+                .None => 0i64,
+            }
+            let user_json = if uid == 0i64 { "null" } else { std.text.show(uid) }
+            let msg = "未知 API: ${method} ${path}"
+            return with_cors(json_resp(status,
+                "{\"error\":\"${json_escape(msg)}\",\"user\":${user_json}}"), origin)
+        }
+        let resp = static_handle(panel_root(), VERSION, path,
+            req.header("Accept-Encoding") ?? "",
+            req.header("If-None-Match") ?? "")
+        return with_cors(resp, origin)
+    }
+    let ep = found ?? Endpoint { id: 0u32, method: "", pattern: "", auth: "owner", batch: "" }
+    let query_raw: Option<str> = try std.text.from_utf8_slice(req.query())
+    let query = query_pairs(query_raw ?? "")
+    // OpenList preview/download：签名链或管理员 session 二选一（同现行
+    // ol_gate）；签名有效或缺 path（handler 回 400）时跳过 session 门禁。
+    let ol_bypass = (ep.pattern == "/api/openlist/preview"
+        || ep.pattern == "/api/openlist/download")
+        && ol_gate_bypass(cfg.session_secret, ep.pattern, query, now_ms())
+    let session: Option<Session> = .None
+    // tools/files/download：签名链或 owner session 二选一（同现行），
+    // 无签名且非 owner 时 handler 回 404 而非 401，故此处放行并
+    // 把可选 session 传给 handler 判定。
+    let dl_bypass = ep.pattern == "/api/tools/files/download"
+    if dl_bypass {
+        session = verify_session(cfg.session_secret,
+            req.bearer() ?? "", now_ms())
+    }
+    if ep.auth != "public" && !ol_bypass && !dl_bypass {
+        let token = req.bearer() ?? ""
+        session = verify_session(cfg.session_secret, token, now_ms())
+        if session is .None {
+            return with_cors(err_resp(401u16, "未登录或会话已过期"), origin)
+        }
+        let s = session ?? Session { uid: 0i64, username: "", first_name: "", exp: 0i64 }
+        if !is_admin(cfg, s.uid) {
+            return with_cors(err_resp(403u16, "你不是 Panel 管理员"), origin)
+        }
+        if ep.auth == "owner" && !is_owner(cfg, s.uid) {
+            return with_cors(err_resp(403u16, "仅 Owner 可执行此操作"), origin)
+        }
+    }
+    if fallback_guarded(ep) && fallback_active(cfg) {
+        return with_cors(err_resp(403u16, FALLBACK_MSG), origin)
+    }
+    if (method == "POST" || method == "PUT") && ep.pattern != "/api/openlist/upload"
+        && ep.pattern != "/api/tpm/upload/inspect"
+        && ep.pattern != "/api/tpm/upload/install"
+        && ep.pattern != "/api/tools/sub/restore"
+        && body.len() > JSON_LIMIT {
+        return with_cors(err_resp(413u16, "请求体过大"), origin)
+    }
+    let range_header = req.header("Range")
+    let has_range = range_header is .Some
+    let ol_req = OlReq {
+        range: (range_header ?? "").clone(),
+        has_range,
+        has_content_length: req.header("Content-Length") is .Some,
+    }
+    let resp = handle_endpoint(move cfg, ep, params, body, session,
+        query, req.header("X-Forwarded-For"), ol_req)
+    with_cors(resp, origin)
+}
+
+// ---- auth/app 限流状态落盘（配置文件旁 .app-fails，0600；重启不丢，
+// 比现行内存版更严，阈值/窗口一致） ----
+
+priv fn rate_file() -> str needs { std.sys.Env } {
+    "${config_path()}.app-fails"
+}
+
+priv fn rate_load() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let text: Option<str> = try std.sys.Fs.read_text(rate_file())
+    let out: Vec<str> = Vec.new()
+    for line in (text ?? "").split("\n") {
+        if !line.trim().is_empty() { out.push(line.clone()) }
+    }
+    out
+}
+
+priv fn rate_save(entries: Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let text = ""
+    for e in entries { text.push(e); text.push("\n") }
+    let _ = save_text_atomic(rate_file(), text)
+}
+
+// ---- 前缀：env MUSEGRAM_PREFIX 优先，其次 $PANEL_ROOT/.env ----
+
+priv fn current_prefixes() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let from_env = parse_prefixes(std.sys.Env.var("MUSEGRAM_PREFIX") ?? "")
+    if !from_env.is_empty() { return from_env }
+    let env_path = "${panel_root()}/.env"
+    let text: Option<str> = try std.sys.Fs.read_text(env_path)
+    for line in (text ?? "").split("\n") {
+        let t = line.trim()
+        if t.starts_with("MUSEGRAM_PREFIX=") {
+            let parsed = parse_prefixes(t[16u64..t.len()])
+            if !parsed.is_empty() { return parsed }
+        }
+    }
+    let fallback: Vec<str> = Vec.new()
+    fallback.push(".")
+    fallback
+}
+
+priv fn app_token_view(cfg: PanelConfig) -> str
+    needs { std.sys.Random }
+{
+    if cfg.app_token_secret.is_empty() {
+        return "{\"configured\":false,\"pairingToken\":null,\"publicBaseUrl\":\"${json_escape(cfg.public_base_url)}\",\"createdAt\":${cfg.app_token_created_at}}"
+    }
+    let pairing = pairing_seal(cfg.public_base_url, cfg.app_token_secret, rand_bytes(12u64)) ?? ""
+    "{\"configured\":true,\"pairingToken\":\"${pairing}\",\"publicBaseUrl\":\"${json_escape(cfg.public_base_url)}\",\"createdAt\":${cfg.app_token_created_at}}"
+}
+
+priv fn handle_endpoint(move cfg_in: PanelConfig, ep: Endpoint, params: Vec<str>, body: [u8],
+                         session: Option<Session>, query: Vec<QueryPair>,
+                         xff: Option<str>, ol_req: OlReq) -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, http.Client }
+{
+    let cfg = cfg_in
+    let now = now_ms()
+    if ep.pattern == "/api/health" {
+        let enabled = if cfg.enabled { "true" } else { "false" }
+        let rt = runtime_status()
+        let logged = if rt.logged_in { "true" } else { "false" }
+        let shadow = if rt.shadow { "true" } else { "false" }
+        let connected = if rt.mtproto_connected { "true" } else { "false" }
+        return json_resp(200u16, "{\"ok\":true,\"enabled\":${enabled},\"name\":\"${json_escape(cfg.display_name)}\",\"loggedIn\":${logged},\"shadow\":${shadow},\"mtprotoConnected\":${connected}}")
+    }
+    if ep.pattern == "/api/me" {
+        let s = session ?? Session { uid: 0i64, username: "", first_name: "", exp: 0i64 }
+        let owner = if is_owner(cfg, s.uid) { "true" } else { "false" }
+        return json_resp(200u16, "{\"id\":${s.uid},\"username\":\"${json_escape(s.username)}\",\"firstName\":\"${json_escape(s.first_name)}\",\"isOwner\":${owner},\"exp\":${s.exp}}")
+    }
+    if ep.pattern == "/api/auth/telegram" {
+        if !body_is_obj(body) { return err_resp(400u16, "JSON 解析失败") }
+        if !cfg.enabled { return err_resp(503u16, "Panel 未启用") }
+        if cfg.bot_token.is_empty() { return err_resp(503u16, "未配置 Bot Token") }
+        let init_data = body_str(body, "initData")
+        if init_data.is_empty() { return err_resp(400u16, "缺少 initData") }
+        let user = verify_init_data(cfg.bot_token, init_data, now / 1000i64)
+        if user is .None { return err_resp(401u16, "initData 校验失败") }
+        let u = user ?? InitUser { uid: 0i64, username: "", first_name: "", auth_date: 0i64 }
+        if !is_admin(cfg, u.uid) { return err_resp(403u16, "你不是 Panel 管理员") }
+        let exp = now + 12i64 * 3600i64 * 1000i64
+        let token = issue_session(cfg.session_secret, u.uid, u.username, u.first_name, exp)
+        let owner = if is_owner(cfg, u.uid) { "true" } else { "false" }
+        return json_resp(200u16, "{\"token\":\"${token}\",\"exp\":${exp},\"user\":{\"id\":${u.uid},\"username\":\"${json_escape(u.username)}\",\"firstName\":\"${json_escape(u.first_name)}\",\"isOwner\":${owner}}}")
+    }
+    if ep.pattern == "/api/auth/app" {
+        if !body_is_obj(body) { return err_resp(400u16, "JSON 解析失败") }
+        if !cfg.enabled { return err_resp(503u16, "Panel 未启用") }
+        if cfg.app_token_secret.is_empty() { return err_resp(503u16, "未生成 App Token") }
+        if cfg.owner_id == 0i64 { return err_resp(503u16, "Owner 未知（MTProto 未连接）") }
+        let ip = client_ip_key(xff)
+        let entries = rate_prune(rate_load(), now)
+        if rate_fail_count(entries, ip) >= RATE_MAX_FAILS {
+            rate_save(entries)
+            return err_resp(429u16, "失败次数过多，请稍后再试")
+        }
+        let presented = body_str(body, "token")
+        let candidate = presented.clone()
+        if presented.starts_with("mg1.") {
+            candidate = match pairing_open(presented) {
+                .Some(pair) => pair.1,
+                .None => "",
+            }
+        }
+        if candidate.is_empty()
+            || !ct_eq(std.bytes.of_str(candidate), std.bytes.of_str(cfg.app_token_secret)) {
+            entries.push("${ip}\t${now}")
+            rate_save(entries)
+            return err_resp(401u16, "App Token 无效")
+        }
+        rate_save(rate_clear_ip(entries, ip))
+        let exp = now + 30i64 * 24i64 * 3600i64 * 1000i64
+        let token = issue_session(cfg.session_secret, cfg.owner_id, "app", "Musegram App", exp)
+        return json_resp(200u16, "{\"token\":\"${token}\",\"exp\":${exp}}")
+    }
+    if ep.pattern == "/api/app-token" && ep.method == "GET" {
+        // 现行语义：未生成时 GET 自动生成并落盘
+        if cfg.app_token_secret.is_empty() {
+            cfg.app_token_secret = b64u_encode(rand_bytes(32u64))
+            cfg.app_token_created_at = now
+            cfg_set_str(mut cfg, "appTokenSecret", cfg.app_token_secret)
+            cfg_set_i64(mut cfg, "appTokenCreatedAt", now)
+            if save_config(mut cfg) is .None {
+                return err_resp(500u16, "配置保存失败")
+            }
+        }
+        return json_resp(200u16, app_token_view(cfg))
+    }
+    if ep.pattern == "/api/app-token" && ep.method == "POST" {
+        if !body_is_obj(body) { return err_resp(400u16, "JSON 解析失败") }
+        cfg.app_token_secret = b64u_encode(rand_bytes(32u64))
+        cfg.app_token_created_at = now
+        cfg.session_secret = hex_encode(rand_bytes(32u64))
+        cfg_set_str(mut cfg, "appTokenSecret", cfg.app_token_secret)
+        cfg_set_i64(mut cfg, "appTokenCreatedAt", now)
+        cfg_set_str(mut cfg, "sessionSecret", cfg.session_secret)
+        if save_config(mut cfg) is .None {
+            return err_resp(500u16, "配置保存失败")
+        }
+        return json_resp(200u16, app_token_view(cfg))
+    }
+    if ep.pattern == "/api/app-token" && ep.method == "DELETE" {
+        cfg.app_token_secret = ""
+        cfg.app_token_created_at = 0i64
+        cfg.session_secret = hex_encode(rand_bytes(32u64))
+        cfg_set_str(mut cfg, "appTokenSecret", "")
+        cfg_set_i64(mut cfg, "appTokenCreatedAt", 0i64)
+        cfg_set_str(mut cfg, "sessionSecret", cfg.session_secret)
+        if save_config(mut cfg) is .None {
+            return err_resp(500u16, "配置保存失败")
+        }
+        return json_resp(200u16, "{\"configured\":false}")
+    }
+    if ep.pattern == "/api/admins" && ep.method == "GET" {
+        return json_resp(200u16,
+            "{\"ownerId\":${cfg.owner_id},\"admins\":${admins_raw(cfg)}}")
+    }
+    if ep.pattern == "/api/admins" && ep.method == "POST" {
+        if !body_is_obj(body) { return err_resp(400u16, "JSON 解析失败") }
+        let uid = body_i64(body, "userId")
+        if uid <= 0i64 { return err_resp(400u16, "userId 须为正数") }
+        let exists = false
+        for e in cfg.admin_entries { if e.user_id == uid { exists = true } }
+        if !exists {
+            let note = body_str(body, "note")
+            let raw = "{\"userId\":${uid},\"addedAt\":${now}"
+            if !note.is_empty() {
+                raw.push(",\"note\":\"${json_escape(note)}\"")
+            }
+            raw.push("}")
+            cfg.admin_entries.push(AdminEntry {
+                user_id: uid, username: "", note, added_at: now, raw,
+            })
+            sync_admins_field(mut cfg)
+            if save_config(mut cfg) is .None {
+                return err_resp(500u16, "配置保存失败")
+            }
+        }
+        return json_resp(200u16, admins_json(cfg))
+    }
+    if ep.pattern == "/api/admins/{userId}" && ep.method == "DELETE" {
+        let parsed: Option<i64> = try std.num.parse_i64(params[0])
+        let uid = parsed ?? 0i64
+        let kept: Vec<AdminEntry> = Vec.new()
+        for e in cfg.admin_entries {
+            if e.user_id != uid {
+                kept.push(AdminEntry {
+                    user_id: e.user_id, username: e.username.clone(),
+                    note: e.note.clone(), added_at: e.added_at, raw: e.raw.clone(),
+                })
+            }
+        }
+        cfg.admin_entries = kept
+        sync_admins_field(mut cfg)
+        if save_config(mut cfg) is .None {
+            return err_resp(500u16, "配置保存失败")
+        }
+        return json_resp(200u16, admins_json(cfg))
+    }
+    if ep.pattern == "/api/config" && ep.method == "GET" {
+        return json_resp(200u16, config_view_json(cfg, true))
+    }
+    if ep.pattern == "/api/config" && ep.method == "PUT" {
+        if !body_is_obj(body) { return err_resp(400u16, "JSON 解析失败") }
+        if fallback_active(cfg) {
+            let only_off = body_field_count(body) == 1u64
+                && body_raw_field(body, "fallbackTunnelEnabled") is .Some
+                && !body_bool(body, "fallbackTunnelEnabled")
+                && body_raw_field(body, "fallbackTunnelEnabled") == .Some("false")
+            if !only_off { return err_resp(403u16, FALLBACK_MSG) }
+        }
+        for key in ["enabled", "publicBaseUrl", "bindHost", "bindPort",
+                    "displayName", "tunnelMode", "fallbackTunnelEnabled"] {
+            let raw = body_raw_field(body, key)
+            if raw is .Some(v) { cfg_set_raw(mut cfg, key, v) }
+        }
+        let bot = body_str(body, "botToken")
+        let bot_present = body_raw_field(body, "botToken") is .Some
+        if bot_present && !bot.contains("•") {
+            cfg_set_str(mut cfg, "botToken", bot)
+        }
+        let saved = save_config(mut cfg)
+        if saved is .None { return err_resp(500u16, "配置保存失败") }
+        let fresh = parse_config(saved ?? "")
+        return json_resp(200u16, config_view_json(fresh, false))
+    }
+    if ep.pattern == "/api/status" {
+        return json_resp(200u16, status_json(cfg, query))
+    }
+    if ep.pattern == "/api/logs" {
+        return json_resp(200u16, logs_json(cfg, query))
+    }
+    if ep.pattern == "/api/help" {
+        return json_resp(200u16, help_json())
+    }
+    if ep.pattern == "/api/help/all" {
+        return json_resp(200u16, help_all_json())
+    }
+    if ep.pattern == "/api/help/{command}" {
+        let command = params[0]
+        let plugins = catalog()
+        let idx = catalog_find_command(plugins, command)
+        if idx is .None { return err_resp(404u16, "命令不存在") }
+        let p = plugins[idx ?? 0u64]
+        let aliases = "["
+        let first = true
+        for c in p.commands {
+            if !c.alias.is_empty() {
+                if !first { aliases.push(",") }
+                first = false
+                aliases.push("\"${json_escape(c.alias)}\"")
+            }
+        }
+        aliases.push("]")
+        let handlers = "["
+        for i in 0..p.commands.len() {
+            if i > 0u64 { handlers.push(",") }
+            handlers.push("\"${json_escape(p.commands[i].name)}\"")
+        }
+        handlers.push("]")
+        let is_system = if p.builtin { "true" } else { "false" }
+        return json_resp(200u16,
+            "{\"command\":\"${json_escape(command)}\",\"aliases\":${aliases},\"description\":\"${json_escape(p.desc)}\",\"handlers\":${handlers},\"hasCron\":false,\"pluginName\":\"${json_escape(p.name)}\",\"isSystem\":${is_system}}")
+    }
+    if ep.pattern == "/api/help/run" {
+        if !body_is_obj(body) { return err_resp(400u16, "JSON 解析失败") }
+        let command = body_str(body, "command")
+        let args = body_str(body, "args")
+        if !valid_command_name(command) {
+            return err_resp(400u16, "命令名不合法")
+        }
+        if char_count(args) > 500u64 || args.contains("\n") {
+            return err_resp(400u16, "args 过长或含换行")
+        }
+        let plugins = catalog()
+        let idx = catalog_find_command(plugins, command)
+        if idx is .None { return err_resp(404u16, "命令不存在") }
+        let p = plugins[idx ?? 0u64]
+        if is_dangerous(command, p.help) && !body_bool(body, "confirm") {
+            return err_resp(400u16, "危险指令需要二次确认")
+        }
+        // 真分发（主进程整合）：core dispatch_effectful 两遍回放
+        // live HTTP/子进程，SendOp 排队 temp/op-queue.jsonl 由
+        // 主进程 tick 执行器真发送（影子模式假传输记录）。
+        return json_resp(200u16, run_command_real(cfg, command, args))
+    }
+    if ep.pattern == "/api/plugins" {
+        return json_resp(200u16, plugins_json())
+    }
+    if ep.batch == "D4" {
+        return openlist_handle(ep, body, query, panel_root(), cfg, ol_req, now)
+    }
+    if ep.batch == "D3" {
+        return tpm_handle(ep, params, body, query, panel_root(), VERSION, now)
+    }
+    if ep.batch == "D5" {
+        let uid = if session is .Some(s) { s.uid } else { 0i64 }
+        return tools_handle(ep, body, query, panel_root(), cfg, uid, now)
+    }
+    if ep.batch == "D6" {
+        return settings_handle(ep, params, body, panel_root(), mut cfg,
+            VERSION, now)
+    }
+    json_resp(501u16, "{\"error\":\"not_implemented\",\"endpoint\":\"${ep.method} ${ep.pattern}\",\"batch\":\"${ep.batch}\"}")
+}
+
+priv fn run_command_real(cfg: PanelConfig, command: str, args: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process,
+            http.Client }
+{
+    let built = musegram.core.build_registry()
+    let prefixes = current_prefixes()
+    let prefix = if prefixes.is_empty() { "." } else { prefixes[0].clone() }
+    let dispatcher = musegram.core.dispatcher_new(
+        musegram.core.DispatchConfig {
+            me_id: cfg.owner_id, prefix: prefix.clone(),
+        }, built.0)
+    let msg_id = (now_ms() / 1000i64).to_u64()
+    let text = if args.is_empty() {
+        "${prefix}${command}"
+    } else { "${prefix}${command} ${args}" }
+    let msg = musegram.core.Message {
+        id: msg_id, chat_id: cfg.owner_id, sender_id: cfg.owner_id,
+        text: text, chat_kind: "private",
+    }
+    let outcome = musegram.core.dispatch_effectful(mut dispatcher, msg,
+        |method: str, url: str, body: str, headers: str|
+            -> musegram.core.HttpResp {
+            musegram.core.http_live_execute(musegram.core.HttpReq {
+                method: method.clone(), url: url.clone(),
+                body: body.clone(), headers: headers.clone(),
+            })
+        },
+        |name: str, tool_args: str| -> (str, i64) {
+            musegram.core.run_tool_live(name, tool_args)
+        })
+    let _store_log = musegram.core.apply_store_actions(panel_root(),
+        outcome.store_actions)
+    // SendOp + reply edit 排队给主进程执行器
+    let queue_path = "${panel_root()}/temp/op-queue.jsonl"
+    let mk: Option<()> = try std.sys.Fs.make_dir_all(
+        "${panel_root()}/temp")
+    let _ = mk
+    let queued: u64 = 0u64
+    let lines = ""
+    if !outcome.reply.is_empty() {
+        lines.push("{\"kind\":\"edit\",\"chat_id\":${cfg.owner_id},\"msg_id\":${msg_id},\"chat_kind\":\"private\",\"text\":\"${json_escape(outcome.reply)}\",\"detail\":\"message_id=${msg_id}\"}\n")
+        queued = queued + 1u64
+    }
+    for op in outcome.sends {
+        lines.push("{\"kind\":\"${json_escape(op.kind)}\",\"chat_id\":${op.chat_id},\"msg_id\":${msg_id},\"chat_kind\":\"private\",\"text\":\"${json_escape(op.text)}\",\"detail\":\"${json_escape(op.detail)}\"}\n")
+        queued = queued + 1u64
+    }
+    if !lines.is_empty() {
+        let fd_r: Option<std.os.Fd> = try std.sys.Fs.open(
+            queue_path, std.sys.OpenHow.Append)
+        let fd = match fd_r {
+            .Some(f) => f,
+            .None => return "{\"command\":\"${json_escape(command)}\",\"text\":\"${json_escape(outcome.reply)}\",\"result\":\"\",\"messageId\":0,\"files\":[],\"simulated\":false,\"queuedOps\":0}",
+        }
+        let w: Option<()> = try std.sys.Fs.write_all(
+            fd, std.bytes.of_str(lines))
+        let _ = w
+        std.sys.Fs.close_quiet(move fd)
+    }
+    "{\"command\":\"${json_escape(command)}\",\"text\":\"${json_escape(outcome.reply)}\",\"result\":\"${json_escape(outcome.reply)}\",\"messageId\":${msg_id},\"files\":[],\"simulated\":false,\"queuedOps\":${queued},\"decision\":\"${outcome.decision}\"}"
+}
+
+// ---- help / plugins JSON（catalog 数据源，builtin 在前同现行排序） ----
+
+priv fn prefixes_json() -> str needs { std.sys.Fs, std.sys.Env } {
+    let prefs = current_prefixes()
+    let out = "["
+    for i in 0..prefs.len() {
+        if i > 0u64 { out.push(",") }
+        out.push("\"${json_escape(prefs[i])}\"")
+    }
+    out.push("]")
+    out
+}
+
+priv fn help_json() -> str needs { std.sys.Fs, std.sys.Env } {
+    let plugins = catalog()
+    let builtin = catalog_builtin_count(plugins)
+    let modules = "["
+    for i in 0..plugins.len() {
+        if i > 0u64 { modules.push(",") }
+        let cmds = "["
+        for j in 0..plugins[i].commands.len() {
+            if j > 0u64 { cmds.push(",") }
+            cmds.push("\"${json_escape(plugins[i].commands[j].name)}\"")
+        }
+        cmds.push("]")
+        modules.push("{\"name\":\"${json_escape(plugins[i].name)}\",\"commands\":${cmds}}")
+    }
+    modules.push("]")
+    "{\"version\":\"${VERSION}\",\"prefixes\":${prefixes_json()},\"commandCount\":${catalog_command_count(plugins)},\"pluginCount\":${plugins.len()},\"systemPluginCount\":${builtin},\"userPluginCount\":${plugins.len() - builtin},\"basicCommands\":[],\"modules\":${modules}}"
+}
+
+priv fn help_all_json() -> str needs { std.sys.Fs, std.sys.Env } {
+    let plugins = catalog()
+    let prefs = current_prefixes()
+    let pref = if prefs.is_empty() { "." } else { prefs[0] }
+    let groups = "["
+    for i in 0..plugins.len() {
+        if i > 0u64 { groups.push(",") }
+        let p = plugins[i]
+        let cmds = "["
+        for j in 0..p.commands.len() {
+            if j > 0u64 { cmds.push(",") }
+            let c = p.commands[j]
+            let dangerous = if is_dangerous(c.name, p.help) { "true" } else { "false" }
+            cmds.push("{\"name\":\"${json_escape(c.name)}\",\"usage\":\"${json_escape(pref)}${json_escape(c.name)}\",\"argsHint\":\"\",\"display\":\"${json_escape(pref)}${json_escape(c.name)}\",\"help\":\"${json_escape(p.help)}\",\"needsArgs\":false,\"dangerous\":${dangerous}}")
+        }
+        cmds.push("]")
+        let is_builtin = if p.builtin { "true" } else { "false" }
+        let visible = settings_visible(panel_root(), p.name)
+        let has_settings = if visible { "true" } else { "false" }
+        let settings_id = if visible {
+            "\"${json_escape(p.name)}\""
+        } else { "null" }
+        groups.push("{\"name\":\"${json_escape(p.name)}\",\"isBuiltin\":${is_builtin},\"label\":\"${json_escape(p.name)}\",\"description\":\"${json_escape(p.desc)}\",\"notes\":\"\",\"commands\":${cmds},\"hasCron\":false,\"hasSettings\":${has_settings},\"settingsId\":${settings_id}}")
+    }
+    groups.push("]")
+    "{\"version\":\"${VERSION}\",\"prefix\":\"${json_escape(pref)}\",\"groups\":${groups}}"
+}
+
+priv fn plugins_json() -> str needs { std.sys.Fs, std.sys.Env } {
+    let plugins = catalog()
+    let items = "["
+    for i in 0..plugins.len() {
+        if i > 0u64 { items.push(",") }
+        let p = plugins[i]
+        let cmds = "["
+        for j in 0..p.commands.len() {
+            if j > 0u64 { cmds.push(",") }
+            cmds.push("\"${json_escape(p.commands[j].name)}\"")
+        }
+        cmds.push("]")
+        let is_system = if p.builtin { "true" } else { "false" }
+        let has_settings = if settings_visible(panel_root(), p.name) {
+            "true"
+        } else { "false" }
+        items.push("{\"name\":\"${json_escape(p.name)}\",\"commands\":${cmds},\"description\":\"${json_escape(p.desc)}\",\"isSystem\":${is_system},\"hasSettings\":${has_settings},\"hasCron\":false}")
+    }
+    items.push("]")
+    "{\"items\":${items}}"
+}
+
+// ---- status：模拟运行时状态接口 + 真实资源 ----
+// MTProto/bot/uptime 为模拟占位（env 可注入：PANEL_MTPROTO_CONNECTED、
+// PANEL_BOT_RUNNING、PANEL_UPTIME_SEC），接真实 MTProto 后替换
+// runtime_status() 实现，响应形状不变。
+
+priv struct RuntimeStatus {
+    mtproto_connected: bool,
+    bot_running: bool,
+    uptime_sec: i64,
+    logged_in: bool = false,
+    shadow: bool = true,
+}
+
+priv fn env_flag(name: str) -> bool needs { std.sys.Env } {
+    let v = std.sys.Env.var(name) ?? ""
+    v == "1" || v == "true"
+}
+
+// 主进程每 tick 写 $PANEL_RUNTIME_FILE（默认
+// $PANEL_ROOT/temp/runtime-status.json）：真实 MTProto/bot/uptime/
+// 登录态。文件缺失时回退 env 注入（独立面板联调口径不变）。
+priv fn runtime_status() -> RuntimeStatus needs { std.sys.Env, std.sys.Fs } {
+    let path = std.sys.Env.var("PANEL_RUNTIME_FILE") ?? ""
+    let file = if path.is_empty() {
+        "${panel_root()}/temp/runtime-status.json"
+    } else { path }
+    let text: Option<str> = try std.sys.Fs.read_text(file)
+    if text is .Some(t) && !t.trim().is_empty() {
+        let cur = std.json.Cursor.new(std.bytes.of_str(t))
+        let connected = body_bool(std.bytes.of_str(t), "mtprotoConnected")
+        let bot = body_bool(std.bytes.of_str(t), "botRunning")
+        let logged = body_bool(std.bytes.of_str(t), "loggedIn")
+        let shadow = body_bool(std.bytes.of_str(t), "shadow")
+        let up = body_i64(std.bytes.of_str(t), "uptimeSec")
+        let _ = cur
+        return RuntimeStatus {
+            mtproto_connected: connected, bot_running: bot,
+            uptime_sec: up, logged_in: logged, shadow: shadow,
+        }
+    }
+    let up: Option<i64> = try std.num.parse_i64(std.sys.Env.var("PANEL_UPTIME_SEC") ?? "0")
+    RuntimeStatus {
+        mtproto_connected: env_flag("PANEL_MTPROTO_CONNECTED"),
+        bot_running: env_flag("PANEL_BOT_RUNNING"),
+        uptime_sec: up ?? 0i64,
+        logged_in: env_flag("PANEL_MTPROTO_CONNECTED"),
+        shadow: !env_flag("PANEL_MTPROTO_CONNECTED"),
+    }
+}
+
+priv fn read_text_or_empty(path: str) -> str needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    text ?? ""
+}
+
+priv fn proc_kb(text: str, key: str) -> u64 {
+    for line in text.split("\n") {
+        if line.starts_with(key) {
+            for part in line.split(" ") {
+                let t = part.trim()
+                let n: Option<u64> = try std.num.parse_u64(t)
+                if n is .Some(v) && v > 0u64 { return v }
+            }
+            // 值为 0 的行（如 VmRSS 缺失场景）继续找无意义，返回 0
+            return 0u64
+        }
+    }
+    0u64
+}
+
+priv fn pct_tenths(used: u64, total: u64) -> str {
+    if total == 0u64 { return "0" }
+    let tenths = used * 1000u64 / total
+    "${tenths / 10u64}.${tenths % 10u64}"
+}
+
+priv fn cpu_percent_tenths() -> str needs { std.sys.Fs } {
+    // /proc/stat 首行累计口径（开机至今均值）；现行版 500ms 采样，
+    // Blood 无 sleep 面，偏差见 README。
+    let text = read_text_or_empty("/proc/stat")
+    let first = text.split("\n")[0]
+    let total: u64 = 0u64
+    let idle: u64 = 0u64
+    let idx: u64 = 0u64
+    for part in first.split(" ") {
+        let t = part.trim()
+        if t.is_empty() || t == "cpu" { continue }
+        let n: Option<u64> = try std.num.parse_u64(t)
+        let v = n ?? 0u64
+        total = total + v
+        if idx == 3u64 || idx == 4u64 { idle = idle + v }
+        idx = idx + 1u64
+    }
+    if total == 0u64 { return "0" }
+    pct_tenths(total - idle, total)
+}
+
+priv fn cpu_cores() -> u64 needs { std.sys.Fs } {
+    let text = read_text_or_empty("/proc/cpuinfo")
+    let n: u64 = 0u64
+    for line in text.split("\n") {
+        if line.starts_with("processor") { n = n + 1u64 }
+    }
+    if n == 0u64 { 1u64 } else { n }
+}
+
+priv fn disk_usage(root: str) -> (u64, u64) needs { std.sys.Process } {
+    let cmd = std.sys.command("df")
+    cmd.args.push("-k")
+    cmd.args.push("-P")
+    cmd.args.push(root.clone())
+    let out_r: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let out = match out_r {
+        .Some(o) => o,
+        .None => return (0u64, 0u64),
+    }
+    let lines = out.stdout.split("\n")
+    if lines.len() < 2u64 { return (0u64, 0u64) }
+    let fields: Vec<str> = Vec.new()
+    for part in lines[1].split(" ") {
+        if !part.trim().is_empty() { fields.push(part.trim().clone()) }
+    }
+    if fields.len() < 3u64 { return (0u64, 0u64) }
+    let total_kb: Option<u64> = try std.num.parse_u64(fields[1])
+    let used_kb: Option<u64> = try std.num.parse_u64(fields[2])
+    ((total_kb ?? 0u64) * 1024u64, (used_kb ?? 0u64) * 1024u64)
+}
+
+priv fn workbench_json() -> str needs { std.sys.Fs, std.sys.Env } {
+    let path = std.sys.Env.var("PANEL_WORKBENCH_FILE")
+        ?? "${panel_root()}/assets/workbench/queue.jsonl"
+    let text = read_text_or_empty(path)
+    let last = ""
+    for line in text.split("\n") {
+        if !line.trim().is_empty() { last = line.clone() }
+    }
+    if last.is_empty() { return "[]" }
+    let cur = std.json.Cursor.new(std.bytes.of_str(last))
+    let out = "["
+    let emitted: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 10000u64 && emitted < 50u64 {
+        let elem: Option<std.json.Cursor> = try cur.index(i)
+        match elem {
+            .Some(e) => {
+                let status = cfg_field_str(e, "status")
+                if status == "pending" || status == "running" || status == "paused" {
+                    let bucket = if status == "running" { "Running" }
+                        else if status == "paused" { "Paused" } else { "Pending" }
+                    if emitted > 0u64 { out.push(",") }
+                    emitted = emitted + 1u64
+                    out.push("{\"id\":\"${json_escape(cfg_field_str(e, "id"))}\",\"lane\":\"${json_escape(cfg_field_str(e, "kind"))}\",\"label\":\"${json_escape(cfg_field_str(e, "kind"))}\",\"status\":\"${json_escape(status)}\",\"bucket\":\"${bucket}\",\"nextRunAt\":null,\"priority\":0,\"needsHuman\":false,\"error\":null}")
+                }
+                i = i + 1u64
+            },
+            .None => break,
+        }
+    }
+    out.push("]")
+    out
+}
+
+priv fn cfg_field_str(cur: std.json.Cursor, key: str) -> str {
+    let r: Option<Option<str>> = try cur.opt_str(key)
+    match r {
+        .Some(v) => v ?? "",
+        .None => "",
+    }
+}
+
+priv fn status_json(cfg: PanelConfig, query: Vec<QueryPair>) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process }
+{
+    let _manual = query_get(query, "manual") == .Some("1")
+    let rt = runtime_status()
+    let plugins = catalog()
+    let builtin = catalog_builtin_count(plugins)
+    let meminfo = read_text_or_empty("/proc/meminfo")
+    let mem_total = proc_kb(meminfo, "MemTotal:") * 1024u64
+    let mem_avail = proc_kb(meminfo, "MemAvailable:") * 1024u64
+    let mem_used = if mem_total > mem_avail { mem_total - mem_avail } else { 0u64 }
+    let self_status = read_text_or_empty("/proc/self/status")
+    let rss = proc_kb(self_status, "VmRSS:") * 1024u64
+    let pid = proc_kb(self_status, "Tgid:")
+    let disk = disk_usage(panel_root())
+    let enabled = if cfg.enabled { "true" } else { "false" }
+    let bot_configured = if cfg.bot_token.is_empty() { "false" } else { "true" }
+    let bot_running = if rt.bot_running { "true" } else { "false" }
+    let connected = if rt.mtproto_connected { "true" } else { "false" }
+    let label = if rt.mtproto_connected { "✅ 已连接" } else if rt.shadow { "未登录（影子模式）" } else { "❌ 探活失败" }
+    let menu_bound = if cfg.public_base_url.starts_with("https://") { "true" } else { "false" }
+    let tunnel_kind = if cfg.has_tunnel_kind {
+        "\"${json_escape(cfg.tunnel_kind)}\""
+    } else { "null" }
+    let fallback_enabled = if cfg.fallback_tunnel_enabled { "true" } else { "false" }
+    let out = "{"
+    out.push("\"enabled\":${enabled},\"botConfigured\":${bot_configured},\"botRunning\":${bot_running},\"httpRunning\":true")
+    out.push(",\"publicBaseUrl\":\"${json_escape(cfg.public_base_url)}\"")
+    out.push(",\"bind\":\"${json_escape(cfg.bind_host)}:${cfg.bind_port}\"")
+    out.push(",\"adminCount\":${cfg.admin_entries.len() + 1u64},\"ownerId\":${cfg.owner_id}")
+    out.push(",\"version\":\"${VERSION}\",\"pluginCount\":${plugins.len()},\"commandCount\":${catalog_command_count(plugins)},\"builtinCount\":${builtin}")
+    out.push(",\"prefixes\":${prefixes_json()},\"menuButtonBound\":${menu_bound},\"menuButtonUrl\":\"${json_escape(cfg.public_base_url)}\"")
+    out.push(",\"displayName\":\"${json_escape(cfg.display_name)}\",\"uptimeSec\":${rt.uptime_sec}")
+    out.push(",\"botUsername\":\"${json_escape(cfg.bot_username)}\"")
+    out.push(",\"mtproto\":{\"connected\":${connected},\"label\":\"${label}\"}")
+    out.push(",\"resources\":{\"cpu\":{\"percent\":${cpu_percent_tenths()},\"cores\":${cpu_cores()}}")
+    out.push(",\"memory\":{\"percent\":${pct_tenths(mem_used, mem_total)},\"used\":${mem_used},\"total\":${mem_total}}")
+    out.push(",\"disk\":{\"percent\":${pct_tenths(disk.1, disk.0)},\"used\":${disk.1},\"total\":${disk.0}}")
+    out.push(",\"process\":{\"cpuPercent\":0,\"rss\":${rss},\"heapUsed\":${rss},\"heapTotal\":${rss},\"memoryPercent\":${pct_tenths(rss, mem_total)},\"pid\":${pid},\"uptimeSec\":${rt.uptime_sec}}")
+    out.push(",\"sampledAt\":${now_ms()}}")
+    out.push(",\"workbench\":${workbench_json()},\"workbenchFloodWait\":null")
+    out.push(",\"tunnelKind\":${tunnel_kind},\"fallbackTunnelEnabled\":${fallback_enabled}}")
+    out
+}
+
+// ---- logs：文件源（musegram.log + ~/.pm2/logs/*.log）无内容时 journalctl
+// 回退，同现行；行级脱敏（secret/mg1/Bearer/bot token 形状）为本批新增。 ----
+
+priv fn log_files() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let files: Vec<str> = Vec.new()
+    let override = std.sys.Env.var("PANEL_LOG_FILE") ?? ""
+    if !override.is_empty() {
+        files.push(override)
+        return files
+    }
+    files.push("${panel_root()}/logs/musegram.log")
+    let home = std.sys.Env.var("HOME") ?? ""
+    if !home.is_empty() {
+        let dir = "${home}/.pm2/logs"
+        let entries: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+        let names: Vec<str> = Vec.new()
+        for e in entries ?? Vec.new() {
+            if e.name.ends_with(".log") { names.push(e.name.clone()) }
+        }
+        // 插入排序（条目少）
+        for i in 1u64..names.len() {
+            let j = i
+            while j > 0u64 && names[j - 1u64] > names[j] {
+                let tmp = names[j - 1u64].clone()
+                names[j - 1u64] = names[j].clone()
+                names[j] = tmp
+                j = j - 1u64
+            }
+        }
+        for n in names { files.push("${dir}/${n}") }
+    }
+    files
+}
+
+priv fn logs_json(cfg: PanelConfig, query: Vec<QueryPair>) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+{
+    let limit_parsed: Option<u64> = try std.num.parse_u64(query_get(query, "limit") ?? "")
+    let limit = limit_parsed ?? 300u64
+    if limit > 5000u64 { limit = 5000u64 }
+    let level = upper_ascii(query_get(query, "level") ?? "ALL")
+    let q = lower_ascii(query_get(query, "q") ?? "")
+    let secrets: Vec<str> = Vec.new()
+    secrets.push(cfg.bot_token.clone())
+    secrets.push(cfg.app_token_secret.clone())
+    secrets.push(cfg.session_secret.clone())
+    let levels: Vec<str> = Vec.new()
+    let texts: Vec<str> = Vec.new()
+    let used_file = ""
+    let files = log_files()
+    let file_has_content = false
+    for f in files {
+        let st: Option<std.sys.Stat> = try std.sys.Fs.stat(f)
+        if st is .Some(s) && s.len > 0u64 { file_has_content = true }
+    }
+    if !file_has_content {
+        let unit = std.sys.Env.var("MUSEGRAM_JOURNAL_UNIT") ?? "musegram"
+        let n = if limit > 300u64 { limit } else { 300u64 }
+        let cmd = std.sys.command("journalctl")
+        cmd.args.push("-u")
+        cmd.args.push(unit.clone())
+        cmd.args.push("-n")
+        cmd.args.push(std.text.show(n))
+        cmd.args.push("--no-pager")
+        cmd.args.push("-o")
+        cmd.args.push("short-iso")
+        let out_r: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+        if out_r is .Some(out) && !out.stdout.trim().is_empty() {
+            used_file = "journal:${unit}"
+            for line in out.stdout.split("\n") {
+                if line.is_empty() { continue }
+                levels.push(log_level_of(line))
+                texts.push(redact_log_line(line, secrets))
+            }
+        }
+    }
+    for f in files {
+        let text: Option<str> = try std.sys.Fs.read_text(f)
+        if text is .Some(t) {
+            used_file = f.clone()
+            for line in t.split("\n") {
+                if line.is_empty() { continue }
+                levels.push(log_level_of(line))
+                texts.push(redact_log_line(line, secrets))
+            }
+        }
+    }
+    let counts = "{\"ALL\":${texts.len()}"
+    for lv in ["DEBUG", "INFO", "WARN", "ERROR"] {
+        let n: u64 = 0u64
+        for l in levels { if l == lv { n = n + 1u64 } }
+        counts.push(",\"${lv}\":${n}")
+    }
+    counts.push("}")
+    // 过滤后取尾部 limit 条（保持时序）
+    let matched: Vec<u64> = Vec.new()
+    for i in 0..texts.len() {
+        if level != "ALL" && levels[i] != level { continue }
+        if !q.is_empty() && !lower_ascii(texts[i]).contains(q) { continue }
+        matched.push(i)
+    }
+    let start = if matched.len() > limit { matched.len() - limit } else { 0u64 }
+    let lines = "["
+    for n in start..matched.len() {
+        if n > start { lines.push(",") }
+        let i = matched[n]
+        lines.push("{\"level\":\"${levels[i]}\",\"text\":\"${json_escape(texts[i])}\"}")
+    }
+    lines.push("]")
+    "{\"file\":\"${json_escape(used_file)}\",\"lines\":${lines},\"counts\":${counts}}"
+}
+
+pub layer PanelApp: http.App
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, http.Client }
+{
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        register_routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        dispatch(mut req)
+    }
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host } {
+        let port_s = std.sys.Env.var("PANEL_PORT") ?? "18787"
+        let parsed_port: Option<u64> = try std.num.parse_u64(port_s)
+        let port: u64 = parsed_port ?? 18787u64
+        let listener: std.os.Fd = http.listen(port.to_u16())?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let watcher = std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int])?
+        defer { std.sys.Signals.close(move watcher) ?? () }
+        std.sys.Stdio.write_out("panel listening ${port_s}\n")?
+        provide { tls.awslc.Sys, tls.awslc.Live } {
+        provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
+        provide { PanelApp } {
+            http.serve_on_signals(listener, watcher,
+                http.ServeOptions {
+                    drain_ms: 500,
+                    config: http.Config { max_body: MAX_BODY },
+                },
+                |_ms: u64| -> http.TickAction { http.TickAction.Continue })?
+        }
+        }
+        }
+        std.sys.Stdio.write_out("panel drained graceful-exit\n")?
+    }
+}

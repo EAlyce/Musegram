@@ -1,0 +1,965 @@
+namespace musegram.core
+
+// L/XL batch handlers, group C: keyword, lottery, mode, music,
+// music_bot, name, openlist. Secrets (music cookie/api_key,
+// openlist password) are stored via Store actions and never echoed.
+
+pub fn run_l1_c_handler(mut d: Dispatcher, def: PluginDef, command: str, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let name = def.name.clone()
+    if name == "keyword" { return h_keyword(mut d, parsed, msg, decision, move hooks) }
+    if name == "lottery" { return h_lottery(mut d, parsed, msg, decision, move hooks) }
+    if name == "mode" { return h_mode(mut d, parsed, msg, decision, move hooks) }
+    if name == "music" { return h_music(mut d, parsed, msg, decision, move hooks) }
+    if name == "music_bot" { return h_music_bot(mut d, command, parsed, msg, decision, move hooks) }
+    if name == "name" { return h_name(mut d, parsed, msg, decision, move hooks) }
+    if name == "openlist" { return h_openlist(mut d, parsed, msg, decision, move hooks) }
+    run_l1_xl_handler(mut d, def, command, parsed, msg, decision, move hooks)
+}
+
+// --- keyword ---
+
+fn kw_tasks(d: Dispatcher, chat_id: i64) -> Vec<Obj> {
+    let cfg = cfg_obj(d, "assets/keyword/keyword.json")
+    let chats = obj_child(cfg, "chats")
+    let chat = obj_child(chats, "$chat_id")
+    let own = obj_arr_obj(chat, "tasks")
+    if !own.is_empty() { return own }
+    // alias inheritance: this chat reuses another chat's tasks.
+    let alias = obj_get_i64(chat, "alias", 0i64)
+    if alias != 0i64 {
+        let other = obj_child(chats, "$alias")
+        return obj_arr_obj(other, "tasks")
+    }
+    own
+}
+
+fn kw_save(mut d: Dispatcher, chat_id: i64, tasks: Vec<Obj>, mut actions: Vec<str>) {
+    let cfg = cfg_obj(d, "assets/keyword/keyword.json")
+    let chats = obj_child(cfg, "chats")
+    let chat = obj_child(chats, "$chat_id")
+    obj_set(mut chat, "tasks", v_arr_obj(tasks))
+    obj_set_child(mut chats, "$chat_id", chat)
+    obj_set_child(mut cfg, "chats", chats)
+    cfg_save(mut d, "assets/keyword/keyword.json", cfg, mut actions)
+}
+
+fn h_keyword(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let actions: Vec<str> = []
+    let sends: Vec<SendOp> = []
+    let sub = sub_of(parsed)
+    if sub.is_empty() || sub == "help" || sub == "h" {
+        return l1_out(decision, help_of(d, "keyword"), move hooks)
+    }
+    if sub == "list" {
+        let tasks = kw_tasks(d, msg.chat_id)
+        let lines: Vec<str> = ["🔑 <b>keyword 任务（${tasks.len()}）</b>"]
+        for i in 0..tasks.len() {
+            let t = tasks[i]
+            lines.push("${i + 1u64}. <code>${esc_html(obj_get_str(t, "keyword", ""))}</code> [${obj_get_str(t, "match", "include")}] → ${esc_html(trunc_ellipsis(obj_get_str(t, "reply", ""), 40u64))}")
+        }
+        if tasks.is_empty() { lines.push("（无）") }
+        return l1_out(decision, std.text.join(lines, "\n"), move hooks)
+    }
+    if sub == "rm" {
+        let tasks = kw_tasks(d, msg.chat_id)
+        let drop: Vec<u64> = []
+        let parts = arg_at(parsed, 1u64).split(",")
+        for i in 0..parts.len() {
+            let n = parse_u64(parts[i].trim())
+            if n is .Some(v) { drop.push(v) }
+        }
+        if drop.is_empty() {
+            return l1_out(decision, "❌ 用法：<code>.keyword rm 1,2,3</code>", move hooks)
+        }
+        let kept: Vec<Obj> = []
+        for i in 0..tasks.len() {
+            let gone = false
+            for j in 0..drop.len() {
+                if drop[j] == i + 1u64 { gone = true }
+            }
+            if !gone { kept.push(tasks[i].clone()) }
+        }
+        kw_save(mut d, msg.chat_id, kept, mut actions)
+        return l1_full(decision, "✅ 已删除 ${tasks.len() - kept.len()} 个 keyword 任务", sends, actions, "", move hooks)
+    }
+    if sub == "alias" {
+        let cfg = cfg_obj(d, "assets/keyword/keyword.json")
+        let chats = obj_child(cfg, "chats")
+        let chat = obj_child(chats, "${msg.chat_id}")
+        let v = arg_at(parsed, 1u64)
+        if v == "rm" {
+            obj_set(mut chat, "alias", v_i64(0i64))
+            obj_set_child(mut chats, "${msg.chat_id}", chat)
+            obj_set_child(mut cfg, "chats", chats)
+            cfg_save(mut d, "assets/keyword/keyword.json", cfg, mut actions)
+            return l1_full(decision, "✅ 已取消 keyword 继承", sends, actions, "", move hooks)
+        }
+        let target = parse_i64(v)
+        if target is .None {
+            return l1_out(decision, "❌ 用法：<code>.keyword alias [chat_id|rm]</code>", move hooks)
+        }
+        obj_set(mut chat, "alias", v_i64(target ?? 0i64))
+        obj_set_child(mut chats, "${msg.chat_id}", chat)
+        obj_set_child(mut cfg, "chats", chats)
+        cfg_save(mut d, "assets/keyword/keyword.json", cfg, mut actions)
+        return l1_full(decision, "✅ 本群 keyword 已继承群 <code>${target ?? 0i64}</code>", sends, actions, "", move hooks)
+    }
+    // Add task: sections separated by a line containing only +++.
+    let sections: Vec<str> = []
+    let cur: Vec<str> = []
+    let lines = parsed.arg_text.lines()
+    for i in 0..lines.len() {
+        if lines[i].trim() == "+++" {
+            sections.push(std.text.join(cur, "\n"))
+            cur = []
+        } else {
+            cur.push(lines[i].clone())
+        }
+    }
+    sections.push(std.text.join(cur, "\n"))
+    if sections.len() < 2u64 || sections[0].trim().is_empty() {
+        return l1_out(decision, "❌ 添加任务需用 +++ 分隔关键词与回复\n\n${help_of(d, "keyword")}", move hooks)
+    }
+    let task = obj_empty()
+    obj_set(mut task, "keyword", v_str(sections[0].trim()))
+    obj_set(mut task, "reply", v_str(sections[1].trim()))
+    let opts = if sections.len() > 2u64 { lower_ascii(sections[2].trim()) } else { "" }
+    let match_mode = if opts.contains("exact") { "exact" } else if opts.contains("regexp") { "regexp" } else { "include" }
+    obj_set(mut task, "match", v_str(match_mode))
+    obj_set(mut task, "case_sensitive", v_bool(opts.contains("case")))
+    obj_set(mut task, "ignore_forward", v_bool(opts.contains("ignore_forward")))
+    let actions_text = if sections.len() > 3u64 { lower_ascii(sections[3].trim()) } else { "" }
+    obj_set(mut task, "delete", v_bool(actions_text.contains("delete")))
+    obj_set(mut task, "ban_seconds", v_i64(kw_seconds_after(actions_text, "ban")))
+    obj_set(mut task, "restrict_seconds", v_i64(kw_seconds_after(actions_text, "restrict")))
+    obj_set(mut task, "reply_delete_seconds", v_i64(if sections.len() > 4u64 { parse_i64(sections[4].trim()) ?? 0i64 } else { 0i64 }))
+    obj_set(mut task, "source_delete_seconds", v_i64(if sections.len() > 5u64 { parse_i64(sections[5].trim()) ?? 0i64 } else { 0i64 }))
+    let tasks = kw_tasks(d, msg.chat_id)
+    tasks.push(task)
+    kw_save(mut d, msg.chat_id, tasks, mut actions)
+    l1_full(decision, "✅ keyword 任务已添加（共 ${tasks.len()} 个）：<code>${esc_html(sections[0].trim())}</code> [$match_mode]", sends, actions, "", move hooks)
+}
+
+fn kw_seconds_after(text: str, key: str) -> i64 {
+    let pos = find_sub(text, key)
+    if pos < 0i64 { return 0i64 }
+    let rest = text[pos.to_u64() + key.len()..text.len()].trim()
+    let digits = ""
+    for i in 0..rest.len() {
+        let c = rest.byte(i)
+        if c < 48u8 || c > 57u8 { break }
+        digits.push(rest[i..i + 1u64])
+    }
+    parse_i64(digits) ?? 0i64
+}
+
+// Pure match decision for on_message. Regexp mode is approximated
+// by substring here; the effectful layer compiles the real regex
+// (invalid patterns never match, matching production behavior).
+pub fn keyword_matches(task: Obj, text: str, forwarded: bool) -> bool {
+    if forwarded && obj_get_bool(task, "ignore_forward", false) { return false }
+    let kw = obj_get_str(task, "keyword", "")
+    if kw.is_empty() { return false }
+    let mode = obj_get_str(task, "match", "include")
+    if obj_get_bool(task, "case_sensitive", false) {
+        if mode == "exact" { return text.trim() == kw }
+        return text.contains(kw)
+    }
+    let hay = lower_ascii(text)
+    let needle = lower_ascii(kw)
+    if mode == "exact" { return hay.trim() == needle }
+    hay.contains(needle)
+}
+
+pub fn keyword_render(reply: str, mention: str, code_id: i64, code_name: str, delay_delete: i64) -> str {
+    let out = reply.clone()
+    out = replace_first(out, "$$mention", mention)
+    out = replace_first(out, "$$code_id", "<code>$code_id</code>")
+    out = replace_first(out, "$$code_name", "<code>${esc_html(code_name)}</code>")
+    out = replace_first(out, "$$delay_delete", "$delay_delete")
+    out
+}
+
+pub fn replace_first(s: str, needle: str, replacement: str) -> str {
+    let pos = find_sub(s, needle)
+    if pos < 0i64 { return s.clone() }
+    let at = pos.to_u64()
+    "${s[0..at]}$replacement${s[at + needle.len()..s.len()]}"
+}
+
+// --- lottery ---
+
+fn lottery_cfg(d: Dispatcher) -> Obj {
+    cfg_obj(d, "assets/lottery/lottery.json")
+}
+
+fn h_lottery(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let actions: Vec<str> = []
+    let sends: Vec<SendOp> = []
+    let sub = sub_of(parsed)
+    let path = "assets/lottery/lottery.json"
+    let cfg = lottery_cfg(d)
+    let chats = obj_child(cfg, "chats")
+    let chat = obj_child(chats, "${msg.chat_id}")
+    if sub.is_empty() || sub == "help" {
+        return l1_out(decision, help_of(d, "lottery"), move hooks)
+    }
+    if sub == "create" {
+        if !is_group(msg) {
+            return l1_out(decision, "❌ 抽奖请在群组内创建", move hooks)
+        }
+        let title = arg_at(parsed, 1u64)
+        let keyword = arg_at(parsed, 2u64)
+        let cap = parse_i64(arg_at(parsed, 3u64))
+        let winners = parse_i64(arg_at(parsed, 4u64))
+        if title.is_empty() || keyword.is_empty() || cap is .None || winners is .None
+            || (cap ?? 0i64) < 1i64 || (winners ?? 0i64) < 1i64 || (winners ?? 0i64) > (cap ?? 0i64) {
+            return l1_out(decision, "❌ 用法：<code>.lottery create &lt;标题&gt; &lt;关键词&gt; &lt;人数上限&gt; &lt;中奖人数&gt; [奖品库] [notify] [avatar] [username] [channel=@频道]</code>", move hooks)
+        }
+        if obj_get_bool(chat, "active", false) {
+            return l1_out(decision, "❌ 本群已有进行中的抽奖（.lottery delete 取消）", move hooks)
+        }
+        let opts = args_from(parsed, 5u64)
+        obj_set(mut chat, "active", v_bool(true))
+        obj_set(mut chat, "title", v_str(title))
+        obj_set(mut chat, "keyword", v_str(keyword))
+        obj_set(mut chat, "cap", v_i64(cap ?? 0i64))
+        obj_set(mut chat, "winner_count", v_i64(winners ?? 0i64))
+        obj_set(mut chat, "creator", v_i64(d.cfg.me_id))
+        obj_set(mut chat, "participants", v_arr_i64([]))
+        obj_set(mut chat, "notify", v_bool(contains_str(opts, "notify")))
+        obj_set(mut chat, "avatar", v_bool(contains_str(opts, "avatar")))
+        obj_set(mut chat, "username", v_bool(contains_str(opts, "username")))
+        for i in 0..opts.len() {
+            if opts[i].starts_with("channel=") {
+                obj_set(mut chat, "channel", v_str(opts[i][8u64..opts[i].len()].clone()))
+            } else if opts[i] != "notify" && opts[i] != "avatar" && opts[i] != "username" {
+                obj_set(mut chat, "prize_pool", v_str(opts[i]))
+            }
+        }
+        obj_set_child(mut chats, "${msg.chat_id}", chat)
+        obj_set_child(mut cfg, "chats", chats)
+        cfg_save(mut d, path, cfg, mut actions)
+        sends.push(op("send", msg.chat_id, "🎰 <b>${esc_html(title)}</b>\n发送「${esc_html(keyword)}」参与抽奖（上限 ${cap ?? 0i64} 人，中奖 ${winners ?? 0i64} 人）", "lottery announce"))
+        return l1_full(decision, "✅ 抽奖已创建：${esc_html(title)}", sends, actions, "", move hooks)
+    }
+    if sub == "status" || sub == "list" {
+        if !obj_get_bool(chat, "active", false) {
+            return l1_out(decision, "📭 本群无进行中的抽奖", move hooks)
+        }
+        let parts = obj_arr_i64(chat, "participants")
+        let lines: Vec<str> = ["🎰 <b>${esc_html(obj_get_str(chat, "title", ""))}</b> 参与 ${parts.len()}/${obj_get_i64(chat, "cap", 0i64)}，中奖 ${obj_get_i64(chat, "winner_count", 0i64)} 人"]
+        if sub == "list" {
+            for i in 0..parts.len() {
+                lines.push("${i + 1u64}. ${esc_html(member_name(d, parts[i]))} (<code>${parts[i]}</code>)")
+            }
+        }
+        return l1_out(decision, std.text.join(lines, "\n"), move hooks)
+    }
+    if sub == "draw" {
+        if !obj_get_bool(chat, "active", false) {
+            return l1_out(decision, "❌ 本群无进行中的抽奖", move hooks)
+        }
+        let parts = obj_arr_i64(chat, "participants")
+        let want = obj_get_i64(chat, "winner_count", 1i64).to_u64()
+        let winners = lottery_draw(parts, want, d.env.rand_seed)
+        obj_set(mut chat, "active", v_bool(false))
+        obj_set(mut chat, "winners", v_arr_i64(winners))
+        obj_set_child(mut chats, "${msg.chat_id}", chat)
+        obj_set_child(mut cfg, "chats", chats)
+        cfg_save(mut d, path, cfg, mut actions)
+        let names: Vec<str> = []
+        for i in 0..winners.len() {
+            names.push("${esc_html(member_name(d, winners[i]))} (<code>${winners[i]}</code>)")
+        }
+        sends.push(op("send", msg.chat_id, "🎉 <b>${esc_html(obj_get_str(chat, "title", ""))}</b> 开奖：\n${std.text.join(names, "\n")}", "lottery winners"))
+        return l1_full(decision, "✅ 已开奖，中奖 ${winners.len()} 人", sends, actions, "", move hooks)
+    }
+    if sub == "delete" {
+        obj_set(mut chat, "active", v_bool(false))
+        obj_set_child(mut chats, "${msg.chat_id}", chat)
+        obj_set_child(mut cfg, "chats", chats)
+        cfg_save(mut d, path, cfg, mut actions)
+        return l1_full(decision, "✅ 抽奖已取消", sends, actions, "", move hooks)
+    }
+    if sub == "winners" {
+        let winners = obj_arr_i64(chat, "winners")
+        if winners.is_empty() {
+            return l1_out(decision, "📭 暂无中奖记录", move hooks)
+        }
+        let claimed = obj_arr_i64(chat, "claimed")
+        let lines: Vec<str> = ["🎉 <b>最近一期中奖名单</b>"]
+        for i in 0..winners.len() {
+            let mark = if contains_i64(claimed, winners[i]) { " ✅已发放" } else { "" }
+            lines.push("${esc_html(member_name(d, winners[i]))} (<code>${winners[i]}</code>)$mark")
+        }
+        return l1_out(decision, std.text.join(lines, "\n"), move hooks)
+    }
+    if sub == "claim" {
+        let target = target_id(d, parsed, msg, 1u64)
+        let winners = obj_arr_i64(chat, "winners")
+        if target == 0i64 || !contains_i64(winners, target) {
+            return l1_out(decision, "❌ 该用户不在中奖名单", move hooks)
+        }
+        let claimed = ids_with(obj_arr_i64(chat, "claimed"), target)
+        obj_set(mut chat, "claimed", v_arr_i64(claimed))
+        obj_set_child(mut chats, "${msg.chat_id}", chat)
+        obj_set_child(mut cfg, "chats", chats)
+        cfg_save(mut d, path, cfg, mut actions)
+        return l1_full(decision, "✅ 已标记发放：${esc_html(member_name(d, target))}", sends, actions, "", move hooks)
+    }
+    if sub == "expire" {
+        let winners = obj_arr_i64(chat, "winners")
+        let claimed = obj_arr_i64(chat, "claimed")
+        let pending = ids_without(winners, claimed)
+        return l1_out(decision, "🎰 过期未领奖品：${pending.len()} 份", move hooks)
+    }
+    if sub == "prize" {
+        if msg.chat_kind != "private" {
+            return l1_out(decision, "❌ 奖品库请在私聊管理", move hooks)
+        }
+        let action = arg_at(parsed, 1u64)
+        let pools = obj_child(cfg, "prize_pools")
+        if action == "create" {
+            let pool_name = arg_at(parsed, 2u64)
+            if pool_name.is_empty() {
+                return l1_out(decision, "❌ 用法：<code>.lottery prize create [库名]</code>", move hooks)
+            }
+            if !obj_has(pools, pool_name) {
+                obj_set(mut pools, pool_name, v_arr_obj([]))
+            }
+            obj_set_child(mut cfg, "prize_pools", pools)
+            cfg_save(mut d, path, cfg, mut actions)
+            return l1_full(decision, "✅ 奖品库已创建：${esc_html(pool_name)}", sends, actions, "", move hooks)
+        }
+        if action == "add" {
+            let pool_name = arg_at(parsed, 2u64)
+            let prize = arg_at(parsed, 3u64).trim()
+            let stock = parse_i64(arg_at(parsed, 4u64))
+            if pool_name.is_empty() || prize.is_empty() || stock is .None || (stock ?? 0i64) < 1i64 {
+                return l1_out(decision, "❌ 用法：<code>.lottery prize add &lt;库&gt; \"&lt;奖品&gt;\" &lt;库存&gt;</code>", move hooks)
+            }
+            let items = obj_arr_obj(pools, pool_name)
+            let item = obj_empty()
+            obj_set(mut item, "name", v_str(prize))
+            obj_set(mut item, "stock", v_i64(stock ?? 0i64))
+            items.push(item)
+            obj_set(mut pools, pool_name, v_arr_obj(items))
+            obj_set_child(mut cfg, "prize_pools", pools)
+            cfg_save(mut d, path, cfg, mut actions)
+            return l1_full(decision, "✅ 已加入奖品库 ${esc_html(pool_name)}：${esc_html(prize)} × ${stock ?? 0i64}", sends, actions, "", move hooks)
+        }
+        if action == "list" {
+            let pool_name = arg_at(parsed, 2u64)
+            if pool_name.is_empty() {
+                let lines: Vec<str> = ["🎰 <b>奖品库（${pools.order.len()}）</b>"]
+                for i in 0..pools.order.len() { lines.push("• ${esc_html(pools.order[i])}") }
+                return l1_out(decision, std.text.join(lines, "\n"), move hooks)
+            }
+            let items = obj_arr_obj(pools, pool_name)
+            let lines: Vec<str> = ["🎰 <b>${esc_html(pool_name)}</b>（${items.len()} 种）"]
+            for i in 0..items.len() {
+                lines.push("• ${esc_html(obj_get_str(items[i], "name", ""))} × ${obj_get_i64(items[i], "stock", 0i64)}")
+            }
+            return l1_out(decision, std.text.join(lines, "\n"), move hooks)
+        }
+        if action == "clear" {
+            let pool_name = arg_at(parsed, 2u64)
+            if pool_name == "all" && arg_at(parsed, 3u64) == "confirm" {
+                obj_set_child(mut cfg, "prize_pools", obj_empty())
+                cfg_save(mut d, path, cfg, mut actions)
+                return l1_full(decision, "✅ 全部奖品库已清空", sends, actions, "", move hooks)
+            }
+            if pool_name.is_empty() {
+                return l1_out(decision, "❌ 用法：<code>.lottery prize clear &lt;库|all confirm&gt;</code>", move hooks)
+            }
+            let _ = obj_remove(mut pools, pool_name)
+            obj_set_child(mut cfg, "prize_pools", pools)
+            cfg_save(mut d, path, cfg, mut actions)
+            return l1_full(decision, "✅ 奖品库已清空：${esc_html(pool_name)}", sends, actions, "", move hooks)
+        }
+        return l1_out(decision, help_of(d, "lottery"), move hooks)
+    }
+    if sub == "init" {
+        if arg_at(parsed, 1u64) != "confirm" {
+            return l1_out(decision, "❌ 清空历史需确认：<code>.lottery init confirm</code>", move hooks)
+        }
+        cfg_save(mut d, path, obj_empty(), mut actions)
+        return l1_full(decision, "✅ 历史中奖记录已清空", sends, actions, "", move hooks)
+    }
+    l1_out(decision, "❌ 未知子命令：${esc_html(sub)}\n\n${help_of(d, "lottery")}", move hooks)
+}
+
+// Fisher-Yates draw without replacement, seeded for tests.
+pub fn lottery_draw(participants: Vec<i64>, want: u64, seed: u64) -> Vec<i64> {
+    let pool = participants.clone()
+    let s = seed
+    let i = pool.len()
+    while i > 1u64 {
+        i = i - 1u64
+        s = rand_next(s)
+        let j = s % (i + 1u64)
+        let tmp = pool[i]
+        pool[i] = pool[j]
+        pool[j] = tmp
+    }
+    let out: Vec<i64> = []
+    for k in 0..pool.len() {
+        if out.len() >= want { break }
+        out.push(pool[k])
+    }
+    out
+}
+
+// Pure participation check: exact keyword, not full, not joined.
+pub fn lottery_can_join(active: bool, keyword: str, text: str, participants: Vec<i64>, cap: i64, user_id: i64) -> bool {
+    active && text.trim() == keyword && !contains_i64(participants, user_id)
+        && participants.len().to_i64() < cap
+}
+
+// --- mode ---
+
+pub fn mode_valid(m: str) -> bool {
+    contains_str(["off", "del", "bold", "italic", "underline", "mask", "all"], m)
+}
+
+pub fn mode_format(m: str, text: str) -> str {
+    if m == "del" { return "<s>${esc_html(text)}</s>" }
+    if m == "bold" { return "<b>${esc_html(text)}</b>" }
+    if m == "italic" { return "<i>${esc_html(text)}</i>" }
+    if m == "underline" { return "<u>${esc_html(text)}</u>" }
+    if m == "mask" { return "<tg-spoiler>${esc_html(text)}</tg-spoiler>" }
+    if m == "all" { return "<b><i><u><s><tg-spoiler>${esc_html(text)}</tg-spoiler></s></u></i></b>" }
+    text.clone()
+}
+
+fn h_mode(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let actions: Vec<str> = []
+    let sends: Vec<SendOp> = []
+    let sub = sub_of(parsed)
+    let path = "assets/mode/config.json"
+    let cfg = cfg_obj(d, path)
+    let chats = obj_child(cfg, "chats")
+    if sub.is_empty() {
+        let current = obj_get_str(chats, "${msg.chat_id}", obj_get_str(cfg, "global", "off"))
+        return l1_out(decision, "✏️ 本群 mode：$current（全局 ${obj_get_str(cfg, "global", "off")}）", move hooks)
+    }
+    if sub == "help" {
+        return l1_out(decision, help_of(d, "mode"), move hooks)
+    }
+    if sub == "global" {
+        let m = arg_at(parsed, 1u64)
+        if m.is_empty() {
+            return l1_out(decision, "✏️ 全局 mode：${obj_get_str(cfg, "global", "off")}", move hooks)
+        }
+        if !mode_valid(m) {
+            return l1_out(decision, "❌ 模式须为 off/del/bold/italic/underline/mask/all", move hooks)
+        }
+        obj_set(mut cfg, "global", v_str(m))
+        cfg_save(mut d, path, cfg, mut actions)
+        return l1_full(decision, "✅ 全局 mode 已设置：$m", sends, actions, "", move hooks)
+    }
+    if sub == "whitelist" || sub == "blacklist" {
+        let action = arg_at(parsed, 1u64)
+        let list = obj_arr_i64(cfg, sub)
+        if action == "list" {
+            return l1_out(decision, "✏️ mode $sub：${list.len()} 个群", move hooks)
+        }
+        if action == "add" {
+            obj_set(mut cfg, sub, v_arr_i64(ids_with(list, msg.chat_id)))
+            cfg_save(mut d, path, cfg, mut actions)
+            return l1_full(decision, "✅ 本群已加入 mode $sub", sends, actions, "", move hooks)
+        }
+        if action == "remove" {
+            obj_set(mut cfg, sub, v_arr_i64(ids_without(list, [msg.chat_id])))
+            cfg_save(mut d, path, cfg, mut actions)
+            return l1_full(decision, "✅ 本群已移出 mode $sub", sends, actions, "", move hooks)
+        }
+        return l1_out(decision, "❌ 用法：<code>.mode $sub add|remove|list</code>", move hooks)
+    }
+    if mode_valid(sub) {
+        obj_set(mut chats, "${msg.chat_id}", v_str(sub))
+        obj_set_child(mut cfg, "chats", chats)
+        cfg_save(mut d, path, cfg, mut actions)
+        return l1_full(decision, "✅ 本群 mode 已设置：$sub", sends, actions, "", move hooks)
+    }
+    l1_out(decision, "❌ 未知模式：${esc_html(sub)}\n\n${help_of(d, "mode")}", move hooks)
+}
+
+// --- music ---
+
+fn h_music(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let actions: Vec<str> = []
+    let sends: Vec<SendOp> = []
+    let sub = sub_of(parsed)
+    let path = "assets/music/music_config.json"
+    let cfg = cfg_obj(d, path)
+    if sub.is_empty() || sub == "help" || sub == "h" {
+        return l1_out(decision, help_of(d, "music"), move hooks)
+    }
+    if sub == "config" {
+        let lines: Vec<str> = ["🎵 <b>music 配置</b>"]
+        let keys: Vec<str> = ["cookie", "proxy", "api_key", "base_url", "model", "quality"]
+        for i in 0..keys.len() {
+            let v = obj_get_str(cfg, keys[i], "")
+            let shown = if keys[i] == "cookie" || keys[i] == "api_key" {
+                if v.is_empty() { "未设置".clone() } else { "已设置".clone() }
+            } else if v.is_empty() { "（默认）".clone() } else { esc_html(v) }
+            lines.push("${keys[i]}：$shown")
+        }
+        return l1_out(decision, std.text.join(lines, "\n"), move hooks)
+    }
+    if sub == "set" {
+        let key = arg_at(parsed, 1u64)
+        let value = join_from(parsed, 2u64)
+        if !contains_str(["cookie", "proxy", "api_key", "base_url", "model", "quality"], key) || value.is_empty() {
+            return l1_out(decision, "❌ 用法：<code>.music set cookie|proxy|api_key|base_url|model|quality &lt;值|none&gt;</code>", move hooks)
+        }
+        if key == "proxy" && value != "none"
+            && !value.starts_with("socks5://") && !value.starts_with("socks5h://")
+            && !value.starts_with("http://") && !value.starts_with("https://") {
+            return l1_out(decision, "❌ 代理须以 socks5://、socks5h://、http:// 或 https:// 开头", move hooks)
+        }
+        if key == "base_url" && value != "none"
+            && !value.starts_with("https://") && !value.starts_with("http://localhost")
+            && !value.starts_with("http://127.0.0.1") {
+            return l1_out(decision, "❌ base_url 须为 https（或本机 http）", move hooks)
+        }
+        obj_set(mut cfg, key, v_str(if value == "none" { "" } else { value.clone() }))
+        cfg_save(mut d, path, cfg, mut actions)
+        return l1_full(decision, "✅ music $key 已${if value == "none" { "清除" } else { "设置" }}", sends, actions, "", move hooks)
+    }
+    if sub == "clear" {
+        sends.push(op("music_clear_tmp", msg.chat_id, "", "temp/music"))
+        return l1_full(decision, "✅ 已清理临时下载", sends, actions, "", move hooks)
+    }
+    if !env_has_tool(d.env, "yt-dlp") {
+        return l1_out(decision, "❌ 未找到 yt-dlp，请先在服务器安装（依赖 yt-dlp 与 ffmpeg，不自动安装）", move hooks)
+    }
+    let query = parsed.arg_text.trim().clone()
+    let is_url = query.starts_with("http://") || query.starts_with("https://")
+    let target = if is_url { query.clone() } else { "ytsearch1:$query" }
+    let out = env_tool(mut d.env, "yt-dlp", "-x --audio-format mp3 --print-json $target")
+    sends.push(op("audio", msg.chat_id, query, "yt-dlp target=$target ffmpeg_cover=500x500"))
+    if out.is_empty() {
+        return l1_full(decision, "🎵 正在搜索下载：${esc_html(query)}", sends, actions, "", move hooks)
+    }
+    let meta = jparse(out)
+    let title = jstr(meta, "title")
+    l1_full(decision, "🎵 ${esc_html(if title.is_empty() { query.clone() } else { title })}", sends, actions, "", move hooks)
+}
+
+// --- music_bot ---
+
+pub fn music_bot_route(command: str, arg: str) -> (str, str, str) {
+    // (bot, send_text, keyword)
+    let keyword = trunc_chars(arg.trim(), 200u64)
+    let clean = if keyword.starts_with("/") { keyword[1u64..keyword.len()].clone() } else { keyword.clone() }
+    if command == "mbvk" { return ("@vkmusic_bot", clean, keyword) }
+    if command == "mbym" { return ("@ttaudiobot", "$clean lyric】", keyword) }
+    if command == "netease" {
+        let id = netease_id(keyword)
+        if !id.is_empty() {
+            return ("@Music163bot", "/music $id", keyword)
+        }
+        return ("@Music163bot", "/search $clean", keyword)
+    }
+    let action = "search"
+    if command == "mbkg" { action = "kugou" }
+    else if command == "mbkw" { action = "kuwo" }
+    else if command == "mbqq" { action = "qq" }
+    else if command == "mbne" { action = "netease" }
+    else if command == "music_bot" {
+        let parts = clean.split(" ")
+        let first = if parts.is_empty() { "" } else { lower_ascii(parts[0]) }
+        if contains_str(["search", "kugou", "kuwo", "qq", "netease"], first) {
+            action = first
+            let rest = clean[first.len()..clean.len()].trim().clone()
+            return ("@music_v1bot", "/$action $rest", rest)
+        }
+        if first == "vk" {
+            let rest = clean[2u64..clean.len()].trim().clone()
+            return ("@vkmusic_bot", rest.clone(), rest)
+        }
+        if first == "ym" {
+            let rest = clean[2u64..clean.len()].trim().clone()
+            return ("@ttaudiobot", "$rest lyric】", rest)
+        }
+        return ("", "", "")
+    }
+    ("@music_v1bot", "/$action $clean", keyword)
+}
+
+pub fn netease_id(arg: str) -> str {
+    let t = arg.trim()
+    let all_digits = !t.is_empty()
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c < 48u8 || c > 57u8 { all_digits = false }
+    }
+    if all_digits { return t.clone() }
+    if t.contains("music.163.com") {
+        let pos = find_sub(t, "song?id=")
+        let start = if pos >= 0i64 { pos.to_u64() + 8u64 } else {
+            let p2 = find_sub(t, "/song/")
+            if p2 < 0i64 { return "" }
+            p2.to_u64() + 6u64
+        }
+        let digits = ""
+        let i = start
+        while i < t.len() {
+            let c = t.byte(i)
+            if c < 48u8 || c > 57u8 { break }
+            digits.push(t[i..i + 1u64])
+            i = i + 1u64
+        }
+        return digits
+    }
+    ""
+}
+
+fn h_music_bot(mut d: Dispatcher, command: str, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let sends: Vec<SendOp> = []
+    let route = music_bot_route(command, parsed.arg_text)
+    if route.0.is_empty() || route.2.trim().is_empty() {
+        return l1_out(decision, help_of(d, "music_bot"), move hooks)
+    }
+    // Relay semantics: unblock + mute the bot once, send, click the
+    // first result button (or reply "1"), forward the media back.
+    sends.push(op("send_to_bot", msg.chat_id, route.1,
+        "bot=${route.0} prepare=unblock+mute click_first_button_or_reply_1 poll_media=20"))
+    l1_full(decision, "🎧 搜索中：${esc_html(route.2)}（${route.0}）", sends, [], "", move hooks)
+}
+
+// --- name ---
+
+fn name_user_cfg(d: Dispatcher) -> Obj {
+    let cfg = cfg_obj(d, "assets/name/name.json")
+    let users = obj_child(cfg, "users")
+    obj_child(users, "${d.cfg.me_id}")
+}
+
+fn name_save(mut d: Dispatcher, user: Obj, mut actions: Vec<str>) {
+    let cfg = cfg_obj(d, "assets/name/name.json")
+    let users = obj_child(cfg, "users")
+    obj_set_child(mut users, "${d.cfg.me_id}", user)
+    obj_set_child(mut cfg, "users", users)
+    cfg_save(mut d, "assets/name/name.json", cfg, mut actions)
+}
+
+pub fn name_style_apply(style: str, text: str) -> str {
+    // Style transforms are decorative unicode mappings in
+    // production; the logic layer records the chosen style and the
+    // effectful layer renders it. Normal passes through.
+    if style == "normal" || style.is_empty() { return text.clone() }
+    text.clone()
+}
+
+fn h_name(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let actions: Vec<str> = []
+    let sends: Vec<SendOp> = []
+    let sub = sub_of(parsed)
+    let user = name_user_cfg(d)
+    if sub.is_empty() || sub == "help" || sub == "status" || sub == "config" {
+        let enabled = obj_get_bool(user, "is_enabled", false)
+        let original = obj_get_str(user, "original_name", "")
+        return l1_out(decision, "🕐 <b>name</b>：${if enabled { "已开启" } else { "已关闭" }}，模式 ${obj_get_str(user, "mode", "time")}，原始名 ${if original.is_empty() { "未保存（先 .name save）" } else { esc_html(original) }}，天气 ${if obj_get_bool(user, "weather_enabled", false) { "开" } else { "关" }} ${esc_html(obj_get_str(user, "weather_location", ""))}，文字 ${obj_arr_str(user, "texts").len()} 条", move hooks)
+    }
+    if sub == "save" {
+        obj_set(mut user, "original_name", v_str(d.env.me_name))
+        name_save(mut d, user, mut actions)
+        return l1_full(decision, "✅ 原始名已保存：${esc_html(d.env.me_name)}", sends, actions, "", move hooks)
+    }
+    if sub == "on" || sub == "off" {
+        if sub == "on" && obj_get_str(user, "original_name", "").is_empty() {
+            return l1_out(decision, "❌ 首次必须先 <code>.name save</code> 保存原始名", move hooks)
+        }
+        obj_set(mut user, "is_enabled", v_bool(sub == "on"))
+        name_save(mut d, user, mut actions)
+        sends.push(op("set_my_name", msg.chat_id, obj_get_str(user, "original_name", d.env.me_name),
+            "auto_rename=${sub}"))
+        return l1_full(decision, "✅ 自动改名已${if sub == "on" { "开启" } else { "关闭" }}", sends, actions, "", move hooks)
+    }
+    if sub == "mode" {
+        let current = obj_get_str(user, "mode", "time")
+        let next = if current == "time" { "text" } else if current == "text" { "both" } else { "time" }
+        obj_set(mut user, "mode", v_str(next))
+        name_save(mut d, user, mut actions)
+        return l1_full(decision, "✅ 改名模式已切换：$next", sends, actions, "", move hooks)
+    }
+    if sub == "update" {
+        sends.push(op("set_my_name", msg.chat_id, obj_get_str(user, "original_name", d.env.me_name),
+            "render=order:${obj_get_str(user, "order", "name,text,time,weather,emoji,timezone")} style:${obj_get_str(user, "style", "normal")}"))
+        return l1_full(decision, "✅ 名字已刷新", sends, actions, "", move hooks)
+    }
+    if sub == "reset" {
+        name_save(mut d, obj_empty(), mut actions)
+        return l1_full(decision, "✅ name 配置已重置", sends, actions, "", move hooks)
+    }
+    if sub == "tz" {
+        let v = join_from(parsed, 1u64)
+        if v.is_empty() || v == "list" {
+            return l1_out(decision, "🕐 时区：${obj_get_str(user, "timezone", "Asia/Shanghai")}（.name tz <时区|on|off|format GMT|UTC|simp|offset|custom:文本>）", move hooks)
+        }
+        if v == "on" || v == "off" {
+            obj_set(mut user, "tz_enabled", v_bool(v == "on"))
+        } else if v.starts_with("format ") {
+            obj_set(mut user, "tz_format", v_str(v[7u64..v.len()].trim()))
+        } else {
+            obj_set(mut user, "timezone", v_str(v))
+        }
+        name_save(mut d, user, mut actions)
+        return l1_full(decision, "✅ 时区设置已更新", sends, actions, "", move hooks)
+    }
+    if sub == "emoji" || sub == "time" {
+        let v = arg_at(parsed, 1u64)
+        if v != "on" && v != "off" {
+            return l1_out(decision, "❌ 用法：<code>.name $sub on|off</code>", move hooks)
+        }
+        obj_set(mut user, "${sub}_enabled", v_bool(v == "on"))
+        name_save(mut d, user, mut actions)
+        return l1_full(decision, "✅ name $sub 已${if v == "on" { "开启" } else { "关闭" }}", sends, actions, "", move hooks)
+    }
+    if sub == "text" {
+        let action = arg_at(parsed, 1u64)
+        let texts = obj_arr_str(user, "texts")
+        if action == "list" || action.is_empty() {
+            let lines: Vec<str> = ["🕐 <b>轮换文字（${texts.len()}）</b>"]
+            for i in 0..texts.len() { lines.push("${i + 1u64}. ${esc_html(texts[i])}") }
+            return l1_out(decision, std.text.join(lines, "\n"), move hooks)
+        }
+        if action == "add" {
+            let text = join_from(parsed, 2u64)
+            if text.is_empty() { return l1_out(decision, "❌ 用法：<code>.name text add &lt;文字&gt;</code>", move hooks) }
+            texts.push(text.clone())
+            obj_set(mut user, "texts", v_arr_str(texts))
+            name_save(mut d, user, mut actions)
+            return l1_full(decision, "✅ 已添加轮换文字：${esc_html(text)}", sends, actions, "", move hooks)
+        }
+        if action == "del" {
+            let n = parse_u64(arg_at(parsed, 2u64))
+            if n is .None || (n ?? 0u64) < 1u64 || (n ?? 0u64) > texts.len() {
+                return l1_out(decision, "❌ 请提供有效序号", move hooks)
+            }
+            let kept: Vec<str> = []
+            for i in 0..texts.len() {
+                if i != (n ?? 1u64) - 1u64 { kept.push(texts[i].clone()) }
+            }
+            obj_set(mut user, "texts", v_arr_str(kept))
+            name_save(mut d, user, mut actions)
+            return l1_full(decision, "✅ 已删除轮换文字 ${n ?? 0u64}", sends, actions, "", move hooks)
+        }
+        if action == "clear" {
+            if arg_at(parsed, 2u64) != "confirm" {
+                return l1_out(decision, "❌ 清空需确认：<code>.name text clear confirm</code>", move hooks)
+            }
+            obj_set(mut user, "texts", v_arr_str([]))
+            name_save(mut d, user, mut actions)
+            return l1_full(decision, "✅ 轮换文字已清空", sends, actions, "", move hooks)
+        }
+        if action == "on" || action == "off" {
+            obj_set(mut user, "text_enabled", v_bool(action == "on"))
+            name_save(mut d, user, mut actions)
+            return l1_full(decision, "✅ name text 已${if action == "on" { "开启" } else { "关闭" }}", sends, actions, "", move hooks)
+        }
+        return l1_out(decision, help_of(d, "name"), move hooks)
+    }
+    if sub == "weather" {
+        let action = arg_at(parsed, 1u64)
+        if action == "set" {
+            let loc = join_from(parsed, 2u64)
+            if loc.is_empty() {
+                return l1_out(decision, "❌ 用法：<code>.name weather set &lt;地点&gt;</code>", move hooks)
+            }
+            obj_set(mut user, "weather_location", v_str(loc))
+            obj_set(mut user, "weather_enabled", v_bool(true))
+            obj_set(mut user, "weather_cache_ts", v_i64(0i64))
+            name_save(mut d, user, mut actions)
+            return l1_full(decision, "✅ 天气地点已设置：${esc_html(loc)}", sends, actions, "", move hooks)
+        }
+        if action == "on" || action == "off" {
+            obj_set(mut user, "weather_enabled", v_bool(action == "on"))
+            name_save(mut d, user, mut actions)
+            return l1_full(decision, "✅ name weather 已${if action == "on" { "开启" } else { "关闭" }}", sends, actions, "", move hooks)
+        }
+        return l1_out(decision, "🕐 天气：${if obj_get_bool(user, "weather_enabled", false) { "开" } else { "关" }} ${esc_html(obj_get_str(user, "weather_location", ""))}", move hooks)
+    }
+    if sub == "style" {
+        let style = arg_at(parsed, 1u64)
+        if !contains_str(["normal", "italic", "double", "sans", "mono", "outline"], style) {
+            return l1_out(decision, "❌ 样式须为 normal/italic/double/sans/mono/outline", move hooks)
+        }
+        obj_set(mut user, "style", v_str(style))
+        name_save(mut d, user, mut actions)
+        return l1_full(decision, "✅ 名字样式已设置：$style", sends, actions, "", move hooks)
+    }
+    if sub == "order" {
+        let order = arg_at(parsed, 1u64)
+        let parts = order.split(",")
+        let valid: Vec<str> = ["name", "text", "time", "weather", "emoji", "timezone"]
+        for i in 0..parts.len() {
+            if !contains_str(valid, parts[i].trim()) {
+                return l1_out(decision, "❌ order 只能含 name,text,time,weather,emoji,timezone", move hooks)
+            }
+        }
+        obj_set(mut user, "order", v_str(order))
+        if order.contains("weather") {
+            obj_set(mut user, "weather_enabled", v_bool(true))
+        }
+        name_save(mut d, user, mut actions)
+        return l1_full(decision, "✅ 名字顺序已设置：${esc_html(order)}", sends, actions, "", move hooks)
+    }
+    if sub == "show" {
+        let what = arg_at(parsed, 1u64)
+        let v = arg_at(parsed, 2u64)
+        if contains_str(["time", "text", "weather"], what) && (v == "on" || v == "off") {
+            obj_set(mut user, "show_$what", v_bool(v == "on"))
+            if what == "weather" {
+                obj_set(mut user, "weather_enabled", v_bool(v == "on"))
+            }
+            name_save(mut d, user, mut actions)
+            return l1_full(decision, "✅ name show $what 已${if v == "on" { "开启" } else { "关闭" }}", sends, actions, "", move hooks)
+        }
+        if what == "reset" {
+            obj_set(mut user, "show_time", v_bool(true))
+            obj_set(mut user, "show_text", v_bool(true))
+            obj_set(mut user, "show_weather", v_bool(false))
+            name_save(mut d, user, mut actions)
+            return l1_full(decision, "✅ name show 已重置", sends, actions, "", move hooks)
+        }
+        return l1_out(decision, help_of(d, "name"), move hooks)
+    }
+    l1_out(decision, "❌ 未知子命令：${esc_html(sub)}\n\n${help_of(d, "name")}", move hooks)
+}
+
+// --- openlist ---
+
+fn h_openlist(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let actions: Vec<str> = []
+    let sends: Vec<SendOp> = []
+    let sub = sub_of(parsed)
+    let path = "assets/openlist/credentials.json"
+    let cfg = cfg_obj(d, path)
+    let port = obj_get_i64(cfg, "port", 5244i64)
+    let dir = obj_get_str(cfg, "dir", "/opt/openlist")
+    if sub.is_empty() || sub == "help" {
+        return l1_out(decision, help_of(d, "openlist"), move hooks)
+    }
+    let service_cmds: Vec<str> = ["install", "update", "uninstall", "status", "setport", "backup", "restore", "admin", "login"]
+    if contains_str(service_cmds, sub) && !is_saved(d, msg) {
+        return l1_out(decision, "❌ OpenList 服务管理只能在收藏夹执行", move hooks)
+    }
+    if sub == "status" {
+        let out = env_tool(mut d.env, "systemctl", "is-active openlist")
+        let active = out.trim() == "active"
+        return l1_out(decision, "🗂 OpenList：${if active { "运行中" } else { "未运行/未知" }}，目录 ${esc_html(dir)}，端口 $port，默认保存 ${esc_html(obj_get_str(cfg, "defaultPath", ""))}", move hooks)
+    }
+    if sub == "install" || sub == "update" {
+        let target_dir = if arg_at(parsed, 1u64).is_empty() { dir.clone() } else { arg_at(parsed, 1u64) }
+        let arch = if d.env.arch == "aarch64" { "arm64" } else if d.env.arch == "x86_64" { "amd64" } else { d.env.arch.clone() }
+        let url = "https://github.com/OpenListTeam/OpenList/releases/latest/download/openlist-linux-musl-$arch.tar.gz"
+        let _ = env_tool(mut d.env, "curl", "-fsSL -o $target_dir/openlist.tar.gz $url")
+        obj_set(mut cfg, "dir", v_str(target_dir))
+        cfg_save(mut d, path, cfg, mut actions)
+        sends.push(op("service", msg.chat_id, "openlist", "action=$sub dir=$target_dir url=$url"))
+        return l1_full(decision, "✅ OpenList $sub 已排队：${esc_html(target_dir)}（$arch）", sends, actions, "", move hooks)
+    }
+    if sub == "uninstall" {
+        if arg_at(parsed, 1u64) != "confirm" {
+            return l1_out(decision, "❌ 卸载需确认：<code>.openlist uninstall confirm</code>", move hooks)
+        }
+        sends.push(op("service", msg.chat_id, "openlist", "action=uninstall dir=$dir"))
+        return l1_full(decision, "✅ OpenList 卸载已排队", sends, actions, "", move hooks)
+    }
+    if sub == "setport" {
+        let p = valid_port(arg_at(parsed, 1u64))
+        if p is .None {
+            return l1_out(decision, "❌ 用法：<code>.openlist setport &lt;1-65535&gt;</code>", move hooks)
+        }
+        obj_set(mut cfg, "port", v_u64(p ?? 0u64))
+        cfg_save(mut d, path, cfg, mut actions)
+        sends.push(op("service", msg.chat_id, "openlist", "action=setport port=${p ?? 0u64} restart=true"))
+        return l1_full(decision, "✅ 端口已设为 ${p ?? 0u64} 并重启服务", sends, actions, "", move hooks)
+    }
+    if sub == "backup" || sub == "restore" {
+        let name = arg_at(parsed, 1u64)
+        sends.push(op("doc", msg.chat_id, "openlist-$sub", "dir=$dir name=$name"))
+        return l1_full(decision, "✅ OpenList $sub 已排队", sends, actions, "", move hooks)
+    }
+    if sub == "admin" {
+        let action = arg_at(parsed, 1u64)
+        if action == "setuser" || action == "setpass" {
+            let value = arg_at(parsed, 2u64)
+            if value.is_empty() {
+                return l1_out(decision, "❌ 用法：<code>.openlist admin setuser &lt;名&gt;|setpass &lt;密码&gt;|random</code>", move hooks)
+            }
+            obj_set(mut cfg, if action == "setuser" { "username" } else { "password" }, v_str(value))
+            cfg_save(mut d, path, cfg, mut actions)
+            sends.push(op("service", msg.chat_id, "openlist", "action=admin_$action"))
+            return l1_full(decision, "✅ OpenList 管理员${if action == "setuser" { "用户名" } else { "密码" }}已更新（不回显）", sends, actions, "", move hooks)
+        }
+        if action == "random" {
+            sends.push(op("service", msg.chat_id, "openlist", "action=admin_random"))
+            return l1_full(decision, "✅ OpenList 管理员随机密码已排队（结果只发收藏夹）", sends, actions, "", move hooks)
+        }
+        return l1_out(decision, help_of(d, "openlist"), move hooks)
+    }
+    if sub == "login" {
+        let user = arg_at(parsed, 1u64)
+        let pass = arg_at(parsed, 2u64)
+        if user.is_empty() || pass.is_empty() {
+            return l1_out(decision, "❌ 用法：<code>.openlist login &lt;用户名&gt; &lt;密码&gt;</code>", move hooks)
+        }
+        obj_set(mut cfg, "username", v_str(user))
+        obj_set(mut cfg, "password", v_str(pass))
+        cfg_save(mut d, path, cfg, mut actions)
+        let resp = env_http(mut d.env, HttpReq {
+            method: "POST",
+            url: "http://127.0.0.1:$port/api/auth/login",
+            body: "{\"username\":\"${esc_json(user)}\",\"password\":\"***\"}",
+        })
+        if resp.status >= 200u64 && resp.status < 300u64 {
+            return l1_full(decision, "✅ OpenList 登录凭据已保存并验证（127.0.0.1:$port）", sends, actions, "", move hooks)
+        }
+        return l1_full(decision, "⚠️ 凭据已保存，登录验证失败（HTTP ${resp.status}）", sends, actions, "", move hooks)
+    }
+    if sub == "save" {
+        if msg.reply_media.is_empty() {
+            return l1_out(decision, "❌ 请回复媒体消息使用 <code>.openlist save [目录]</code>", move hooks)
+        }
+        let dest = if !arg_at(parsed, 1u64).is_empty() {
+            arg_at(parsed, 1u64)
+        } else {
+            obj_get_str(cfg, "defaultPath", "/")
+        }
+        let login = env_http(mut d.env, HttpReq {
+            method: "POST",
+            url: "http://127.0.0.1:$port/api/auth/login",
+            body: "{\"username\":\"${esc_json(obj_get_str(cfg, "username", ""))}\",\"password\":\"***\"}",
+        })
+        if login.status < 200u64 || login.status >= 300u64 {
+            return l1_out(decision, "❌ OpenList 登录失败（HTTP ${login.status}），先在收藏夹 .openlist login", move hooks)
+        }
+        let put = env_http(mut d.env, HttpReq {
+            method: "PUT",
+            url: "http://127.0.0.1:$port/api/fs/put",
+            body: "dest=$dest media=${msg.reply_media} size=${msg.reply_media_size}",
+            headers: "File-Path: $dest/${msg.reply_media_name}",
+        })
+        if put.status >= 200u64 && put.status < 300u64 {
+            sends.push(op("openlist_save", msg.chat_id, dest, "media=${msg.reply_media}"))
+            return l1_full(decision, "✅ 已保存到 OpenList：${esc_html(dest)}", sends, actions, "", move hooks)
+        }
+        return l1_out(decision, "❌ 保存失败（HTTP ${put.status}）", move hooks)
+    }
+    if sub == "setdefault" {
+        let dest = arg_at(parsed, 1u64)
+        obj_set(mut cfg, "defaultPath", v_str(dest))
+        cfg_save(mut d, path, cfg, mut actions)
+        if dest.is_empty() {
+            return l1_full(decision, "✅ OpenList 默认保存目录已清除", sends, actions, "", move hooks)
+        }
+        return l1_full(decision, "✅ OpenList 默认保存目录：${esc_html(dest)}", sends, actions, "", move hooks)
+    }
+    l1_out(decision, "❌ 未知子命令：${esc_html(sub)}\n\n${help_of(d, "openlist")}", move hooks)
+}

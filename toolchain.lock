@@ -1,0 +1,7 @@
+# Pinned toolchain. Upgrading any line is its own batch: full vectors,
+# golden replay and test-account smoke must pass before the bump lands.
+blood = "0.0.30 (#a0f93d20, store vintage #0a10e4f8)"
+clang = "19 (BLOOD_CC=/usr/bin/clang-19)"
+quickjs = "2025-04-26 (sha256 2f20074c25166ef6f781f381c50d57b502cb85d470d639abccebbef7954c83bf)"
+openssl = "system libcrypto (mtproto shim, libs: crypto, z)"
+target = "linux aarch64 (vendor/quickjs/lib/libquickjs.a is built for it; rebuild with tools/build_quickjs.sh elsewhere)"

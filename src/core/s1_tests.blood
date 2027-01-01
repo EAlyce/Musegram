@@ -1,0 +1,521 @@
+namespace musegram.core
+
+// S-tier batch 1 tests: simulated messages through dispatch, mock
+// HTTP replay (no external network), tool stdout replay.
+
+fn s1_dispatcher() -> Dispatcher {
+    let built = build_registry()
+    let cfg = DispatchConfig { me_id: 1000i64 }
+    dispatcher_new(cfg, built.0)
+}
+
+fn s1_msg(id: u64, text: str) -> Message {
+    Message { id, chat_id: 7i64, sender_id: 1000i64, text: text.clone() }
+}
+
+fn s1_group_msg(id: u64, text: str) -> Message {
+    let m = s1_msg(id, text)
+    m.chat_kind = "group"
+    m
+}
+
+test "s1 catalog 24 plugins filled commands 97 aliases resolve" {
+    let built = build_registry()
+    assert built.1 == ""
+    let counts = registry_counts(built.0)
+    assert counts.0 == 25u64 && counts.1 == 61u64 && counts.2 == 143u64
+    let names = ["dig", "re", "bin", "dc", "diss", "encode", "gt", "qr",
+        "rate", "weather", "aff", "oxost", "parsehub", "listusernames",
+        "sendLog", "eat", "eatgif", "gif", "clear_sticker",
+        "audio_to_voice", "pic_to_sticker", "sticker_to_pic",
+        "atadmins", "atall"]
+    for i in 0..names.len() {
+        let idx = registry_find(built.0, names[i])
+        assert idx is .Some(_)
+        let def = built.0.plugins[idx ?? 0u64]
+        assert !def.handler.is_empty()
+        assert !def.desc.is_empty()
+        assert !def.help.is_empty()
+    }
+    // aliases / secondary commands
+    let pairs = [("cs", "clear_sticker"), ("pts", "pic_to_sticker"),
+        ("stp", "sticker_to_pic"), ("log", "sendlog"),
+        ("0x0", "0x0"), ("eat2", "eat2"), ("b64encode", "b64encode"),
+        ("urldecode", "urldecode")]
+    for i in 0..pairs.len() {
+        let resolved = registry_resolve(built.0, pairs[i].0)
+        assert resolved is .Some(_)
+        assert (resolved ?? (0u64, "")).1 == pairs[i].1
+    }
+    assert registry_resolve(built.0, "oxost").is_none()
+    assert registry_resolve(built.0, "sendLog").is_none()
+}
+
+test "encode pure logic normal boundary error" {
+    assert pct_encode("你好世界") == "%E4%BD%A0%E5%A5%BD%E4%B8%96%E7%95%8C"
+    assert pct_encode("a b!~*'()") == "a%20b!~*'()"
+    assert pct_encode("") == ""
+    assert (pct_decode("%E4%BD%A0%E5%A5%BD") ?? "") == "你好"
+    assert (pct_decode("a%20b") ?? "") == "a b"
+    assert pct_decode("%zz").is_none()
+    assert pct_decode("%1").is_none()
+    assert pct_decode("%").is_none()
+    assert pct_decode("%ff%fe").is_none()
+    assert (b64_decode_text("SGVsbG8gV29ybGQ=") ?? "") == "Hello World"
+    assert (b64_decode_text("SGVsbG8") ?? "") == "Hello"
+    assert (b64_decode_text("  SGVs bG8= ") ?? "") == "Hello"
+    assert b64_decode_text("").is_none()
+    assert b64_decode_text("A").is_none()
+    assert b64_decode_text("!!!!").is_none()
+    assert b64_decode_text("/w==").is_none()
+}
+
+test "encode dispatch reply fallback and long result doc" {
+    let d = s1_dispatcher()
+    let out = dispatcher_dispatch(mut d, s1_msg(1u64, ".b64encode Hello World"))
+    assert out.reply.contains("SGVsbG8gV29ybGQ=")
+    let out2 = dispatcher_dispatch(mut d, s1_msg(2u64, ".urldecode %E4%BD%A0%E5%A5%BD"))
+    assert out2.reply.contains("你好")
+    let out3 = dispatcher_dispatch(mut d, s1_msg(3u64, ".b64decode !!!"))
+    assert out3.reply.contains("无效的 Base64")
+    let out4 = dispatcher_dispatch(mut d, s1_msg(4u64, ".encode"))
+    assert out4.reply.contains("编码解码工具集")
+    let m = s1_msg(5u64, ".b64encode")
+    m.reply_id = 9u64
+    m.reply_text = "hi"
+    let out5 = dispatcher_dispatch(mut d, m)
+    assert out5.reply.contains("aGk=")
+    let out6 = dispatcher_dispatch(mut d, s1_msg(6u64, ".urlencode"))
+    assert out6.reply.contains("缺少文本内容")
+}
+
+test "dig sanitize domain ipv4 and short output with location" {
+    assert dig_sanitize(["example.com", "A"])
+    assert dig_sanitize(["@8.8.8.8", "example.com", "+trace"])
+    assert !dig_sanitize(["example.com;rm"])
+    assert !dig_sanitize(["-f", "zone"])
+    assert !dig_sanitize(["example.com", "AXFR"])
+    assert !dig_sanitize(["a/b.com"])
+    assert dig_domain(["@8.8.8.8", "MX", "example.com"]) == "example.com"
+    assert dig_domain(["A"]) == ""
+    assert is_ipv4("1.2.3.4")
+    assert !is_ipv4("256.1.1.1")
+    assert !is_ipv4("01.2.3.4")
+    assert !is_ipv4("example.com")
+    let d = s1_dispatcher()
+    d.env.tool_output.insert("dig", "93.184.216.34\n")
+    d.env.http_queue = [HttpResp {
+        body: "{\"country\":\"US\",\"region\":\"CA\",\"city\":\"LA\",\"asn\":15133}",
+    }]
+    let out = dispatcher_dispatch(mut d, s1_msg(1u64, ".dig example.com"))
+    assert out.reply.contains("93.184.216.34")
+    assert out.reply.contains("US-CA-LA-15133")
+    assert d.env.tool_log[0] == "dig example.com +short"
+    assert d.env.http_log[0].contains("https://api.ip.sb/geoip/93.184.216.34")
+    let bad = dispatcher_dispatch(mut d, s1_msg(2u64, ".dig example.com;id"))
+    assert bad.reply.contains("非法字符")
+    let empty = dispatcher_dispatch(mut d, s1_msg(3u64, ".dig"))
+    assert empty.reply == "❌ 未提供任何参数"
+}
+
+test "re validation and forward op" {
+    let d = s1_dispatcher()
+    let no_reply = dispatcher_dispatch(mut d, s1_msg(1u64, ".re"))
+    assert no_reply.reply == "请回复一条消息使用 re"
+    let m = s1_msg(2u64, ".re 3 2")
+    m.reply_id = 50u64
+    let out = dispatcher_dispatch(mut d, m)
+    assert out.sends.len() == 2u64
+    assert out.sends[0].kind == "forward"
+    assert out.sends[0].detail.contains("count=3")
+    assert out.sends[0].detail.contains("times=2")
+    let m2 = s1_msg(3u64, ".re 0")
+    m2.reply_id = 50u64
+    assert dispatcher_dispatch(mut d, m2).reply.contains("正整数")
+    let m3 = s1_msg(4u64, ".re 1 2 3")
+    m3.reply_id = 50u64
+    assert dispatcher_dispatch(mut d, m3).reply.contains("正整数")
+}
+
+test "bin validation and mock lookup" {
+    let d = s1_dispatcher()
+    assert dispatcher_dispatch(mut d, s1_msg(1u64, ".bin 123")).reply.contains("6-8 位数字")
+    assert dispatcher_dispatch(mut d, s1_msg(2u64, ".bin 123456 789")).reply.contains("只能查询一个")
+    d.env.http_queue = [
+        HttpResp { body: "<meta property=\"og:description\" content=\"Valid BIN number Visa issued by Test Bank in China.\">" },
+        HttpResp { body: "{\"scheme\":\"visa\",\"brand\":\"Visa Gold\",\"type\":\"credit\",\"prepaid\":false,\"country\":{\"name\":\"China\",\"currency\":\"CNY\"},\"bank\":{\"name\":\"Test Bank, Limited\"}}" },
+    ]
+    let out = dispatcher_dispatch(mut d, s1_msg(3u64, ".bin 411111"))
+    assert out.reply.contains("BIN 查询结果")
+    assert out.reply.contains("Visa")
+    assert out.reply.contains("贷记卡")
+    assert out.reply.contains("GOLD")
+    assert out.reply.contains("人民币 (CNY)")
+    assert out.reply.contains("TEST BANK LTD")
+    assert d.env.http_log[0].contains("https://bincheck.io/details/411111")
+    assert d.env.http_log[1].contains("https://lookup.binlist.net/411111")
+    d.env.http_queue = [HttpResp { body: "" }, HttpResp { status: 404u64, body: "" }]
+    assert dispatcher_dispatch(mut d, s1_msg(4u64, ".bin 411111")).reply.contains("未找到")
+    assert bin_level("Visa Infinite") == "INFINITE"
+    assert currency_zh("USD") == "美元 (USD)"
+    assert currency_zh("XXX") == "XXX"
+}
+
+test "dc reply chat and param" {
+    let d = s1_dispatcher()
+    d.env.dc_name = "Alice"
+    d.env.dc_id = 2u64
+    let m = s1_msg(1u64, ".dc")
+    m.reply_id = 9u64
+    m.reply_sender_id = 42i64
+    m.reply_sender_name = "Alice"
+    assert dispatcher_dispatch(mut d, m).reply == "📍 Alice 所在数据中心为: DC2"
+    assert dispatcher_dispatch(mut d, s1_msg(2u64, ".dc @alice")).reply.contains("DC2")
+    assert dispatcher_dispatch(mut d, s1_msg(3u64, ".dc a b")).reply.contains("最多只能指定一个")
+    d.env.dc_id = 0u64
+    d.env.dc_name = ""
+    assert dispatcher_dispatch(mut d, s1_msg(4u64, ".dc")).reply.contains("没有头像")
+}
+
+test "diss retry then success and arg error" {
+    let d = s1_dispatcher()
+    assert dispatcher_dispatch(mut d, s1_msg(1u64, ".diss x")).reply.contains("无参数")
+    d.env.http_queue = [
+        HttpResp { status: 500u64, body: "" },
+        HttpResp { body: "儒雅随和的一句" },
+    ]
+    let out = dispatcher_dispatch(mut d, s1_msg(2u64, ".diss"))
+    assert out.reply == "儒雅随和的一句"
+    assert d.env.http_log.len() == 2u64
+    assert d.env.http_log[0].contains("api.oddfar.com/yl/q.php?c=1009")
+}
+
+test "gt translate en reply help and errors" {
+    let d = s1_dispatcher()
+    assert dispatcher_dispatch(mut d, s1_msg(1u64, ".gt help")).reply.contains("使用说明")
+    assert dispatcher_dispatch(mut d, s1_msg(2u64, ".gt")).reply.contains("请提供要翻译的文本")
+    d.env.http_queue = [HttpResp { body: "[[[\"你好世界\",\"Hello world\",null,null,1]],null,\"en\"]" }]
+    let out = dispatcher_dispatch(mut d, s1_msg(3u64, ".gt Hello world"))
+    assert out.reply.contains("你好世界")
+    assert d.env.http_log[0].contains("tl=zh-CN")
+    assert d.env.http_log[0].contains("q=Hello%20world")
+    d.env.http_queue = [HttpResp { status: 429u64, body: "" }]
+    assert dispatcher_dispatch(mut d, s1_msg(4u64, ".gt en 你好")).reply.contains("请求过于频繁")
+    assert d.env.http_log[1].contains("tl=en")
+}
+
+test "qr encode decode help and missing tool" {
+    let d = s1_dispatcher()
+    let out = dispatcher_dispatch(mut d, s1_msg(1u64, ".qr hello"))
+    assert out.sends[0].kind == "photo"
+    assert d.env.tool_log[0].contains("qrencode -o qr.png -s 6 -m 2")
+    assert dispatcher_dispatch(mut d, s1_msg(2u64, ".qr")).reply.contains("二维码工具")
+    let m = s1_msg(3u64, ".qr")
+    m.reply_id = 9u64
+    m.reply_media = "photo"
+    d.env.tool_output.insert("zbarimg", "QR-Code:https://example.com\nQR-Code:https://example.com\n")
+    let decoded = dispatcher_dispatch(mut d, m)
+    assert decoded.reply.contains("解码结果（1 条）")
+    assert decoded.reply.contains("https://example.com")
+    d.env.tools = []
+    assert dispatcher_dispatch(mut d, s1_msg(4u64, ".qr hello")).reply.contains("未安装 qrencode")
+}
+
+test "rate fiat crypto alias fmt and failure" {
+    assert currency_alias("rm") == "MYR"
+    assert currency_alias("rmb") == "CNY"
+    assert currency_alias("bitcoin") == "BTC"
+    assert currency_alias("usd") == "USD"
+    assert is_fiat("CNY") && is_crypto("BTC") && !is_fiat("BTC")
+    assert fmt_price(1234.5) == "1,234.50"
+    assert fmt_price(0.123456) == "0.1235"
+    assert fmt_price(0.00001234) == "1.2340e-5"
+    let d = s1_dispatcher()
+    d.env.now_text = "2027-01-01 21:00:00"
+    let rates = "{\"rates\":{\"USD\":1,\"CNY\":7.2,\"EUR\":0.9,\"GBP\":0.8,\"JPY\":150,\"HKD\":7.8,\"AUD\":1.5,\"CAD\":1.4,\"CHF\":0.88,\"NZD\":1.6,\"SGD\":1.34,\"SEK\":10.5}}"
+    d.env.http_queue = [HttpResp { body: rates }]
+    let out = dispatcher_dispatch(mut d, s1_msg(1u64, ".rate 100 USD CNY"))
+    assert out.reply.contains("720.00 CNY")
+    assert d.env.http_log[0].contains("https://open.er-api.com/v6/latest/USD")
+    d.env.http_queue = [HttpResp { body: "{\"price\":\"100000.00\"}" }]
+    let btc = dispatcher_dispatch(mut d, s1_msg(2u64, ".rate BTC"))
+    assert btc.reply.contains("100,000.00 USD")
+    assert d.env.http_log[1].contains("api.binance.com/api/v3/ticker/price?symbol=BTCUSDT")
+    assert dispatcher_dispatch(mut d, s1_msg(3u64, ".rate")).reply.contains("汇率查询")
+    assert dispatcher_dispatch(mut d, s1_msg(4u64, ".rate USD CNY EUR")).reply.contains("参数错误")
+}
+
+test "weather mock geocode forecast warnings city map" {
+    assert city_map("柳州") == "Liuzhou"
+    assert city_map("Paris") == "Paris"
+    assert weather_desc(0i64).1 == "晴"
+    assert weather_desc(95i64).1 == "雷暴"
+    assert wind_dir(0.0) == "北"
+    assert wind_dir(90.0) == "东"
+    assert wind_dir(180.0) == "南"
+    let d = s1_dispatcher()
+    assert dispatcher_dispatch(mut d, s1_msg(1u64, ".weather")).reply.contains("请提供地点")
+    d.env.http_queue = [
+        HttpResp { body: "{\"results\":[{\"name\":\"柳州\",\"country\":\"中国\",\"admin1\":\"广西\",\"latitude\":24.33,\"longitude\":109.43}]}" },
+        HttpResp { body: "{\"current\":{\"temperature_2m\":36.5,\"apparent_temperature\":38.0,\"relative_humidity_2m\":60,\"precipitation\":0,\"rain\":0,\"snowfall\":0,\"weather_code\":0,\"cloud_cover\":10,\"pressure_msl\":1005,\"wind_speed_10m\":5,\"wind_direction_10m\":90,\"wind_gusts_10m\":12},\"daily\":{\"temperature_2m_max\":[37],\"temperature_2m_min\":[28],\"sunrise\":[\"2027-01-01T07:20\"],\"sunset\":[\"2027-01-01T18:10\"]}}" },
+    ]
+    let out = dispatcher_dispatch(mut d, s1_msg(2u64, ".weather 柳州"))
+    assert out.reply.contains("柳州 天气")
+    assert out.reply.contains("36.5°C")
+    assert out.reply.contains("高温预警")
+    assert out.reply.contains("日出 07:20")
+    assert d.env.http_log[0].contains("geocoding-api.open-meteo.com")
+    assert d.env.http_log[0].contains("name=Liuzhou")
+    assert d.env.http_log[1].contains("api.open-meteo.com/v1/forecast")
+    d.env.http_queue = [HttpResp { body: "{\"results\":[]}" }]
+    assert dispatcher_dispatch(mut d, s1_msg(3u64, ".weather Nowhere")).reply.contains("未找到地点")
+}
+
+test "aff save list send remove bounds" {
+    let d = s1_dispatcher()
+    assert dispatcher_dispatch(mut d, s1_msg(1u64, ".aff")).reply.contains("还没有保存")
+    let m = s1_msg(2u64, ".aff save")
+    m.reply_id = 9u64
+    m.reply_text = "常用语一 https://example.com"
+    assert dispatcher_dispatch(mut d, m).reply.contains("已保存为第 1 条")
+    let m2 = s1_msg(3u64, ".aff save")
+    m2.reply_id = 10u64
+    m2.reply_text = "第二条"
+    assert dispatcher_dispatch(mut d, m2).reply.contains("已保存为第 2 条")
+    assert dispatcher_dispatch(mut d, s1_msg(4u64, ".aff")).reply.contains("共 2 条")
+    let sent = dispatcher_dispatch(mut d, s1_msg(5u64, ".aff 2"))
+    assert sent.reply == "第二条"
+    assert dispatcher_dispatch(mut d, s1_msg(6u64, ".aff list")).reply.contains("常用语列表")
+    assert dispatcher_dispatch(mut d, s1_msg(7u64, ".aff remove 1")).reply.contains("剩余 1 条")
+    assert dispatcher_dispatch(mut d, s1_msg(8u64, ".aff 9")).reply.contains("序号不正确")
+    assert dispatcher_dispatch(mut d, s1_msg(9u64, ".aff bogus")).reply.contains("aff 常用语")
+}
+
+test "oxost validation and mock upload" {
+    let d = s1_dispatcher()
+    assert dispatcher_dispatch(mut d, s1_msg(1u64, ".0x0 help")).reply.contains("上传文件到 0x0.st")
+    assert dispatcher_dispatch(mut d, s1_msg(2u64, ".0x0 expires=0")).reply.contains("1-8760")
+    assert dispatcher_dispatch(mut d, s1_msg(3u64, ".0x0 bogus")).reply.contains("未知参数")
+    assert dispatcher_dispatch(mut d, s1_msg(4u64, ".0x0")).reply.contains("请回复要上传")
+    let m = s1_msg(5u64, ".0x0 expires=24 secret")
+    m.reply_id = 9u64
+    m.reply_media = "photo"
+    d.env.http_queue = [HttpResp { body: "https://0x0.st/abc123.jpg\n" }]
+    let out = dispatcher_dispatch(mut d, m)
+    assert out.reply.contains("上传成功")
+    assert d.env.http_log[0] == "POST https://0x0.st"
+    let big = s1_msg(6u64, ".0x0")
+    big.reply_id = 9u64
+    big.reply_media = "doc"
+    big.reply_media_size = 101u64 * 1024u64 * 1024u64
+    assert dispatcher_dispatch(mut d, big).reply.contains("超过 100MB")
+}
+
+test "parsehub link extraction busy and dispatch op" {
+    let links = extract_links("看 www.example.com/a。 和 https://x.com/b) 重复 https://x.com/b")
+    assert links.len() == 2u64
+    assert links[0] == "https://www.example.com/a"
+    assert links[1] == "https://x.com/b"
+    assert parsehub_is_progress("解 析 中...")
+    assert !parsehub_is_progress("解析完成")
+    let d = s1_dispatcher()
+    assert dispatcher_dispatch(mut d, s1_msg(1u64, ".parsehub")).reply.contains("parsehub")
+    let out = dispatcher_dispatch(mut d, s1_msg(2u64, ".parsehub https://example.com/v"))
+    assert out.sends[0].kind == "send_to_bot"
+    assert out.sends[0].text == "https://example.com/v"
+    d.env.parsehub_busy = true
+    d.env.parsehub_busy_secs = 12u64
+    assert dispatcher_dispatch(mut d, s1_msg(3u64, ".parsehub https://example.com/v")).reply.contains("已有解析任务")
+}
+
+test "listusernames grouping and empty" {
+    let d = s1_dispatcher()
+    assert dispatcher_dispatch(mut d, s1_msg(1u64, ".listusernames")).reply.contains("没有管理中")
+    d.env.admined = [
+        AdminedChat { title: "频道一", username: "chan1", id: 111i64, broadcast: true },
+        AdminedChat { title: "群组一", username: "", id: 222i64, broadcast: false },
+    ]
+    let out = dispatcher_dispatch(mut d, s1_msg(2u64, ".listusernames"))
+    assert out.reply.contains("频道（1）")
+    assert out.reply.contains("@chan1")
+    assert out.reply.contains("群组（1）")
+    assert out.reply.contains("共 2 个")
+}
+
+test "sendlog set clean send unknown" {
+    let d = s1_dispatcher()
+    assert dispatcher_dispatch(mut d, s1_msg(1u64, ".sendlog")).reply.contains("没有找到日志文件")
+    assert dispatcher_dispatch(mut d, s1_msg(2u64, ".sendlog set")).reply.contains("用法")
+    assert dispatcher_dispatch(mut d, s1_msg(3u64, ".log set @me")).reply.contains("目标已更新")
+    assert d.env.sendlog_target == "@me"
+    assert dispatcher_dispatch(mut d, s1_msg(4u64, ".sendlog bogus")).reply.contains("未知子命令")
+    d.env.log_files = ["musegram.log"]
+    let out = dispatcher_dispatch(mut d, s1_msg(5u64, ".sendlog"))
+    assert out.reply == "✅ 日志已发送"
+    assert out.sends[0].kind == "doc"
+    assert dispatcher_dispatch(mut d, s1_msg(6u64, ".sendlog clean")).reply.contains("已清理 1 个")
+    assert dispatcher_dispatch(mut d, s1_msg(7u64, ".sendlog clean")).reply.contains("没有找到可清理")
+}
+
+test "eat list set generate eat2 validation" {
+    let d = s1_dispatcher()
+    let cfg = "{\"resources\":{\"wave\":{\"name\":\"挥手\",\"url\":\"wave.png\"}}}"
+    d.env.http_queue = [HttpResp { body: cfg.clone() }]
+    let out = dispatcher_dispatch(mut d, s1_msg(1u64, ".eat"))
+    assert out.reply.contains("wave - 挥手")
+    assert d.env.http_log[0].contains("raw.githubusercontent.com/MusegramOrg/Musegram-Plugins")
+    assert dispatcher_dispatch(mut d, s1_msg(2u64, ".eat set https://evil.example.com/x/config.json")).reply.contains("不允许的资源域名")
+    let m = s1_msg(3u64, ".eat wave")
+    m.reply_id = 9u64
+    m.reply_sender_id = 42i64
+    let gen = dispatcher_dispatch(mut d, m)
+    assert gen.sends[0].kind == "convert_sticker"
+    assert gen.reply.contains("正在生成 挥手")
+    let m2 = s1_msg(4u64, ".eat nope")
+    m2.reply_id = 9u64
+    m2.reply_sender_id = 42i64
+    assert dispatcher_dispatch(mut d, m2).reply.contains("找不到 nope")
+    let m3 = s1_msg(5u64, ".eat2 wave")
+    m3.reply_id = 9u64
+    assert dispatcher_dispatch(mut d, m3).reply.contains("请回复一条图片消息")
+}
+
+test "eatgif list clear generate unknown" {
+    let d = s1_dispatcher()
+    let cfg = "{\"hug\":{\"desc\":\"抱抱\",\"url\":\"hug/config.json\"}}"
+    d.env.http_queue = [HttpResp { body: cfg.clone() }]
+    let out = dispatcher_dispatch(mut d, s1_msg(1u64, ".eatgif"))
+    assert out.reply.contains("hug - 抱抱")
+    assert d.env.http_log[0].contains("eatgif/config.json")
+    assert dispatcher_dispatch(mut d, s1_msg(2u64, ".eatgif nope")).reply.contains("未找到 nope")
+    assert dispatcher_dispatch(mut d, s1_msg(3u64, ".eatgif hug")).reply.contains("请先回复")
+    let m = s1_msg(4u64, ".eatgif hug")
+    m.reply_id = 9u64
+    m.reply_sender_id = 42i64
+    let gen = dispatcher_dispatch(mut d, m)
+    assert gen.sends[0].kind == "convert_sticker"
+    d.env.http_queue = [HttpResp { body: cfg.clone() }]
+    assert dispatcher_dispatch(mut d, s1_msg(5u64, ".eatgif clear")).reply.contains("已清理缓存")
+}
+
+test "gif help clear validation convert" {
+    let d = s1_dispatcher()
+    assert dispatcher_dispatch(mut d, s1_msg(1u64, ".gif help")).reply.contains("GIF 转贴纸插件帮助")
+    assert dispatcher_dispatch(mut d, s1_msg(2u64, ".gif clear")).reply.contains("已清理")
+    assert dispatcher_dispatch(mut d, s1_msg(3u64, ".gif")).reply.contains("请回复一个包含 GIF")
+    let m = s1_msg(4u64, ".gif")
+    m.reply_id = 9u64
+    m.reply_media = "doc"
+    m.reply_media_mime = "application/pdf"
+    assert dispatcher_dispatch(mut d, m).reply.contains("不包含 GIF 或视频")
+    let m2 = s1_msg(5u64, ".gif")
+    m2.reply_id = 9u64
+    m2.reply_media = "video"
+    m2.reply_media_mime = "video/mp4"
+    let out = dispatcher_dispatch(mut d, m2)
+    assert out.sends[0].detail.contains("libvpx-vp9")
+    assert out.sends[0].detail.contains("scale=512:512")
+    let big = s1_msg(6u64, ".gif")
+    big.reply_id = 9u64
+    big.reply_media = "video"
+    big.reply_media_size = 60u64 * 1024u64 * 1024u64
+    assert dispatcher_dispatch(mut d, big).reply.contains("文件过大")
+}
+
+test "clear sticker private count delete" {
+    let d = s1_dispatcher()
+    assert dispatcher_dispatch(mut d, s1_msg(1u64, ".cs")).reply.contains("请在群组")
+    assert dispatcher_dispatch(mut d, s1_group_msg(2u64, ".cs 0")).reply.contains("正整数")
+    assert dispatcher_dispatch(mut d, s1_group_msg(3u64, ".cs 1 2")).reply.contains("参数过多")
+    assert dispatcher_dispatch(mut d, s1_group_msg(4u64, ".clear_sticker")).reply.contains("未找到贴纸")
+    d.env.sticker_ids = [11u64, 12u64, 13u64]
+    let out = dispatcher_dispatch(mut d, s1_group_msg(5u64, ".cs 2"))
+    assert out.reply.contains("已删除 2 条")
+    assert out.reply.contains("已达上限")
+    assert out.sends[0].detail.contains("11,12")
+}
+
+test "audio to voice validation and convert op" {
+    let d = s1_dispatcher()
+    assert dispatcher_dispatch(mut d, s1_msg(1u64, ".audio_to_voice")).reply == "请回复一个音乐文件"
+    let m = s1_msg(2u64, ".audio_to_voice")
+    m.reply_id = 9u64
+    m.reply_media = "audio"
+    let out = dispatcher_dispatch(mut d, m)
+    assert out.sends[0].kind == "voice"
+    assert out.sends[0].detail.contains("libopus")
+    d.env.tools = []
+    let m2 = s1_msg(3u64, ".audio_to_voice")
+    m2.reply_id = 9u64
+    m2.reply_media = "audio"
+    assert dispatcher_dispatch(mut d, m2).reply.contains("未找到 ffmpeg")
+}
+
+test "pic to sticker config batch convert validation" {
+    let d = s1_dispatcher()
+    assert dispatcher_dispatch(mut d, s1_msg(1u64, ".pts config")).reply.contains("pic_to_sticker 配置")
+    assert dispatcher_dispatch(mut d, s1_msg(2u64, ".pts config size 9999")).reply == "✅ 配置已更新"
+    assert d.env.pts_size == 512i64
+    assert dispatcher_dispatch(mut d, s1_msg(3u64, ".pts config bg blue")).reply.contains("transparent/white/black")
+    assert dispatcher_dispatch(mut d, s1_msg(4u64, ".pic_to_sticker")).reply.contains("请回复要转换的图片")
+    let m = s1_msg(5u64, ".pts 🔥")
+    m.reply_id = 9u64
+    m.reply_media = "photo"
+    let out = dispatcher_dispatch(mut d, m)
+    assert out.reply == "✅ 已转换为贴纸"
+    assert out.sends[0].text == "🔥"
+    let m2 = s1_msg(6u64, ".pts")
+    m2.reply_id = 9u64
+    m2.reply_media = "doc"
+    assert dispatcher_dispatch(mut d, m2).reply.contains("只支持 Telegram 图片")
+    let m3 = s1_msg(7u64, ".pts batch")
+    m3.reply_id = 9u64
+    m3.reply_media = "photo"
+    m3.reply_grouped_count = 3u64
+    let batch = dispatcher_dispatch(mut d, m3)
+    assert batch.sends.len() == 3u64
+    assert batch.reply.contains("成功 3")
+}
+
+test "sticker to pic check params convert" {
+    let d = s1_dispatcher()
+    d.env.tool_output.insert("convert", "Version: ImageMagick 7.1\n")
+    assert dispatcher_dispatch(mut d, s1_msg(1u64, ".stp check")).reply.contains("ImageMagick 可用")
+    assert dispatcher_dispatch(mut d, s1_msg(2u64, ".stp bogus")).reply.contains("未知参数")
+    assert dispatcher_dispatch(mut d, s1_msg(3u64, ".stp")).reply.contains("请回复一张贴纸")
+    let m = s1_msg(4u64, ".stp png transparent doc")
+    m.reply_id = 9u64
+    m.reply_media = "sticker"
+    let out = dispatcher_dispatch(mut d, m)
+    assert out.sends[0].kind == "doc"
+    assert out.sends[0].detail.contains("pic.png")
+    assert !out.sends[0].detail.contains("-alpha remove")
+    let m2 = s1_msg(5u64, ".sticker_to_pic")
+    m2.reply_id = 9u64
+    m2.reply_media = "photo"
+    assert dispatcher_dispatch(mut d, m2).reply.contains("不是贴纸")
+}
+
+test "atadmins atall chunking bots private" {
+    let d = s1_dispatcher()
+    assert dispatcher_dispatch(mut d, s1_msg(1u64, ".atadmins")).reply.contains("请在群组")
+    assert dispatcher_dispatch(mut d, s1_msg(2u64, ".atall")).reply.contains("请在群组")
+    d.env.members = [
+        Member { id: 1i64, name: "Admin A", username: "admina", admin: true },
+        Member { id: 2i64, name: "Bot B", username: "botb", bot: true, admin: true },
+        Member { id: 3i64, name: "User C", username: "", admin: false },
+    ]
+    let out = dispatcher_dispatch(mut d, s1_group_msg(3u64, ".atadmins 开会了"))
+    assert out.sends[0].text.contains("开会了")
+    assert out.sends[0].text.contains("tg://user?id=1")
+    assert !out.sends[0].text.contains("Bot B")
+    let all = dispatcher_dispatch(mut d, s1_group_msg(4u64, ".atall"))
+    assert all.sends[0].text.contains("@admina")
+    assert all.sends[0].text.contains("User C")
+    assert !all.sends[0].text.contains("@botb")
+    assert dispatcher_dispatch(mut d, s1_group_msg(5u64, ".atall x")).reply.contains("不接受参数")
+    assert dispatcher_dispatch(mut d, s1_group_msg(6u64, ".atall help")).reply.contains("极高封号风险")
+    d.env.members = []
+    assert dispatcher_dispatch(mut d, s1_group_msg(7u64, ".atadmins")).reply.contains("没有可召唤的管理员")
+    assert dispatcher_dispatch(mut d, s1_group_msg(8u64, ".atall")).reply.contains("没有可 @ 的成员")
+}

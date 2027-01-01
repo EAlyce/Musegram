@@ -1,0 +1,181 @@
+namespace musegram.core
+
+// Five S-tier sample plugins proving the registry -> gate -> handler
+// chain end to end: ping / help / prefix / alias / loglevel.
+// All core (always enabled). help lists commands flat, one per line.
+
+pub fn sample_plugin_defs() -> Vec<PluginDef> {
+    [
+        PluginDef {
+            name: "ping",
+            desc: "网络延迟测试",
+            origin: Origin.Builtin,
+            core: true,
+            commands: [CommandDef { name: "ping", desc: "网络延迟测试" }],
+            help: "ping [目标] - 网络延迟测试",
+            handler: "ping",
+        },
+        PluginDef {
+            name: "help",
+            desc: "命令帮助",
+            origin: Origin.Builtin,
+            core: true,
+            commands: [CommandDef { name: "help", alias: "h", desc: "命令帮助" }],
+            help: "help [命令] - 命令帮助",
+            handler: "help",
+        },
+        PluginDef {
+            name: "prefix",
+            desc: "命令前缀",
+            origin: Origin.Builtin,
+            core: true,
+            commands: [CommandDef { name: "prefix", desc: "查看或修改命令前缀" }],
+            help: "prefix [新前缀] - 查看或修改命令前缀",
+            handler: "prefix",
+        },
+        PluginDef {
+            name: "alias",
+            desc: "命令别名",
+            origin: Origin.Builtin,
+            core: true,
+            commands: [CommandDef { name: "alias", desc: "管理自定义命令别名" }],
+            help: "alias [别名 目标命令|del 别名] - 管理自定义命令别名",
+            handler: "alias",
+        },
+        PluginDef {
+            name: "loglevel",
+            desc: "日志级别",
+            origin: Origin.Builtin,
+            core: true,
+            commands: [CommandDef { name: "loglevel", desc: "查看或修改日志级别" }],
+            help: "loglevel [trace|debug|info|warn|error] - 查看或修改日志级别",
+            handler: "loglevel",
+        },
+    ]
+}
+
+fn help_lines(d: Dispatcher) -> Vec<str> {
+    let lines: Vec<str> = []
+    for i in 0..d.registry.plugins.len() {
+        let def = d.registry.plugins[i]
+        if registry_state(d.registry, def) != PluginState.Enabled { continue }
+        for j in 0..def.commands.len() {
+            let cmd = def.commands[j]
+            let line = "${d.cfg.prefix}${cmd.name}"
+            if !cmd.alias.is_empty() {
+                line.push(" (${d.cfg.prefix}${cmd.alias})")
+            }
+            if !cmd.desc.is_empty() {
+                line.push(" - ${cmd.desc}")
+            }
+            lines.push(line)
+        }
+    }
+    lines
+}
+
+pub fn run_sample_handler(mut d: Dispatcher, def: PluginDef, command: str, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    if def.handler == "ping" {
+        let reply = "pong"
+        if !parsed.arg_text.is_empty() {
+            reply.push(" ${parsed.arg_text}")
+        }
+        return Outcome { decision, reply, hooks }
+    }
+    if def.handler == "help" {
+        if parsed.args.len() > 0u64 {
+            let target = parsed.args[0]
+            let resolved = registry_resolve(d.registry, target)
+            if resolved is .Some(pair) {
+                let p = d.registry.plugins[pair.0]
+                let reply = if p.help.is_empty() {
+                    "${d.cfg.prefix}${pair.1} - ${p.desc}"
+                } else {
+                    p.help.clone()
+                }
+                return Outcome { decision, reply, hooks }
+            }
+            return Outcome { decision, reply: "未知命令: $target", hooks }
+        }
+        let lines = help_lines(d)
+        return Outcome { decision, reply: std.text.join(lines, "\n"), hooks }
+    }
+    if def.handler == "prefix" {
+        if parsed.args.is_empty() {
+            return Outcome { decision, reply: "当前前缀: ${d.cfg.prefix}", hooks }
+        }
+        let next = parsed.args[0]
+        if next.is_empty() || next.len() > 3u64 || next.contains(" ") {
+            return Outcome { decision, reply: "前缀无效: $next", hooks }
+        }
+        d.cfg.prefix = next.clone()
+        return Outcome { decision, reply: "前缀已修改为: $next", action: "set_prefix", hooks }
+    }
+    if def.handler == "alias" {
+        if parsed.args.is_empty() {
+            if d.cfg.user_aliases.len() == 0u64 {
+                return Outcome { decision, reply: "暂无自定义别名", hooks }
+            }
+            let lines: Vec<str> = []
+            let keys = d.cfg.user_aliases.keys_view()
+            for i in 0..keys.len() {
+                let target = d.cfg.user_aliases.lookup(keys[i])
+                if target is .Some(t) {
+                    lines.push("${d.cfg.prefix}${keys[i]} -> ${d.cfg.prefix}$t")
+                }
+            }
+            return Outcome { decision, reply: std.text.join(lines, "\n"), hooks }
+        }
+        if parsed.args[0] == "del" && parsed.args.len() >= 2u64 {
+            let name = parsed.args[1]
+            let removed = d.cfg.user_aliases.remove(name)
+            if removed is .Some(_) {
+                return Outcome { decision, reply: "已删除别名: $name", action: "set_alias", hooks }
+            }
+            return Outcome { decision, reply: "别名不存在: $name", hooks }
+        }
+        if parsed.args.len() >= 2u64 {
+            let name = parsed.args[0]
+            let target = parsed.args[1]
+            let resolved = registry_resolve(d.registry, target)
+            if resolved is .None {
+                return Outcome { decision, reply: "目标命令不存在: $target", hooks }
+            }
+            if !registry_resolve(d.registry, name).is_none() {
+                return Outcome { decision, reply: "别名与现有命令冲突: $name", hooks }
+            }
+            d.cfg.user_aliases.insert(name.clone(), target.clone())
+            return Outcome { decision, reply: "已设置别名: ${d.cfg.prefix}$name -> ${d.cfg.prefix}$target", action: "set_alias", hooks }
+        }
+        return Outcome { decision, reply: "用法: ${d.cfg.prefix}alias [别名 目标命令|del 别名]", hooks }
+    }
+    if def.handler == "loglevel" {
+        if parsed.args.is_empty() {
+            return Outcome { decision, reply: "当前日志级别: ${d.cfg.log_level}", hooks }
+        }
+        let level = lower_ascii(parsed.args[0])
+        let valid = level == "trace" || level == "debug" || level == "info" || level == "warn" || level == "error"
+        if !valid {
+            return Outcome { decision, reply: "日志级别无效: $level", hooks }
+        }
+        d.cfg.log_level = level.clone()
+        return Outcome { decision, reply: "日志级别已修改为: $level", action: "set_loglevel", hooks }
+    }
+    if def.handler.starts_with("s1:") {
+        return run_s1_handler(mut d, def, command, parsed, msg, decision, move hooks)
+    }
+    if def.handler.starts_with("m1:") {
+        return run_m1_handler(mut d, def, command, parsed, msg, decision, move hooks)
+    }
+    if def.handler.starts_with("l1:") {
+        return run_l1_handler(mut d, def, command, parsed, msg, decision, move hooks)
+    }
+    if def.handler == "hard:collectbot" {
+        return run_collectscan(mut d, parsed, msg, decision, move hooks)
+    }
+    if def.handler == "hard:kitt" {
+        return run_kitt_command(mut d, parsed, msg, decision, move hooks)
+    }
+    let action = "unimplemented:${def.name}"
+    Outcome { decision, action, hooks }
+}

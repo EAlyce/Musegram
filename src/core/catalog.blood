@@ -1,0 +1,34 @@
+namespace musegram.core
+
+// Full 86-plugin catalog: 25 builtin + 61 official, all compiled in
+// with real handlers (86/86). Five core samples + S-tier batch 1
+// (24) + M-tier batch 1 (30) + L/XL batch (25 official) + hard
+// batch (collectbot/kitt). Flat command count is 143 (aliases not
+// counted as commands; collectbot's command is collectscan).
+
+pub fn hard_plugin_defs() -> Vec<PluginDef> {
+    [collectbot_plugin_def(), kitt_plugin_def()]
+}
+
+// Build the full registry. Returns (registry, first registration
+// error or "").
+pub fn build_registry() -> (Registry, str) {
+    let r = registry_new()
+    let first_error = ""
+    let batches = [
+        sample_plugin_defs(),
+        s1_plugin_defs(),
+        m1_plugin_defs(),
+        l1_plugin_defs(),
+        hard_plugin_defs(),
+    ]
+    for b in 0..batches.len() {
+        for i in 0..batches[b].len() {
+            let err = registry_register(mut r, batches[b][i])
+            if !err.is_empty() && first_error.is_empty() {
+                first_error = err
+            }
+        }
+    }
+    (r, first_error)
+}

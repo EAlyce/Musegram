@@ -1,0 +1,1053 @@
+namespace musegram.core
+
+// M-tier batch 1 handlers, builtin hard group: leech, theme, switch,
+// tpm, panel, sudo, sure. State lands in the production Store paths
+// (simulated store_data + Store actions); switch is logic-only until
+// the Blood build can really hand over (marked in replies/actions).
+
+pub fn run_m1_hard_handler(mut d: Dispatcher, def: PluginDef, command: str, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let name = def.name.clone()
+    if name == "leech" { return h_leech(mut d, parsed, msg, decision, move hooks) }
+    if name == "theme" { return h_theme(mut d, parsed, msg, decision, move hooks) }
+    if name == "switch" { return h_switch(mut d, parsed, msg, decision, move hooks) }
+    if name == "tpm" { return h_tpm(mut d, parsed, msg, decision, move hooks) }
+    if name == "panel" { return h_panel(mut d, parsed, msg, decision, move hooks) }
+    if name == "sudo" { return h_sudo(mut d, parsed, msg, decision, move hooks) }
+    if name == "sure" { return h_sure(mut d, parsed, msg, decision, move hooks) }
+    Outcome { decision, action: "unimplemented:${def.name}", hooks }
+}
+
+// --- leech ---
+
+pub fn leech_date_ok(s: str) -> bool {
+    let parts = s.split("-")
+    if parts.len() != 3u64 { return false }
+    if parts[0].len() != 4u64 || parts[1].len() != 2u64 || parts[2].len() != 2u64 { return false }
+    // Manual digit parse: JSON decode rejects zero-padded "01".
+    let vals: Vec<u64> = []
+    for i in 0..3u64 {
+        let v: u64 = 0u64
+        for j in 0..parts[i].len() {
+            let c = parts[i][j..j + 1u64]
+            let digit = find_sub("0123456789", c)
+            if digit < 0i64 { return false }
+            v = v * 10u64 + digit.to_u64()
+        }
+        vals.push(v)
+    }
+    let mm = vals[1]
+    let dd = vals[2]
+    mm >= 1u64 && mm <= 12u64 && dd >= 1u64 && dd <= 31u64
+}
+
+fn h_leech(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let sub = sub_of(parsed)
+    let path = "assets/leech/leech.json"
+    let db = cfg_obj(d, path)
+    let actions: Vec<str> = []
+    if sub.is_empty() || sub == "help" {
+        return m1_out(decision, help_of(d, "leech"), move hooks)
+    }
+    if sub == "session" {
+        return m1_out(decision, "✅ Telegram session OK\n· ID: <code>${d.cfg.me_id}</code>\n· Username: <code>${esc_html(d.env.me_username)}</code>\n· Name: <code>${esc_html(d.env.me_name)}</code>", move hooks)
+    }
+    if sub == "db" {
+        return m1_out(decision, "🗄️ Leech 存储（Blood 版 JSON，非原版 SQLite）:\n<code>assets/leech/leech.jsonl</code>", move hooks)
+    }
+    if sub == "jobs" {
+        let limit = clamp_i64((parse_u64(arg_at(parsed, 1u64)) ?? 10u64).to_i64(), 1i64, 20i64).to_u64()
+        let jobs = obj_arr_obj(db, "jobs")
+        if jobs.is_empty() {
+            return m1_out(decision, "📭 No leech jobs yet.", move hooks)
+        }
+        let lines: Vec<str> = ["<b>Recent Leech Jobs</b>", "<pre>"]
+        let start = if jobs.len() > limit { jobs.len() - limit } else { 0u64 }
+        for i in start..jobs.len() {
+            let j = jobs[i]
+            lines.push("#${obj_get_i64(j, "id", 0i64)} ${esc_html(obj_get_str(j, "target", ""))} ${esc_html(obj_get_str(j, "status", ""))} saved=${obj_get_i64(j, "saved_count", 0i64)} scanned=${obj_get_i64(j, "scanned_count", 0i64)}")
+        }
+        lines.push("</pre>")
+        return m1_out(decision, std.text.join(lines, "\n"), move hooks)
+    }
+    if sub == "stats" {
+        let msgs = obj_arr_obj(db, "messages")
+        let jobs = obj_arr_obj(db, "jobs")
+        let last_status = if jobs.is_empty() { "N/A" } else { obj_get_str(jobs[jobs.len() - 1u64], "status", "N/A") }
+        return m1_out(decision, "<b>Leech Stats</b>\n· Messages: <code>${msgs.len()}</code>\n· Jobs: <code>${jobs.len()}</code>\n· Last job: <code>${esc_html(last_status)}</code>\n· DB: <code>assets/leech/leech.jsonl</code>", move hooks)
+    }
+    if sub == "chat" {
+        let target = "here"
+        let from = ""
+        let to = ""
+        let limit: u64 = 0u64
+        let batch: u64 = 100u64
+        let i: u64 = 1u64
+        while i < parsed.args.len() {
+            let token = parsed.args[i]
+            if token.starts_with("--") {
+                let body = token[2..token.len()].clone()
+                let eq = find_sub(body, "=")
+                let key = if eq >= 0i64 { body[0..eq.to_u64()].clone() } else { body.clone() }
+                let value = if eq >= 0i64 {
+                    body[eq.to_u64() + 1u64..body.len()].clone()
+                } else if i + 1u64 < parsed.args.len() && !parsed.args[i + 1u64].starts_with("--") {
+                    i = i + 1u64
+                    parsed.args[i].clone()
+                } else { "true" }
+                if key == "from" { from = value }
+                else if key == "to" { to = value }
+                else if key == "limit" { limit = parse_u64(value) ?? 0u64 }
+                else if key == "batch" { batch = clamp_i64((parse_u64(value) ?? 100u64).to_i64(), 1i64, 100i64).to_u64() }
+            } else if token == "-f" || token == "-t" || token == "-l" || token == "-b" {
+                if i + 1u64 < parsed.args.len() {
+                    i = i + 1u64
+                    let value = parsed.args[i].clone()
+                    if token == "-f" { from = value }
+                    else if token == "-t" { to = value }
+                    else if token == "-l" { limit = parse_u64(value) ?? 0u64 }
+                    else { batch = clamp_i64((parse_u64(value) ?? 100u64).to_i64(), 1i64, 100i64).to_u64() }
+                }
+            } else {
+                target = token.clone()
+            }
+            i = i + 1u64
+        }
+        if from.is_empty() || to.is_empty() {
+            return m1_out(decision, "❌ Leech error:\n<code>--from/--to 必填（YYYY-MM-DD）</code>", move hooks)
+        }
+        if !leech_date_ok(from) || !leech_date_ok(to) || from > to {
+            return m1_out(decision, "❌ Leech error:\n<code>日期范围无效: $from .. $to</code>", move hooks)
+        }
+        let chat_id = if target == "here" { msg.chat_id } else { parse_i64(target) ?? msg.chat_id }
+        let job_id = obj_get_i64(db, "next_job", 1i64)
+        obj_set(mut db, "next_job", v_i64(job_id + 1i64))
+        let messages = obj_arr_obj(db, "messages")
+        let seen: Vec<str> = []
+        for j in 0..messages.len() {
+            seen.push("${obj_get_str(messages[j], "chat_id", "")}:${obj_get_i64(messages[j], "message_id", 0i64)}")
+        }
+        let saved: u64 = 0u64
+        let scanned: u64 = 0u64
+        for j in 0..d.env.history_texts.len() {
+            scanned = scanned + 1u64
+            if limit > 0u64 && saved >= limit { break }
+            let mid = if j < d.env.history_ids.len() { d.env.history_ids[j] } else { j + 1u64 }
+            let key = "$chat_id:$mid"
+            if contains_str(seen, key) { continue }
+            seen.push(key)
+            let entry = obj_empty()
+            obj_set(mut entry, "chat_id", v_str("$chat_id"))
+            obj_set(mut entry, "message_id", v_u64(mid))
+            obj_set(mut entry, "first_job_id", v_i64(job_id))
+            obj_set(mut entry, "last_job_id", v_i64(job_id))
+            obj_set(mut entry, "message_text", v_str(d.env.history_texts[j]))
+            messages.push(entry)
+            saved = saved + 1u64
+        }
+        obj_set(mut db, "messages", v_arr_obj(messages))
+        let jobs = obj_arr_obj(db, "jobs")
+        let job = obj_empty()
+        obj_set(mut job, "id", v_i64(job_id))
+        obj_set(mut job, "target", v_str(target))
+        obj_set(mut job, "chat_id", v_str("$chat_id"))
+        obj_set(mut job, "chat_title", v_str(d.env.chat_title))
+        obj_set(mut job, "status", v_str("completed"))
+        obj_set(mut job, "batch_size", v_u64(batch))
+        obj_set(mut job, "saved_count", v_u64(saved))
+        obj_set(mut job, "scanned_count", v_u64(scanned))
+        jobs.push(job)
+        obj_set(mut db, "jobs", v_arr_obj(jobs))
+        cfg_save(mut d, path, db, mut actions)
+        return m1_full(decision, "✅ Leech completed\n· Job: <code>$job_id</code>\n· Chat: ${esc_html(d.env.chat_title)} (<code>$chat_id</code>)\n· Saved: <code>$saved</code>\n· Scanned: <code>$scanned</code>\n· Range: <code>$from .. $to</code>\n· Batch: <code>$batch</code>\n· DB: <code>assets/leech/leech.jsonl</code>", [], actions, "", move hooks)
+    }
+    m1_out(decision, "❌ 未知子命令: <code>${esc_html(sub)}</code>\n\n${help_of(d, "leech")}", move hooks)
+}
+
+// --- theme ---
+
+pub fn theme_target(sub: str) -> (str, str) {
+    // (label, extension) or ("", "")
+    if sub == "android" || sub == "nekogram" || sub == "nicegram" {
+        return ("Android · .attheme", ".attheme")
+    }
+    if sub == "desktop" || sub == "64gram" || sub == "kotatogram" || sub == "ayugram" {
+        return ("Desktop · .tdesktop-theme", ".tdesktop-theme")
+    }
+    if sub == "tgx" || sub == "macos" || sub == "telegramx" {
+        return ("TGX · .tgx-theme", ".tgx-theme")
+    }
+    if sub == "ios" {
+        return ("iOS · .tgios-theme", ".tgios-theme")
+    }
+    ("", "")
+}
+
+pub fn theme_slug(link: str) -> str {
+    let idx = find_sub(link, "t.me/addtheme/")
+    if idx < 0i64 { return "" }
+    let rest = link[idx.to_u64() + 14u64..link.len()].clone()
+    let slug = ""
+    for i in 0..rest.len() {
+        let c = rest.byte(i)
+        let ok = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8)
+            || (c >= 48u8 && c <= 57u8) || c == 95u8 || c == 45u8 || c == 46u8
+        if !ok { break }
+        slug.push(rest[i..i + 1u64])
+    }
+    slug
+}
+
+fn theme_all_ops(msg: Message, base: str, colors: u64) -> Vec<SendOp> {
+    [
+        op("doc", msg.chat_id, "", "file=$base.attheme colors=$colors"),
+        op("doc", msg.chat_id, "", "file=$base.tdesktop-theme colors=$colors"),
+        op("doc", msg.chat_id, "", "file=$base.tgx-theme colors=$colors"),
+        op("doc", msg.chat_id, "", "file=$base.tgios-theme colors=$colors"),
+        op("doc", msg.chat_id, "", "file=$base-cloud-settings.json colors=$colors"),
+    ]
+}
+
+fn h_theme(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let sub = sub_of(parsed)
+    if sub.is_empty() || sub == "help" {
+        // Replying to a theme file with bare .theme converts all formats.
+        if msg.reply_id != 0u64 && !msg.reply_media_name.is_empty() {
+            let lower = lower_ascii(msg.reply_media_name)
+            let known = lower.ends_with(".attheme") || lower.ends_with(".tdesktop-theme")
+                || lower.ends_with(".tgios-theme") || lower.ends_with(".tgx-theme")
+                || lower.ends_with(".json") || lower.ends_with(".tdesktop-palette")
+            if !known {
+                return m1_out(decision, "❌ 无法识别格式，支持 .attheme / .tdesktop-theme / .tgx-theme / .tgios-theme / cloud-settings.json", move hooks)
+            }
+            if msg.reply_media_size > 5242880u64 {
+                return m1_out(decision, "❌ 主题文件过大（上限 5MB）", move hooks)
+            }
+            let base = safe_filename(msg.reply_media_name)
+            let sends = theme_all_ops(msg, base, d.env.theme_colors)
+            return m1_full(decision, "🎨 <b>${esc_html(base)}</b>\n📊 ${d.env.theme_colors} 色\n✅ 已输出: android · desktop · tgx · ios · cloud-settings", sends, [], "", move hooks)
+        }
+        return m1_out(decision, "<b>🎨 主题转换</b>\n\n<b>用法</b>\n• 发送主题文件 → 自动转换全部格式 + 云端 settings\n• <code>.theme &lt;客户端&gt;</code> (回复文件) → 转到指定引擎\n• <code>.theme link t.me/addtheme/xxx</code> → 拉取云端主题\n• <code>.theme cloud</code> (回复文件) → 上传文件主题\n• <code>.theme cloud-settings</code> (回复文件) → 创建云端 accent 主题（Unigram/Web）\n\n<b>官方文件格式（仅 4 种）</b>\n• <code>android</code> → .attheme\n• <code>desktop</code> → .tdesktop-theme\n• <code>tgx</code> / <code>macos</code> → .tgx-theme\n• <code>ios</code> → .tgios-theme", move hooks)
+    }
+    if sub == "link" {
+        let link = arg_at(parsed, 1u64)
+        if link.is_empty() {
+            return m1_out(decision, "❌ 链接格式: <code>.theme link t.me/addtheme/xxx</code>", move hooks)
+        }
+        let slug = theme_slug(link)
+        if slug.is_empty() {
+            return m1_out(decision, "❌ 链接格式: t.me/addtheme/xxx", move hooks)
+        }
+        let sends = theme_all_ops(msg, slug, d.env.theme_colors)
+        sends.push(op("get_theme", msg.chat_id, "", "slug=$slug url=https://t.me/addtheme/$slug"))
+        return m1_full(decision, "🎨 <b>${esc_html(slug)}</b>\n🔗 https://t.me/addtheme/$slug\n📊 合并 ${d.env.theme_colors} 色\n✅ 已输出: android · desktop · tgx · ios · cloud-settings", sends, [], "", move hooks)
+    }
+    if sub == "cloud" || sub == "cloud-settings" {
+        if msg.reply_id == 0u64 {
+            return m1_out(decision, "❌ 请回复主题文件", move hooks)
+        }
+        let sends: Vec<SendOp> = [op("upload_theme", msg.chat_id, "", "settings=${sub == "cloud-settings"} file=${msg.reply_media_name}")]
+        let reply = if sub == "cloud" { "✅ 已上传为云端主题" } else { "✅ 已创建云端 accent 主题（Unigram/Web）" }
+        return m1_full(decision, reply, sends, [], "", move hooks)
+    }
+    if sub == "clients" {
+        return m1_out(decision, "<b>支持的客户端 / 引擎</b>\n\n<b>有独立主题文件</b>\n• Android / Nekogram / Nicegram → <code>android</code> · .attheme\n• Desktop / 64Gram / Kotatogram / AyuGram → <code>desktop</code> · .tdesktop-theme\n• Telegram X / macOS → <code>tgx</code> / <code>macos</code> · .tgx-theme\n• iOS → <code>ios</code> · .tgios-theme\n\n<b>仅云端 themeSettings</b>\n• Unigram · Telegram Web / WebK / WebA → <code>.theme cloud-settings</code>", move hooks)
+    }
+    if sub == "unigram" || sub == "web" || sub == "webk" || sub == "weba" || sub == "telegramweb" {
+        return m1_out(decision, "ℹ️ <code>$sub</code> 无独立主题文件，使用云端 themeSettings：回复主题文件发 <code>.theme cloud-settings</code>，或用 <code>.theme link t.me/addtheme/xxx</code> 附带的 settings JSON。", move hooks)
+    }
+    let target = theme_target(sub)
+    if !target.0.is_empty() {
+        if msg.reply_id == 0u64 {
+            return m1_out(decision, "❌ 请回复主题文件", move hooks)
+        }
+        let sends: Vec<SendOp> = [op("doc", msg.chat_id, "", "file=theme${target.1} colors=${d.env.theme_colors}")]
+        return m1_full(decision, "✅ 已转换 ${target.0} · ${d.env.theme_colors} 个颜色变量", sends, [], "", move hooks)
+    }
+    m1_out(decision, "❌ 未知客户端/子命令: <code>${esc_html(sub)}</code>\n\n可选引擎: <code>android</code> · <code>desktop</code> · <code>tgx</code> · <code>macos</code> · <code>ios</code>\n完整列表: <code>.theme clients</code>", move hooks)
+}
+
+// --- switch (logic layer only) ---
+
+fn h_switch(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let sub = sub_of(parsed)
+    if sub.is_empty() || sub == "help" {
+        return m1_out(decision, "🔄 版本切换\n\n在 Musegram (Rust/grammers) 和 Musegram (TypeScript/teleproto) 之间切换。\nsession 直接转换，不用重新登录。\nTS 版默认在同级目录或 /root/musegram（可用 MUSEGRAM_TELEPROTO_ROOT 指定）。\n\n1. <code>.switch go</code> - 切到另一个版本（停 Rust → pm2 拉起 TS，单活防双开）\n2. <code>.switch status</code> - 查看状态\n\n再切回来：在 TS 版再发一次 <code>.switch go</code> 即可。\n\n⚠️ Blood 版真实切换待 Blood 版成型后接线，当前只做逻辑层。", move hooks)
+    }
+    if sub == "status" {
+        let text = "🔄 版本切换状态\n当前版本: ${d.env.switch_active}\n目标版本: ${if d.env.switch_active == "rust" { "teleproto" } else { "rust" }}\n目标就绪: ${d.env.switch_target_ready}\nsession 可转换: ${d.env.switch_session_ready}\n切换进行中: ${d.env.switch_pending}\n状态目录: ~/.musegram-switch（state.json/progress.json）\n⚠️ Blood 版真实切换待成型，当前只做逻辑层。"
+        return m1_out(decision, text, move hooks)
+    }
+    if sub == "go" {
+        if d.env.switch_pending {
+            return m1_out(decision, "❌ 已有切换在进行中（in-progress.lock），请等它完成", move hooks)
+        }
+        if !d.env.switch_target_ready {
+            return m1_out(decision, "❌ 目标版本目录未就绪（同级 Musegram/musegram/musegram-classic 或 /root/musegram），拒绝切换", move hooks)
+        }
+        if !d.env.switch_session_ready {
+            return m1_out(decision, "❌ 无可用 session（grammers sqlite / config.json.session 均无），拒绝切换", move hooks)
+        }
+        let actions: Vec<str> = []
+        let target = if d.env.switch_active == "rust" { "teleproto" } else { "rust" }
+        let state = obj_empty()
+        obj_set(mut state, "schemaVersion", v_u64(1u64))
+        obj_set(mut state, "activeVersion", v_str(d.env.switch_active))
+        let pending = obj_empty()
+        obj_set(mut pending, "target", v_str(target))
+        obj_set(mut pending, "startedAt", v_i64(d.env.now_ms))
+        obj_set(mut state, "pendingTransaction", obj_to_value(pending))
+        let notif = obj_empty()
+        obj_set(mut notif, "messageId", v_u64(msg.id))
+        obj_set(mut notif, "chatId", v_str("${msg.chat_id}"))
+        obj_set(mut state, "pendingNotification", obj_to_value(notif))
+        cfg_save(mut d, "~/.musegram-switch/state.json", state, mut actions)
+        let sends: Vec<SendOp> = [op("switch_version", msg.chat_id, "", "from=${d.env.switch_active} to=$target logic_only=true single_active=true rollback=true")]
+        return m1_full(decision, "🔄 切换已登记：${d.env.switch_active} → $target（单活防双开，失败回滚）\n⚠️ Blood 版真实切换待 Blood 版成型后执行，当前只做逻辑层，未停当前进程。", sends, actions, "switch_logic_only", move hooks)
+    }
+    m1_out(decision, "不知道 <code>${esc_html(sub)}</code> 是什么命令。\n\n${help_of(d, "switch")}", move hooks)
+}
+
+// --- tpm ---
+
+pub fn tpm_high_risk(name: str) -> bool {
+    contains_str(["aban", "acron", "clean", "clean_member", "da", "dme", "exec", "git",
+        "keyword", "openlist", "pmcaptcha", "shift", "speedtest", "ssh", "sub", "warp"], name)
+}
+
+fn tpm_state_label(st: PluginState) -> str {
+    match st {
+        .Enabled => "已启用",
+        .Disabled => "已安装未启用",
+        .Uninstalled => "未安装",
+    }
+}
+
+fn tpm_persist(mut d: Dispatcher, mut actions: Vec<str>) {
+    // Panel-shared state file + compat records + builtin config.
+    let state_obj = obj_empty()
+    registry_states_into_obj(d.registry, mut state_obj)
+    cfg_save(mut d, "assets/tpm/state.json", state_obj, mut actions)
+    let records = cfg_obj(d, "assets/tpm/plugins.json")
+    for i in 0..d.registry.plugins.len() {
+        let def = d.registry.plugins[i]
+        if def.origin != Origin.Official { continue }
+        let inner = obj_empty()
+        let existing = obj_get(records, def.name)
+        if existing is .Some(x) {
+            let parsed_inner = obj_from_value(x)
+            if parsed_inner is .Some(io) { obj_merge_into(mut inner, io) }
+        }
+        if registry_state(d.registry, def) == PluginState.Uninstalled {
+            let _ = obj_remove(mut records, def.name)
+        } else {
+            obj_set(mut inner, "url", v_str(""))
+            obj_set(mut inner, "desc", v_str(def.desc))
+            obj_set(mut inner, "_updatedAt", v_i64(d.env.now_ms))
+            obj_set(mut records, def.name, obj_to_value(inner))
+        }
+    }
+    cfg_save(mut d, "assets/tpm/plugins.json", records, mut actions)
+    let disabled: Vec<str> = []
+    let enabled: Vec<str> = []
+    for i in 0..d.registry.plugins.len() {
+        let def = d.registry.plugins[i]
+        if def.origin != Origin.Builtin || def.core { continue }
+        if registry_state(d.registry, def) == PluginState.Disabled {
+            disabled.push(def.name.clone())
+        } else {
+            enabled.push(def.name.clone())
+        }
+    }
+    let builtin_cfg = obj_empty()
+    obj_set(mut builtin_cfg, "disabled", v_arr_str(disabled))
+    obj_set(mut builtin_cfg, "enabled", v_arr_str(enabled))
+    cfg_save(mut d, "assets/builtin/config.json", builtin_cfg, mut actions)
+}
+
+fn h_tpm(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let sub = sub_of(parsed)
+    let actions: Vec<str> = []
+    if sub.is_empty() || sub == "help" || sub == "h" {
+        return m1_out(decision, "<b>🧩 TPM 插件管理</b>（编译内置 · 启停三态）\n\n<code>.tpm search [关键词]</code> - 搜索插件商城\n<code>.tpm ls [-v]</code> - 已安装与内置状态\n<code>.tpm i &lt;插件名...&gt;</code> - 安装并启用（高危需 <code>-f</code>）\n<code>.tpm i all</code> - 安装全部非高危\n<code>.tpm enable/disable &lt;插件名...&gt;</code> - 启用/停用\n<code>.tpm rm &lt;插件名...&gt;</code> - 卸载\n<code>.tpm update [插件名]</code> - 版本说明\n<code>.tpm source</code> - 插件源", move hooks)
+    }
+    if sub == "search" || sub == "s" {
+        let kw = lower_ascii(join_from(parsed, 1u64))
+        let lines: Vec<str> = ["<b>🧩 插件商城</b>${if kw.is_empty() { "" } else { " · 搜索 <code>$kw</code>" }}"]
+        let count: u64 = 0u64
+        for i in 0..d.registry.plugins.len() {
+            let def = d.registry.plugins[i]
+            if !kw.is_empty() && !def.name.contains(kw) && !lower_ascii(def.desc).contains(kw) { continue }
+            count = count + 1u64
+            let st = registry_state(d.registry, def)
+            let icon = if st == PluginState.Enabled { "✅" } else if st == PluginState.Disabled { "⏸️" } else { "⬇️" }
+            let risk = if tpm_high_risk(def.name) { " ⚠️高危" } else { "" }
+            let origin = if def.origin == Origin.Builtin { "内置" } else { "官方" }
+            lines.push("$icon <code>${def.name}</code>$risk · ${esc_html(def.desc)} · $origin · ${tpm_state_label(st)}")
+        }
+        lines.push("\n共 $count 个。安装: <code>.tpm i &lt;名称&gt;</code>（高危加 <code>-f</code>）")
+        return m1_out(decision, std.text.join(lines, "\n"), move hooks)
+    }
+    if sub == "ls" || sub == "list" {
+        let verbose = contains_str(parsed.args, "-v") || contains_str(parsed.args, "--verbose")
+        let installed: Vec<PluginDef> = []
+        for i in 0..d.registry.plugins.len() {
+            let def = d.registry.plugins[i]
+            if def.origin == Origin.Official && registry_state(d.registry, def) != PluginState.Uninstalled {
+                installed.push(def.clone())
+            }
+        }
+        let lines: Vec<str> = ["<b>📦 已安装插件（${installed.len()}）</b>"]
+        if installed.is_empty() { lines.push("（无）") }
+        for i in 0..installed.len() {
+            let def = installed[i]
+            let icon = if registry_state(d.registry, def) == PluginState.Enabled { "✅" } else { "⏸️" }
+            let risk = if tpm_high_risk(def.name) { " ⚠️高危" } else { "" }
+            let extra = if verbose { " · ${esc_html(def.desc)}" } else { "" }
+            lines.push("$icon <code>${def.name}</code>$risk$extra")
+        }
+        lines.push("\n<b>🧩 内置插件</b>")
+        for i in 0..d.registry.plugins.len() {
+            let def = d.registry.plugins[i]
+            if def.origin != Origin.Builtin { continue }
+            let icon = if registry_state(d.registry, def) == PluginState.Enabled { "✅" } else { "⏸️" }
+            let core_note = if def.core { " · 不可停用" } else { "" }
+            lines.push("$icon <code>${def.name}</code> · ${tpm_state_label(registry_state(d.registry, def))}$core_note")
+        }
+        return m1_out(decision, std.text.join(lines, "\n"), move hooks)
+    }
+    if sub == "i" || sub == "install" {
+        let force = contains_str(parsed.args, "-f") || contains_str(parsed.args, "--force")
+        let names: Vec<str> = []
+        for i in 1..parsed.args.len() {
+            let a = lower_ascii(parsed.args[i])
+            if a != "-f" && a != "--force" { names.push(a) }
+        }
+        if names.is_empty() {
+            if msg.reply_media_name.lower().ends_with(".ts") {
+                return m1_out(decision, "❌ Blood 版为编译内置插件，不支持回复 .ts 文件动态安装。请用 .tpm search 查看目录后 .tpm i <名称> 启用。", move hooks)
+            }
+            return m1_out(decision, "用法: <code>.tpm i &lt;插件名...&gt; [-f]</code>", move hooks)
+        }
+        let lines: Vec<str> = []
+        let targets = names.clone()
+        if names.len() == 1u64 && names[0] == "all" {
+            targets = []
+            let skipped: Vec<str> = []
+            for i in 0..d.registry.plugins.len() {
+                let def = d.registry.plugins[i]
+                if def.origin != Origin.Official { continue }
+                if tpm_high_risk(def.name) { skipped.push(def.name.clone()) }
+                else { targets.push(def.name.clone()) }
+            }
+            if !skipped.is_empty() {
+                lines.push("⚠️ 高危已跳过（需逐个 -f）: ${std.text.join(skipped, " ")}")
+            }
+        }
+        for i in 0..targets.len() {
+            let name = targets[i]
+            let idx = registry_find(d.registry, name)
+            if idx is .None {
+                lines.push("❌ 未知插件: <code>${esc_html(name)}</code>")
+                continue
+            }
+            let def = d.registry.plugins[idx ?? 0u64]
+            if def.core {
+                lines.push("ℹ️ <code>$name</code> 核心内置，已启用")
+                continue
+            }
+            if tpm_high_risk(name) && !force {
+                lines.push("⚠️ <code>$name</code> 为高危插件（可批量删除/执行命令类），确认后重发: <code>.tpm i $name -f</code>")
+                continue
+            }
+            let was = registry_state(d.registry, def) == PluginState.Enabled
+            let _ = registry_set_state(mut d.registry, name, PluginState.Enabled)
+            if def.origin == Origin.Builtin {
+                lines.push("✅ <code>$name</code> 内置已启用")
+            } else if was {
+                lines.push("ℹ️ <code>$name</code> 已是启用状态")
+            } else {
+                lines.push("✅ <code>$name</code> 已安装并启用")
+            }
+        }
+        tpm_persist(mut d, mut actions)
+        return m1_full(decision, std.text.join(lines, "\n"), [], actions, "", move hooks)
+    }
+    if sub == "enable" || sub == "disable" {
+        let enable = sub == "enable"
+        if parsed.args.len() < 2u64 {
+            return m1_out(decision, "用法: <code>.tpm $sub &lt;插件名...&gt;</code>", move hooks)
+        }
+        let lines: Vec<str> = []
+        for i in 1..parsed.args.len() {
+            let name = lower_ascii(parsed.args[i])
+            let idx = registry_find(d.registry, name)
+            if idx is .None {
+                lines.push("❌ 未知插件: <code>${esc_html(name)}</code>")
+                continue
+            }
+            let def = d.registry.plugins[idx ?? 0u64]
+            if def.core {
+                lines.push("ℹ️ <code>$name</code> 核心内置，不可${if enable { "重复启用" } else { "停用" }}")
+                continue
+            }
+            let _ = registry_set_state(mut d.registry, name, if enable { PluginState.Enabled } else { PluginState.Disabled })
+            if def.origin == Origin.Builtin {
+                lines.push("${if enable { "✅" } else { "⏸️" }} <code>$name</code> 内置已${if enable { "启用" } else { "停用" }}")
+            } else if enable {
+                lines.push("✅ <code>$name</code> 已启用")
+            } else {
+                lines.push("⏸️ <code>$name</code> 已停用（仍已安装）")
+            }
+        }
+        tpm_persist(mut d, mut actions)
+        return m1_full(decision, std.text.join(lines, "\n"), [], actions, "", move hooks)
+    }
+    if sub == "rm" || sub == "remove" || sub == "uninstall" {
+        if parsed.args.len() < 2u64 {
+            return m1_out(decision, "用法: <code>.tpm rm &lt;插件名...|all&gt;</code>", move hooks)
+        }
+        let lines: Vec<str> = []
+        if parsed.args.len() == 2u64 && lower_ascii(parsed.args[1]) == "all" {
+            let count: u64 = 0u64
+            for i in 0..d.registry.plugins.len() {
+                let def = d.registry.plugins[i]
+                if def.origin == Origin.Official {
+                    let _ = registry_set_state(mut d.registry, def.name, PluginState.Uninstalled)
+                    count = count + 1u64
+                }
+            }
+            lines.push("🗑️ 已卸载全部 $count 个插件（内置不受影响）")
+        } else {
+            for i in 1..parsed.args.len() {
+                let name = lower_ascii(parsed.args[i])
+                let idx = registry_find(d.registry, name)
+                if idx is .None {
+                    lines.push("❌ 未知插件: <code>${esc_html(name)}</code>")
+                    continue
+                }
+                let def = d.registry.plugins[idx ?? 0u64]
+                if def.origin == Origin.Builtin {
+                    lines.push("❌ <code>$name</code> 为内置插件，不可卸载；非核心可用 <code>.tpm disable $name</code>")
+                    continue
+                }
+                let _ = registry_set_state(mut d.registry, name, PluginState.Uninstalled)
+                lines.push("🗑️ <code>$name</code> 已卸载")
+            }
+        }
+        tpm_persist(mut d, mut actions)
+        return m1_full(decision, std.text.join(lines, "\n"), [], actions, "", move hooks)
+    }
+    if sub == "update" || sub == "ua" || sub == "upgrade" {
+        return m1_out(decision, "ℹ️ Blood 版插件为编译内置，随 Musegram 主程序版本更新，没有远程 .ts 下载更新通道。主程序更新用 .update。", move hooks)
+    }
+    if sub == "upload" || sub == "ul" {
+        return m1_out(decision, "❌ Blood 版为编译内置插件，没有 .ts 源码可上传，此命令不支持。", move hooks)
+    }
+    if sub == "source" {
+        let v = arg_at(parsed, 1u64)
+        if v.is_empty() || v == "list" || v == "ls" {
+            let counts = registry_counts(d.registry)
+            return m1_out(decision, "<b>📚 插件源</b>\n• 官方目录（编译内置）: ${counts.1} 个远程插件 + ${counts.0} 个内置\n\n第三方源动态安装在 Blood 版不支持（无动态代码加载）。", move hooks)
+        }
+        return m1_out(decision, "❌ Blood 版不支持添加/删除第三方插件源（编译内置，无动态加载）。", move hooks)
+    }
+    m1_out(decision, "❌ 未知子命令: <code>${esc_html(sub)}</code>\n发 <code>.tpm help</code> 查看用法", move hooks)
+}
+
+// --- panel ---
+
+pub fn panel_mask_token(token: str) -> str {
+    if token.is_empty() { return "未设置" }
+    let colon = find_sub(token, ":")
+    if colon > 0i64 {
+        return "${token[0..colon.to_u64()]}:••••••••"
+    }
+    "••••••••"
+}
+
+fn panel_status(d: Dispatcher, cfg: Obj) -> str {
+    let token = obj_get_str(cfg, "botToken", "")
+    let username = obj_get_str(cfg, "botUsername", "")
+    "<b>🎛️ Panel 状态</b>\n• 开关: ${if obj_get_bool(cfg, "enabled", false) { "✅ 开" } else { "❌ 关" }}\n• Bot: ${panel_mask_token(token)}${if username.is_empty() { "" } else { " (@${esc_html(username)})" }}\n• 监听: ${obj_get_str(cfg, "bindHost", "127.0.0.1")}:${obj_get_i64(cfg, "bindPort", 8787i64)}\n• Tunnel 模式: ${obj_get_str(cfg, "tunnelMode", "auto")}\n• 备选隧道: ${if obj_get_bool(cfg, "fallbackTunnelEnabled", false) { "✅ 已手动开启" } else { "❌ 关（默认）" }}\n• 公网: ${obj_get_str(cfg, "publicBaseUrl", "未设置")}\n• 显示名: ${esc_html(obj_get_str(cfg, "displayName", "Musegram Panel"))}\n• Owner: ${d.cfg.me_id}\n• 额外管理员: ${obj_arr_obj(cfg, "admins").len()} 人\n<i>HTTP/bot/隧道运行状态由核心面板服务提供，命令侧只读配置。</i>"
+}
+
+fn panel_help_text() -> str {
+    "<b>🎛️ Musegram Panel</b>\nBot 私聊按钮面板，只认主人。\n\n<code>.panel</code> - 打开面板（无 bot 时提示手动设置）\n<code>.panel status</code> - 面板状态\n<code>.panel on</code> - 开启面板\n<code>.panel off</code> - 停用面板\n<code>.panel del</code> - 删除面板 bot 本地配置\n<code>.panel help</code> - 本帮助\n<code>.panel set &lt;bot_token&gt;</code> - 手动填 token\n<code>.panel url https://你的域名</code> - 小程序公网地址\n<code>.panel tunnel auto|cloudflare|manual|off</code> - 隧道模式（配置）\n<code>.panel tunnel fallback on|off</code> - 备选隧道开关（配置）\n<code>.panel port 8787</code> - 面板端口\n<code>.panel bind 0.0.0.0</code> - 绑定地址\n<code>.panel name 显示名</code> - 显示名\n<code>.panel admin add [userid]</code> - 添加小程序额外管理员\n<code>.panel admin del [userid]</code> - 删除小程序额外管理员\n<code>.panel admin list</code> - 列出小程序额外管理员\n<code>.panel open</code> - 小程序入口说明"
+}
+
+fn h_panel(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let path = "assets/panel/config.json"
+    let cfg = cfg_obj(d, path)
+    let actions: Vec<str> = []
+    let sub = sub_of(parsed)
+    if sub.is_empty() {
+        if obj_get_str(cfg, "botToken", "").is_empty() {
+            return m1_out(decision, "还没有面板 bot。发 <code>.panel set &lt;bot_token&gt;</code> 配置后 <code>.panel on</code> 开启。", move hooks)
+        }
+        obj_set(mut cfg, "enabled", v_bool(true))
+        cfg_save(mut d, path, cfg, mut actions)
+        let url = obj_get_str(cfg, "publicBaseUrl", "")
+        let link = if url.is_empty() { "" } else { "\n🔗 <code>${esc_html(url)}</code>" }
+        return m1_full(decision, "✅ 面板已开启（配置已写入，HTTP/bot 由核心拉起）$link", [], actions, "", move hooks)
+    }
+    if sub == "help" || sub == "h" {
+        return m1_out(decision, panel_help_text(), move hooks)
+    }
+    if sub == "status" || sub == "st" {
+        return m1_out(decision, panel_status(d, cfg), move hooks)
+    }
+    if sub == "on" || sub == "off" {
+        obj_set(mut cfg, "enabled", v_bool(sub == "on"))
+        cfg_save(mut d, path, cfg, mut actions)
+        if sub == "on" {
+            return m1_full(decision, "✅ Panel 已开启（配置）\n• 监听: ${obj_get_str(cfg, "bindHost", "127.0.0.1")}:${obj_get_i64(cfg, "bindPort", 8787i64)}\n<i>HTTP/bot/隧道由核心面板服务按配置拉起。</i>", [], actions, "", move hooks)
+        }
+        return m1_full(decision, "✅ Panel 已关闭（配置；核心将停 HTTP/bot/隧道）", [], actions, "", move hooks)
+    }
+    if sub == "del" {
+        if obj_get_str(cfg, "botToken", "").is_empty() {
+            return m1_out(decision, "还没有面板 bot，无需删除。发 <code>.panel set &lt;bot_token&gt;</code> 配置。", move hooks)
+        }
+        let _ = obj_remove(mut cfg, "botToken")
+        let _ = obj_remove(mut cfg, "botUsername")
+        obj_set(mut cfg, "enabled", v_bool(false))
+        cfg_save(mut d, path, cfg, mut actions)
+        return m1_full(decision, "✅ 面板 bot 本地配置已删除", [], actions, "", move hooks)
+    }
+    if sub == "set" {
+        let token = arg_at(parsed, 1u64)
+        if token.is_empty() {
+            return m1_out(decision, "❌ 请提供 Bot Token\n<code>.panel set 123456:AA...</code>", move hooks)
+        }
+        obj_set(mut cfg, "botToken", v_str(token))
+        cfg_save(mut d, path, cfg, mut actions)
+        return m1_full(decision, "✅ 已设置 Bot Token: <code>${panel_mask_token(token)}</code>", [], actions, "", move hooks)
+    }
+    if sub == "url" {
+        let url = arg_at(parsed, 1u64)
+        if url.is_empty() {
+            return m1_out(decision, "❌ 请提供 HTTPS 公网地址\n<code>.panel url https://panel.example.com</code>", move hooks)
+        }
+        if !url.starts_with("https://") {
+            return m1_out(decision, "❌ Telegram WebApp 要求 <b>https://</b> 公网地址", move hooks)
+        }
+        obj_set(mut cfg, "publicBaseUrl", v_str(url))
+        cfg_save(mut d, path, cfg, mut actions)
+        return m1_full(decision, "✅ 公网地址: <code>${esc_html(url)}</code>", [], actions, "", move hooks)
+    }
+    if sub == "tunnel" {
+        let v = arg_at(parsed, 1u64)
+        if v == "fallback" {
+            let f = arg_at(parsed, 2u64)
+            if f == "on" || f == "off" {
+                obj_set(mut cfg, "fallbackTunnelEnabled", v_bool(f == "on"))
+                cfg_save(mut d, path, cfg, mut actions)
+                let reply = if f == "on" { "✅ 备选隧道已手动开启（配置；Cloudflare 失效时才切 localhost.run）" } else { "✅ 备选隧道已关闭" }
+                return m1_full(decision, reply, [], actions, "", move hooks)
+            }
+            return m1_out(decision, "🌐 备选隧道 localhost.run\n• 开关: <b>${if obj_get_bool(cfg, "fallbackTunnelEnabled", false) { "开" } else { "关" }}</b>\n<code>.panel tunnel fallback on</code>\n<code>.panel tunnel fallback off</code>", move hooks)
+        }
+        if v.is_empty() || v == "status" {
+            return m1_out(decision, "🌐 Tunnel 状态（配置）\n• 模式: <b>${obj_get_str(cfg, "tunnelMode", "auto")}</b>\n• 最近 URL: ${obj_get_str(cfg, "publicBaseUrl", "未设置")}\n• 备选隧道: <b>${if obj_get_bool(cfg, "fallbackTunnelEnabled", false) { "开" } else { "关" }}</b>\n<i>隧道运行状态由核心面板服务提供。</i>", move hooks)
+        }
+        if v == "auto" || v == "cloudflare" || v == "manual" || v == "off" {
+            obj_set(mut cfg, "tunnelMode", v_str(v))
+            cfg_save(mut d, path, cfg, mut actions)
+            let reply = if v == "manual" {
+                "✅ Tunnel 模式: <b>手动</b>（需自行配 <code>.panel url</code>）"
+            } else if v == "off" {
+                "✅ Tunnel 模式: <b>关闭</b>（使用手动 URL）"
+            } else {
+                "✅ Tunnel 模式已写入配置（隧道进程由核心面板服务拉起）"
+            }
+            return m1_full(decision, reply, [], actions, "", move hooks)
+        }
+        return m1_out(decision, "用法:\n<code>.panel tunnel auto</code>\n<code>.panel tunnel cloudflare</code>\n<code>.panel tunnel manual</code>\n<code>.panel tunnel off</code>\n<code>.panel tunnel fallback on|off</code>", move hooks)
+    }
+    if sub == "port" {
+        let port = valid_port(arg_at(parsed, 1u64))
+        if port is .None {
+            return m1_out(decision, "❌ 端口无效 (1-65535)", move hooks)
+        }
+        obj_set(mut cfg, "bindPort", v_u64(port ?? 8787u64))
+        cfg_save(mut d, path, cfg, mut actions)
+        return m1_full(decision, "✅ 端口: <code>${port ?? 8787u64}</code>", [], actions, "", move hooks)
+    }
+    if sub == "bind" {
+        let host = arg_at(parsed, 1u64)
+        if host.is_empty() {
+            return m1_out(decision, "❌ 请提供监听地址，如 0.0.0.0 或 127.0.0.1", move hooks)
+        }
+        obj_set(mut cfg, "bindHost", v_str(host))
+        cfg_save(mut d, path, cfg, mut actions)
+        return m1_full(decision, "✅ 监听: <code>${esc_html(host)}</code>", [], actions, "", move hooks)
+    }
+    if sub == "name" {
+        let name = join_from(parsed, 1u64)
+        if name.is_empty() {
+            return m1_out(decision, "❌ 请提供显示名", move hooks)
+        }
+        obj_set(mut cfg, "displayName", v_str(name))
+        cfg_save(mut d, path, cfg, mut actions)
+        return m1_full(decision, "✅ 显示名: <b>${esc_html(name)}</b>", [], actions, "", move hooks)
+    }
+    if sub == "admin" {
+        let v = arg_at(parsed, 1u64)
+        let admins = obj_arr_obj(cfg, "admins")
+        if v.is_empty() || v == "list" || v == "ls" {
+            if admins.is_empty() {
+                return m1_out(decision, "👥 Panel 管理员\n• Owner: <code>${d.cfg.me_id}</code>（始终允许）\n• 额外: 无", move hooks)
+            }
+            let lines: Vec<str> = ["👥 Panel 管理员", "• Owner: <code>${d.cfg.me_id}</code>"]
+            for i in 0..admins.len() {
+                lines.push("• <code>${obj_get_i64(admins[i], "id", 0i64)}</code> ${esc_html(obj_get_str(admins[i], "note", ""))}")
+            }
+            return m1_out(decision, std.text.join(lines, "\n"), move hooks)
+        }
+        if v == "add" {
+            let id = parse_i64(arg_at(parsed, 2u64))
+            if id is .None {
+                return m1_out(decision, "❌ 用法: <code>.panel admin add &lt;userid&gt; [备注]</code>", move hooks)
+            }
+            let uid = id ?? 0i64
+            let kept: Vec<Obj> = []
+            for i in 0..admins.len() {
+                if obj_get_i64(admins[i], "id", 0i64) != uid { kept.push(admins[i].clone()) }
+            }
+            let entry = obj_empty()
+            obj_set(mut entry, "id", v_i64(uid))
+            obj_set(mut entry, "note", v_str(join_from(parsed, 3u64)))
+            kept.push(entry)
+            obj_set(mut cfg, "admins", v_arr_obj(kept))
+            cfg_save(mut d, path, cfg, mut actions)
+            return m1_full(decision, "✅ 已添加 <code>$uid</code>\n当前额外管理员 ${kept.len()} 人", [], actions, "", move hooks)
+        }
+        if v == "del" {
+            let id = parse_i64(arg_at(parsed, 2u64))
+            if id is .None {
+                return m1_out(decision, "❌ 用法: <code>.panel admin del &lt;userid&gt;</code>", move hooks)
+            }
+            let uid = id ?? 0i64
+            let kept: Vec<Obj> = []
+            for i in 0..admins.len() {
+                if obj_get_i64(admins[i], "id", 0i64) != uid { kept.push(admins[i].clone()) }
+            }
+            obj_set(mut cfg, "admins", v_arr_obj(kept))
+            cfg_save(mut d, path, cfg, mut actions)
+            return m1_full(decision, "✅ 已移除 <code>$uid</code>\n当前额外管理员 ${kept.len()} 人", [], actions, "", move hooks)
+        }
+        return m1_out(decision, "用法:\n<code>.panel admin list</code>\n<code>.panel admin add &lt;id&gt;</code>\n<code>.panel admin del &lt;id&gt;</code>", move hooks)
+    }
+    if sub == "open" {
+        if !obj_get_bool(cfg, "enabled", false) {
+            return m1_out(decision, "❌ Panel 未开启，先 <code>.panel on</code>", move hooks)
+        }
+        let url = obj_get_str(cfg, "publicBaseUrl", "")
+        if url.is_empty() {
+            return m1_out(decision, "❌ 未设置公网地址\n<code>.panel url https://...</code> 或 <code>.panel tunnel auto</code>", move hooks)
+        }
+        return m1_out(decision, "✅ 在 Panel Bot 中发送 /start 或 /panel 即可打开小程序\n🔗 <code>${esc_html(url)}</code>", move hooks)
+    }
+    m1_out(decision, "❌ 未知子命令 <code>${esc_html(sub)}</code>\n\n${panel_help_text()}", move hooks)
+}
+
+// --- sudo / sure shared whitelist ---
+
+fn wl_cfg(d: Dispatcher, path: str) -> Obj {
+    let cfg = cfg_obj(d, path)
+    if obj_len(cfg) == 0u64 {
+        obj_set(mut cfg, "users", v_arr_obj([]))
+        obj_set(mut cfg, "chats", v_arr_obj([]))
+        obj_set(mut cfg, "msgs", v_arr_obj([]))
+        obj_set(mut cfg, "next_msg", v_i64(1i64))
+    }
+    cfg
+}
+
+fn wl_warn(cfg: Obj, label: str) -> str {
+    if obj_arr_obj(cfg, "chats").is_empty() {
+        return "\n⚠️ 未设置对话白名单，$label 默认拒绝所有对话。请先在目标对话执行 <code>.$label chat add</code> 设置对话白名单。"
+    }
+    ""
+}
+
+fn wl_sync_sudo(mut d: Dispatcher) {
+    // Keep dispatch gate in sync with the persisted sudo whitelist.
+    let cfg = wl_cfg(d, "assets/sudo/sudo.json")
+    let users = obj_arr_obj(cfg, "users")
+    let chats = obj_arr_obj(cfg, "chats")
+    let chat_ids: Vec<i64> = []
+    for i in 0..chats.len() { chat_ids.push(obj_get_i64(chats[i], "id", 0i64)) }
+    let rules: Vec<SudoRule> = []
+    for i in 0..users.len() {
+        rules.push(SudoRule { user_id: obj_get_i64(users[i], "uid", 0i64), chats: chat_ids.clone() })
+    }
+    d.cfg.sudo = rules
+}
+
+fn whitelist_cmd(mut d: Dispatcher, parsed: Parsed, msg: Message, path: str, label: str, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let sub = sub_of(parsed)
+    let cfg = wl_cfg(d, path)
+    let actions: Vec<str> = []
+    if sub == "add" || sub == "del" {
+        let uid = target_id(d, parsed, msg, 1u64)
+        if uid == 0i64 {
+            return m1_out(decision, "无法获取目标用户", move hooks)
+        }
+        let display = member_name(d, uid)
+        let users = obj_arr_obj(cfg, "users")
+        let kept: Vec<Obj> = []
+        for i in 0..users.len() {
+            if obj_get_i64(users[i], "uid", 0i64) != uid { kept.push(users[i].clone()) }
+        }
+        if sub == "add" {
+            let entry = obj_empty()
+            obj_set(mut entry, "uid", v_i64(uid))
+            obj_set(mut entry, "username", v_str(display))
+            kept.push(entry)
+        }
+        obj_set(mut cfg, "users", v_arr_obj(kept))
+        cfg_save(mut d, path, cfg, mut actions)
+        if label == "sudo" { wl_sync_sudo(mut d) }
+        let warn = if sub == "add" { wl_warn(cfg, label) } else { "" }
+        let sends: Vec<SendOp> = []
+        if warn.is_empty() {
+            sends.push(op("delete", msg.chat_id, "", "message_id=${msg.id} delay_s=${if label == "sudo" { "2" } else { "5" }}"))
+        }
+        return m1_full(decision, "已${if sub == "add" { "添加" } else { "删除" }}: ${esc_html(display)}$warn", sends, actions, "", move hooks)
+    }
+    if sub == "ls" {
+        let users = obj_arr_obj(cfg, "users")
+        let warn = wl_warn(cfg, label)
+        if users.is_empty() {
+            return m1_out(decision, "当前没有任何用户$warn", move hooks)
+        }
+        let lines: Vec<str> = ["当前用户列表："]
+        for i in 0..users.len() {
+            lines.push("- ${esc_html(obj_get_str(users[i], "username", ""))}")
+        }
+        return m1_out(decision, "${std.text.join(lines, "\n")}$warn", move hooks)
+    }
+    if sub == "chat" {
+        let v = arg_at(parsed, 1u64)
+        if v == "add" || v == "del" {
+            let raw = arg_at(parsed, 2u64)
+            let cid = if raw.is_empty() { msg.chat_id } else { parse_i64(raw) ?? 0i64 }
+            if cid == 0i64 {
+                return m1_out(decision, "无法获取对话信息", move hooks)
+            }
+            let display = if raw.is_empty() {
+                "${esc_html(d.env.chat_title)} <a href=\"https://t.me/c/$cid\">$cid</a>"
+            } else {
+                "<a href=\"https://t.me/c/$cid\">$cid</a>"
+            }
+            let chats = obj_arr_obj(cfg, "chats")
+            let kept: Vec<Obj> = []
+            for i in 0..chats.len() {
+                if obj_get_i64(chats[i], "id", 0i64) != cid { kept.push(chats[i].clone()) }
+            }
+            if v == "add" {
+                let entry = obj_empty()
+                obj_set(mut entry, "id", v_i64(cid))
+                obj_set(mut entry, "name", v_str(display))
+                kept.push(entry)
+            }
+            obj_set(mut cfg, "chats", v_arr_obj(kept))
+            cfg_save(mut d, path, cfg, mut actions)
+            if label == "sudo" { wl_sync_sudo(mut d) }
+            let sends: Vec<SendOp> = [op("delete", msg.chat_id, "", "message_id=${msg.id} delay_s=${if label == "sudo" { "2" } else { "5" }}")]
+            return m1_full(decision, "已${if v == "add" { "添加" } else { "删除" }}: $display", sends, actions, "", move hooks)
+        }
+        if v == "ls" {
+            let chats = obj_arr_obj(cfg, "chats")
+            if chats.is_empty() {
+                return m1_out(decision, "⚠️ 未设置对话白名单，$label 默认拒绝所有对话。请先在目标对话执行 <code>.$label chat add</code> 设置对话白名单。", move hooks)
+            }
+            let lines: Vec<str> = ["对话白名单列表："]
+            for i in 0..chats.len() {
+                lines.push("- ${obj_get_str(chats[i], "name", "")}")
+            }
+            return m1_out(decision, std.text.join(lines, "\n"), move hooks)
+        }
+    }
+    if label == "sudo" {
+        return m1_out(decision, "❌ 未知命令\n用法: <code>.sudo add|del|ls</code>、<code>.sudo chat add|del|ls</code>", move hooks)
+    }
+    m1_out(decision, "❌ 未知命令\n用法: <code>.sure add|del|ls</code>、<code>.sure chat add|del|ls</code>、<code>.sure msg add|redirect|del|ls</code>", move hooks)
+}
+
+fn h_sudo(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    whitelist_cmd(mut d, parsed, msg, "assets/sudo/sudo.json", "sudo", decision, move hooks)
+}
+
+// Pure sudo on_message gate: delegate + whitelisted chat + not
+// blacklisted (aliases resolved through user aliases, chained).
+// Empty chat whitelist denies every chat.
+pub fn sudo_delegate_allowed(d: Dispatcher, sender_id: i64, chat_id: i64, command: str) -> bool {
+    if sender_id == d.cfg.me_id { return false }
+    let cfg = wl_cfg(d, "assets/sudo/sudo.json")
+    let users = obj_arr_obj(cfg, "users")
+    let is_user = false
+    for i in 0..users.len() {
+        if obj_get_i64(users[i], "uid", 0i64) == sender_id { is_user = true }
+    }
+    if !is_user { return false }
+    let chats = obj_arr_obj(cfg, "chats")
+    if chats.is_empty() { return false }
+    let in_chat = false
+    for i in 0..chats.len() {
+        if obj_get_i64(chats[i], "id", 0i64) == chat_id { in_chat = true }
+    }
+    if !in_chat { return false }
+    let current = lower_ascii(command)
+    for _ in 0..5u64 {
+        if is_sudo_blacklisted(current, current) || current == "reload" { return false }
+        let resolved = registry_resolve(d.registry, current)
+        if resolved is .Some(pair) {
+            let def = d.registry.plugins[pair.0]
+            if is_sudo_blacklisted(pair.1, def.name) { return false }
+        }
+        let next = d.cfg.user_aliases.lookup(current)
+        if next is .None { return true }
+        let target = next ?? ""
+        let first = target.split(" ")[0]
+        if first.is_empty() || lower_ascii(first) == current { return true }
+        current = lower_ascii(first)
+    }
+    true
+}
+
+fn h_sure(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    if sub_of(parsed) != "msg" {
+        return whitelist_cmd(mut d, parsed, msg, "assets/sure/sure.json", "sure", decision, move hooks)
+    }
+    let path = "assets/sure/sure.json"
+    let cfg = wl_cfg(d, path)
+    let actions: Vec<str> = []
+    let v = arg_at(parsed, 1u64)
+    let msgs = obj_arr_obj(cfg, "msgs")
+    if v == "add" {
+        let input = join_from(parsed, 2u64)
+        if input.is_empty() {
+            return m1_out(decision, "请提供消息内容", move hooks)
+        }
+        let found = false
+        for i in 0..msgs.len() {
+            if obj_get_str(msgs[i], "msg", "") == input {
+                let entry = msgs[i].clone()
+                obj_set(mut entry, "redirect", v_null())
+                msgs[i] = entry
+                found = true
+            }
+        }
+        if !found {
+            let id = obj_get_i64(cfg, "next_msg", 1i64)
+            obj_set(mut cfg, "next_msg", v_i64(id + 1i64))
+            let entry = obj_empty()
+            obj_set(mut entry, "id", v_i64(id))
+            obj_set(mut entry, "msg", v_str(input))
+            obj_set(mut entry, "redirect", v_null())
+            msgs.push(entry)
+        }
+        obj_set(mut cfg, "msgs", v_arr_obj(msgs))
+        cfg_save(mut d, path, cfg, mut actions)
+        return m1_full(decision, "已添加: <code>${esc_html(input)}</code>", [], actions, "", move hooks)
+    }
+    if v == "del" {
+        let id = parse_i64(arg_at(parsed, 2u64))
+        if id is .None {
+            return m1_out(decision, "请提供正确的消息 ID", move hooks)
+        }
+        let kept: Vec<Obj> = []
+        for i in 0..msgs.len() {
+            if obj_get_i64(msgs[i], "id", 0i64) != (id ?? 0i64) { kept.push(msgs[i].clone()) }
+        }
+        obj_set(mut cfg, "msgs", v_arr_obj(kept))
+        cfg_save(mut d, path, cfg, mut actions)
+        return m1_full(decision, "已删除: <code>${id ?? 0i64}</code>", [], actions, "", move hooks)
+    }
+    if v == "redirect" {
+        let id = parse_i64(arg_at(parsed, 2u64))
+        if id is .None {
+            return m1_out(decision, "请提供正确的消息 ID", move hooks)
+        }
+        let input = join_from(parsed, 3u64)
+        let raw = ""
+        let found = false
+        for i in 0..msgs.len() {
+            if obj_get_i64(msgs[i], "id", 0i64) == (id ?? 0i64) {
+                raw = obj_get_str(msgs[i], "msg", "")
+                let entry = msgs[i].clone()
+                if input.is_empty() {
+                    obj_set(mut entry, "redirect", v_null())
+                } else {
+                    obj_set(mut entry, "redirect", v_str(input))
+                }
+                msgs[i] = entry
+                found = true
+            }
+        }
+        if !found {
+            return m1_out(decision, "找不到 ID 为 ${id ?? 0i64} 的消息", move hooks)
+        }
+        obj_set(mut cfg, "msgs", v_arr_obj(msgs))
+        cfg_save(mut d, path, cfg, mut actions)
+        if input.is_empty() {
+            return m1_full(decision, "已清除 <code>${esc_html(raw)}</code> 的重定向", [], actions, "", move hooks)
+        }
+        return m1_full(decision, "已添加: <code>${esc_html(raw)} -&gt; ${esc_html(input)}</code>", [], actions, "", move hooks)
+    }
+    if v == "ls" {
+        if msgs.is_empty() {
+            return m1_out(decision, "⚠️ 未设置消息白名单 需设置消息白名单方可使用", move hooks)
+        }
+        let lines: Vec<str> = ["消息白名单列表："]
+        for i in 0..msgs.len() {
+            let redirect = obj_get_str(msgs[i], "redirect", "")
+            let suffix = if redirect.is_empty() { "" } else { " -&gt; <code>${esc_html(redirect)}</code>" }
+            lines.push("<code>${obj_get_i64(msgs[i], "id", 0i64)}</code>: <code>${esc_html(obj_get_str(msgs[i], "msg", ""))}</code>$suffix")
+        }
+        return m1_out(decision, std.text.join(lines, "\n"), move hooks)
+    }
+    m1_out(decision, "❌ 未知命令\n用法: <code>.sure msg add|redirect|del|ls</code>", move hooks)
+}
+
+// Pure sure on_message match: whitelisted user + whitelisted chat
+// (empty denies all) + exact/_command: message match. Returns the
+// text to resend as owner, or "" for no match.
+pub fn sure_match(d: Dispatcher, sender_id: i64, chat_id: i64, text: str) -> str {
+    if sender_id == d.cfg.me_id { return "" }
+    let cfg = wl_cfg(d, "assets/sure/sure.json")
+    let users = obj_arr_obj(cfg, "users")
+    let is_user = false
+    for i in 0..users.len() {
+        if obj_get_i64(users[i], "uid", 0i64) == sender_id { is_user = true }
+    }
+    if !is_user { return "" }
+    let chats = obj_arr_obj(cfg, "chats")
+    if chats.is_empty() { return "" }
+    let in_chat = false
+    for i in 0..chats.len() {
+        if obj_get_i64(chats[i], "id", 0i64) == chat_id { in_chat = true }
+    }
+    if !in_chat { return "" }
+    let msgs = obj_arr_obj(cfg, "msgs")
+    for i in 0..msgs.len() {
+        let raw = obj_get_str(msgs[i], "msg", "")
+        let redirect = obj_get_str(msgs[i], "redirect", "")
+        if raw.starts_with("_command:") {
+            let prefix = raw[9..raw.len()].clone()
+            if text.starts_with(prefix) {
+                let suffix = text[prefix.len()..text.len()].clone()
+                if suffix.is_empty() || suffix.starts_with(" ") {
+                    if !redirect.is_empty() { return "$redirect$suffix" }
+                    return text.clone()
+                }
+            }
+        } else if raw == text {
+            if !redirect.is_empty() { return redirect }
+            return text.clone()
+        }
+    }
+    ""
+}

@@ -1,0 +1,937 @@
+namespace musegram.core
+
+// Effectful 执行层（阶段2 主进程整合）：把插件 handler 产出的
+// SendOp / Store action / env_http / env_tool 接到真实世界。
+//
+// - plan_send_op：SendOp -> TL function body（mtproto 生成代码）。
+//   status: "ready"（body 可直接经 MTProto 发送）/ "upload"
+//   （先 saveFilePart 分片再 sendMedia，见 upload_plan_bodies）/
+//   "placeholder"（明确未接，note 写原因，执行器只记录不伪装）。
+// - PeerCache：chat_id -> kind/access_hash。频道/用户 peer 没有
+//   access_hash 时服务端多半拒绝，plan 仍 ready 但 note 标注；
+//   缓存由主进程从 updates/users/chats 填充并落盘。
+// - dispatch_effectful：两遍回放接 live HTTP/子进程。handler 是
+//   纯函数（env_http/env_tool 走模拟队列），第一遍在克隆
+//   dispatcher 上跑收集请求日志，live 执行后把响应填回队列，
+//   第二遍在真实 dispatcher 上跑出正式 Outcome。确定性 handler
+//   两遍请求序列一致；不一致时以第二遍为准并在 log 标注。
+// - apply_store_actions：Outcome.store_actions 落盘（Store .jsonl
+//   语义，路径穿越拒绝）。
+
+pub struct PeerEntry {
+    chat_id: i64 = 0i64
+    kind: str = "user"
+    access_hash: i64 = 0i64
+    username: str = ""
+    title: str = ""
+}
+
+pub struct PeerCache {
+    peers: Vec<PeerEntry> = []
+    me_id: i64 = 0i64
+}
+
+pub fn peer_cache_upsert(mut cache: PeerCache, entry: PeerEntry) {
+    for i in 0..cache.peers.len() {
+        if cache.peers[i].chat_id == entry.chat_id {
+            if entry.access_hash != 0i64 {
+                cache.peers[i].access_hash = entry.access_hash
+            }
+            if !entry.username.is_empty() {
+                cache.peers[i].username = entry.username.clone()
+            }
+            if !entry.title.is_empty() {
+                cache.peers[i].title = entry.title.clone()
+            }
+            cache.peers[i].kind = entry.kind.clone()
+            return
+        }
+    }
+    cache.peers.push(entry.clone())
+}
+
+pub fn peer_cache_find(cache: PeerCache, chat_id: i64) -> Option<PeerEntry> {
+    for i in 0..cache.peers.len() {
+        if cache.peers[i].chat_id == chat_id {
+            return .Some(cache.peers[i].clone())
+        }
+    }
+    .None
+}
+
+pub fn peer_cache_find_username(cache: PeerCache, username: str) -> Option<PeerEntry> {
+    let want = std.text.ascii_lower_str(username)
+    for i in 0..cache.peers.len() {
+        if std.text.ascii_lower_str(cache.peers[i].username) == want &&
+            !want.is_empty() {
+            return .Some(cache.peers[i].clone())
+        }
+    }
+    .None
+}
+
+// chat_id 约定：正数 = user，负数 = chat（裸 id 取绝对值），
+// kind=channel 时 chat_id 为频道裸 id。me_id -> InputPeerSelf。
+pub fn input_peer_for(cache: PeerCache, chat_id: i64, kind_hint: str)
+    -> (mtproto.TlInputPeerEnum, str)
+{
+    if chat_id != 0i64 && chat_id == cache.me_id {
+        return (.InputPeerSelf(mtproto.TlInputPeerSelf {}), "")
+    }
+    let found = peer_cache_find(cache, chat_id)
+    let kind = if found is .Some(e) { e.kind.clone() } else { kind_hint.clone() }
+    let hash = if found is .Some(e) { e.access_hash } else { 0i64 }
+    if kind == "channel" || kind == "supergroup" {
+        let note = if hash == 0i64 { "access_hash 未缓存" } else { "" }
+        return (.InputPeerChannel(mtproto.TlInputPeerChannel {
+            channel_id: if chat_id < 0i64 { -chat_id } else { chat_id },
+            access_hash: hash,
+        }), note)
+    }
+    if kind == "chat" || chat_id < 0i64 {
+        return (.InputPeerChat(mtproto.TlInputPeerChat {
+            chat_id: if chat_id < 0i64 { -chat_id } else { chat_id },
+        }), "")
+    }
+    let note = if hash == 0i64 && chat_id != cache.me_id {
+        "access_hash 未缓存"
+    } else { "" }
+    (.InputPeerUser(mtproto.TlInputPeerUser {
+        user_id: chat_id, access_hash: hash,
+    }), note)
+}
+
+pub fn input_channel_for(cache: PeerCache, chat_id: i64)
+    -> mtproto.TlInputChannelEnum
+{
+    let found = peer_cache_find(cache, chat_id)
+    let hash = if found is .Some(e) { e.access_hash } else { 0i64 }
+    .InputChannel(mtproto.TlInputChannel {
+        channel_id: if chat_id < 0i64 { -chat_id } else { chat_id },
+        access_hash: hash,
+    })
+}
+
+pub fn input_user_for(cache: PeerCache, user_id: i64) -> mtproto.TlInputUserEnum {
+    if user_id != 0i64 && user_id == cache.me_id {
+        return .InputUserSelf(mtproto.TlInputUserSelf {})
+    }
+    let found = peer_cache_find(cache, user_id)
+    let hash = if found is .Some(e) { e.access_hash } else { 0i64 }
+    .InputUser(mtproto.TlInputUser { user_id: user_id, access_hash: hash })
+}
+
+// ---- detail "k=v k2=v2" 解析（值不含空格的约定同各 handler）----
+pub fn detail_get(detail: str, key: str) -> str {
+    for part in detail.split(" ") {
+        let eq = find_sub(part, "=")
+        if eq > 0i64 && part[0..eq.to_u64()] == key {
+            return part[eq.to_u64() + 1u64..part.len()].clone()
+        }
+    }
+    ""
+}
+
+pub fn detail_i64(detail: str, key: str, fallback: i64) -> i64 {
+    let raw = detail_get(detail, key)
+    if raw.is_empty() { return fallback }
+    let parsed: Option<i64> = try std.num.parse_i64(raw)
+    parsed ?? fallback
+}
+
+// ---- HTML 子集 -> plain + entities（UTF-16 offset）----
+pub struct HtmlPlain {
+    text: str = ""
+    entities: Vec<mtproto.TlMessageEntityEnum> = []
+}
+
+fn utf16_len(s: str) -> i32 {
+    let n: i32 = 0i32
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 128u8 {
+            n = n + 1i32
+            i = i + 1u64
+        } else if b < 224u8 {
+            n = n + 1i32
+            i = i + 2u64
+        } else if b < 240u8 {
+            n = n + 1i32
+            i = i + 3u64
+        } else {
+            n = n + 2i32
+            i = i + 4u64
+        }
+    }
+    n
+}
+
+fn html_entity(tag: str, offset: i32, length: i32, url: str)
+    -> Option<mtproto.TlMessageEntityEnum>
+{
+    if length <= 0i32 { return .None }
+    if tag == "b" || tag == "strong" {
+        return .Some(.MessageEntityBold(mtproto.TlMessageEntityBold {
+            offset: offset, length: length }))
+    }
+    if tag == "i" || tag == "em" {
+        return .Some(.MessageEntityItalic(mtproto.TlMessageEntityItalic {
+            offset: offset, length: length }))
+    }
+    if tag == "u" {
+        return .Some(.MessageEntityUnderline(mtproto.TlMessageEntityUnderline {
+            offset: offset, length: length }))
+    }
+    if tag == "s" || tag == "del" || tag == "strike" {
+        return .Some(.MessageEntityStrike(mtproto.TlMessageEntityStrike {
+            offset: offset, length: length }))
+    }
+    if tag == "code" {
+        return .Some(.MessageEntityCode(mtproto.TlMessageEntityCode {
+            offset: offset, length: length }))
+    }
+    if tag == "pre" {
+        return .Some(.MessageEntityPre(mtproto.TlMessageEntityPre {
+            offset: offset, length: length, language: "" }))
+    }
+    if tag == "blockquote" {
+        return .Some(.MessageEntityBlockquote(mtproto.TlMessageEntityBlockquote {
+            offset: offset, length: length }))
+    }
+    if tag == "tg-spoiler" || tag == "spoiler" {
+        return .Some(.MessageEntitySpoiler(mtproto.TlMessageEntitySpoiler {
+            offset: offset, length: length }))
+    }
+    if tag == "a" && !url.is_empty() {
+        return .Some(.MessageEntityTextUrl(mtproto.TlMessageEntityTextUrl {
+            offset: offset, length: length, url: url.clone() }))
+    }
+    .None
+}
+
+pub fn html_to_plain(html: str) -> HtmlPlain {
+    let out = HtmlPlain {}
+    // 栈：tag / 起始 utf16 offset / url
+    let tags: Vec<str> = []
+    let starts: Vec<i32> = []
+    let urls: Vec<str> = []
+    let i: u64 = 0u64
+    while i < html.len() {
+        let b = html.byte(i)
+        if b == 60u8 {
+            // <tag ...> 或 </tag>
+            let end = find_sub_from(html, ">", i)
+            if end < 0i64 {
+                out.text.push(html[i..html.len()])
+                break
+            }
+            let inner = html[i + 1u64..end.to_u64()].trim()
+            i = end.to_u64() + 1u64
+            if inner.starts_with("/") {
+                let name = std.text.ascii_lower_str(
+                    inner[1u64..inner.len()].trim())
+                // 找栈中同名最近一层并闭合（容错嵌套错位）
+                let at: i64 = -1i64
+                for j in 0..tags.len() {
+                    if tags[j] == name { at = j.to_i64() }
+                }
+                if at >= 0i64 {
+                    let idx = at.to_u64()
+                    let ent = html_entity(name, starts[idx],
+                        utf16_len(out.text) - starts[idx], urls[idx])
+                    if ent is .Some(e) { out.entities.push(e) }
+                    let kept_t: Vec<str> = []
+                    let kept_s: Vec<i32> = []
+                    let kept_u: Vec<str> = []
+                    for j in 0..tags.len() {
+                        if j != idx {
+                            kept_t.push(tags[j].clone())
+                            kept_s.push(starts[j])
+                            kept_u.push(urls[j].clone())
+                        }
+                    }
+                    tags = kept_t
+                    starts = kept_s
+                    urls = kept_u
+                }
+                continue
+            }
+            let space = find_sub(inner, " ")
+            let name = std.text.ascii_lower_str(
+                if space > 0i64 { inner[0..space.to_u64()].clone() } else { inner.clone() })
+            if name == "br" {
+                out.text.push("\n")
+                continue
+            }
+            let url = ""
+            if name == "a" {
+                let href = find_sub(inner, "href=\"")
+                if href >= 0i64 {
+                    let from = href.to_u64() + 6u64
+                    let close = find_sub_from(inner, "\"", from)
+                    if close > href {
+                        url = inner[from..close.to_u64()].clone()
+                    }
+                }
+            }
+            tags.push(name)
+            starts.push(utf16_len(out.text))
+            urls.push(url)
+            continue
+        }
+        if b == 38u8 {
+            let semi = find_sub_from(html, ";", i)
+            if semi > 0i64 && semi.to_u64() - i <= 10u64 {
+                let name = html[i + 1u64..semi.to_u64()]
+                let decoded = if name == "amp" { "&" }
+                    else if name == "lt" { "<" }
+                    else if name == "gt" { ">" }
+                    else if name == "quot" { "\"" }
+                    else if name == "apos" || name == "#39" { "'" }
+                    else if name == "nbsp" { " " }
+                    else { "" }
+                if !decoded.is_empty() {
+                    out.text.push(decoded)
+                    i = semi.to_u64() + 1u64
+                    continue
+                }
+            }
+        }
+        // 普通字节：按 UTF-8 字符整段拷贝
+        let step: u64 = if b < 128u8 { 1u64 }
+            else if b < 224u8 { 2u64 }
+            else if b < 240u8 { 3u64 } else { 4u64 }
+        let upto = if i + step <= html.len() { i + step } else { html.len() }
+        out.text.push(html[i..upto])
+        i = upto
+    }
+    out
+}
+
+fn find_sub_from(s: str, needle: str, from: u64) -> i64 {
+    if from >= s.len() { return -1i64 }
+    let rel = find_sub(s[from..s.len()], needle)
+    if rel < 0i64 { return -1i64 }
+    rel + from.to_i64()
+}
+
+// ---- SendOp -> TL plan ----
+pub struct OpPlan {
+    kind: str = ""
+    status: str = "placeholder"
+    rpc_name: str = ""
+    body: Vec<u8> = []
+    note: str = ""
+    file_path: str = ""
+    caption: str = ""
+    chat_id: i64 = 0i64
+    delay_s: u64 = 0u64
+}
+
+fn plan_ready(kind: str, rpc_name: str, body: Vec<u8>, note: str,
+              chat_id: i64) -> OpPlan {
+    OpPlan {
+        kind: kind.clone(), status: "ready", rpc_name: rpc_name.clone(),
+        body: body.clone(), note: note.clone(), chat_id: chat_id,
+    }
+}
+
+fn plan_placeholder(kind: str, note: str, chat_id: i64) -> OpPlan {
+    OpPlan {
+        kind: kind.clone(), status: "placeholder",
+        note: note.clone(), chat_id: chat_id,
+    }
+}
+
+fn enc_send_message(cache: PeerCache, chat_id: i64, kind_hint: str,
+                    text: str, reply_to_id: i64, random_id: i64)
+    -> (Vec<u8>, str)
+{
+    let peer = input_peer_for(cache, chat_id, kind_hint)
+    let plain = html_to_plain(text)
+    let w = std.bytes.Bytes.new()
+    mtproto.tl_enc_messages_send_message(mtproto.TlFnMessagesSendMessage {
+        peer: peer.0,
+        reply_to: if reply_to_id > 0i64 {
+            .Some(.InputReplyToMessage(mtproto.TlInputReplyToMessage {
+                reply_to_msg_id: reply_to_id.to_i32(),
+            }))
+        } else { .None },
+        message: plain.text.clone(),
+        random_id: random_id,
+        entities: if plain.entities.is_empty() {
+            .None
+        } else { .Some(plain.entities) },
+    }, mut w)
+    (w.into_vec(), peer.1)
+}
+
+fn banned_rights(kind: str, until: i64) -> mtproto.TlChatBannedRightsEnum {
+    let rights = mtproto.TlChatBannedRights { until_date: until.to_i32() }
+    if kind == "ban" || kind == "kick" {
+        rights.view_messages = true
+    }
+    if kind == "mute" {
+        rights.send_messages = true
+        rights.send_media = true
+        rights.send_stickers = true
+        rights.send_gifs = true
+        rights.send_games = true
+        rights.send_inline = true
+        rights.embed_links = true
+        rights.send_polls = true
+        rights.send_photos = true
+        rights.send_videos = true
+        rights.send_roundvideos = true
+        rights.send_audios = true
+        rights.send_voices = true
+        rights.send_docs = true
+        rights.send_plain = true
+    }
+    .ChatBannedRights(rights)
+}
+
+// msg 为触发消息（chat_kind/reply_id/id 上下文），random_id 由
+// 调用方注入（测试确定性，生产随机）。
+pub fn plan_send_op(cache: PeerCache, msg: Message, op: SendOp,
+                    random_id: i64) -> OpPlan {
+    let kind = op.kind.clone()
+    let chat_id = if op.chat_id != 0i64 { op.chat_id } else { msg.chat_id }
+    let kind_hint = if chat_id == msg.chat_id { msg.chat_kind.clone() } else { "" }
+    let delay = detail_i64(op.detail, "delay_s", 0i64)
+
+    if kind == "send" || kind == "reply" || kind == "send_own" ||
+        kind == "collect_notify" {
+        let reply_to = if kind == "reply" { msg.id.to_i64() } else { 0i64 }
+        let enc = enc_send_message(cache, chat_id, kind_hint, op.text,
+            reply_to, random_id)
+        return plan_ready(kind, "messages.sendMessage", enc.0, enc.1, chat_id)
+    }
+    if kind == "edit" {
+        let peer = input_peer_for(cache, chat_id, kind_hint)
+        let plain = html_to_plain(op.text)
+        let mid = detail_i64(op.detail, "message_id", msg.id.to_i64())
+        let w = std.bytes.Bytes.new()
+        mtproto.tl_enc_messages_edit_message(mtproto.TlFnMessagesEditMessage {
+            peer: peer.0, id: mid.to_i32(),
+            message: .Some(plain.text.clone()),
+            entities: if plain.entities.is_empty() {
+                .None
+            } else { .Some(plain.entities) },
+        }, mut w)
+        return plan_ready(kind, "messages.editMessage", w.into_vec(),
+            peer.1, chat_id)
+    }
+    if kind == "delete" || kind == "delete_own" || kind == "delete_later" {
+        let mid = detail_i64(op.detail, "message_id", msg.id.to_i64())
+        let plan = if (kind_hint == "channel" || kind_hint == "supergroup") {
+            let w = std.bytes.Bytes.new()
+            mtproto.tl_enc_channels_delete_messages(
+                mtproto.TlFnChannelsDeleteMessages {
+                    channel: input_channel_for(cache, chat_id),
+                    id: [mid.to_i32()],
+                }, mut w)
+            plan_ready(kind, "channels.deleteMessages", w.into_vec(), "", chat_id)
+        } else {
+            let w = std.bytes.Bytes.new()
+            mtproto.tl_enc_messages_delete_messages(
+                mtproto.TlFnMessagesDeleteMessages {
+                    revoke: true, id: [mid.to_i32()],
+                }, mut w)
+            plan_ready(kind, "messages.deleteMessages", w.into_vec(), "", chat_id)
+        }
+        if delay > 0i64 { plan.delay_s = delay.to_u64() }
+        return plan
+    }
+    if kind == "forward" || kind == "poll_forward" {
+        let to_raw = detail_get(op.detail, "to")
+        let to_id = detail_i64(op.detail, "to_id", 0i64)
+        let target = if to_id != 0i64 { to_id } else { chat_id }
+        if to_raw.starts_with("@") {
+            let found = peer_cache_find_username(cache,
+                to_raw[1u64..to_raw.len()])
+            if found is .None {
+                return plan_placeholder(kind,
+                    "目标 $to_raw 未在 peer 缓存（需 contacts.resolveUsername 预热）",
+                    chat_id)
+            }
+            target = (found ?? PeerEntry {}).chat_id
+        }
+        let from_peer = input_peer_for(cache, msg.chat_id, msg.chat_kind)
+        let to_peer = input_peer_for(cache, target, "")
+        let mid = detail_i64(op.detail, "reply_id",
+            if msg.reply_id > 0u64 { msg.reply_id.to_i64() } else { msg.id.to_i64() })
+        let w = std.bytes.Bytes.new()
+        mtproto.tl_enc_messages_forward_messages(
+            mtproto.TlFnMessagesForwardMessages {
+                from_peer: from_peer.0, id: [mid.to_i32()],
+                random_id: [random_id], to_peer: to_peer.0,
+            }, mut w)
+        return plan_ready(kind, "messages.forwardMessages", w.into_vec(),
+            to_peer.1, chat_id)
+    }
+    if kind == "copy" {
+        if !msg.reply_media.is_empty() {
+            return plan_placeholder(kind,
+                "媒体 copy 需先取原媒体 InputMedia（未接）", chat_id)
+        }
+        let enc = enc_send_message(cache, chat_id, kind_hint, op.text,
+            0i64, random_id)
+        return plan_ready(kind, "messages.sendMessage", enc.0,
+            "copy 降级为文本重发 ${enc.1}", chat_id)
+    }
+    if kind == "reaction" {
+        let peer = input_peer_for(cache, chat_id, kind_hint)
+        let reactions: Vec<mtproto.TlReactionEnum> = []
+        for part in op.text.split(" ") {
+            let t = part.trim()
+            if !t.is_empty() {
+                reactions.push(.ReactionEmoji(mtproto.TlReactionEmoji {
+                    emoticon: t.clone() }))
+            }
+        }
+        let mid = detail_i64(op.detail, "message_id",
+            if msg.reply_id > 0u64 { msg.reply_id.to_i64() } else { msg.id.to_i64() })
+        let w = std.bytes.Bytes.new()
+        mtproto.tl_enc_messages_send_reaction(
+            mtproto.TlFnMessagesSendReaction {
+                peer: peer.0, msg_id: mid.to_i32(),
+                reaction: if reactions.is_empty() {
+                    .None
+                } else { .Some(reactions) },
+            }, mut w)
+        return plan_ready(kind, "messages.sendReaction", w.into_vec(),
+            peer.1, chat_id)
+    }
+    if kind == "pin" || kind == "unpin" {
+        let peer = input_peer_for(cache, chat_id, kind_hint)
+        let mid = detail_i64(op.detail, "message_id", msg.id.to_i64())
+        let w = std.bytes.Bytes.new()
+        mtproto.tl_enc_messages_update_pinned_message(
+            mtproto.TlFnMessagesUpdatePinnedMessage {
+                unpin: kind == "unpin", peer: peer.0, id: mid.to_i32(),
+            }, mut w)
+        return plan_ready(kind, "messages.updatePinnedMessage",
+            w.into_vec(), peer.1, chat_id)
+    }
+    if kind == "mark_read" {
+        let peer = input_peer_for(cache, chat_id, kind_hint)
+        let w = std.bytes.Bytes.new()
+        if (kind_hint == "channel" || kind_hint == "supergroup") {
+            mtproto.tl_enc_channels_read_history(
+                mtproto.TlFnChannelsReadHistory {
+                    channel: input_channel_for(cache, chat_id),
+                    max_id: msg.id.to_i32(),
+                }, mut w)
+            return plan_ready(kind, "channels.readHistory", w.into_vec(),
+                "", chat_id)
+        }
+        mtproto.tl_enc_messages_read_history(
+            mtproto.TlFnMessagesReadHistory {
+                peer: peer.0, max_id: msg.id.to_i32(),
+            }, mut w)
+        return plan_ready(kind, "messages.readHistory", w.into_vec(),
+            peer.1, chat_id)
+    }
+    if kind == "kick" || kind == "ban" || kind == "mute" ||
+        kind == "unban" || kind == "unmute" {
+        let target = detail_i64(op.detail, "target",
+            if op.text.is_empty() { 0i64 } else {
+                let parsed: Option<i64> = try std.num.parse_i64(op.text.trim())
+                parsed ?? 0i64
+            })
+        if target == 0i64 {
+            return plan_placeholder(kind, "目标 user_id 未解析（detail/text 无数字 id）",
+                chat_id)
+        }
+        if (kind_hint == "channel" || kind_hint == "supergroup") {
+            let until = detail_i64(op.detail, "until", 0i64)
+            let rights = if kind == "unban" || kind == "unmute" {
+                banned_rights("none", 0i64)
+            } else {
+                banned_rights(kind, until)
+            }
+            let w = std.bytes.Bytes.new()
+            mtproto.tl_enc_channels_edit_banned(
+                mtproto.TlFnChannelsEditBanned {
+                    channel: input_channel_for(cache, chat_id),
+                    participant: input_peer_for(cache, target, "user").0,
+                    banned_rights: rights,
+                }, mut w)
+            return plan_ready(kind, "channels.editBanned", w.into_vec(),
+                "", chat_id)
+        }
+        if kind == "kick" || kind == "ban" {
+            let w = std.bytes.Bytes.new()
+            mtproto.tl_enc_messages_delete_chat_user(
+                mtproto.TlFnMessagesDeleteChatUser {
+                    revoke_history: kind == "ban",
+                    chat_id: if chat_id < 0i64 { -chat_id } else { chat_id },
+                    user_id: input_user_for(cache, target),
+                }, mut w)
+            return plan_ready(kind, "messages.deleteChatUser",
+                w.into_vec(), "", chat_id)
+        }
+        return plan_placeholder(kind,
+            "普通群 $kind 无对应 RPC（需转超级群 editBanned）", chat_id)
+    }
+    if kind == "promote_admin" || kind == "demote_admin" {
+        let target = detail_i64(op.detail, "target", 0i64)
+        if target == 0i64 || (kind_hint == "channel" || kind_hint == "supergroup") {
+            return plan_placeholder(kind,
+                "频道管理员需 channels.editAdmin（不在 TL closure）或目标未解析",
+                chat_id)
+        }
+        let w = std.bytes.Bytes.new()
+        mtproto.tl_enc_messages_edit_chat_admin(
+            mtproto.TlFnMessagesEditChatAdmin {
+                chat_id: if chat_id < 0i64 { -chat_id } else { chat_id },
+                user_id: input_user_for(cache, target),
+                is_admin: kind == "promote_admin",
+            }, mut w)
+        return plan_ready(kind, "messages.editChatAdmin", w.into_vec(),
+            "", chat_id)
+    }
+    if kind == "report_spam" {
+        let target = detail_i64(op.detail, "target", chat_id)
+        let peer = input_peer_for(cache, target, "user")
+        let w = std.bytes.Bytes.new()
+        mtproto.tl_enc_messages_report_spam(mtproto.TlFnMessagesReportSpam {
+            peer: peer.0,
+        }, mut w)
+        return plan_ready(kind, "messages.reportSpam", w.into_vec(),
+            peer.1, chat_id)
+    }
+    if kind == "unblock" || kind == "block" {
+        let target = if chat_id != msg.chat_id { chat_id } else {
+            detail_i64(op.detail, "target", 0i64)
+        }
+        if target == 0i64 {
+            return plan_placeholder(kind, "目标未解析", chat_id)
+        }
+        let peer = input_peer_for(cache, target, "user")
+        let w = std.bytes.Bytes.new()
+        if kind == "unblock" {
+            mtproto.tl_enc_contacts_unblock(mtproto.TlFnContactsUnblock {
+                id: peer.0,
+            }, mut w)
+            return plan_ready(kind, "contacts.unblock", w.into_vec(),
+                peer.1, chat_id)
+        }
+        mtproto.tl_enc_contacts_block(mtproto.TlFnContactsBlock {
+            id: peer.0,
+        }, mut w)
+        return plan_ready(kind, "contacts.block", w.into_vec(), peer.1, chat_id)
+    }
+    if kind == "delete_dialog" || kind == "delete_own_history" {
+        let peer = input_peer_for(cache, chat_id, kind_hint)
+        let w = std.bytes.Bytes.new()
+        mtproto.tl_enc_messages_delete_history(
+            mtproto.TlFnMessagesDeleteHistory {
+                revoke: true, peer: peer.0, max_id: 0i32,
+            }, mut w)
+        return plan_ready(kind, "messages.deleteHistory", w.into_vec(),
+            peer.1, chat_id)
+    }
+    if kind == "set_my_name" {
+        let w = std.bytes.Bytes.new()
+        mtproto.tl_enc_account_update_profile(
+            mtproto.TlFnAccountUpdateProfile {
+                first_name: .Some(op.text.clone()),
+            }, mut w)
+        return plan_ready(kind, "account.updateProfile", w.into_vec(),
+            "", chat_id)
+    }
+    if kind == "send_to_bot" {
+        let bot = detail_get(op.detail, "bot")
+        if bot.starts_with("@") {
+            let found = peer_cache_find_username(cache, bot[1u64..bot.len()])
+            if found is .None {
+                return plan_placeholder(kind,
+                    "bot $bot 未在 peer 缓存（需 resolveUsername 预热）", chat_id)
+            }
+            let enc = enc_send_message(cache, (found ?? PeerEntry {}).chat_id,
+                "user", op.text, 0i64, random_id)
+            return plan_ready(kind, "messages.sendMessage", enc.0,
+                enc.1, chat_id)
+        }
+        let enc = enc_send_message(cache, chat_id, kind_hint, op.text,
+            0i64, random_id)
+        return plan_ready(kind, "messages.sendMessage", enc.0, enc.1, chat_id)
+    }
+    if kind == "doc" || kind == "photo" || kind == "video" ||
+        kind == "audio" || kind == "voice" || kind == "sticker" {
+        let file = detail_get(op.detail, "file")
+        if file.is_empty() {
+            return plan_placeholder(kind,
+                "媒体 op 无 file= 路径（detail=${op.detail}）", chat_id)
+        }
+        return OpPlan {
+            kind: kind.clone(), status: "upload",
+            rpc_name: "upload.saveFilePart+messages.sendMedia",
+            file_path: file, caption: op.text.clone(), chat_id: chat_id,
+            note: kind_hint.clone(),
+        }
+    }
+    plan_placeholder(kind, placeholder_reason(kind), chat_id)
+}
+
+pub fn placeholder_reason(kind: str) -> str {
+    if kind == "schedule" || kind == "autodel" {
+        return "定时/自动删除由主进程调度器执行（非单次 RPC）"
+    }
+    if kind == "service" || kind == "sshd_set" || kind == "exec" ||
+        kind == "replace_binary" || kind == "restore_backup" ||
+        kind == "restore_dir" || kind == "clean_dir" ||
+        kind == "music_clear_tmp" || kind == "switch_version" {
+        return "本机服务/文件操作，未接主进程本地执行器"
+    }
+    if kind == "convert_sticker" || kind == "create_sticker_set" ||
+        kind == "get_theme" || kind == "upload_theme" {
+        return "需媒体转换/上传多步编排（未接）"
+    }
+    if kind == "fbi_cache_rebuild" || kind == "fbi_detect" ||
+        kind == "fbi_locate" || kind == "fbi_watch" {
+        return "fbi 索引/检索面未接（需历史拉取与本地索引）"
+    }
+    if kind == "openlist_save" || kind == "shift_backup" ||
+        kind == "speedlink" || kind == "speedtest_result" {
+        return "复合流程（下载/测速/备份）未接 effectful 编排"
+    }
+    "未知 op kind，未接"
+}
+
+// 上传分片 bodies（512KB/片，同 media.blood planner 口径）与
+// sendMedia body。md5 由调用方算（mtproto Native 在主进程面）。
+pub fn upload_part_bodies(file_id: i64, data: [u8]) -> Vec<Vec<u8>> {
+    let bodies: Vec<Vec<u8>> = []
+    let part_size: u64 = 524288u64
+    let parts = if data.len() == 0u64 { 1u64 } else {
+        (data.len() + part_size - 1u64) / part_size
+    }
+    for i in 0..parts {
+        let from = i * part_size
+        let upto = if from + part_size <= data.len() {
+            from + part_size
+        } else { data.len() }
+        let chunk = std.bytes.Bytes.new()
+        if upto > from { chunk.push_bytes(data[from..upto]) }
+        let w = std.bytes.Bytes.new()
+        mtproto.tl_enc_upload_save_file_part(
+            mtproto.TlFnUploadSaveFilePart {
+                file_id: file_id, file_part: i.to_i32(),
+                bytes: chunk.into_vec(),
+            }, mut w)
+        bodies.push(w.into_vec())
+    }
+    bodies
+}
+
+pub fn mime_for_file(name: str) -> str {
+    let lower = std.text.ascii_lower_str(name)
+    if lower.ends_with(".jpg") || lower.ends_with(".jpeg") { return "image/jpeg" }
+    if lower.ends_with(".png") { return "image/png" }
+    if lower.ends_with(".webp") { return "image/webp" }
+    if lower.ends_with(".gif") { return "image/gif" }
+    if lower.ends_with(".mp4") { return "video/mp4" }
+    if lower.ends_with(".mp3") { return "audio/mpeg" }
+    if lower.ends_with(".ogg") { return "audio/ogg" }
+    if lower.ends_with(".zip") { return "application/zip" }
+    if lower.ends_with(".json") { return "application/json" }
+    if lower.ends_with(".txt") || lower.ends_with(".log") { return "text/plain" }
+    "application/octet-stream"
+}
+
+pub fn send_media_body(cache: PeerCache, plan: OpPlan, file_id: i64,
+                       parts: i32, md5_hex: str, random_id: i64) -> Vec<u8> {
+    let peer = input_peer_for(cache, plan.chat_id, plan.note)
+    let name = plan.file_path
+    let base = name.clone()
+    let slash = find_sub(name, "/")
+    if slash >= 0i64 {
+        let rest = name[slash.to_u64() + 1u64..name.len()]
+        base = rest.clone()
+        let again = find_sub(rest, "/")
+        if again >= 0i64 {
+            base = rest[again.to_u64() + 1u64..rest.len()].clone()
+        }
+    }
+    let plain = html_to_plain(plan.caption)
+    let media: mtproto.TlInputMediaEnum = if plan.kind == "photo" {
+        .InputMediaUploadedPhoto(mtproto.TlInputMediaUploadedPhoto {
+            file: .InputFile(mtproto.TlInputFile {
+                id: file_id, parts: parts, name: base.clone(),
+                md5_checksum: md5_hex.clone(),
+            }),
+        })
+    } else {
+        .InputMediaUploadedDocument(mtproto.TlInputMediaUploadedDocument {
+            force_file: plan.kind == "doc",
+            file: .InputFile(mtproto.TlInputFile {
+                id: file_id, parts: parts, name: base.clone(),
+                md5_checksum: md5_hex.clone(),
+            }),
+            mime_type: mime_for_file(base),
+            attributes: [.DocumentAttributeFilename(
+                mtproto.TlDocumentAttributeFilename {
+                    file_name: base.clone() })],
+        })
+    }
+    let w = std.bytes.Bytes.new()
+    mtproto.tl_enc_messages_send_media(mtproto.TlFnMessagesSendMedia {
+        peer: peer.0, media: media, message: plain.text.clone(),
+        random_id: random_id,
+        entities: if plain.entities.is_empty() {
+            .None
+        } else { .Some(plain.entities) },
+    }, mut w)
+    w.into_vec()
+}
+
+// ---- Store actions 落盘 ----
+// "save <logical> <json>" / "delete <logical>"。logical 相对
+// root 的 assets 逻辑路径；拒绝绝对路径与 .. 穿越。
+pub fn apply_store_actions(root: str, actions: Vec<str>) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let log: Vec<str> = []
+    let store = store_new(root)
+    for action in actions {
+        if action.starts_with("save ") {
+            let rest = action[5u64..action.len()]
+            let space = find_sub(rest, " ")
+            if space <= 0i64 {
+                log.push("store save 格式错误: $action")
+                continue
+            }
+            let logical = rest[0..space.to_u64()].clone()
+            let json = rest[space.to_u64() + 1u64..rest.len()]
+            if logical.starts_with("/") || logical.contains("..") {
+                log.push("store save 拒绝穿越路径: $logical")
+                continue
+            }
+            let obj = obj_parse(json)
+            if obj is .None {
+                log.push("store save JSON 解析失败: $logical")
+                continue
+            }
+            let saved: Option<()> = try store_save(mut store, logical,
+                obj ?? obj_empty())
+            log.push(if saved is .Some(_) {
+                "store save $logical ok"
+            } else { "store save $logical FAIL" })
+            continue
+        }
+        if action.starts_with("delete ") {
+            let logical = action[7u64..action.len()].trim()
+            if logical.starts_with("/") || logical.contains("..") {
+                log.push("store delete 拒绝穿越路径: $logical")
+                continue
+            }
+            let actual = store_actual_path(store, logical)
+            let cmd = std.sys.command("rm")
+            cmd.args.push("-f")
+            cmd.args.push(actual.clone())
+            cmd.args.push("${actual}.lock")
+            let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+            log.push(if ran is .Some(_) {
+                "store delete $logical ok"
+            } else { "store delete $logical FAIL" })
+            continue
+        }
+        log.push("store action 未知: $action")
+    }
+    log
+}
+
+// ---- 子进程 live（env_tool 两遍回放的执行面）----
+// args 为空格分隔串（handler 约定）；引号段简单处理：双引号内
+// 不切分。allowlist 外程序拒绝执行并返回空（同模拟口径）。
+pub fn tool_allowlist() -> Vec<str> {
+    ["dig", "ffmpeg", "ffprobe", "qrencode", "zbarimg", "convert",
+     "yt-dlp", "speedtest", "tar", "python3", "systemctl", "curl",
+     "ssh-keygen", "iptables", "chpasswd", "git", "uname", "df",
+     "free", "uptime", "ping"]
+}
+
+pub fn split_tool_args(args: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = ""
+    let in_quote: bool = false
+    for i in 0..args.len() {
+        let b = args.byte(i)
+        if b == 34u8 {
+            in_quote = !in_quote
+            continue
+        }
+        if b == 32u8 && !in_quote {
+            if !cur.is_empty() {
+                out.push(cur.clone())
+                cur = ""
+            }
+            continue
+        }
+        cur.push(args[i..i + 1u64])
+    }
+    if !cur.is_empty() { out.push(cur) }
+    out
+}
+
+pub fn run_tool_live(name: str, args: str) -> (str, i64)
+    needs { std.sys.Process }
+{
+    let allowed: bool = false
+    for tool in tool_allowlist() {
+        if tool == name { allowed = true }
+    }
+    if !allowed { return ("", 127i64) }
+    let cmd = std.sys.command(name)
+    for arg in split_tool_args(args) {
+        cmd.args.push(arg.clone())
+    }
+    let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    match ran {
+        .Some(out) => (out.stdout.clone(), 0i64),
+        .None => ("", 1i64),
+    }
+}
+
+// ---- 两遍回放 dispatch ----
+// fetch: (method,url,body,headers) -> HttpResp；tool: (name,args)
+// -> (stdout, exit)。主进程注入 live 实现，测试注入假实现，
+// 影子模式注入记录型实现（返回空响应但留痕）。
+pub fn dispatch_effectful(mut d: Dispatcher, msg: Message,
+                          fetch: |str, str, str, str| -> HttpResp,
+                          tool: |str, str| -> (str, i64)) -> Outcome {
+    // 第一遍：克隆 dispatcher 收集 http/tool 请求序列
+    let probe = d.clone()
+    let _first = dispatcher_dispatch(mut probe, msg)
+    let http_reqs = probe.env.http_log.clone()
+    let tool_reqs = probe.env.tool_log.clone()
+    if http_reqs.is_empty() && tool_reqs.is_empty() {
+        return dispatcher_dispatch(mut d, msg)
+    }
+    // live 执行并填回真实 env 队列（顺序与第一遍一致）
+    let queue: Vec<HttpResp> = []
+    for line in http_reqs {
+        let space = find_sub(line, " ")
+        let method = if space > 0i64 { line[0..space.to_u64()].clone() } else { "GET" }
+        let url = if space > 0i64 {
+            line[space.to_u64() + 1u64..line.len()].clone()
+        } else { line.clone() }
+        queue.push(fetch(method, url, "", ""))
+    }
+    if !queue.is_empty() { d.env.http_queue = queue }
+    for line in tool_reqs {
+        let space = find_sub(line, " ")
+        let name = if space > 0i64 { line[0..space.to_u64()].clone() } else { line.clone() }
+        let args = if space > 0i64 {
+            line[space.to_u64() + 1u64..line.len()].clone()
+        } else { "" }
+        let result = tool(name, args)
+        d.env.tool_output.insert(name.clone(), result.0)
+        d.env.tool_exit.insert(name, result.1)
+    }
+    dispatcher_dispatch(mut d, msg)
+}

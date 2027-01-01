@@ -1,0 +1,1 @@
+{"admins":[{"userId":777,"username":"admin-example"}],"appTokenCreatedAt":1700000000000,"appTokenSecret":"test-app-secret","bindHost":"127.0.0.1","bindPort":18787,"botToken":"123456:TEST-BOT-TOKEN-example","displayName":"Musegram Panel","enabled":true,"ownerId":424242,"publicBaseUrl":"https://panel.example.com:8443","sessionSecret":"test-session-secret-0123456789abcdef"}

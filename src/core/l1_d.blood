@@ -1,0 +1,401 @@
+namespace musegram.core
+
+// L/XL batch handlers, group D: sendat, soutu, speedtest, trace.
+
+pub fn run_l1_d_handler(mut d: Dispatcher, def: PluginDef, command: str, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let name = def.name.clone()
+    if name == "sendat" { return h_sendat(mut d, parsed, msg, decision, move hooks) }
+    if name == "soutu" { return h_soutu(mut d, parsed, msg, decision, move hooks) }
+    if name == "speedtest" { return h_speedtest(mut d, command, parsed, msg, decision, move hooks) }
+    if name == "trace" { return h_trace(mut d, parsed, msg, decision, move hooks) }
+    l1_out(decision, "❌ 未知插件：${esc_html(name)}", move hooks)
+}
+
+// --- sendat ---
+
+// Parse the time spec before "|": returns
+// (kind, interval_s, at_hhmmss, times) with kind in
+// once/repeat/daily, or ("",0,"",0) when invalid.
+pub fn sendat_parse_spec(spec: str) -> (str, i64, str, i64) {
+    let toks: Vec<str> = []
+    let parts = lower_ascii(spec.trim()).split(" ")
+    for i in 0..parts.len() {
+        if !parts[i].trim().is_empty() { toks.push(parts[i].trim().clone()) }
+    }
+    let times: i64 = 0i64
+    let kept: Vec<str> = []
+    let i: u64 = 0u64
+    while i < toks.len() {
+        if i + 1u64 < toks.len() && (toks[i + 1u64] == "times" || toks[i + 1u64] == "time") {
+            times = parse_i64(toks[i]) ?? 0i64
+            i = i + 2u64
+        } else {
+            kept.push(toks[i].clone())
+            i = i + 1u64
+        }
+    }
+    if kept.len() >= 2u64 && kept[0] == "every" && kept[1] == "date" {
+        if kept.len() >= 3u64 && sendat_hhmmss_ok(kept[2]) {
+            return ("daily", 86400i64, kept[2].clone(), times)
+        }
+        return ("", 0i64, "", 0i64)
+    }
+    if kept.len() >= 2u64 && kept[0] == "date" {
+        if sendat_hhmmss_ok(kept[1]) {
+            return ("once_date", 0i64, kept[1].clone(), times)
+        }
+        return ("", 0i64, "", 0i64)
+    }
+    if kept.len() >= 3u64 && kept[0] == "every" {
+        let secs = sendat_interval_s(kept[1], kept[2])
+        if secs > 0i64 { return ("repeat", secs, "", times) }
+        return ("", 0i64, "", 0i64)
+    }
+    if kept.len() >= 2u64 {
+        let secs = sendat_interval_s(kept[0], kept[1])
+        if secs > 0i64 { return ("once", secs, "", times) }
+    }
+    ("", 0i64, "", 0i64)
+}
+
+fn sendat_interval_s(num: str, unit: str) -> i64 {
+    let n = parse_i64(num)
+    if n is .None || (n ?? 0i64) < 1i64 { return 0i64 }
+    let mult = if unit.starts_with("second") || unit == "s" { 1i64 }
+        else if unit.starts_with("minute") || unit == "m" { 60i64 }
+        else if unit.starts_with("hour") || unit == "h" { 3600i64 }
+        else if unit.starts_with("day") || unit == "d" { 86400i64 }
+        else { 0i64 }
+    (n ?? 0i64) * mult
+}
+
+pub fn sendat_hhmmss_ok(s: str) -> bool {
+    let parts = s.split(":")
+    if parts.len() != 3u64 { return false }
+    let h = parse_i64_z(parts[0]) ?? -1i64
+    let m = parse_i64_z(parts[1]) ?? -1i64
+    let sec = parse_i64_z(parts[2]) ?? -1i64
+    h >= 0i64 && h <= 23i64 && m >= 0i64 && m <= 59i64 && sec >= 0i64 && sec <= 59i64
+}
+
+fn h_sendat(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let actions: Vec<str> = []
+    let sends: Vec<SendOp> = []
+    let sub = sub_of(parsed)
+    let path = "assets/sendat/tasks.json"
+    let cfg = cfg_obj(d, path)
+    let tasks = obj_arr_obj(cfg, "tasks")
+    if sub.is_empty() || sub == "help" {
+        return l1_out(decision, help_of(d, "sendat"), move hooks)
+    }
+    if sub == "list" {
+        let all = arg_at(parsed, 1u64) == "all"
+        let lines: Vec<str> = ["⏰ <b>sendat 任务</b>"]
+        let shown: u64 = 0u64
+        for i in 0..tasks.len() {
+            let t = tasks[i]
+            if !all && obj_get_i64(t, "chat_id", 0i64) != msg.chat_id { continue }
+            shown = shown + 1u64
+            lines.push("<code>${obj_get_str(t, "id", "")}</code> [${obj_get_str(t, "status", "active")}] ${esc_html(obj_get_str(t, "spec", ""))} → ${esc_html(trunc_ellipsis(obj_get_str(t, "text", ""), 40u64))}")
+        }
+        if shown == 0u64 { lines.push("（无）") }
+        return l1_out(decision, std.text.join(lines, "\n"), move hooks)
+    }
+    if sub == "rm" || sub == "pause" || sub == "resume" {
+        let id = arg_at(parsed, 1u64)
+        let found = false
+        let kept: Vec<Obj> = []
+        for i in 0..tasks.len() {
+            if obj_get_str(tasks[i], "id", "") == id {
+                found = true
+                if sub != "rm" {
+                    obj_set(mut tasks[i], "status", v_str(if sub == "pause" { "paused" } else { "active" }))
+                    kept.push(tasks[i].clone())
+                }
+            } else {
+                kept.push(tasks[i].clone())
+            }
+        }
+        if !found {
+            return l1_out(decision, "❌ sendat 任务不存在：${esc_html(id)}", move hooks)
+        }
+        obj_set(mut cfg, "tasks", v_arr_obj(kept))
+        cfg_save(mut d, path, cfg, mut actions)
+        return l1_full(decision, "✅ sendat 任务 <code>$id</code> 已${if sub == "rm" { "删除" } else if sub == "pause" { "暂停" } else { "恢复" }}", sends, actions, "", move hooks)
+    }
+    // Add: "<time spec> | <message>"
+    let pipe = find_sub(parsed.arg_text, "|")
+    if pipe < 0i64 {
+        return l1_out(decision, "❌ 用法：<code>.sendat 时间 | 消息内容</code>\n\n${help_of(d, "sendat")}", move hooks)
+    }
+    let spec = parsed.arg_text[0..pipe.to_u64()].trim().clone()
+    let text = parsed.arg_text[pipe.to_u64() + 1u64..parsed.arg_text.len()].trim().clone()
+    if text.is_empty() {
+        return l1_out(decision, "❌ 消息内容不能为空", move hooks)
+    }
+    let parsed_spec = sendat_parse_spec(spec)
+    if parsed_spec.0.is_empty() {
+        return l1_out(decision, "❌ 时间写法无效（如 10 seconds / every 30 minutes / date 08:00:00，可加 3 times）", move hooks)
+    }
+    let id = "sa${d.env.now_ms}"
+    let task = obj_empty()
+    obj_set(mut task, "id", v_str(id))
+    obj_set(mut task, "chat_id", v_i64(msg.chat_id))
+    obj_set(mut task, "spec", v_str(spec))
+    obj_set(mut task, "kind", v_str(parsed_spec.0))
+    obj_set(mut task, "interval_s", v_i64(parsed_spec.1))
+    obj_set(mut task, "at", v_str(parsed_spec.2))
+    obj_set(mut task, "times", v_i64(parsed_spec.3))
+    obj_set(mut task, "text", v_str(text))
+    obj_set(mut task, "status", v_str("active"))
+    tasks.push(task)
+    obj_set(mut cfg, "tasks", v_arr_obj(tasks))
+    cfg_save(mut d, path, cfg, mut actions)
+    sends.push(op("schedule", msg.chat_id, text, "sendat id=$id kind=${parsed_spec.0} interval=${parsed_spec.1} at=${parsed_spec.2} times=${parsed_spec.3}"))
+    l1_full(decision, "✅ 定时任务已添加：<code>$id</code> ${esc_html(spec)}", sends, actions, "", move hooks)
+}
+
+// --- soutu ---
+
+fn h_soutu(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let sends: Vec<SendOp> = []
+    if sub_of(parsed) == "help" || sub_of(parsed) == "h" {
+        return l1_out(decision, help_of(d, "soutu"), move hooks)
+    }
+    if !parsed.arg_text.trim().is_empty() {
+        return l1_out(decision, "❌ 未知参数：${esc_html(parsed.arg_text.trim())}\n\n${help_of(d, "soutu")}", move hooks)
+    }
+    if msg.reply_id == 0u64 {
+        return l1_out(decision, "❌ 请回复一张图片使用\n\n${help_of(d, "soutu")}", move hooks)
+    }
+    if msg.reply_media != "photo" {
+        return l1_out(decision, "❌ 回复的消息不是图片（文件形式图片不算）", move hooks)
+    }
+    let resp = env_http(mut d.env, HttpReq {
+        method: "POST",
+        url: "https://0x0.st",
+        body: "file=image.jpg reply_id=${msg.reply_id}",
+        headers: "User-Agent: curl/8.0.1",
+    })
+    let url = resp.body.trim().clone()
+    if !url.starts_with("https://0x0.st/") {
+        return l1_out(decision, "❌ 上传失败：${esc_html(url)}", move hooks)
+    }
+    let enc = pct_encode(url)
+    sends.push(op("send", msg.chat_id, url, "soutu lens+yandex"))
+    l1_full(decision,
+        "🔍 <b>搜图链接</b>\n\n图片：${esc_html(url)}\nGoogle Lens：https://lens.google.com/uploadbyurl?url=$enc\nYandex：https://yandex.com/images/search?rpt=imageview&url=$enc\n\n有效期约 30 天",
+        sends, [], "", move hooks)
+}
+
+// --- speedtest / speedlink ---
+
+fn h_speedtest(mut d: Dispatcher, command: str, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let actions: Vec<str> = []
+    let sends: Vec<SendOp> = []
+    let path = "assets/speedtest/speedtest.json"
+    let cfg = cfg_obj(d, path)
+    let use_system = contains_str(parsed.args, "--system") || contains_str(parsed.args, "-s")
+    let clean_args: Vec<str> = []
+    for i in 0..parsed.args.len() {
+        if parsed.args[i] != "--system" && parsed.args[i] != "-s" {
+            clean_args.push(parsed.args[i].clone())
+        }
+    }
+    let sub = if clean_args.is_empty() { "" } else { lower_ascii(clean_args[0]) }
+    if sub == "help" {
+        return l1_out(decision, help_of(d, "speedtest"), move hooks)
+    }
+    if command == "speedlink" {
+        // Multi-server latency ranking (merged plugin).
+        let out = env_tool(mut d.env, "speedtest", "--servers --accept-license --accept-gdpr -f json")
+        sends.push(op("speedlink", msg.chat_id, "", "multi_server_rank"))
+        if out.is_empty() {
+            return l1_full(decision, "⚡️ 正在多服务器测速…", sends, actions, "", move hooks)
+        }
+        return l1_full(decision, "⚡️ <b>多服务器测速</b>\n${esc_html(trunc_ellipsis(out, 1000u64))}", sends, actions, "", move hooks)
+    }
+    if sub == "config" {
+        return l1_out(decision, "⚡️ speedtest 配置：默认服务器 ${obj_get_str(cfg, "server_id", "自动")}，结果形式 ${obj_get_str(cfg, "type", "txt")}，系统 CLI ${if use_system { "是" } else { "否" }}", move hooks)
+    }
+    if sub == "set" {
+        let id = if clean_args.len() > 1u64 { clean_args[1].clone() } else { "" }
+        if parse_i64(id) is .None {
+            return l1_out(decision, "❌ 用法：<code>.speedtest set &lt;服务器ID&gt;</code>", move hooks)
+        }
+        obj_set(mut cfg, "server_id", v_str(id))
+        cfg_save(mut d, path, cfg, mut actions)
+        return l1_full(decision, "✅ 默认测速服务器已设置：$id", sends, actions, "", move hooks)
+    }
+    if sub == "clear" {
+        obj_set(mut cfg, "server_id", v_str(""))
+        cfg_save(mut d, path, cfg, mut actions)
+        return l1_full(decision, "✅ 默认测速服务器已清除（自动选择）", sends, actions, "", move hooks)
+    }
+    if sub == "type" {
+        let t = if clean_args.len() > 1u64 { lower_ascii(clean_args[1]) } else { "" }
+        if !contains_str(["photo", "sticker", "file", "txt"], t) {
+            return l1_out(decision, "❌ 用法：<code>.speedtest type photo|sticker|file|txt</code>", move hooks)
+        }
+        obj_set(mut cfg, "type", v_str(t))
+        cfg_save(mut d, path, cfg, mut actions)
+        return l1_full(decision, "✅ 结果形式已设置：$t", sends, actions, "", move hooks)
+    }
+    if sub == "list" || sub == "best" {
+        let out = env_tool(mut d.env, "speedtest", "--servers --accept-license --accept-gdpr -f json")
+        if out.is_empty() {
+            return l1_out(decision, "⚡️ 正在获取服务器列表…", move hooks)
+        }
+        let servers = jget(jparse(out), "servers")
+        let limit = if sub == "best" { 5u64 } else { 20u64 }
+        let lines: Vec<str> = ["⚡️ <b>测速服务器</b>"]
+        for i in 0..servers.len() {
+            if lines.len() > limit { break }
+            let item: Option<std.json.Value> = try servers.at(i)
+            if item is .Some(x) {
+                lines.push("${fmt_fixed(jf64(x, "id"), 0u64)} ${esc_html(jstr(x, "name"))} ${esc_html(jstr(x, "location"))}")
+            }
+        }
+        return l1_out(decision, std.text.join(lines, "\n"), move hooks)
+    }
+    if sub == "test" {
+        let id = if clean_args.len() > 1u64 { clean_args[1].clone() } else { "" }
+        if parse_i64(id) is .None {
+            return l1_out(decision, "❌ 用法：<code>.speedtest test &lt;ID&gt;</code>", move hooks)
+        }
+        let out = env_tool(mut d.env, "speedtest", "--server-id=$id --accept-license --accept-gdpr -f json")
+        return l1_out(decision, "⚡️ 服务器 $id 可用性：${if out.is_empty() { "测速中" } else { "可用" }}", move hooks)
+    }
+    if sub == "check" || sub == "diagnose" {
+        let present = env_has_tool(d.env, "speedtest")
+        return l1_out(decision, "⚡️ speedtest CLI：${if present { "已安装" } else { "未安装（.speedtest fix 修复）" }}，系统 CLI ${if use_system { "是" } else { "否" }}", move hooks)
+    }
+    if sub == "fix" || sub == "update" {
+        sends.push(op("service", msg.chat_id, "speedtest-cli", "action=$sub url=https://install.speedtest.net/app/cli/"))
+        return l1_full(decision, "⚡️ speedtest CLI $sub 已排队", sends, actions, "", move hooks)
+    }
+    // Run: explicit server id, configured default, or auto.
+    let server_id = if parse_i64(sub) is .Some(_) {
+        sub.clone()
+    } else {
+        obj_get_str(cfg, "server_id", "")
+    }
+    let argv = "--accept-license --accept-gdpr -f json"
+    if !server_id.is_empty() {
+        argv.push(" --server-id=$server_id")
+    }
+    let out = env_tool(mut d.env, "speedtest", argv)
+    sends.push(op("speedtest_result", msg.chat_id, server_id,
+        "type=${obj_get_str(cfg, "type", "txt")} system=$use_system"))
+    if out.is_empty() {
+        return l1_full(decision, "⚡️ 正在测速…", sends, actions, "", move hooks)
+    }
+    let v = jparse(out)
+    let down = jf64(jget(v, "download"), "bandwidth") * 8.0 / 1000000.0
+    let up = jf64(jget(v, "upload"), "bandwidth") * 8.0 / 1000000.0
+    let ping = jf64(jget(v, "ping"), "latency")
+    l1_full(decision,
+        "⚡️ <b>Speedtest</b>\n下载 ${fmt_fixed(down, 1u64)} Mbps · 上传 ${fmt_fixed(up, 1u64)} Mbps · Ping ${fmt_fixed(ping, 1u64)} ms",
+        sends, actions, "", move hooks)
+}
+
+// --- trace ---
+
+fn h_trace(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let actions: Vec<str> = []
+    let sends: Vec<SendOp> = []
+    let sub = sub_of(parsed)
+    let path = "assets/trace/db.json"
+    let cfg = cfg_obj(d, path)
+    let users = obj_child(cfg, "users")
+    let keywords = obj_child(cfg, "keywords")
+    if sub == "help" {
+        return l1_out(decision, help_of(d, "trace"), move hooks)
+    }
+    if sub == "status" {
+        return l1_out(decision, "👀 <b>trace</b>：追踪用户 ${users.order.len()} 人，关键字 ${keywords.order.len()} 个，回执保留 ${obj_get_bool(cfg, "log", true)}，大动画 ${obj_get_bool(cfg, "big", false)}", move hooks)
+    }
+    if sub == "kw" {
+        let action = arg_at(parsed, 1u64)
+        if action == "add" {
+            let word = arg_at(parsed, 2u64)
+            let emoji = join_from(parsed, 3u64)
+            if word.is_empty() || emoji.is_empty() {
+                return l1_out(decision, "❌ 用法：<code>.trace kw add &lt;词&gt; &lt;表情&gt;</code>", move hooks)
+            }
+            obj_set(mut keywords, word, v_str(emoji))
+            obj_set_child(mut cfg, "keywords", keywords)
+            cfg_save(mut d, path, cfg, mut actions)
+            return l1_full(decision, "✅ 关键字追踪已添加：${esc_html(word)} → ${esc_html(emoji)}", sends, actions, "", move hooks)
+        }
+        if action == "del" {
+            let word = arg_at(parsed, 2u64)
+            let _ = obj_remove(mut keywords, word)
+            obj_set_child(mut cfg, "keywords", keywords)
+            cfg_save(mut d, path, cfg, mut actions)
+            return l1_full(decision, "✅ 关键字追踪已删除：${esc_html(word)}", sends, actions, "", move hooks)
+        }
+        return l1_out(decision, help_of(d, "trace"), move hooks)
+    }
+    if sub == "log" || sub == "big" {
+        let v = arg_at(parsed, 1u64)
+        if v != "true" && v != "false" {
+            return l1_out(decision, "❌ 用法：<code>.trace $sub true|false</code>", move hooks)
+        }
+        obj_set(mut cfg, sub, v_bool(v == "true"))
+        cfg_save(mut d, path, cfg, mut actions)
+        return l1_full(decision, "✅ trace $sub 已设置：$v", sends, actions, "", move hooks)
+    }
+    if sub == "clean" || sub == "reset" {
+        if arg_at(parsed, 1u64) != "confirm" {
+            return l1_out(decision, "❌ 需确认：<code>.trace $sub confirm</code>", move hooks)
+        }
+        if sub == "clean" {
+            obj_set_child(mut cfg, "users", obj_empty())
+            obj_set_child(mut cfg, "keywords", obj_empty())
+            cfg_save(mut d, path, cfg, mut actions)
+            return l1_full(decision, "✅ trace 名单已清空", sends, actions, "", move hooks)
+        }
+        cfg_save(mut d, path, obj_empty(), mut actions)
+        return l1_full(decision, "✅ trace 已全重置", sends, actions, "", move hooks)
+    }
+    // Reply-based user tracking toggle / set reactions.
+    if msg.reply_sender_id == 0i64 {
+        return l1_out(decision, help_of(d, "trace"), move hooks)
+    }
+    let target = msg.reply_sender_id
+    if parsed.arg_text.trim().is_empty() {
+        if obj_has(users, "$target") {
+            let _ = obj_remove(mut users, "$target")
+            obj_set_child(mut cfg, "users", users)
+            cfg_save(mut d, path, cfg, mut actions)
+            return l1_full(decision, "✅ 已取消追踪 ${esc_html(member_name(d, target))}", sends, actions, "", move hooks)
+        }
+        return l1_out(decision, "❌ 用法：回复某人消息 <code>.trace &lt;表情...&gt;</code>", move hooks)
+    }
+    let reactions = parsed.args.clone()
+    if reactions.len() > 10u64 {
+        return l1_out(decision, "❌ Reaction 最多 10 个", move hooks)
+    }
+    obj_set(mut users, "$target", v_arr_str(reactions))
+    obj_set_child(mut cfg, "users", users)
+    cfg_save(mut d, path, cfg, mut actions)
+    sends.push(op("reaction", msg.chat_id, std.text.join(reactions, " "),
+        "trace user=$target big=${obj_get_bool(cfg, "big", false)}"))
+    l1_full(decision, "✅ 已追踪 ${esc_html(member_name(d, target))}：${esc_html(std.text.join(reactions, " "))}", sends, actions, "", move hooks)
+}
+
+// Pure on_message decision: reactions to apply, user rule first,
+// then keyword rules.
+pub fn trace_reactions(cfg: Obj, sender_id: i64, text: str) -> Vec<str> {
+    let users = obj_child(cfg, "users")
+    let own = obj_arr_str(users, "$sender_id")
+    if !own.is_empty() { return own }
+    let keywords = obj_child(cfg, "keywords")
+    for i in 0..keywords.order.len() {
+        if text.contains(keywords.order[i]) {
+            return [obj_get_str(keywords, keywords.order[i], "")]
+        }
+    }
+    []
+}

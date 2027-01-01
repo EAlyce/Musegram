@@ -1,0 +1,294 @@
+namespace mtproto
+
+// MTProto 客户端面（阶段2 主进程整合）：把 main.blood 的 session
+// machinery（envelope/dispatch/ack/salt）包装成主进程可步进的
+// client：connect（MBSESS01 记录恢复）-> send_rpc -> poll（非阻塞
+// 收帧 -> rpc_result 完成注册表 + Updates 容器喂 updates engine
+// -> UpdateEvent 列表）。主进程 tick 每轮 poll(0)，不阻塞面板。
+//
+// 登录判定：connect 后发 updates.getState，结果为 state =
+// 已登录且 engine 初始化；rpc_error 401 = auth key 未注册/未登录
+// （影子模式由主进程决定，不在此伪造登录）。getConfig 先行完成
+// invokeWithLayer+initConnection 握手语义。
+
+pub struct MtRpcResult {
+    req_id: u64 = 0u64
+    name: str = ""
+    body: Vec<u8> = []
+    error_kind: str = ""
+    error_code: i32 = 0i32
+    error_msg: str = ""
+}
+
+pub struct MtPoll {
+    events: Vec<UpdateEvent> = []
+    results: Vec<MtRpcResult> = []
+    connected: bool = false
+    error: str = ""
+}
+
+pub struct MtClient {
+    fd: std.os.Fd
+    sess: Session
+    engine: UpdatesEngine = UpdatesEngine {}
+    registry: RpcRegistry = RpcRegistry {}
+    api_id: u32 = 0u32
+    dc: i32 = 2i32
+    connected: bool = false
+    logged_in: bool = false
+    last_error: str = ""
+    sent_count: u64 = 0u64
+    recv_count: u64 = 0u64
+}
+
+fn client_now_ms() -> u64 needs { Native } {
+    Native.now_ns() / 1000000u64
+}
+
+// 等一个 rpc_result/error（connect 阶段用，阻塞有界）：帧预算内
+// 收帧 dispatch，bad_msg/bad_salt 时返回 false 让调用方重发。
+fn client_wait_result(mut c: MtClient, mut out: Outcome) -> bool
+    needs { Native, std.sys.Net, std.sys.Poll, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let bad0 = out.bad_msg_count
+    let frame = std.bytes.Bytes.new()
+    for _i in 0..40u64 {
+        if out.result_body.len() > 0u64 || out.rpc_error_code != 0u32 {
+            return true
+        }
+        if out.bad_msg_count > bad0 { return false }
+        let readable = transport_wait_readable(c.fd, 5000u64)?
+        if !readable { return false }
+        let got = recv_payload(c.fd, mut frame)?
+        if got < 0i64 || got == 4i64 {
+            c.last_error = "transport_error=$got"
+            return false
+        }
+        if frame.len() >= 8u64 && rd64le(frame.view_of(), 0u64) == 0u64 {
+            continue
+        }
+        if !handle_encrypted(frame.view_of(), mut c.sess, mut out)? {
+            c.last_error = "envelope mismatch"
+            return false
+        }
+        c.recv_count = c.recv_count + 1u64
+    }
+    out.result_body.len() > 0u64 || out.rpc_error_code != 0u32
+}
+
+pub fn client_connect(rec: SessionRecord, api_id: u32) -> Option<MtClient>
+    needs { Native, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    if rec.ip.len() != 4u64 || rec.auth_key.len() != 256u64 {
+        return .None
+    }
+    let addr = std.sys.SocketAddr.v4(
+        std.sys.Ipv4Addr.from_octets([rec.ip[0], rec.ip[1], rec.ip[2], rec.ip[3]]),
+        rec.port.to_u16())
+    let policy = transport_policy_default()
+    let fd_r: Option<std.os.Fd> = try std.sys.Net.connect(
+        addr, transport_connect_timeout(policy))
+    let fd = match fd_r {
+        .Some(f) => f,
+        .None => return .None,
+    }
+    let sent_eeee: Option<()> = try std.sys.Net.send(fd, b"\xee\xee\xee\xee")
+    if sent_eeee is .None {
+        std.sys.Net.close_quiet(move fd)
+        return .None
+    }
+    let sess = empty_session()
+    sess.auth_key = rec.auth_key.clone()
+    sess.auth_key_id = rec.auth_key_id
+    sess.salt = rec.server_salt
+    sess.session_id = rand_u64()
+    sess.time_offset = rec.time_offset
+    sess.dc = rec.dc.to_u32()
+    let client = MtClient {
+        fd: fd, sess: sess, api_id: api_id, dc: rec.dc,
+        connected: true,
+    }
+    // invokeWithLayer(238)+initConnection+help.getConfig（bad_salt
+    // 时 dispatch 已更新 salt，重发一次）。
+    let out = empty_outcome()
+    let config_ok: bool = false
+    for _attempt in 0..2u64 {
+        if config_ok { break }
+        out.result_body = []
+        out.rpc_error_code = 0u32
+        out.rpc_error_msg = ""
+        let id_r: Option<u64> = try send_encrypted(client.fd,
+            mut client.sess, build_get_config(api_id), true)
+        if id_r is .None {
+            client_close(move client)
+            return .None
+        }
+        client.sent_count = client.sent_count + 1u64
+        let waited: Option<bool> = try client_wait_result(mut client, mut out)
+        if waited is .Some(true) {
+            config_ok = out.config_ok || out.result_body.len() > 0u64
+        }
+    }
+    if !config_ok {
+        client.last_error = "getConfig failed code=${out.rpc_error_code} ${out.rpc_error_msg}"
+        client_close(move client)
+        return .None
+    }
+    let ack1: Option<()> = try flush_ack(client.fd, mut client.sess)
+    let _ = ack1
+    // updates.getState：登录判定 + engine 初始化。
+    let state_out = empty_outcome()
+    for _attempt in 0..2u64 {
+        if client.logged_in || state_out.rpc_error_code != 0u32 { break }
+        state_out.result_body = []
+        let req_r: Option<u64> = try send_encrypted(client.fd,
+            mut client.sess, updates_build_get_state(), true)
+        if req_r is .None {
+            client_close(move client)
+            return .None
+        }
+        let req_id = req_r ?? 0u64
+        client.sent_count = client.sent_count + 1u64
+        let _tag = rpc_register(mut client.registry, req_id,
+            tl_updates_get_state_name(), client_now_ms(), 15000u64)
+        let waited2: Option<bool> = try client_wait_result(
+            mut client, mut state_out)
+        if waited2 is .Some(true) {
+            if state_out.result_body.len() > 0u64 {
+                let err = rpc_parse_error_body(state_out.result_body)
+                if err is .Some(e) {
+                    client.last_error = "getState ${e.code} ${e.message}"
+                    state_out.rpc_error_code = e.code.to_u32()
+                } else if updates_engine_on_state(mut client.engine,
+                        state_out.result_body) {
+                    client.logged_in = true
+                }
+            }
+        }
+    }
+    let ack2: Option<()> = try flush_ack(client.fd, mut client.sess)
+    let _ = ack2
+    .Some(move client)
+}
+
+// 发一个 RPC body（TL 编码好的 function），注册到 registry，返回
+// msg_id（0 = 发送失败，last_error 有因）。
+pub fn client_send_rpc(mut c: MtClient, name: str, body: [u8]) -> u64
+    needs { Native, std.sys.Net, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    if !c.connected { return 0u64 }
+    let id = send_encrypted(c.fd, mut c.sess, body, true)?
+    if id == 0u64 {
+        c.last_error = "encrypt failed for $name"
+        return 0u64
+    }
+    let _tag = rpc_register(mut c.registry, id, name,
+        client_now_ms(), 60000u64)
+    c.sent_count = c.sent_count + 1u64
+    id
+}
+
+pub fn client_ping(mut c: MtClient) -> u64
+    needs { Native, std.sys.Net, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    if !c.connected { return 0u64 }
+    let id = send_encrypted(c.fd, mut c.sess,
+        transport_build_ping_delay_disconnect(rand_u64(), 75i32), true)?
+    c.sent_count = c.sent_count + 1u64
+    id
+}
+
+fn client_fold_update_body(mut c: MtClient, body: [u8],
+                           mut poll: MtPoll) {
+    let r = tl_reader_new(body)
+    let decoded: Option<TlUpdatesEnum> = try tl_dec_updates_enum(mut r)
+    if decoded is .Some(container) {
+        for ev in updates_engine_on_container(mut c.engine, container) {
+            poll.events.push(ev.clone())
+        }
+    }
+}
+
+// 非阻塞步进：等 timeout_ms 可读后收尽当前帧（上限 32 帧防饿死
+// 面板），rpc_result 完成注册表并回报，Updates 容器（含
+// sendMessage 等 RPC 结果里的 Updates）喂 engine 出事件；
+// engine 需要 getDifference/getState 时顺手发出；ack 批量 flush。
+pub fn client_poll(mut c: MtClient, timeout_ms: u64) -> MtPoll
+    needs { Native, std.sys.Net, std.sys.Poll, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let poll = MtPoll { connected: c.connected }
+    if !c.connected {
+        poll.error = c.last_error.clone()
+        return poll
+    }
+    let out = empty_outcome()
+    let frame = std.bytes.Bytes.new()
+    for frame_no in 0..32u64 {
+        let wait_ms = if frame_no == 0u64 { timeout_ms } else { 0u64 }
+        let readable = transport_wait_readable(c.fd, wait_ms)?
+        if !readable { break }
+        let got = recv_payload(c.fd, mut frame)?
+        if got < 0i64 || got == 4i64 {
+            c.connected = false
+            c.last_error = "transport_error=$got"
+            poll.connected = false
+            poll.error = c.last_error.clone()
+            break
+        }
+        if frame.len() >= 8u64 && rd64le(frame.view_of(), 0u64) == 0u64 {
+            continue
+        }
+        if !handle_encrypted(frame.view_of(), mut c.sess, mut out)? {
+            c.connected = false
+            c.last_error = "envelope mismatch"
+            poll.connected = false
+            poll.error = c.last_error.clone()
+            break
+        }
+        c.recv_count = c.recv_count + 1u64
+    }
+    for i in 0..out.rpc_req_ids.len() {
+        let req_id = out.rpc_req_ids[i]
+        let body = out.rpc_bodies[i].clone()
+        let done = rpc_complete(mut c.registry, req_id)
+        let name = if done is .Some(p) { p.name.clone() } else { "" }
+        let result = MtRpcResult {
+            req_id: req_id, name: name, body: body.clone(),
+        }
+        let err = rpc_parse_error_body(body)
+        if err is .Some(e) {
+            result.error_kind = rpc_kind_name(e.kind)
+            result.error_code = e.code
+            result.error_msg = e.message.clone()
+            if e.kind == .Unauthorized {
+                c.logged_in = false
+                c.last_error = "unauthorized ${e.message}"
+            }
+        } else {
+            // sendMessage/editMessage/forward 等结果本身是 Updates
+            client_fold_update_body(mut c, body, mut poll)
+        }
+        poll.results.push(result)
+    }
+    for body in out.update_bodies {
+        client_fold_update_body(mut c, body, mut poll)
+    }
+    if c.connected {
+        let next = updates_engine_next_request(c.engine)
+        if next is .Some(req) {
+            let _id = client_send_rpc(mut c, req.name, req.body)?
+        }
+        flush_ack(c.fd, mut c.sess)?
+    }
+    poll.connected = c.connected
+    poll
+}
+
+pub fn client_close(move c: MtClient) needs { std.sys.Net } {
+    std.sys.Net.close_quiet(move c.fd)
+}

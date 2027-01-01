@@ -1,0 +1,274 @@
+namespace panel
+
+// Panel 配置：与现行 assets/panel/config.json 同字段名。
+// D1 起可写回：解析时保留顶层全部字段的有序 raw JSON（未知字段原样保真，
+// 与现行 Store 整对象保存等价），handler 只改点名字段后 serialize_config
+// 规范化（updatedAt / publicBaseUrl 去尾斜杠 / botToken trim / bindPort
+// 非法回 8787），main 负责原子落盘 + 0600。
+// 样例见 config.example.json；生产 secret 不进仓库。
+
+pub struct AdminEntry {
+    user_id: i64,
+    username: str,
+    note: str,
+    added_at: i64,
+    raw: str,
+}
+
+pub struct CfgField {
+    key: str,
+    raw: str,
+}
+
+pub struct PanelConfig {
+    enabled: bool,
+    display_name: str,
+    owner_id: i64,
+    session_secret: str,
+    bot_token: str,
+    bot_username: str,
+    app_token_secret: str,
+    app_token_created_at: i64,
+    public_base_url: str,
+    bind_host: str,
+    bind_port: u64,
+    tunnel_kind: str,
+    has_tunnel_kind: bool,
+    tunnel_mode: str,
+    tunnel_url: str,
+    fallback_tunnel_enabled: bool,
+    updated_at: i64,
+    admins: Vec<i64>,
+    admin_entries: Vec<AdminEntry>,
+    fields: Vec<CfgField>,
+}
+
+pub fn default_config() -> PanelConfig {
+    PanelConfig {
+        enabled: false,
+        display_name: "Musegram Panel",
+        owner_id: 0i64,
+        session_secret: "",
+        bot_token: "",
+        bot_username: "",
+        app_token_secret: "",
+        app_token_created_at: 0i64,
+        public_base_url: "",
+        bind_host: "127.0.0.1",
+        bind_port: 8787u64,
+        tunnel_kind: "",
+        has_tunnel_kind: false,
+        tunnel_mode: "auto",
+        tunnel_url: "",
+        fallback_tunnel_enabled: false,
+        updated_at: 0i64,
+        admins: Vec.new(),
+        admin_entries: Vec.new(),
+        fields: Vec.new(),
+    }
+}
+
+priv fn cfg_str(cur: std.json.Cursor, key: str, fallback: str) -> str {
+    let r: Option<Option<str>> = try cur.opt_str(key)
+    match r {
+        .Some(v) => v ?? fallback,
+        .None => fallback,
+    }
+}
+
+priv fn cfg_i64(cur: std.json.Cursor, key: str, fallback: i64) -> i64 {
+    let r: Option<Option<i64>> = try cur.opt_i64(key)
+    match r {
+        .Some(v) => v ?? fallback,
+        .None => fallback,
+    }
+}
+
+priv fn cfg_bool(cur: std.json.Cursor, key: str, fallback: bool) -> bool {
+    let r: Option<Option<bool>> = try cur.opt_bool(key)
+    match r {
+        .Some(v) => v ?? fallback,
+        .None => fallback,
+    }
+}
+
+priv fn bytes_to_str(d: [u8]) -> str {
+    let r: Option<str> = try std.text.from_utf8_slice(d)
+    r ?? ""
+}
+
+pub fn parse_config(text: str) -> PanelConfig {
+    let cfg = default_config()
+    if text.trim().is_empty() { return cfg }
+    let cur = std.json.Cursor.new(std.bytes.of_str(text))
+    // 顶层字段有序 raw 保真（写回时未知字段不丢）
+    let walk = std.json.Cursor.new(std.bytes.of_str(text))
+    let guard: u64 = 0u64
+    while guard < 10000u64 {
+        guard = guard + 1u64
+        let f: Option<Option<std.json.Field>> = try walk.next_field()
+        match f {
+            .Some(.Some(field)) => {
+                let raw_bytes: Option<[u8]> = try field.value.raw()
+                cfg.fields.push(CfgField {
+                    key: bytes_to_str(field.key_raw),
+                    raw: bytes_to_str(raw_bytes ?? b"null"),
+                })
+            },
+            _ => break,
+        }
+    }
+    cfg.enabled = cfg_bool(cur, "enabled", false)
+    cfg.display_name = cfg_str(cur, "displayName", "Musegram Panel")
+    if cfg.display_name.is_empty() { cfg.display_name = "Musegram Panel" }
+    cfg.owner_id = cfg_i64(cur, "ownerId", 0i64)
+    cfg.session_secret = cfg_str(cur, "sessionSecret", "")
+    cfg.bot_token = cfg_str(cur, "botToken", "")
+    cfg.bot_username = cfg_str(cur, "botUsername", "")
+    cfg.app_token_secret = cfg_str(cur, "appTokenSecret", "")
+    cfg.app_token_created_at = cfg_i64(cur, "appTokenCreatedAt", 0i64)
+    cfg.public_base_url = cfg_str(cur, "publicBaseUrl", "")
+    cfg.bind_host = cfg_str(cur, "bindHost", "127.0.0.1")
+    if cfg.bind_host.is_empty() { cfg.bind_host = "127.0.0.1" }
+    let port = cfg_i64(cur, "bindPort", 8787i64)
+    if port >= 1i64 && port <= 65535i64 { cfg.bind_port = port.to_u64() }
+    let tk: Option<Option<str>> = try cur.opt_str("tunnelKind")
+    match tk {
+        .Some(.Some(v)) => { cfg.tunnel_kind = v; cfg.has_tunnel_kind = true },
+        _ => {},
+    }
+    cfg.tunnel_mode = cfg_str(cur, "tunnelMode", "auto")
+    if cfg.tunnel_mode.is_empty() { cfg.tunnel_mode = "auto" }
+    cfg.tunnel_url = cfg_str(cur, "tunnelUrl", "")
+    cfg.fallback_tunnel_enabled = cfg_bool(cur, "fallbackTunnelEnabled", false)
+    cfg.updated_at = cfg_i64(cur, "updatedAt", 0i64)
+    // admins: [{"userId":123,...}, ...]，也容忍纯数字数组；条目 raw 保真
+    let admins_field: Option<Option<std.json.Cursor>> = try cur.opt_field("admins")
+    if admins_field is .Some(.Some(arr)) {
+        let i: u64 = 0u64
+        while i < 10000u64 {
+            let elem: Option<std.json.Cursor> = try arr.index(i)
+            match elem {
+                .Some(e) => {
+                    let raw_bytes: Option<[u8]> = try e.raw()
+                    let raw = bytes_to_str(raw_bytes ?? b"null")
+                    let as_obj = cfg_i64(e, "userId", 0i64)
+                    if as_obj != 0i64 {
+                        cfg.admins.push(as_obj)
+                        cfg.admin_entries.push(AdminEntry {
+                            user_id: as_obj,
+                            username: cfg_str(e, "username", ""),
+                            note: cfg_str(e, "note", ""),
+                            added_at: cfg_i64(e, "addedAt", 0i64),
+                            raw,
+                        })
+                    } else {
+                        let as_num: Option<i64> = try e.as_i64()
+                        if as_num is .Some(n) && n != 0i64 {
+                            cfg.admins.push(n)
+                            cfg.admin_entries.push(AdminEntry {
+                                user_id: n, username: "", note: "",
+                                added_at: 0i64, raw,
+                            })
+                        }
+                    }
+                    i = i + 1u64
+                },
+                .None => break,
+            }
+        }
+    }
+    cfg
+}
+
+pub fn is_admin(cfg: PanelConfig, uid: i64) -> bool {
+    if uid == 0i64 { return false }
+    if cfg.owner_id != 0i64 && uid == cfg.owner_id { return true }
+    for a in cfg.admins { if a == uid { return true } }
+    false
+}
+
+pub fn is_owner(cfg: PanelConfig, uid: i64) -> bool {
+    cfg.owner_id != 0i64 && uid == cfg.owner_id
+}
+
+// ---- 写回：字段级 set（raw JSON）+ 序列化规范化 ----
+
+pub fn cfg_set_raw(mut cfg: PanelConfig, key: str, raw: str) {
+    for i in 0..cfg.fields.len() {
+        if cfg.fields[i].key == key {
+            cfg.fields[i] = CfgField { key: key.clone(), raw: raw.clone() }
+            return
+        }
+    }
+    cfg.fields.push(CfgField { key: key.clone(), raw: raw.clone() })
+}
+
+pub fn cfg_set_str(mut cfg: PanelConfig, key: str, value: str) {
+    cfg_set_raw(mut cfg, key, "\"${json_escape(value)}\"")
+}
+
+pub fn cfg_set_i64(mut cfg: PanelConfig, key: str, value: i64) {
+    cfg_set_raw(mut cfg, key, std.text.show(value))
+}
+
+pub fn cfg_set_bool(mut cfg: PanelConfig, key: str, value: bool) {
+    cfg_set_raw(mut cfg, key, if value { "true" } else { "false" })
+}
+
+pub fn cfg_has_field(cfg: PanelConfig, key: str) -> bool {
+    for f in cfg.fields { if f.key == key { return true } }
+    false
+}
+
+priv fn trim_end_slash(s: str) -> str {
+    let t = s.trim()
+    let end = t.len()
+    while end > 0u64 && t.byte(end - 1u64) == 47u8 { end = end - 1u64 }
+    t[0u64..end].clone()
+}
+
+// admins 数组 raw（条目 raw 保真，新条目由 handler 构造 raw）
+pub fn admins_raw(cfg: PanelConfig) -> str {
+    let out = "["
+    for i in 0..cfg.admin_entries.len() {
+        if i > 0u64 { out.push(",") }
+        out.push(cfg.admin_entries[i].raw)
+    }
+    out.push("]")
+    out
+}
+
+pub fn sync_admins_field(mut cfg: PanelConfig) {
+    let ids: Vec<i64> = Vec.new()
+    for e in cfg.admin_entries { ids.push(e.user_id) }
+    cfg.admins = ids
+    cfg_set_raw(mut cfg, "admins", admins_raw(cfg))
+}
+
+// 序列化：规范化同现行 save_panel_cfg（updatedAt 必写；publicBaseUrl /
+// botToken 仅字段存在时规范化；bindPort 缺失或非法写 8787）。
+pub fn serialize_config(mut cfg: PanelConfig, now_ms: i64) -> str {
+    cfg.updated_at = now_ms
+    cfg_set_i64(mut cfg, "updatedAt", now_ms)
+    if cfg_has_field(cfg, "publicBaseUrl") {
+        cfg.public_base_url = trim_end_slash(cfg.public_base_url)
+        cfg_set_str(mut cfg, "publicBaseUrl", cfg.public_base_url)
+    }
+    if cfg_has_field(cfg, "botToken") {
+        cfg.bot_token = cfg.bot_token.trim().clone()
+        cfg_set_str(mut cfg, "botToken", cfg.bot_token)
+    }
+    if !cfg_has_field(cfg, "bindPort") || cfg.bind_port < 1u64 || cfg.bind_port > 65535u64 {
+        cfg.bind_port = 8787u64
+        cfg_set_i64(mut cfg, "bindPort", 8787i64)
+    }
+    let out = "{"
+    for i in 0..cfg.fields.len() {
+        if i > 0u64 { out.push(",") }
+        out.push("\"${json_escape(cfg.fields[i].key)}\":")
+        out.push(cfg.fields[i].raw)
+    }
+    out.push("}\n")
+    out
+}

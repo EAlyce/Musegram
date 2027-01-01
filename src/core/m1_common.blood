@@ -1,0 +1,303 @@
+namespace musegram.core
+
+// M-tier batch 1 shared logic: simulated Store access that also emits
+// Store actions, argument helpers, and validation shared by the 30
+// stateful/external plugins. Handlers never touch Telegram, the
+// network, processes, or the real filesystem directly: effects are
+// SendOp values, Store actions, env_http requests, and env_tool argv.
+
+pub fn m1_out(decision: Decision, reply: str, move hooks: Vec<str>) -> Outcome {
+    Outcome { decision, reply: reply.clone(), hooks }
+}
+
+pub fn m1_full(decision: Decision, reply: str, sends: Vec<SendOp>, store_actions: Vec<str>, action: str, move hooks: Vec<str>) -> Outcome {
+    Outcome {
+        decision,
+        reply: reply.clone(),
+        sends: sends.clone(),
+        store_actions: store_actions.clone(),
+        action: action.clone(),
+        hooks,
+    }
+}
+
+pub fn op(kind: str, chat_id: i64, text: str, detail: str) -> SendOp {
+    SendOp { kind: kind.clone(), chat_id, text: text.clone(), detail: detail.clone() }
+}
+
+// --- simulated Store (path -> JSON object text) + Store actions ---
+
+pub fn cfg_obj(d: Dispatcher, path: str) -> Obj {
+    let raw = d.env.store_data.lookup(path)
+    if raw is .Some(text) {
+        let parsed = obj_parse(text)
+        if parsed is .Some(o) { return o }
+    }
+    obj_empty()
+}
+
+pub fn cfg_save(mut d: Dispatcher, path: str, obj: Obj, mut actions: Vec<str>) {
+    let text = obj_encode(obj)
+    d.env.store_data.insert(path.clone(), text.clone())
+    let entry = "save $path $text"
+    d.env.store_log.push(entry.clone())
+    actions.push(entry)
+}
+
+pub fn cfg_delete(mut d: Dispatcher, path: str, mut actions: Vec<str>) {
+    let _ = d.env.store_data.remove(path)
+    let entry = "delete $path"
+    d.env.store_log.push(entry.clone())
+    actions.push(entry)
+}
+
+// --- JSON array helpers over Obj fields ---
+
+pub fn esc_json(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let bytes = std.bytes.of_str(s)
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b == 34u8 { out.push_str("\\\"") }
+        else if b == 92u8 { out.push_str("\\\\") }
+        else if b == 10u8 { out.push_str("\\n") }
+        else if b == 13u8 { out.push_str("\\r") }
+        else if b == 9u8 { out.push_str("\\t") }
+        else { out.push_byte(b) }
+    }
+    let text: Option<str> = try out.to_str()
+    text ?? ""
+}
+
+pub fn v_arr_str(items: Vec<str>) -> std.json.Value {
+    let text = "["
+    for i in 0..items.len() {
+        if i > 0u64 { text.push(",") }
+        text.push("\"${esc_json(items[i])}\"")
+    }
+    text.push("]")
+    jparse(text)
+}
+
+pub fn v_arr_i64(items: Vec<i64>) -> std.json.Value {
+    let text = "["
+    for i in 0..items.len() {
+        if i > 0u64 { text.push(",") }
+        text.push("${items[i]}")
+    }
+    text.push("]")
+    jparse(text)
+}
+
+pub fn v_arr_obj(items: Vec<Obj>) -> std.json.Value {
+    let text = "["
+    for i in 0..items.len() {
+        if i > 0u64 { text.push(",") }
+        text.push(obj_encode(items[i]))
+    }
+    text.push("]")
+    jparse(text)
+}
+
+pub fn obj_arr_str(o: Obj, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let v = obj_get(o, key)
+    if v is .Some(x) {
+        for i in 0..x.len() {
+            let item: Option<std.json.Value> = try x.at(i)
+            if item is .Some(el) {
+                let s = el.as_str()
+                if s is .Some(t) { out.push(t.clone()) }
+                else {
+                    let n = el.as_i64()
+                    if n is .Some(m) { out.push("$m") }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn obj_arr_i64(o: Obj, key: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let v = obj_get(o, key)
+    if v is .Some(x) {
+        for i in 0..x.len() {
+            let item: Option<std.json.Value> = try x.at(i)
+            if item is .Some(el) {
+                let n = el.as_i64()
+                if n is .Some(m) { out.push(m) }
+                else {
+                    let s = el.as_str()
+                    if s is .Some(t) {
+                        let p = parse_i64(t)
+                        if p is .Some(m) { out.push(m) }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn obj_arr_obj(o: Obj, key: str) -> Vec<Obj> {
+    let out: Vec<Obj> = []
+    let v = obj_get(o, key)
+    if v is .Some(x) {
+        for i in 0..x.len() {
+            let item: Option<std.json.Value> = try x.at(i)
+            if item is .Some(el) {
+                let inner = obj_from_value(el)
+                if inner is .Some(io) { out.push(io) }
+            }
+        }
+    }
+    out
+}
+
+// --- argument helpers ---
+
+pub fn sub_of(parsed: Parsed) -> str {
+    if parsed.args.is_empty() { return "" }
+    lower_ascii(parsed.args[0])
+}
+
+pub fn arg_at(parsed: Parsed, i: u64) -> str {
+    if i < parsed.args.len() { return parsed.args[i].clone() }
+    ""
+}
+
+pub fn join_from(parsed: Parsed, start: u64) -> str {
+    let parts: Vec<str> = []
+    for i in start..parsed.args.len() {
+        parts.push(parsed.args[i].clone())
+    }
+    std.text.join(parts, " ")
+}
+
+pub fn args_from(parsed: Parsed, start: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in start..parsed.args.len() { out.push(parsed.args[i].clone()) }
+    out
+}
+
+pub fn is_saved(d: Dispatcher, msg: Message) -> bool {
+    msg.chat_id == d.cfg.me_id
+}
+
+pub fn is_group(msg: Message) -> bool {
+    msg.chat_kind == "group" || msg.chat_kind == "supergroup" || msg.chat_kind == "channel"
+}
+
+pub fn is_channel(msg: Message) -> bool {
+    msg.chat_kind == "supergroup" || msg.chat_kind == "channel"
+}
+
+// Target user id from reply, else first numeric/@ arg at position i.
+// Returns 0 when unresolved; @name resolves through env.members.
+pub fn target_id(d: Dispatcher, parsed: Parsed, msg: Message, i: u64) -> i64 {
+    if msg.reply_sender_id != 0i64 { return msg.reply_sender_id }
+    let raw = arg_at(parsed, i)
+    if raw.is_empty() { return 0i64 }
+    let n = parse_i64(raw)
+    if n is .Some(v) { return v }
+    let name = if raw.starts_with("@") { raw[1..raw.len()].clone() } else { raw.clone() }
+    for j in 0..d.env.members.len() {
+        if d.env.members[j].username == name { return d.env.members[j].id }
+    }
+    0i64
+}
+
+pub fn member_name(d: Dispatcher, id: i64) -> str {
+    for i in 0..d.env.members.len() {
+        if d.env.members[i].id == id {
+            if !d.env.members[i].name.is_empty() { return d.env.members[i].name.clone() }
+            return "@${d.env.members[i].username}"
+        }
+    }
+    "$id"
+}
+
+pub fn valid_port(s: str) -> Option<u64> {
+    let n = parse_u64(s)
+    if n is .Some(v) {
+        if v >= 1u64 && v <= 65535u64 { return .Some(v) }
+    }
+    .None
+}
+
+pub fn valid_email(s: str) -> bool {
+    s.contains("@") && !s.starts_with("@") && !s.ends_with("@") && !s.contains(" ")
+}
+
+pub fn mask_secret(s: str) -> str {
+    if s.is_empty() { return "未设置" }
+    if char_len(s) <= 4u64 { return "***" }
+    "${trunc_chars(s, 2u64)}***${s[s.len() - 2u64..s.len()]}"
+}
+
+pub fn contains_str(items: Vec<str>, s: str) -> bool {
+    for i in 0..items.len() {
+        if items[i] == s { return true }
+    }
+    false
+}
+
+pub fn contains_i64(items: Vec<i64>, v: i64) -> bool {
+    for i in 0..items.len() {
+        if items[i] == v { return true }
+    }
+    false
+}
+
+pub fn fmt_duration_s(secs: u64) -> str {
+    let d = secs / 86400u64
+    let h = (secs % 86400u64) / 3600u64
+    let m = (secs % 3600u64) / 60u64
+    if d > 0u64 { return "${d}d ${h}h ${m}m" }
+    if h > 0u64 { return "${h}h ${m}m" }
+    "${m}m ${secs % 60u64}s"
+}
+
+// Shell-like argv split for exec: quotes group, backslash escapes
+// inside quotes, no shell expansion ever (argv goes to execve as-is).
+pub fn split_argv(command: str) -> Vec<str> {
+    let args: Vec<str> = []
+    let cur = ""
+    let in_s = false
+    let in_d = false
+    let has = false
+    let i: u64 = 0u64
+    while i < command.len() {
+        let c = command.byte(i)
+        if c == 39u8 && !in_d {
+            in_s = !in_s
+            has = true
+        } else if c == 34u8 && !in_s {
+            in_d = !in_d
+            has = true
+        } else if (c == 32u8 || c == 9u8) && !in_s && !in_d {
+            if has {
+                args.push(cur.clone())
+                cur = ""
+                has = false
+            }
+        } else if c == 92u8 && (in_s || in_d) && i + 1u64 < command.len() {
+            i = i + 1u64
+            cur.push(command[i..i + 1u64])
+            has = true
+        } else {
+            cur.push(command[i..i + 1u64])
+            has = true
+        }
+        i = i + 1u64
+    }
+    if has { args.push(cur.clone()) }
+    args
+}
+
+pub fn tool_exit_code(d: Dispatcher, name: str) -> i64 {
+    let v = d.env.tool_exit.lookup(name)
+    if v is .Some(code) { return code }
+    0i64
+}

@@ -1,11 +1,35 @@
-/target
-config.json
-.env
-assets/*
-!assets/panel/
-assets/panel/*
-!assets/panel/webapp/
-!assets/panel/webapp/**
-temp/
+# Secrets and runtime data: never commit. Session, tokens, plugin
+# state and caches are produced at runtime under the data directory.
 *.session
 *.session-journal
+session*.json
+*token*.json
+panel-config.json
+panel-bot-config.json
+config.json
+assets/
+data/
+*.jsonl
+*.jsonl.lock
+processed.json
+collectbot/
+*.part
+*.log
+logs/
+
+# Build outputs and release rehearsal artifacts
+dist/
+*-bin
+musegram-blood-core
+musegram-blood-panel
+musegram-blood-panel-bot
+musegram-blood-mtproto
+*.o
+*.a
+!vendor/quickjs/lib/libquickjs.a
+__pycache__/
+*.pyc
+
+# Local tooling state
+.blood/
+blood-home/

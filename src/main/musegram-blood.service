@@ -1,0 +1,23 @@
+[Unit]
+Description=Musegram Blood (single binary: MTProto + plugins + panel + panel bot)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/musegram-blood
+ExecStart=/opt/musegram-blood/musegram-blood
+Environment=MUSEGRAM_CONFIG=/opt/musegram-blood/musegram.json
+Environment=PANEL_ROOT=/opt/musegram-blood
+Environment=PANEL_CONFIG=/opt/musegram-blood/assets/panel/config.json
+Restart=always
+RestartSec=2
+# .restart / panel bot restart exit 0 and rely on Restart=always;
+# SIGTERM/SIGINT drain the panel then exit 0 (graceful).
+TimeoutStopSec=15
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=musegram-blood
+
+[Install]
+WantedBy=multi-user.target

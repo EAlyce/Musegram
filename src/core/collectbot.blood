@@ -1,0 +1,648 @@
+namespace musegram.core
+
+// collectbot (builtin, auto-side-effect: starts disabled, must be
+// enabled by hand; inert until COLLECTBOT_BOT_ID is configured).
+// Semantics transcribed from the Rust build (builtin_hard.rs
+// CollectBot): listen to the collect bot chat for outgoing media,
+// download over MTProto (never Bot API, so no 20MB cap; single-file
+// cap 4GB), classify by extension into the OpenList base dir, dedup
+// through processed.json, rescan on start (180 min window after a
+// 10s delay) and every 5 minutes (20 min window), manual
+// .collectscan [minutes] and .collectscan compare <source>.
+//
+// This is the logic layer: it plans CollectJob records whose fields
+// mirror mtproto/media.blood DownloadJob one-to-one (tag, dc_id,
+// location_bytes, total_size, dest_path, part_path, chunk_limit,
+// cdn_supported, label). The MTProto layer fills dc_id +
+// location_bytes (encoded InputFileLocation) from the message and
+// drives download_on_file / the .part sink; collectbot owns naming,
+// classification, dedup, retry and notify text. Note part_path here
+// is Rust's "<stem>.<msg_id>.<rand>.part", not DownloadJob's default
+// dest+".part": the placeholder dest is reserved first (atomic wx
+// create in the effectful layer), bytes land in part_path, then
+// rename over the placeholder.
+//
+// tg-collect bot.py interface contract (防双份): Musegram is the sole
+// media downloader. bot.py's media branch must skip/return for media
+// messages (text handling stays in bot.py); if both download, files
+// land twice and only Musegram's processed.json knows. bot.py is
+// still the token source (COLLECTBOT_TOKEN_SOURCE, default
+// /opt/tg-collect/bot.py, TOKEN = "..." line) and the Bot API
+// identity Musegram uses to notify the owner (COLLECTBOT_OWNER_ID):
+// one message edited in place (⏳ 下载中 -> ✅ link / ❌ failure),
+// send fallback when the edit fails, 3 attempts honoring
+// retry_after. The token value is read by the effectful layer only
+// and never logged or stored here.
+
+pub struct CollectConfig {
+    bot_id: i64 = 0i64
+    owner_id: i64 = 0i64
+    base_dir: str = "/root/Openlist"
+    state_dir: str = "assets/collectbot"
+    public_base_url: str = "https://example.com/"
+    token_source: str = "/opt/tg-collect/bot.py"
+}
+
+// One media message as the MTProto layer reports it. kind is
+// "photo" / "video" / "document" / "" (no collectable media);
+// media_key is "photo:<id>" / "doc:<id>" for compare.
+pub struct CollectMedia {
+    id: u64
+    chat_id: i64 = 0i64
+    outgoing: bool = false
+    kind: str = ""
+    file_name: str = ""
+    mime: str = ""
+    size: u64 = 0u64
+    date_ms: i64 = 0i64
+    media_key: str = ""
+}
+
+// DownloadJob-shaped request (see header). dc_id/location_bytes are
+// filled by the MTProto layer; everything else is decided here.
+pub struct CollectJob {
+    tag: u64 = 0u64
+    dc_id: i32 = 0i32
+    location_bytes: Vec<u8> = []
+    total_size: i64 = -1i64
+    dest_path: str = ""
+    part_path: str = ""
+    chunk_limit: u64 = 524288u64
+    cdn_supported: bool = true
+    label: str = ""
+}
+
+pub struct CollectPlan {
+    // save / skip_processed / skip_no_media / skip_too_big /
+    // skip_not_bot / skip_not_outgoing / skip_unconfigured
+    action: str = ""
+    job: CollectJob = CollectJob {}
+    category: str = ""
+    file_name: str = ""
+    error: str = ""
+}
+
+pub fn collect_max_bytes() -> u64 { 4294967296u64 }
+pub fn collect_max_parallel() -> u64 { 3u64 }
+pub fn collect_history_limit() -> u64 { 3000u64 }
+pub fn collect_startup_delay_s() -> u64 { 10u64 }
+pub fn collect_startup_window_min() -> i64 { 180i64 }
+pub fn collect_periodic_interval_s() -> u64 { 300u64 }
+pub fn collect_periodic_window_min() -> i64 { 20i64 }
+pub fn collect_processed_path() -> str { "collectbot/processed.json" }
+
+pub fn collect_config_from_env(env: PluginEnv) -> CollectConfig {
+    CollectConfig {
+        bot_id: env.collect_bot_id,
+        owner_id: env.collect_owner_id,
+        base_dir: env.collect_base_dir.clone(),
+        public_base_url: env.collect_public_base_url.clone(),
+    }
+}
+
+// Extension (with dot, lowercased) or "" — Rust Path::extension
+// semantics: "a.tar.gz" -> ".gz", ".gitignore" -> "", "a." -> ".".
+pub fn collect_ext(file_name: str) -> str {
+    let base = collect_basename(file_name)
+    let dot: i64 = -1i64
+    for i in 0..base.len() {
+        if base.byte(i) == 46u8 { dot = i.to_i64() }
+    }
+    if dot <= 0i64 { return "" }
+    lower_ascii(base[dot.to_u64()..base.len()].clone())
+}
+
+pub fn collect_basename(file_name: str) -> str {
+    let norm_bytes = std.bytes.Bytes.new()
+    for i in 0..file_name.len() {
+        let c = file_name.byte(i)
+        if c == 92u8 { norm_bytes.push_byte(47u8) } else { norm_bytes.push_byte(c) }
+    }
+    let norm_text: Option<str> = try norm_bytes.to_str()
+    let norm = norm_text ?? ""
+    let slash: i64 = -1i64
+    for i in 0..norm.len() {
+        if norm.byte(i) == 47u8 { slash = i.to_i64() }
+    }
+    if slash < 0i64 { return norm }
+    norm[slash.to_u64() + 1u64..norm.len()].clone()
+}
+
+fn collect_stem(file_name: str) -> str {
+    let ext = collect_ext(file_name)
+    if ext.is_empty() { return file_name.clone() }
+    file_name[0..file_name.len() - ext.len()].clone()
+}
+
+// Full category table (Rust collect_category; heic/avi/wav/m4a/
+// epub/docx/xlsx/pptx included, everything else 其他).
+pub fn collect_category(ext: str) -> str {
+    let e = lower_ascii(ext)
+    if e == ".apk" { return "安卓APK" }
+    if e == ".exe" || e == ".msi" { return "安装包" }
+    if e == ".zip" || e == ".7z" || e == ".rar" || e == ".tar" || e == ".gz" {
+        return "压缩包"
+    }
+    if e == ".jpg" || e == ".jpeg" || e == ".png" || e == ".gif" ||
+        e == ".webp" || e == ".heic" {
+        return "图片"
+    }
+    if e == ".mp4" || e == ".mkv" || e == ".ts" || e == ".mov" ||
+        e == ".webm" || e == ".avi" {
+        return "视频"
+    }
+    if e == ".mp3" || e == ".flac" || e == ".ogg" || e == ".wav" ||
+        e == ".m4a" {
+        return "音频"
+    }
+    if e == ".pdf" || e == ".txt" || e == ".md" || e == ".epub" ||
+        e == ".docx" || e == ".xlsx" || e == ".pptx" {
+        return "文档"
+    }
+    "其他"
+}
+
+pub fn collect_fmt_size(n: u64) -> str {
+    if n >= 1048576u64 {
+        return "${fmt_fixed(n.to_f64() / 1048576.0, 1u64)} MB"
+    }
+    let kb = (n.to_f64() / 1024.0 + 0.5).to_u64()
+    "${if kb < 1u64 { 1u64 } else { kb }} KB"
+}
+
+// Effective file name: document name, else synthesized from mime;
+// basename-sanitized so a hostile name cannot escape the category
+// dir; empty/dot names fall back to file_<now>_<id>.
+pub fn collect_file_name(media: CollectMedia, now_ms: i64) -> str {
+    let name = media.file_name.clone()
+    if name.is_empty() {
+        let ext0 = if media.mime.starts_with("video/") { ".mp4" }
+            else if media.mime.starts_with("audio/") { ".mp3" }
+            else if media.mime.starts_with("image/") { ".jpg" }
+            else { "" }
+        name = "file_${now_ms}_${media.id}$ext0"
+    }
+    name = collect_basename(name)
+    if name.is_empty() || name == "." || name == ".." {
+        name = "file_${now_ms}_${media.id}"
+    }
+    name
+}
+
+// --- processed.json registry (plain JSON, no .jsonl mapping;
+// store_load_plain/store_save_plain at collect_processed_path()).
+// Key: msg id as string. Value: {dest, size, kind, at}. The live
+// file holds 426 entries; dedup is a key-presence check, marking is
+// insert-or-replace, both under the effectful layer's registry lock
+// with tmp+rename writes.
+
+pub fn collect_registry_parse(text: str) -> Obj {
+    let parsed = obj_parse(text)
+    if parsed is .Some(o) { return o }
+    obj_empty()
+}
+
+pub fn collect_registry_has(reg: Obj, msg_id: u64) -> bool {
+    obj_has(reg, "$msg_id")
+}
+
+pub fn collect_registry_count(reg: Obj) -> u64 {
+    obj_len(reg)
+}
+
+pub fn collect_mark_processed(mut reg: Obj, msg_id: u64, dest: str, size: u64, kind: str, at_rfc3339: str) {
+    let inner = obj_empty()
+    obj_set(mut inner, "dest", v_str(dest))
+    obj_set(mut inner, "size", v_u64(size))
+    obj_set(mut inner, "kind", v_str(kind))
+    obj_set(mut inner, "at", v_str(at_rfc3339))
+    obj_set(mut reg, "$msg_id", obj_to_value(inner))
+}
+
+// Plan one save. existing holds dest paths already on disk (the
+// effectful layer's atomic wx reservation is the real guard; this
+// picks the same candidate order: name, stem_<id>, stem_<id>_<now>,
+// stem_<id>_<rand>).
+pub fn collect_plan_save(cfg: CollectConfig, reg: Obj, media: CollectMedia, existing: Vec<str>, now_ms: i64, rand_hex: str) -> CollectPlan {
+    if cfg.bot_id == 0i64 {
+        return CollectPlan { action: "skip_unconfigured" }
+    }
+    if media.chat_id != cfg.bot_id {
+        return CollectPlan { action: "skip_not_bot" }
+    }
+    if !media.outgoing {
+        return CollectPlan { action: "skip_not_outgoing" }
+    }
+    if media.kind.is_empty() {
+        return CollectPlan { action: "skip_no_media" }
+    }
+    if collect_registry_has(reg, media.id) {
+        return CollectPlan { action: "skip_processed" }
+    }
+    if media.size > collect_max_bytes() {
+        return CollectPlan {
+            action: "skip_too_big",
+            error: "文件过大 (${collect_fmt_size(media.size)})，超过上限 4 GB，已跳过",
+        }
+    }
+    let file_name = collect_file_name(media, now_ms)
+    let ext = collect_ext(file_name)
+    let category = collect_category(ext)
+    let dir = "${cfg.base_dir}/$category"
+    let stem = collect_stem(file_name)
+    let candidates = [
+        file_name.clone(),
+        "${stem}_${media.id}$ext",
+        "${stem}_${media.id}_${now_ms}$ext",
+        "${stem}_${media.id}_${rand_hex}$ext",
+    ]
+    let dest = ""
+    for i in 0..candidates.len() {
+        let cand = "$dir/${candidates[i]}"
+        if !contains_str(existing, cand) {
+            dest = cand
+            break
+        }
+    }
+    if dest.is_empty() {
+        return CollectPlan { action: "skip_no_media", error: "无法预留目标路径" }
+    }
+    let dest_name = collect_basename(dest)
+    let part_path = "$dir/${collect_stem(dest_name)}.${media.id}.${rand_hex}.part"
+    CollectPlan {
+        action: "save",
+        category,
+        file_name: dest_name,
+        job: CollectJob {
+            tag: media.id,
+            total_size: media.size.to_i64(),
+            dest_path: dest.clone(),
+            part_path,
+            label: "collectbot:${media.id}",
+        },
+    }
+}
+
+// --- scan planning (startup / periodic / manual share this) ---
+
+pub struct CollectScan {
+    scanned: u64 = 0u64
+    media: u64 = 0u64
+    skipped: u64 = 0u64
+    plans: Vec<CollectPlan> = []
+    busy: bool = false
+}
+
+// History is newest-first as iter_messages yields it; only the
+// first 3000 are examined, only those at/after since_ms count as
+// scanned, only outgoing media in the bot chat is collected, plans
+// come out oldest-first (sorted by msg id) like Rust. A scan while
+// another scan runs is a no-op (busy), never queued.
+pub fn collect_scan_plan(cfg: CollectConfig, reg: Obj, history: Vec<CollectMedia>, existing: Vec<str>, since_ms: i64, now_ms: i64, rand_hex: str, already_scanning: bool) -> CollectScan {
+    if already_scanning || cfg.bot_id == 0i64 {
+        return CollectScan { busy: already_scanning }
+    }
+    let found: Vec<CollectMedia> = []
+    let scanned: u64 = 0u64
+    let media_count: u64 = 0u64
+    let limit = if history.len() > collect_history_limit() {
+        collect_history_limit()
+    } else {
+        history.len()
+    }
+    for i in 0..limit {
+        let m = history[i]
+        if m.date_ms < since_ms { continue }
+        scanned = scanned + 1u64
+        if !m.outgoing || m.kind.is_empty() || m.chat_id != cfg.bot_id {
+            continue
+        }
+        media_count = media_count + 1u64
+        found.push(m.clone())
+    }
+    // Insertion sort by id ascending (found is newest-first).
+    let sorted: Vec<CollectMedia> = []
+    for i in 0..found.len() {
+        let pos = sorted.len()
+        for j in 0..sorted.len() {
+            if found[i].id < sorted[j].id { pos = j; break }
+        }
+        let next: Vec<CollectMedia> = []
+        for j in 0..sorted.len() {
+            if j == pos { next.push(found[i].clone()) }
+            next.push(sorted[j].clone())
+        }
+        if pos == sorted.len() { next.push(found[i].clone()) }
+        sorted = next
+    }
+    let scan = CollectScan { scanned, media: media_count }
+    let taken = existing.clone()
+    for i in 0..sorted.len() {
+        let plan = collect_plan_save(cfg, reg, sorted[i], taken, now_ms, rand_hex)
+        if plan.action == "save" {
+            taken.push(plan.job.dest_path.clone())
+            scan.plans.push(plan.clone())
+        } else if plan.action == "skip_processed" {
+            scan.skipped = scan.skipped + 1u64
+        }
+    }
+    scan
+}
+
+// Download waves at the semaphore width (3 concurrent downloads).
+pub fn collect_job_waves(plans: Vec<CollectPlan>) -> Vec<Vec<u64>> {
+    let ids: Vec<i64> = []
+    for i in 0..plans.len() { ids.push(plans[i].job.tag.to_i64()) }
+    let waves = batch_waves(ids, collect_max_parallel())
+    let out: Vec<Vec<u64>> = []
+    for i in 0..waves.len() {
+        let wave: Vec<u64> = []
+        for j in 0..waves[i].len() { wave.push(waves[i][j].to_u64()) }
+        out.push(wave)
+    }
+    out
+}
+
+// --- retry + simulated download execution ---
+
+pub struct CollectAttempt {
+    ok: bool = false
+    size: u64 = 0u64
+    error: str = ""
+    // false = message has no downloadable media (no retry)
+    has_media: bool = true
+}
+
+pub struct CollectResult {
+    saved: bool = false
+    size: u64 = 0u64
+    attempts: u64 = 0u64
+    error: str = ""
+    // Backoff before each retry, in seconds (attempt*2).
+    sleeps: Vec<u64> = []
+    // File-reference refreshes between attempts.
+    refreshes: u64 = 0u64
+    cleanup_part: bool = false
+    cleanup_dest: bool = false
+}
+
+// The 3-attempt download loop over simulated attempt outcomes:
+// empty download retries, oversized-after-download deletes and
+// stops, no-media stops, other errors retry after attempt*2s with
+// a message refetch (fresh file reference). Success requires a
+// non-empty file within the 4GB cap.
+pub fn collect_sim_download(plan: CollectPlan, attempts: Vec<CollectAttempt>) -> CollectResult {
+    let result = CollectResult {}
+    if plan.action != "save" {
+        result.error = plan.error.clone()
+        return result
+    }
+    for i in 0..3u64 {
+        let attempt = if i < attempts.len() {
+            attempts[i].clone()
+        } else {
+            CollectAttempt { error: "no simulated attempt" }
+        }
+        result.attempts = i + 1u64
+        if attempt.ok {
+            if attempt.size == 0u64 {
+                result.error = "下载为空（attempt ${i + 1u64}/3）"
+            } else if attempt.size > collect_max_bytes() {
+                result.error = "文件过大 (${collect_fmt_size(attempt.size)})，超过上限 4 GB，已删除"
+                result.cleanup_part = true
+                result.cleanup_dest = true
+                return result
+            } else {
+                result.saved = true
+                result.size = attempt.size
+                result.error = ""
+                return result
+            }
+        } else if !attempt.has_media {
+            result.error = "消息无可下载媒体"
+            result.cleanup_part = true
+            result.cleanup_dest = true
+            return result
+        } else {
+            result.error = attempt.error.clone()
+        }
+        if i < 2u64 {
+            result.sleeps.push((i + 1u64) * 2u64)
+            result.refreshes = result.refreshes + 1u64
+        }
+    }
+    result.cleanup_part = true
+    result.cleanup_dest = true
+    result
+}
+
+// --- owner notify (Bot API via bot.py token; see header contract) ---
+
+pub fn collect_url_encode(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let bytes = std.bytes.of_str(s)
+    let hex = "0123456789ABCDEF"
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        let unreserved = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) ||
+            (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 95u8 || b == 46u8 ||
+            b == 126u8
+        if unreserved {
+            out.push_byte(b)
+        } else {
+            out.push_str("%")
+            out.push_str(hex[(b / 16u8).to_u64()..(b / 16u8).to_u64() + 1u64])
+            out.push_str(hex[(b % 16u8).to_u64()..(b % 16u8).to_u64() + 1u64])
+        }
+    }
+    let text: Option<str> = try out.to_str()
+    text ?? ""
+}
+
+pub fn collect_notify_start(file_name: str, total: u64) -> str {
+    let short = trunc_chars(file_name, 40u64)
+    let size = if total > 0u64 {
+        " (${collect_fmt_size(total)})"
+    } else {
+        ""
+    }
+    "⏳ 下载中 · ${esc_html(short)}$size"
+}
+
+pub fn collect_notify_success(cfg: CollectConfig, plan: CollectPlan, size: u64) -> str {
+    let rel = "${plan.category}/${plan.file_name}"
+    let parts = rel.split("/")
+    let encoded: Vec<str> = []
+    for i in 0..parts.len() { encoded.push(collect_url_encode(parts[i])) }
+    let link = "${cfg.public_base_url}${std.text.join(encoded, "/")}"
+    "✅ <a href=\"${esc_html(link)}\">${esc_html(rel)}</a> (${collect_fmt_size(size)})"
+}
+
+pub fn collect_notify_failure(file_name: str, error: str) -> str {
+    let short = trunc_chars(file_name, 40u64)
+    "❌ 保存失败: ${esc_html(short)} · ${esc_html(error)}"
+}
+
+// Bot API notify retry: 3 attempts, sleep attempt*2s between, plus
+// retry_after when Telegram reports it. Returns sleep seconds
+// before the next attempt, or -1 to give up.
+pub fn collect_notify_sleep(attempt: u64, retry_after_s: u64) -> i64 {
+    if attempt >= 3u64 { return -1i64 }
+    if retry_after_s > 0u64 { return retry_after_s.to_i64() }
+    (attempt * 2u64).to_i64()
+}
+
+// Extract TOKEN = "..." / TOKEN = '...' from bot.py source (the
+// token-source contract). Effectful layer only; never log the value.
+pub fn collect_token_from_botpy(src: str) -> Option<str> {
+    let lines = src.lines()
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if !line.starts_with("TOKEN") { continue }
+        let eq = find_sub(line, "=")
+        if eq < 0i64 { continue }
+        let rest = line[eq.to_u64() + 1u64..line.len()].trim()
+        if rest.len() < 2u64 { continue }
+        let quote = rest.byte(0u64)
+        if quote != 34u8 && quote != 39u8 { continue }
+        let end = find_sub(rest[1u64..rest.len()].clone(), rest[0u64..1u64].clone())
+        if end < 0i64 { continue }
+        return .Some(rest[1u64..1u64 + end.to_u64()].clone())
+    }
+    .None
+}
+
+// --- compare (read-only diagnosis) ---
+
+// Media in source whose media_key is absent from the bot chat.
+pub fn collect_compare_missing(bot_keys: Vec<str>, src_media: Vec<CollectMedia>) -> Vec<str> {
+    let missing: Vec<str> = []
+    for i in 0..src_media.len() {
+        let m = src_media[i]
+        if m.kind.is_empty() || m.media_key.is_empty() { continue }
+        if !contains_str(bot_keys, m.media_key) {
+            missing.push("${m.id}:${m.kind}")
+        }
+    }
+    missing
+}
+
+pub fn collect_compare_reply(src: str, src_media_count: u64, missing: Vec<str>) -> str {
+    let reply = "对比 $src：源媒体 $src_media_count，缺 ${missing.len()} 条"
+    if !missing.is_empty() {
+        reply.push("\n${std.text.join(missing, ", ")}")
+    }
+    reply
+}
+
+// Manual scan minutes: default 180, non-positive/garbage -> 180,
+// capped at 30 days.
+pub fn collect_scan_minutes(arg: str) -> i64 {
+    let parsed = parse_i64(arg)
+    if parsed is .Some(n) {
+        if n > 0i64 {
+            if n > 43200i64 { return 43200i64 }
+            return n
+        }
+    }
+    180i64
+}
+
+// --- plugin def + collectscan command ---
+
+pub fn collectbot_plugin_def() -> PluginDef {
+    PluginDef {
+        name: "collectbot",
+        desc: "收藏 bot 接管：监听媒体下载归类到 OpenList，5 分钟补扫",
+        origin: Origin.Builtin,
+        auto_side_effect: true,
+        commands: [cmd1("collectscan", "收藏 bot 接管：监听媒体下载归类到 OpenList，5 分钟补扫")],
+        help: "收藏 bot 接管（默认关闭，须在内置插件中手动启用）\n.collectscan [分钟] - 手动补扫最近 N 分钟（默认 180）\n.collectscan compare <源> - 对比诊断（只读）\n自动行为：监听收藏 bot 媒体、每 5 分钟补扫、启动补扫，下载归类到 OpenList\n单文件上限 4GB；需环境变量 COLLECTBOT_BOT_ID 等配置，未配置时不动作",
+        handler: "hard:collectbot",
+        on_message: true,
+        on_start: true,
+    }
+}
+
+fn collect_save_processed(mut d: Dispatcher, reg: Obj, mut actions: Vec<str>) {
+    let text = obj_encode(reg)
+    d.env.collect_processed = text.clone()
+    let entry = "save_plain ${collect_processed_path()} $text"
+    d.env.store_log.push(entry.clone())
+    actions.push(entry)
+}
+
+// .collectscan [minutes] / .collectscan compare <source> over the
+// simulated history. Downloads are simulated (success at declared
+// size, env.collect_fail_ids fail all attempts); the effectful
+// layer runs the same plans through media.blood DownloadJob.
+pub fn run_collectscan(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let cfg = collect_config_from_env(d.env)
+    let actions: Vec<str> = []
+    if parsed.args.len() > 0u64 && parsed.args[0] == "compare" {
+        if parsed.args.len() < 2u64 {
+            return m1_out(decision, "用法: .collectscan compare <源>", move hooks)
+        }
+        if cfg.bot_id == 0i64 {
+            return m1_out(decision, "未配置 COLLECTBOT_BOT_ID", move hooks)
+        }
+        let src = parsed.args[1]
+        let bot_keys: Vec<str> = []
+        let src_media: Vec<CollectMedia> = []
+        for i in 0..d.env.collect_history.len() {
+            let m = d.env.collect_history[i]
+            if m.chat_id == cfg.bot_id && !m.media_key.is_empty() {
+                bot_keys.push(m.media_key.clone())
+            } else if !m.kind.is_empty() {
+                src_media.push(m.clone())
+            }
+        }
+        let missing = collect_compare_missing(bot_keys, src_media)
+        let reply = collect_compare_reply(src, src_media.len(), missing)
+        return m1_full(decision, reply, [], actions, "collectscan:compare", move hooks)
+    }
+    let minutes = collect_scan_minutes(arg_at(parsed, 0u64))
+    let reg = collect_registry_parse(d.env.collect_processed)
+    let since = d.env.now_ms - minutes * 60000i64
+    let scan = collect_scan_plan(cfg, reg, d.env.collect_history,
+        d.env.collect_existing, since, d.env.now_ms,
+        d.env.collect_rand_hex, false)
+    let saved: u64 = 0u64
+    let sends: Vec<SendOp> = []
+    for i in 0..scan.plans.len() {
+        let plan = scan.plans[i]
+        let download_fails = contains_i64(d.env.collect_fail_ids, plan.job.tag.to_i64())
+        let attempts: Vec<CollectAttempt> = []
+        if download_fails {
+            for _ in 0..3u64 {
+                attempts.push(CollectAttempt {
+                    error: "simulated download failure" })
+            }
+        }
+        if !download_fails {
+            attempts.push(CollectAttempt {
+                ok: true, size: plan.job.total_size.to_u64() })
+        }
+        let result = collect_sim_download(plan, attempts)
+        if result.saved {
+            saved = saved + 1u64
+            let kind = "document"
+            if plan.category == "图片" { kind = "photo" }
+            if plan.category == "视频" { kind = "video" }
+            collect_mark_processed(mut reg, plan.job.tag,
+                plan.job.dest_path, result.size, kind, "simulated")
+            sends.push(op("collect_notify", cfg.owner_id,
+                collect_notify_success(cfg, plan, result.size),
+                "dest=${plan.job.dest_path} part=${plan.job.part_path}"))
+        } else {
+            sends.push(op("collect_notify", cfg.owner_id,
+                collect_notify_failure(plan.file_name, result.error),
+                "dest=${plan.job.dest_path}"))
+        }
+    }
+    if saved > 0u64 {
+        collect_save_processed(mut d, reg, mut actions)
+    }
+    let reply = "✅ 补收保存 $saved 条（媒体 ${scan.media}，已收录跳过 ${scan.skipped}）"
+    m1_full(decision, reply, sends, actions, "collectscan:$minutes", move hooks)
+}

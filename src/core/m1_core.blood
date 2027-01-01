@@ -1,0 +1,649 @@
+namespace musegram.core
+
+// M-tier batch 1 handlers, builtin core group: bf/hf, exec, debug
+// (id/entity/msg/echo), memory/status/sysinfo, watchdog, keep_online,
+// update, reload (restart). Effects are SendOp + Store actions;
+// subprocess argv is built and logged through env_tool, never executed
+// here (tests replay stdout/exit code).
+
+pub fn run_m1_handler(mut d: Dispatcher, def: PluginDef, command: str, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let name = def.name.clone()
+    if name == "bf" { return h_bf(mut d, command, parsed, msg, decision, move hooks) }
+    if name == "exec" { return h_exec(mut d, parsed, msg, decision, move hooks) }
+    if name == "debug" { return h_debug(mut d, command, parsed, msg, decision, move hooks) }
+    if name == "memory" { return h_memory(mut d, command, parsed, msg, decision, move hooks) }
+    if name == "watchdog" { return h_watchdog(mut d, parsed, msg, decision, move hooks) }
+    if name == "keep_online" { return h_keep_online(mut d, parsed, msg, decision, move hooks) }
+    if name == "update" { return h_update(mut d, parsed, msg, decision, move hooks) }
+    if name == "reload" { return h_restart(mut d, parsed, msg, decision, move hooks) }
+    run_m1_remote_handler(mut d, def, command, parsed, msg, decision, move hooks)
+}
+
+// --- bf / hf ---
+
+pub fn bf_parse_targets(raw: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..raw.len() {
+        let parts = replace_all(raw[i], ",", " ").split(" ")
+        for j in 0..parts.len() {
+            let id = parts[j].trim()
+            if id.is_empty() { continue }
+            let digits = if id.starts_with("-") { id[1..id.len()].clone() } else { id.clone() }
+            if digits.is_empty() { continue }
+            let all_digit = true
+            for k in 0..digits.len() {
+                let c = digits.byte(k)
+                if c < 48u8 || c > 57u8 { all_digit = false }
+            }
+            if !all_digit { continue }
+            if id.starts_with("100") && id.len() > 3u64 {
+                out.push("-$id")
+            } else {
+                out.push(id.clone())
+            }
+        }
+    }
+    out
+}
+
+pub fn hf_entry_ok(entry: str) -> bool {
+    let norm = if entry.ends_with("/") { entry[0..entry.len() - 1u64].clone() } else { entry.clone() }
+    if norm != "musegram_backup" && !norm.starts_with("musegram_backup/") { return false }
+    if entry.starts_with("/") { return false }
+    let segs = entry.split("/")
+    for i in 0..segs.len() {
+        if segs[i] == ".." { return false }
+    }
+    true
+}
+
+fn bf_help_text(d: Dispatcher) -> str {
+    let idx = registry_find(d.registry, "bf")
+    if idx is .Some(i) { return d.registry.plugins[i].help.clone() }
+    ""
+}
+
+fn h_bf(mut d: Dispatcher, command: str, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let actions: Vec<str> = []
+    if command == "hf" {
+        if sub_of(parsed) == "help" {
+            return m1_out(decision, "🔄 <b>Musegram 恢复系统</b>\n\n📁 回复备份文件消息，发送 <code>hf</code> 恢复\n📦 支持格式: .tar.gz 备份文件\n🔄 恢复后会自动重载插件", move hooks)
+        }
+        if msg.reply_id == 0u64 {
+            return m1_out(decision, "❌ 请回复一个备份文件消息后使用 <code>hf</code>", move hooks)
+        }
+        if !msg.reply_media_name.ends_with(".tar.gz") {
+            return m1_out(decision, "❌ 回复的消息不是有效的备份文件", move hooks)
+        }
+        // Entry validation argv only; extraction is an effect.
+        let listing = env_tool(mut d.env, "tar", "-tzf restore_${msg.id}.tar.gz")
+        let entries = listing.split("\n")
+        let count: u64 = 0u64
+        for i in 0..entries.len() {
+            let e = entries[i].trim()
+            if e.is_empty() { continue }
+            count = count + 1u64
+            if !hf_entry_ok(e) {
+                return m1_out(decision, "❌ 备份含非法路径: ${esc_html(e)}", move hooks)
+            }
+        }
+        if count == 0u64 || count > 20000u64 {
+            return m1_out(decision, "❌ 备份条目数异常", move hooks)
+        }
+        let _ = env_tool(mut d.env, "tar", "-xzf restore_${msg.id}.tar.gz -C temp/extract_${msg.id} --no-same-owner --no-same-permissions")
+        let sends: Vec<SendOp> = [op("restore_backup", msg.chat_id, "", "entries=$count dirs=plugins,assets snapshot=_restore_backup")]
+        return m1_full(decision, "✅ 恢复完成，请重启程序（Blood 核心暂无插件热重载接口）", sends, actions, "restore", move hooks)
+    }
+    let path = "assets/bf/bf_config.json"
+    let sub = sub_of(parsed)
+    if sub == "set" || sub == "del" {
+        if parsed.args.len() < 2u64 {
+            return m1_out(decision, bf_help_text(d), move hooks)
+        }
+        let cfg = cfg_obj(d, path)
+        let targets = obj_arr_str(cfg, "target_chat_ids")
+        if sub == "set" {
+            let valid = bf_parse_targets(args_from(parsed, 1u64))
+            if valid.is_empty() {
+                return m1_out(decision, "❌ 无效的聊天ID", move hooks)
+            }
+            for i in 0..valid.len() {
+                if !contains_str(targets, valid[i]) { targets.push(valid[i].clone()) }
+            }
+            obj_set(mut cfg, "target_chat_ids", v_arr_str(targets))
+            cfg_save(mut d, path, cfg, mut actions)
+            let shown = if targets.is_empty() { "无" } else { std.text.join(targets, ", ") }
+            return m1_full(decision, "✅ 目标已更新: $shown", [], actions, "", move hooks)
+        }
+        let target = parsed.args[1]
+        let remaining: Vec<str> = []
+        if target != "all" {
+            for i in 0..targets.len() {
+                if targets[i] != target { remaining.push(targets[i].clone()) }
+            }
+        }
+        obj_set(mut cfg, "target_chat_ids", v_arr_str(remaining))
+        cfg_save(mut d, path, cfg, mut actions)
+        let reply = if target == "all" {
+            "✅ 已清空所有目标"
+        } else {
+            "✅ 已删除 $target\n当前目标: ${if remaining.is_empty() { "无" } else { std.text.join(remaining, ", ") }}"
+        }
+        return m1_full(decision, reply, [], actions, "", move hooks)
+    }
+    let one_time: Vec<str> = []
+    if sub == "to" {
+        if parsed.args.len() < 2u64 {
+            return m1_out(decision, bf_help_text(d), move hooks)
+        }
+        let ids = bf_parse_targets(args_from(parsed, 1u64))
+        if ids.is_empty() {
+            return m1_out(decision, "❌ 无效的聊天ID", move hooks)
+        }
+        one_time = ids
+    }
+    if !sub.is_empty() && sub != "all" && sub != "to" {
+        return m1_out(decision, bf_help_text(d), move hooks)
+    }
+    if sub == "all" && parsed.args.len() > 1u64 {
+        return m1_out(decision, bf_help_text(d), move hooks)
+    }
+    let all = sub == "all"
+    let stamp = d.env.now_ms
+    let archive = "musegram_backup_$stamp.tar.gz"
+    if all {
+        let _ = env_tool(mut d.env, "tar", "-czf $archive -C .. --exclude=node_modules --exclude=.git --exclude=my_session --exclude=musegram.session --exclude=musegram.session-journal --exclude=temp --exclude=logs musegram")
+    } else {
+        let _ = env_tool(mut d.env, "tar", "-czf $archive -C temp/backup_$stamp musegram_backup")
+    }
+    let cfg = cfg_obj(d, path)
+    let saved = obj_arr_str(cfg, "target_chat_ids")
+    let dests: Vec<str> = if !one_time.is_empty() { one_time } else if !saved.is_empty() { saved } else { ["me"] }
+    let sends: Vec<SendOp> = []
+    for i in 0..dests.len() {
+        sends.push(op("doc", msg.chat_id, "📦 <b>Musegram ${if all { "全量备份" } else { "标准备份" }}</b>", "to=${dests[i]} file=$archive content=${if all { "program" } else { "plugins+assets-config" }}"))
+    }
+    let reply = "✅ <b>${if all { "全量备份" } else { "备份" }}完成</b>\n\n🎯 <b>发送到</b>: ${std.text.join(dests, ", ")}\n📦 <b>内容</b>: ${if all { "程序目录（排除node_modules等）" } else { "plugins + 插件配置" }}"
+    m1_full(decision, reply, sends, actions, "backup", move hooks)
+}
+
+// --- exec ---
+
+pub fn exec_format(command: str, stdout: str, stderr: str, code: i64, timed_out: bool, over: bool, elapsed_ms: u64) -> str {
+    let output = stdout.clone()
+    if !stderr.trim().is_empty() {
+        if !output.trim().is_empty() { output.push("\n") }
+        output.push("STDERR:\n$stderr")
+    }
+    if output.trim().is_empty() { output = "(无输出)" }
+    if char_len(output) > 3500u64 {
+        output = trunc_chars(output, 3500u64)
+        output.push("\n... (输出过长，已截断)")
+    }
+    let success = !timed_out && !over && code == 0i64
+    let text = "${if success { "✅" } else { "❌" }} <b>命令执行${if success { "完成" } else { "失败" }}</b>\n\n<b>命令:</b> <code>${esc_html(command)}</code>\n"
+    if timed_out { text.push("<b>错误:</b> 命令执行超时 (10分钟)\n") }
+    if over { text.push("<b>错误:</b> 输出超过 10MiB 上限\n") }
+    if code != 0i64 { text.push("<b>退出码:</b> $code\n") }
+    text.push("<b>耗时:</b> ${elapsed_ms}ms\n\n<b>输出:</b>\n<pre>${esc_html(output)}</pre>")
+    text
+}
+
+fn h_exec(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    // Owner-only in practice: sudo delegates are blacklisted for exec
+    // at the gate (canonical name + plugin name, aliases resolved).
+    let command = parsed.arg_text.trim()
+    if command.is_empty() {
+        return m1_out(decision, "❌ 请提供要执行的命令\n\n用法: <code>exec 命令</code>", move hooks)
+    }
+    let argv = split_argv(command)
+    if argv.is_empty() {
+        return m1_out(decision, "❌ 请提供要执行的命令\n\n用法: <code>exec 命令</code>", move hooks)
+    }
+    let prog = argv[0].clone()
+    let rest = join_from(Parsed { command: "exec", args: argv.clone() }, 1u64)
+    let stdout = env_tool(mut d.env, prog, rest)
+    let code = tool_exit_code(d, prog)
+    if code == 127i64 && stdout.is_empty() {
+        return m1_out(decision, "❌ 命令执行失败\n\n<b>命令:</b> <code>${esc_html(command)}</code>\n<b>错误:</b>\n<code>命令 '${esc_html(prog)}' 不存在</code>", move hooks)
+    }
+    let stderr = ""
+    let err_out = d.env.tool_output.lookup("${prog}:stderr")
+    if err_out is .Some(s) { stderr = s.clone() }
+    let over = stdout.len() > 10485760u64 || stderr.len() > 10485760u64
+    let reply = exec_format(command, stdout, stderr, code, false, over, d.env.exec_elapsed_ms)
+    let sends: Vec<SendOp> = [op("exec", msg.chat_id, "", "argv=${std.text.join(argv, " ")} shell=false stdin=null timeout_s=600 cap_mib=10")]
+    m1_full(decision, reply, sends, [], "exec", move hooks)
+}
+
+// --- debug: id / entity / msg / echo ---
+
+pub fn debug_id_kind(n: i64) -> str {
+    if n > 0i64 { return "user" }
+    let text = "$n"
+    if text.starts_with("-100") { return "channel" }
+    "chat"
+}
+
+fn h_debug(mut d: Dispatcher, command: str, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    if command == "echo" {
+        if msg.reply_id == 0u64 {
+            return m1_out(decision, "请回复一条消息以尝试原样发出", move hooks)
+        }
+        let sends: Vec<SendOp> = [op("copy", msg.chat_id, msg.reply_text.clone(), "reply_id=${msg.reply_id} media=${msg.reply_media}")]
+        return m1_full(decision, "", sends, [], "", move hooks)
+    }
+    if command == "msg" {
+        if msg.reply_id == 0u64 {
+            return m1_out(decision, "请回复一条消息以获取详细信息。", move hooks)
+        }
+        let text = "<b>MESSAGE</b>\n· ID: <code>${msg.reply_id}</code>\n· Sender: <code>${msg.reply_sender_id}</code>\n· Chat: <code>${msg.chat_id}</code>"
+        if !msg.reply_text.is_empty() {
+            text.push("\n· Text: ${esc_html(trunc_ellipsis(msg.reply_text, 200u64))}")
+        }
+        if !msg.reply_media.is_empty() {
+            text.push("\n· Media: ${esc_html(msg.reply_media)}")
+        }
+        let sends: Vec<SendOp> = [op("doc", msg.chat_id, "", "file=msg_${msg.reply_id}.json")]
+        return m1_full(decision, text, sends, [], "", move hooks)
+    }
+    if command == "entity" {
+        let target = target_id(d, parsed, msg, 0u64)
+        let id = if target != 0i64 { target } else { msg.chat_id }
+        let text = "<b>ENTITY</b>\n· Type: ${debug_id_kind(id)}\n· ID: <code>$id</code>"
+        if id == d.cfg.me_id {
+            text.push("\n· Name: ${esc_html(d.env.me_name)}\n· Username: @${esc_html(d.env.me_username)}")
+        } else {
+            let name = member_name(d, id)
+            if name != "$id" { text.push("\n· Name: ${esc_html(name)}") }
+        }
+        return m1_full(decision, "<blockquote expandable>${esc_html(text)}</blockquote>", [], [], "", move hooks)
+    }
+    // id
+    let arg = parsed.arg_text.trim()
+    if !arg.is_empty() {
+        if arg.contains("joinchat") {
+            return m1_out(decision, "❌ 暂不支持 joinchat 链接解析", move hooks)
+        }
+        if arg.contains("t.me/") {
+            let after = arg[(find_sub(arg, "t.me/") + 5i64).to_u64()..arg.len()].clone()
+            let segs = after.split("/")
+            if segs.len() >= 3u64 && segs[0] == "c" {
+                let cid = parse_i64(segs[1])
+                let mid = parse_i64(segs[2])
+                if cid is .Some(c) && mid is .Some(m) {
+                    return m1_out(decision, "🔗 解析消息链接成功 - Chat: -100$c, Message: $m\n\n<b>CHAT</b>\n· Type: channel\n· ID: <code>-100$c</code>", move hooks)
+                }
+            }
+            if segs.len() == 1u64 && !segs[0].is_empty() {
+                let name = if segs[0].starts_with("@") { segs[0][1..segs[0].len()].clone() } else { segs[0].clone() }
+                for i in 0..d.env.members.len() {
+                    if d.env.members[i].username == name {
+                        return m1_out(decision, "🔗 解析实体链接成功 - @$name\n\n<b>ENTITY</b>\n· Name: ${esc_html(d.env.members[i].name)}\n· Type: user\n· ID: <code>${d.env.members[i].id}</code>", move hooks)
+                    }
+                }
+                return m1_out(decision, "❌ 无法解析链接或用户名", move hooks)
+            }
+            return m1_out(decision, "❌ 无法解析链接或用户名", move hooks)
+        }
+        let n = parse_i64(arg)
+        if n is .Some(v) {
+            let text = "🆔 <b>群组ID解析结果</b>\n\n· 输入ID: <code>$v</code>\n· 类型: ${debug_id_kind(v)}"
+            if debug_id_kind(v) == "channel" {
+                let bare = arg[4..arg.len()].clone()
+                text.push("\n· 私有链接: https://t.me/c/$bare/1")
+            }
+            return m1_out(decision, text, move hooks)
+        }
+        let target = target_id(d, parsed, msg, 0u64)
+        if target != 0i64 {
+            return m1_out(decision, "<b>ENTITY</b>\n· Name: ${esc_html(member_name(d, target))}\n· Type: user\n· ID: <code>$target</code>", move hooks)
+        }
+        return m1_out(decision, "❌ 无法解析链接或用户名", move hooks)
+    }
+    let text = "<b>CHAT</b>\n· Name: ${esc_html(d.env.chat_title)}\n· Type: ${msg.chat_kind}\n· ID: <code>${msg.chat_id}</code>\n\n<b>ME</b>\n· Name: ${esc_html(d.env.me_name)}\n· Type: user\n· ID: <code>${d.cfg.me_id}</code>"
+    if msg.reply_sender_id != 0i64 {
+        text.push("\n\n<b>REPLY SENDER</b>\n· Name: ${esc_html(member_name(d, msg.reply_sender_id))}\n· Type: user\n· ID: <code>${msg.reply_sender_id}</code>")
+    }
+    m1_out(decision, text, move hooks)
+}
+
+// --- memory / status / sysinfo ---
+
+fn health_cfg(d: Dispatcher) -> Obj {
+    let cfg = cfg_obj(d, "assets/health/config.json")
+    if obj_len(cfg) == 0u64 {
+        let old = cfg_obj(d, "assets/reload/config.json")
+        if obj_len(old) > 0u64 { return old }
+    }
+    cfg
+}
+
+fn health_text(d: Dispatcher, cfg: Obj) -> str {
+    let baseline = obj_get(cfg, "baselineRss")
+    let baseline_text = "未设置"
+    if baseline is .Some(v) {
+        let n = v.as_f64()
+        if n is .Some(x) { baseline_text = "${fmt_fixed(x, 0u64)} MB" }
+    }
+    "内存守护: ${if obj_get_bool(cfg, "leakfixEnabled", false) { "开启" } else { "关闭" }}\n阈值 heap/rss/growth: ${obj_get_i64(cfg, "memoryThreshold", 150i64)}/${obj_get_i64(cfg, "rssThreshold", 512i64)}/${obj_get_i64(cfg, "runtimeGrowthThreshold", 120i64)} MB\n基线 RSS: $baseline_text（模式 ${obj_get_str(cfg, "baselineMode", "on-enable")}）\n当前 RSS: ${fmt_fixed(d.env.rss_mb, 0u64)} MB（heap 近似 RSS）\n静默: ${obj_get_bool(cfg, "silentEnabled", false)}，soft/hard streak: ${obj_get_i64(cfg, "softStreak", 2i64)}/${obj_get_i64(cfg, "hardStreak", 3i64)}\n进程运行: ${fmt_duration_s(d.env.process_uptime_s)}"
+}
+
+fn status_text(d: Dispatcher) -> str {
+    let cfg = cfg_obj(d, "assets/status/config.json")
+    let template = obj_get_str(cfg, "template", "")
+    if !template.is_empty() {
+        let text = replace_all(template, "{version}", d.env.version)
+        text = replace_all(text, "{rss}", fmt_fixed(d.env.rss_mb, 0u64))
+        text = replace_all(text, "{uptime}", fmt_duration_s(d.env.process_uptime_s))
+        return text
+    }
+    "Musegram v${d.env.version}\n进程运行: ${fmt_duration_s(d.env.process_uptime_s)}\nRSS: ${fmt_fixed(d.env.rss_mb, 0u64)} MB\n系统内存: ${fmt_fixed(d.env.mem_total_mb - d.env.mem_avail_mb, 0u64)}/${fmt_fixed(d.env.mem_total_mb, 0u64)} MB\nLoad: ${d.env.load_avg}"
+}
+
+fn h_memory(mut d: Dispatcher, command: str, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    if command == "status" {
+        return m1_out(decision, status_text(d), move hooks)
+    }
+    if command == "sysinfo" {
+        let text = "User: root\nHost: ${d.env.hostname}\nOS: ${d.env.os_release}\nKernel: ${d.env.kernel}\nArch: ${d.env.arch}\nCPU cores: ${d.env.cpu_cores}\nUptime: ${fmt_duration_s(d.env.uptime_s)}\nLoad: ${d.env.load_avg}\nMemory: ${fmt_fixed(d.env.mem_total_mb - d.env.mem_avail_mb, 0u64)}/${fmt_fixed(d.env.mem_total_mb, 0u64)} MB\nProcess RSS: ${fmt_fixed(d.env.rss_mb, 0u64)} MB\nMusegram: v${d.env.version} (Blood)"
+        return m1_out(decision, text, move hooks)
+    }
+    let actions: Vec<str> = []
+    let cfg = health_cfg(d)
+    let sub = sub_of(parsed)
+    if sub.is_empty() || sub == "health" || sub == "protect" {
+        return m1_out(decision, "${health_text(d, cfg)}\n\n子命令: on/off/set <heap|rss|growth> <MB>/reset/mode <safe|normal|aggressive>/silent on|off/baseline/template show|set|reset", move hooks)
+    }
+    if sub == "on" || sub == "off" {
+        obj_set(mut cfg, "leakfixEnabled", v_bool(sub == "on"))
+        if sub == "on" && obj_get_str(cfg, "baselineMode", "on-enable") == "on-enable" {
+            obj_set(mut cfg, "baselineRss", jparse(fmt_fixed(d.env.rss_mb, 0u64)))
+            obj_set(mut cfg, "baselineHeapUsed", jparse(fmt_fixed(d.env.rss_mb, 0u64)))
+        }
+        cfg_save(mut d, "assets/health/config.json", cfg, mut actions)
+        let head = if sub == "on" { "✅ 内存守护已开启" } else { "内存守护已关闭" }
+        return m1_full(decision, "$head\n${health_text(d, cfg)}", [], actions, "", move hooks)
+    }
+    if sub == "set" {
+        let field = arg_at(parsed, 1u64)
+        let val = parse_f64(arg_at(parsed, 2u64))
+        let key = if field == "heap" { "memoryThreshold" } else if field == "rss" { "rssThreshold" } else if field == "growth" { "runtimeGrowthThreshold" } else { "" }
+        if key.is_empty() || val is .None {
+            return m1_out(decision, "用法: memory set <heap|rss|growth> <MB>", move hooks)
+        }
+        let v = val ?? 0.0
+        obj_set(mut cfg, key, jparse(fmt_fixed(v, 0u64)))
+        cfg_save(mut d, "assets/health/config.json", cfg, mut actions)
+        return m1_full(decision, "✅ $field 阈值已设为 ${fmt_fixed(v, 0u64)} MB\n${health_text(d, cfg)}", [], actions, "", move hooks)
+    }
+    if sub == "reset" || sub == "mode" {
+        let preset = [150i64, 512i64, 120i64, 2i64, 3i64]
+        if sub == "mode" {
+            let mode = arg_at(parsed, 1u64)
+            if mode == "safe" { preset = [120i64, 420i64, 80i64, 2i64, 3i64] }
+            else if mode == "normal" { preset = [150i64, 512i64, 120i64, 2i64, 3i64] }
+            else if mode == "aggressive" { preset = [220i64, 768i64, 180i64, 3i64, 4i64] }
+            else { return m1_out(decision, "用法: memory mode <safe|normal|aggressive>", move hooks) }
+        }
+        obj_set(mut cfg, "memoryThreshold", v_i64(preset[0]))
+        obj_set(mut cfg, "rssThreshold", v_i64(preset[1]))
+        obj_set(mut cfg, "runtimeGrowthThreshold", v_i64(preset[2]))
+        obj_set(mut cfg, "softStreak", v_i64(preset[3]))
+        obj_set(mut cfg, "hardStreak", v_i64(preset[4]))
+        cfg_save(mut d, "assets/health/config.json", cfg, mut actions)
+        let head = if sub == "reset" { "✅ 已重置为 normal 预设" } else { "✅ 已切换预设" }
+        return m1_full(decision, "$head\n${health_text(d, cfg)}", [], actions, "", move hooks)
+    }
+    if sub == "silent" {
+        let v = arg_at(parsed, 1u64)
+        if v != "on" && v != "off" {
+            return m1_out(decision, "用法: memory silent <on|off>", move hooks)
+        }
+        obj_set(mut cfg, "silentEnabled", v_bool(v == "on"))
+        cfg_save(mut d, "assets/health/config.json", cfg, mut actions)
+        return m1_full(decision, health_text(d, cfg), [], actions, "", move hooks)
+    }
+    if sub == "baseline" {
+        obj_set(mut cfg, "baselineRss", jparse(fmt_fixed(d.env.rss_mb, 0u64)))
+        obj_set(mut cfg, "baselineHeapUsed", jparse(fmt_fixed(d.env.rss_mb, 0u64)))
+        obj_set(mut cfg, "baselineMode", v_str("manual"))
+        cfg_save(mut d, "assets/health/config.json", cfg, mut actions)
+        return m1_full(decision, "✅ 基线已记录\n${health_text(d, cfg)}", [], actions, "", move hooks)
+    }
+    if sub == "template" {
+        let v = arg_at(parsed, 1u64)
+        if v.is_empty() || v == "show" {
+            let scfg = cfg_obj(d, "assets/status/config.json")
+            let template = obj_get_str(scfg, "template", "Musegram v{version}\n进程运行: {uptime}\nRSS: {rss} MB")
+            return m1_out(decision, "当前 status 模板:\n$template", move hooks)
+        }
+        if v == "reset" {
+            let scfg = obj_empty()
+            obj_set(mut scfg, "template", v_str("Musegram v{version}\n进程运行: {uptime}\nRSS: {rss} MB"))
+            cfg_save(mut d, "assets/status/config.json", scfg, mut actions)
+            return m1_full(decision, "✅ status 模板已重置", [], actions, "", move hooks)
+        }
+        if v == "set" {
+            if msg.reply_text.is_empty() {
+                return m1_out(decision, "请回复一条包含模板文本的消息后使用 memory template set", move hooks)
+            }
+            let scfg = obj_empty()
+            obj_set(mut scfg, "template", v_str(msg.reply_text))
+            cfg_save(mut d, "assets/status/config.json", scfg, mut actions)
+            return m1_full(decision, "✅ status 模板已设置", [], actions, "", move hooks)
+        }
+        return m1_out(decision, "用法: memory template [show|set|reset]", move hooks)
+    }
+    if sub == "lifecycle" || sub == "stress" {
+        return m1_out(decision, "Blood 版无 Node runtime generation 概念，lifecycle/stress 不适用；内存守护见 memory health。", move hooks)
+    }
+    m1_out(decision, "未知子命令: $sub\n${health_text(d, cfg)}", move hooks)
+}
+
+// --- watchdog ---
+
+fn watchdog_status(cfg: Obj) -> str {
+    "🐶 看门狗状态\n开关: ${if obj_get_bool(cfg, "enabled", false) { "开启" } else { "关闭" }}\n邮箱: ${mask_secret(obj_get_str(cfg, "email", ""))}\nntfy topic: ${mask_secret(obj_get_str(cfg, "ntfyTopic", ""))}\n心跳 URL: ${mask_secret(obj_get_str(cfg, "heartbeatUrl", ""))}（每 ${obj_get_i64(cfg, "heartbeatIntervalMin", 5i64)} 分钟）\n连续失败: 0"
+}
+
+pub fn watchdog_alert_ops(mut d: Dispatcher, cfg: Obj, title: str, body: str) -> Vec<SendOp> {
+    let email = obj_get_str(cfg, "email", "")
+    if !email.is_empty() {
+        let _ = env_http(mut d.env, HttpReq {
+            method: "POST",
+            url: "https://formsubmit.co/ajax/$email",
+            body: "{\"subject\":\"${esc_json(title)}\",\"message\":\"${esc_json(body)}\"}",
+            headers: "Content-Type: application/json",
+        })
+    }
+    let topic = obj_get_str(cfg, "ntfyTopic", "")
+    if !topic.is_empty() {
+        let _ = env_http(mut d.env, HttpReq {
+            method: "POST",
+            url: "https://ntfy.sh/$topic",
+            body: body.clone(),
+            headers: "Title: $title\nPriority: 4",
+        })
+    }
+    [op("send", d.cfg.me_id, "🐶 $title\n$body", "saved")]
+}
+
+fn h_watchdog(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let path = "assets/watchdog/watchdog_config.json"
+    let cfg = cfg_obj(d, path)
+    let help = "用法: watchdog [on|off|email <邮箱>|ntfy gen|ntfy <topic>|heartbeat <URL> [分钟]|heartbeat off|test]\n设置类命令只能在收藏夹执行。"
+    let sub = sub_of(parsed)
+    if sub.is_empty() {
+        return m1_out(decision, "${watchdog_status(cfg)}\n\n$help", move hooks)
+    }
+    let setting = sub == "on" || sub == "off" || sub == "email" || sub == "ntfy" || sub == "heartbeat"
+    if setting && !is_saved(d, msg) {
+        return m1_out(decision, "设置类命令只能在收藏夹执行", move hooks)
+    }
+    let actions: Vec<str> = []
+    if sub == "on" || sub == "off" {
+        obj_set(mut cfg, "enabled", v_bool(sub == "on"))
+        cfg_save(mut d, path, cfg, mut actions)
+        let head = if sub == "on" { "✅ 看门狗已开启" } else { "看门狗已关闭" }
+        return m1_full(decision, "$head\n${watchdog_status(cfg)}", [], actions, "", move hooks)
+    }
+    if sub == "email" {
+        let email = arg_at(parsed, 1u64)
+        if email.is_empty() { return m1_out(decision, help, move hooks) }
+        if !valid_email(email) { return m1_out(decision, "邮箱格式无效", move hooks) }
+        obj_set(mut cfg, "email", v_str(email))
+        obj_set(mut cfg, "enabled", v_bool(true))
+        cfg_save(mut d, path, cfg, mut actions)
+        return m1_full(decision, "✅ 告警邮箱已设置并开启看门狗（formsubmit 首次需在邮箱确认激活）\n${watchdog_status(cfg)}", [], actions, "", move hooks)
+    }
+    if sub == "ntfy" {
+        let v = arg_at(parsed, 1u64)
+        if v.is_empty() { return m1_out(decision, help, move hooks) }
+        let sends: Vec<SendOp> = []
+        let topic = v.clone()
+        if v == "gen" {
+            topic = "musegram-${d.env.now_ms}"
+            sends.push(op("send", d.cfg.me_id, "ntfy topic: $topic\n订阅: https://ntfy.sh/$topic", "saved"))
+        }
+        obj_set(mut cfg, "ntfyTopic", v_str(topic))
+        obj_set(mut cfg, "enabled", v_bool(true))
+        cfg_save(mut d, path, cfg, mut actions)
+        let head = if v == "gen" { "✅ ntfy topic 已生成并开启看门狗，完整 topic 已单独发到收藏夹" } else { "✅ ntfy topic 已设置并开启看门狗" }
+        return m1_full(decision, "$head\n${watchdog_status(cfg)}", sends, actions, "", move hooks)
+    }
+    if sub == "heartbeat" {
+        let v = arg_at(parsed, 1u64)
+        if v.is_empty() { return m1_out(decision, help, move hooks) }
+        if v == "off" {
+            obj_set(mut cfg, "heartbeatUrl", v_str(""))
+            cfg_save(mut d, path, cfg, mut actions)
+            return m1_full(decision, "外部心跳已关闭\n${watchdog_status(cfg)}", [], actions, "", move hooks)
+        }
+        if !v.starts_with("http") { return m1_out(decision, "心跳 URL 无效", move hooks) }
+        obj_set(mut cfg, "heartbeatUrl", v_str(v))
+        let mins = parse_u64(arg_at(parsed, 2u64))
+        if mins is .Some(m) {
+            obj_set(mut cfg, "heartbeatIntervalMin", v_u64(clamp_i64(m.to_i64(), 1i64, 60i64).to_u64()))
+        }
+        cfg_save(mut d, path, cfg, mut actions)
+        return m1_full(decision, "✅ 外部心跳已设置\n${watchdog_status(cfg)}", [], actions, "", move hooks)
+    }
+    if sub == "test" {
+        let sends = watchdog_alert_ops(mut d, cfg, "Musegram 看门狗测试", "时间: ${d.env.now_text}")
+        return m1_full(decision, "✅ 测试告警已发送（邮箱/ntfy/收藏夹）", sends, actions, "", move hooks)
+    }
+    m1_out(decision, "${watchdog_status(cfg)}\n\n$help", move hooks)
+}
+
+// --- keep_online ---
+
+fn h_keep_online(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    if d.env.keep_online_age_s < 0i64 {
+        return m1_out(decision, "keep_online 尚未写入心跳（启动后每分钟第 55 秒写入 temp/keep_online/keep_online.txt）", move hooks)
+    }
+    m1_out(decision, "keep_online 最近心跳: ${d.env.now_ms / 1000i64 - d.env.keep_online_age_s}（${d.env.keep_online_age_s} 秒前）\n文件: temp/keep_online/keep_online.txt\n每分钟第 55 秒 getMe 后原子更新，供外部看门狗探活。", move hooks)
+}
+
+// --- update ---
+
+pub fn release_asset(arch: str) -> str {
+    if arch == "x86_64" { return "musegram-linux-x86_64" }
+    if arch == "aarch64" { return "musegram-linux-aarch64" }
+    ""
+}
+
+fn h_update(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let actions: Vec<str> = []
+    let sub = sub_of(parsed)
+    if sub == "autofix" {
+        return m1_out(decision, "ℹ️ Blood 版为单二进制部署，没有 Node 时代的 autofix（git reset/插件目录修复）。本体更新用 .update，重启用 .restart。", move hooks)
+    }
+    if sub == "auto" {
+        let path = ".musegram/auto_update.json"
+        let cfg = cfg_obj(d, path)
+        let v = arg_at(parsed, 1u64)
+        if v.is_empty() {
+            return m1_out(decision, "自动更新: ${if obj_get_bool(cfg, "enabled", false) { "开启" } else { "关闭" }}", move hooks)
+        }
+        if v == "on" || v == "off" {
+            obj_set(mut cfg, "enabled", v_bool(v == "on"))
+            cfg_save(mut d, path, cfg, mut actions)
+            let reply = if v == "on" { "✅ 自动更新已开启（监听 GitHubBot commit 通知）" } else { "自动更新已关闭" }
+            return m1_full(decision, reply, [], actions, "", move hooks)
+        }
+        return m1_out(decision, "未知参数: $v，用法: update auto [on|off]", move hooks)
+    }
+    if sub == "ver" {
+        let resp = env_http(mut d.env, HttpReq {
+            url: "https://api.github.com/repos/EAlyce/Musegram/releases/latest",
+            headers: "User-Agent: Musegram/${d.env.version}\nAccept: application/vnd.github+json",
+        })
+        let text = "Musegram v${d.env.version}\n"
+        if resp.status >= 200u64 && resp.status < 300u64 {
+            let tag = jstr(jparse(resp.body), "tag_name")
+            let latest = if tag.starts_with("v") { tag[1..tag.len()].clone() } else { tag.clone() }
+            if latest == d.env.version {
+                text.push("已是最新版本（$tag）")
+            } else if !latest.is_empty() {
+                text.push("最新版本: $tag，可用 .update 更新")
+            } else {
+                text.push("GitHub Release 响应缺少 tag_name")
+            }
+        } else {
+            text.push("GitHub Release 查询失败: HTTP ${resp.status}")
+        }
+        return m1_out(decision, text, move hooks)
+    }
+    if !sub.is_empty() && sub != "-f" && sub != "--force" {
+        return m1_out(decision, "未知子命令: $sub\n用法: update [-f] / update ver / update auto [on|off] / update autofix", move hooks)
+    }
+    let asset = release_asset(d.env.arch)
+    if asset.is_empty() {
+        return m1_out(decision, "❌ 更新失败: 当前架构 ${d.env.arch} 无 Release 二进制资产", move hooks)
+    }
+    let url = "https://github.com/EAlyce/Musegram/releases/latest/download/$asset"
+    let resp = env_http(mut d.env, HttpReq { url: url.clone() })
+    if resp.status < 200u64 || resp.status >= 300u64 {
+        return m1_out(decision, "❌ 更新失败: 下载更新失败: HTTP ${resp.status}（$url）", move hooks)
+    }
+    if resp.body.len() < 1000000u64 {
+        return m1_out(decision, "❌ 更新失败: 下载的二进制异常小（${resp.body.len()} 字节），已中止更新", move hooks)
+    }
+    let check = env_tool(mut d.env, "musegram.update.tmp", "--version")
+    if !check.trim().starts_with("Musegram ") {
+        return m1_out(decision, "❌ 更新失败: 新二进制校验失败，未替换", move hooks)
+    }
+    let sends: Vec<SendOp> = [op("replace_binary", msg.chat_id, "", "asset=$asset backup=.bak verify=--version")]
+    let exit_obj = exit_msg_obj(d, msg, "✅ 更新完成，耗时 {elapsedMs}ms")
+    cfg_save(mut d, "temp/exit/msg.json", exit_obj, mut actions)
+    m1_full(decision, "📦 已下载 ${check.trim()}，正在替换并重启...", sends, actions, "restart", move hooks)
+}
+
+// --- reload / restart ---
+
+pub fn exit_msg_obj(d: Dispatcher, msg: Message, success_text: str) -> Obj {
+    let inner = obj_empty()
+    obj_set(mut inner, "kind", v_str(msg.chat_kind))
+    obj_set(mut inner, "id", v_i64(msg.chat_id))
+    obj_set(mut inner, "accessHash", v_str("0"))
+    let o = obj_empty()
+    obj_set(mut o, "messageId", v_u64(msg.id))
+    obj_set(mut o, "chatId", v_str("${msg.chat_id}"))
+    obj_set(mut o, "inputPeer", obj_to_value(inner))
+    obj_set(mut o, "time", v_i64(d.env.now_ms))
+    if !success_text.is_empty() {
+        obj_set(mut o, "successText", v_str(success_text))
+    }
+    o
+}
+
+fn h_restart(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    // Dedup by (chat_id, message id) already ran in dispatch, so a
+    // replayed .restart cannot restart twice. No alias exists.
+    let actions: Vec<str> = []
+    cfg_save(mut d, "temp/exit/msg.json", exit_msg_obj(d, msg, ""), mut actions)
+    let status = "🔄 正在重启进程（systemd 自动拉起，完成后本消息自动更新）..."
+    let sends: Vec<SendOp> = [op("edit", msg.chat_id, status.clone(), "message_id=${msg.id}")]
+    m1_full(decision, status, sends, actions, "restart", move hooks)
+}

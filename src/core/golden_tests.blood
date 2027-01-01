@@ -1,0 +1,365 @@
+namespace musegram.core
+
+// Golden shadow-replay harness (stage 3 prep). A fixed, desensitized
+// message corpus replayed through the Blood dispatch/logic layer,
+// asserting the expected production semantics case by case. This is
+// the offline-replay layer of the shadow plan: no Telegram login, no
+// production data, no network. Corpus coverage:
+//   A command four quadrants (owner / sudo / stranger / channel id)
+//   B sudo blacklist, incl. alias smuggling (command alias, plugin
+//     sibling command, user alias)
+//   C restart anti-replay (dedup, no reload, no restart alias)
+//   D deleted plugins (58 + quote) never resolve or execute
+//   E pmcaptcha private-chat scenarios (four layers)
+//   F shift forwarding filters (AND semantics, paused, chain)
+//   G collectbot media planning (save / skip reasons, dedup, size cap)
+//   H kitt triggers (match/action, disabled default, error isolation)
+// Expected values are the Rust 1.1.1 semantics as transcribed; a
+// failure here is a semantic drift to register, not to edit away.
+// Run: blood test (this file is part of the core package tests).
+
+fn golden_dispatcher() -> Dispatcher {
+    let built = build_registry()
+    assert built.1 == ""
+    let cfg = DispatchConfig {
+        me_id: 1000i64,
+        sudo: [
+            SudoRule { user_id: 2000i64, chats: [7i64] },
+            SudoRule { user_id: 3000i64, chats: [] },
+        ],
+    }
+    dispatcher_new(cfg, built.0)
+}
+
+// One corpus row: (case id, sender, chat, text, expected decision,
+// expected action or "" to skip, reply substring or "" to skip).
+// Message ids are assigned sequentially by the runner so dedup only
+// fires where a case explicitly replays (section C).
+fn golden_dispatch_cases() -> Vec<(str, i64, i64, str, Decision, str, str)> {
+    [
+        // A. four quadrants
+        ("A01 owner ping", 1000i64, 7i64, ".ping", Decision.AllowOwner, "", "pong"),
+        ("A02 owner blacklisted cmd allowed", 1000i64, 99i64, ".exec echo hi", Decision.AllowOwner, "", ""),
+        ("A03 owner unknown cmd", 1000i64, 7i64, ".nosuchcmd", Decision.UnknownCommand, "", ""),
+        ("A04 owner plain text", 1000i64, 7i64, "hello", Decision.NotCommand, "", ""),
+        ("A05 owner dot only", 1000i64, 7i64, ".", Decision.NotCommand, "", ""),
+        ("A06 owner ping bang not command", 1000i64, 7i64, ".ping!", Decision.NotCommand, "", ""),
+        ("A07 owner uppercase cmd", 1000i64, 7i64, ".PING", Decision.AllowOwner, "", "pong"),
+        ("A08 sudo whitelisted chat", 2000i64, 7i64, ".ping", Decision.AllowSudo, "", "pong"),
+        ("A09 sudo outside whitelist", 2000i64, 8i64, ".ping", Decision.DenySudoChat, "", ""),
+        ("A10 sudo empty whitelist denies all", 3000i64, 7i64, ".ping", Decision.DenySudoChat, "", ""),
+        ("A11 sudo unknown cmd", 2000i64, 7i64, ".nosuchcmd", Decision.UnknownCommand, "", ""),
+        ("A12 stranger ping silent", 4000i64, 7i64, ".ping", Decision.DenyStranger, "", ""),
+        ("A13 stranger unknown silent", 4000i64, 7i64, ".nosuchcmd", Decision.DenyStranger, "", ""),
+        ("A14 channel id not owner", -100123i64, 7i64, ".ping", Decision.DenyStranger, "", ""),
+        ("A15 stranger plain text", 4000i64, 7i64, "hi there", Decision.NotCommand, "", ""),
+        ("A16 owner help flat list", 1000i64, 7i64, ".h", Decision.AllowOwner, "", ".ping - "),
+        // B. sudo blacklist surface (full loop in its own test below)
+        ("B01 sudo exec denied", 2000i64, 7i64, ".exec ls", Decision.DenySudoBlacklist, "", ""),
+        ("B02 sudo restart denied", 2000i64, 7i64, ".restart", Decision.DenySudoBlacklist, "", ""),
+        ("B03 sudo openlist alias op denied", 2000i64, 7i64, ".op status", Decision.DenySudoBlacklist, "", ""),
+        ("B04 sudo bf sibling hf denied", 2000i64, 7i64, ".hf", Decision.DenySudoBlacklist, "", ""),
+        ("B05 sudo reload never executes", 2000i64, 7i64, ".reload", Decision.UnknownCommand, "", ""),
+        // C. restart surface (replay sequence in its own test below)
+        ("C01 owner restart", 1000i64, 7i64, ".restart", Decision.AllowOwner, "restart", ""),
+        ("C02 owner reload unknown", 1000i64, 7i64, ".reload", Decision.UnknownCommand, "", ""),
+        // D. deleted-plugin commands (full loop below)
+        ("D01 owner quote unknown", 1000i64, 7i64, ".quote", Decision.UnknownCommand, "", ""),
+        ("D02 owner ai unknown", 1000i64, 7i64, ".ai hello", Decision.UnknownCommand, "", ""),
+        ("D03 stranger quote silent", 4000i64, 7i64, ".quote", Decision.DenyStranger, "", ""),
+    ]
+}
+
+test "golden A-D dispatch corpus" {
+    let d = golden_dispatcher()
+    let cases = golden_dispatch_cases()
+    assert cases.len() >= 26u64
+    for i in 0..cases.len() {
+        let c = cases[i]
+        let out = dispatcher_dispatch(mut d,
+            msg(i + 1u64, c.2, c.1, c.3))
+        assert out.decision == c.4
+        if !c.5.is_empty() { assert out.action == c.5 }
+        if !c.6.is_empty() { assert has(out.reply, c.6) }
+        // Denied/unknown/not-command outcomes never carry sends.
+        if c.4 != Decision.AllowOwner && c.4 != Decision.AllowSudo {
+            assert out.sends.is_empty()
+            assert out.action == ""
+        }
+    }
+}
+
+test "golden B sudo blacklist every named command" {
+    let d = golden_dispatcher()
+    // Every blacklist entry that resolves to a command is denied for
+    // sudo in a whitelisted chat; reload resolves to nothing and is
+    // unknown (still never executed). Owner is never blacklist-gated.
+    let names = sudo_blacklist()
+    assert names.len() == 15u64
+    for i in 0..names.len() {
+        let text = ".${names[i]}"
+        let sudo_out = dispatcher_dispatch(mut d,
+            msg(100u64 + i, 7i64, 2000i64, text))
+        if names[i] == "reload" {
+            assert sudo_out.decision == Decision.UnknownCommand
+        } else {
+            assert sudo_out.decision == Decision.DenySudoBlacklist
+        }
+        assert sudo_out.sends.is_empty()
+    }
+    // User alias cannot smuggle a blacklisted command past the gate.
+    let set = dispatcher_dispatch(mut d, msg(200u64, 7i64, 1000i64, ".alias e exec"))
+    assert set.action == "set_alias"
+    let smuggle = dispatcher_dispatch(mut d, msg(201u64, 7i64, 2000i64, ".e ls"))
+    assert smuggle.decision == Decision.DenySudoBlacklist
+    // Non-blacklisted sudo command still works after all denials.
+    let ok = dispatcher_dispatch(mut d, msg(202u64, 7i64, 2000i64, ".ping"))
+    assert ok.decision == Decision.AllowSudo && ok.reply == "pong"
+}
+
+test "golden C restart anti-replay sequence" {
+    let d = golden_dispatcher()
+    let first = dispatcher_dispatch(mut d, msg(42u64, 7i64, 1000i64, ".restart"))
+    assert first.decision == Decision.AllowOwner && first.action == "restart"
+    // Exact replay (same chat + id, as after a restart) is deduped.
+    let replay = dispatcher_dispatch(mut d, msg(42u64, 7i64, 1000i64, ".restart"))
+    assert replay.decision == Decision.Duplicate && replay.action == ""
+    assert replay.sends.is_empty()
+    // Same id in another chat is a different message.
+    let other = dispatcher_dispatch(mut d, msg(42u64, 8i64, 1000i64, ".restart"))
+    assert other.action == "restart"
+    // A fresh restart command still works (dedup is per message).
+    let fresh = dispatcher_dispatch(mut d, msg(43u64, 7i64, 1000i64, ".restart"))
+    assert fresh.action == "restart"
+    // Registration refuses a restart alias outright.
+    let r = registry_new()
+    let bad = PluginDef {
+        name: "goldenbad", origin: Origin.Builtin,
+        commands: [CommandDef { name: "restart", alias: "rs" }],
+        handler: "golden:bad",
+    }
+    assert has(registry_register(mut r, bad), "restart must not have an alias")
+}
+
+test "golden D deleted plugins never resolve or register" {
+    let built = build_registry()
+    let deleted = deleted_plugin_names()
+    assert deleted.len() == 59u64
+    for i in 0..deleted.len() {
+        // No registered plugin carries a deleted name.
+        assert registry_find(built.0, deleted[i]).is_none()
+        // A command token equal to a deleted name, if it resolves at
+        // all, belongs to a live plugin (never the deleted one).
+        let resolved = registry_resolve(built.0, deleted[i])
+        if resolved is .Some(pair) {
+            assert !is_deleted_plugin(built.0.plugins[pair.0].name)
+        }
+        // Re-registering a deleted plugin is rejected.
+        let r = registry_new()
+        let def = PluginDef {
+            name: deleted[i].clone(), origin: Origin.Official,
+            commands: [CommandDef { name: "goldencmd$i" }],
+            handler: "golden:deleted",
+        }
+        assert has(registry_register(mut r, def), "deleted plugin")
+    }
+    // Catalog shape: 86 plugins, 143 flat commands, all handled.
+    let counts = registry_counts(built.0)
+    assert counts.0 == 25u64 && counts.1 == 61u64 && counts.2 == 143u64
+}
+
+test "golden E pmcaptcha private chat scenarios" {
+    // Production-equivalent config: no_common_group policy, emoji
+    // captcha, antiburst on (threshold floor 100).
+    let cfg = obj_empty()
+    obj_set(mut cfg, "intercept_policy", v_str("no_common_group"))
+    obj_set(mut cfg, "captcha_enabled", v_bool(true))
+    obj_set(mut cfg, "captcha_mode", v_str("emoji"))
+    obj_set(mut cfg, "auto_blacklist_words", v_arr_str(["spamword"]))
+    // (case, incoming, expected decision code)
+    assert pmc_decide(cfg, PmcIncoming { id: 1i64, is_self: true }) == "allow:self"
+    assert pmc_decide(cfg, PmcIncoming { id: 2i64, whitelisted: true }) == "allow:whitelist"
+    assert pmc_decide(cfg, PmcIncoming { id: 3i64, verified: true }) == "allow:verified"
+    assert pmc_decide(cfg, PmcIncoming { id: 4i64, has_outgoing_history: true }) == "allow:history"
+    assert pmc_decide(cfg, PmcIncoming { id: 5i64, common_groups: 0i64 }) == "reject:no_common_group"
+    assert pmc_decide(cfg, PmcIncoming { id: 6i64, common_groups: 2i64 }) == "captcha:emoji"
+    assert pmc_decide(cfg, PmcIncoming { id: 7i64, pending_captcha: true }) == "captcha_reply"
+    assert pmc_decide(cfg, PmcIncoming { id: 8i64, text: "spamword here", common_groups: 1i64 }) == "reject:blacklist_word"
+    // Bot quadrant: passive bot rejected, owner-initiated bot exempt
+    // for 24h, expired exemption rejected again, bot with outgoing
+    // history allowed. Bots never enter whitelist/verified.
+    assert pmc_decide(cfg, PmcIncoming { id: 9i64, is_bot: true, now_s: 1000i64 }) == "reject:bot"
+    assert pmc_decide(cfg, PmcIncoming { id: 9i64, is_bot: true, initiated_expiry: 87400i64, now_s: 1000i64 }) == "allow:initiated_bot"
+    assert pmc_decide(cfg, PmcIncoming { id: 9i64, is_bot: true, initiated_expiry: 500i64, now_s: 1000i64 }) == "reject:bot"
+    assert pmc_decide(cfg, PmcIncoming { id: 9i64, is_bot: true, has_outgoing_history: true }) == "allow:bot_history"
+    // Antiburst: at threshold queues serially; whitelist exempt.
+    assert pmc_decide(cfg, PmcIncoming { id: 10i64, burst_window_count: 100i64 }) == "burst_queue"
+    assert pmc_decide(cfg, PmcIncoming { id: 10i64, burst_window_count: 99i64, common_groups: 1i64 }) == "captcha:emoji"
+    assert pmc_decide(cfg, PmcIncoming { id: 10i64, burst_window_count: 500i64, whitelisted: true }) == "allow:whitelist"
+    // reject_all (zen) applies even to whitelisted humans, not bots.
+    obj_set(mut cfg, "intercept_policy", v_str("reject_all"))
+    assert pmc_decide(cfg, PmcIncoming { id: 2i64, whitelisted: true }) == "zen:escalate"
+    assert pmc_decide(cfg, PmcIncoming { id: 9i64, is_bot: true }) == "allow:bot_unintercepted"
+    // Disabled plugin intercepts nobody.
+    obj_set(mut cfg, "plugin_enabled", v_bool(false))
+    assert pmc_decide(cfg, PmcIncoming { id: 5i64, common_groups: 0i64 }) == "disabled"
+    // Captcha verdicts: emoji presence, math answer, tries exhausted.
+    assert pmc_captcha_verdict("emoji", "", "😀", true, 0i64, 3i64) == "pass"
+    assert pmc_captcha_verdict("emoji", "", "text", false, 0i64, 3i64) == "retry:2"
+    assert pmc_captcha_verdict("math", "7", "7", false, 0i64, 3i64) == "pass"
+    assert pmc_captcha_verdict("math", "7", "8", false, 2i64, 3i64) == "fail"
+    assert pmc_captcha_verdict("math", "7", "", false, 0i64, 3i64) == "ignore"
+}
+
+test "golden F shift forwarding filter scenarios" {
+    let rule = obj_empty()
+    obj_set(mut rule, "target_id", v_i64(-100999i64))
+    obj_set(mut rule, "paused", v_bool(false))
+    obj_set(mut rule, "filters", v_arr_str(["spam"]))
+    shift_parse_options(["document", "photo", "ext:apk,zip", "sender:human", "minmb:1", "maxmb:100", "link:exclude"], mut rule)
+    let good = ShiftIncoming {
+        text: "release notes", media_kind: "document",
+        file_name: "app.apk", size_mb: 12.0, sender_kind: "human",
+    }
+    assert shift_decide(rule, good) == "forward"
+    // Each AND condition independently skips.
+    assert shift_decide(rule, ShiftIncoming {
+        text: "spam offer", media_kind: "document",
+        file_name: "app.apk", size_mb: 12.0, sender_kind: "human",
+    }) == "skip:text_filter"
+    assert shift_decide(rule, ShiftIncoming {
+        text: "x", media_kind: "document", file_name: "app.exe",
+        size_mb: 12.0, sender_kind: "human",
+    }) == "skip:fine_filter"
+    assert shift_decide(rule, ShiftIncoming {
+        text: "x", media_kind: "document", file_name: "app.apk",
+        size_mb: 0.5, sender_kind: "human",
+    }) == "skip:fine_filter"
+    assert shift_decide(rule, ShiftIncoming {
+        text: "see https://example.com", media_kind: "document",
+        file_name: "app.apk", size_mb: 12.0, sender_kind: "human",
+        has_link: true,
+    }) == "skip:fine_filter"
+    assert shift_decide(rule, ShiftIncoming {
+        text: "x", media_kind: "document", file_name: "app.apk",
+        size_mb: 12.0, sender_kind: "bot",
+    }) == "skip:fine_filter"
+    assert shift_decide(rule, ShiftIncoming {
+        text: "x", media_kind: "video", file_name: "app.apk",
+        size_mb: 12.0, sender_kind: "human",
+    }) == "skip:type"
+    assert shift_decide(rule, ShiftIncoming {
+        text: "release notes", media_kind: "document",
+        file_name: "app.apk", size_mb: 12.0, sender_kind: "human",
+        edited: true,
+    }) == "skip:edited"
+    // noforwards deletes the rule; paused skips everything and is
+    // checked before noforwards (paused scheme stays untouched).
+    assert shift_decide(rule, ShiftIncoming {
+        text: "x", media_kind: "document", file_name: "app.apk",
+        size_mb: 12.0, sender_kind: "human", noforwards: true,
+    }) == "delete_rule:noforwards"
+    obj_set(mut rule, "paused", v_bool(true))
+    assert shift_decide(rule, good) == "skip:paused"
+    // Chain plan stops at a paused rule (depth cap semantics).
+    let db = obj_parse("{\"rules\":{\"-1001\":{\"target_id\":-1002,\"paused\":false},\"-1002\":{\"target_id\":-1003,\"paused\":true},\"-1003\":{\"target_id\":-1004,\"paused\":false}}}") ?? obj_empty()
+    let plan = shift_chain_plan(db, -1001i64)
+    assert plan.len() == 1u64 && plan[0] == -1002i64
+    // Cycle detection on set.
+    assert shift_creates_cycle(db, -1003i64, -1001i64)
+    assert !shift_creates_cycle(db, -1004i64, -1005i64)
+}
+
+test "golden G collectbot media scenarios" {
+    let cfg = CollectConfig {
+        bot_id: 777i64, owner_id: 1000i64,
+        base_dir: "/data/openlist", public_base_url: "https://example.com/",
+    }
+    let reg = obj_empty()
+    let now_ms = 1767225600000i64
+    // Save: outgoing video in the bot chat, category + part path.
+    let save = collect_plan_save(cfg, reg, CollectMedia {
+        id: 10u64, chat_id: 777i64, outgoing: true, kind: "video",
+        file_name: "movie.avi", size: 2048u64,
+    }, [], now_ms, "abc123")
+    assert save.action == "save"
+    assert has(save.job.dest_path, "/data/openlist/")
+    assert has(save.job.part_path, ".part")
+    assert save.job.tag == 10u64
+    // Skip reasons, one per guard.
+    assert collect_plan_save(CollectConfig {}, reg, CollectMedia {
+        id: 11u64, chat_id: 777i64, outgoing: true, kind: "video",
+        file_name: "a.mp4", size: 1u64,
+    }, [], now_ms, "x").action == "skip_unconfigured"
+    assert collect_plan_save(cfg, reg, CollectMedia {
+        id: 12u64, chat_id: 888i64, outgoing: true, kind: "video",
+        file_name: "a.mp4", size: 1u64,
+    }, [], now_ms, "x").action == "skip_not_bot"
+    assert collect_plan_save(cfg, reg, CollectMedia {
+        id: 13u64, chat_id: 777i64, outgoing: false, kind: "video",
+        file_name: "a.mp4", size: 1u64,
+    }, [], now_ms, "x").action == "skip_not_outgoing"
+    assert collect_plan_save(cfg, reg, CollectMedia {
+        id: 14u64, chat_id: 777i64, outgoing: true, kind: "",
+        file_name: "", size: 0u64,
+    }, [], now_ms, "x").action == "skip_no_media"
+    assert collect_plan_save(cfg, reg, CollectMedia {
+        id: 15u64, chat_id: 777i64, outgoing: true, kind: "document",
+        file_name: "big.zip", size: collect_max_bytes() + 1u64,
+    }, [], now_ms, "x").action == "skip_too_big"
+    // Exactly at the 4 GiB cap still saves (MTProto path, no Bot API).
+    assert collect_plan_save(cfg, reg, CollectMedia {
+        id: 16u64, chat_id: 777i64, outgoing: true, kind: "document",
+        file_name: "big.zip", size: collect_max_bytes(),
+    }, [], now_ms, "x").action == "save"
+    // Processed registry dedup: marked id is skipped on replay.
+    collect_mark_processed(mut reg, 10u64, save.job.dest_path, 2048u64,
+        "video", "2026-01-01T00:00:00Z")
+    assert collect_registry_count(reg) == 1u64
+    assert collect_plan_save(cfg, reg, CollectMedia {
+        id: 10u64, chat_id: 777i64, outgoing: true, kind: "video",
+        file_name: "movie.avi", size: 2048u64,
+    }, [], now_ms, "abc123").action == "skip_processed"
+    // Name collision falls through to the id-suffixed candidate.
+    let collide = collect_plan_save(cfg, obj_empty(), CollectMedia {
+        id: 17u64, chat_id: 777i64, outgoing: true, kind: "document",
+        file_name: "report.pdf", size: 10u64,
+    }, ["/data/openlist/文档/report.pdf"], now_ms, "r1")
+    assert collide.action == "save"
+    assert collide.job.dest_path != "/data/openlist/文档/report.pdf"
+    // Parallelism cap is 3 waves.
+    assert collect_max_parallel() == 3u64
+}
+
+test "golden H kitt trigger scenarios" {
+    provide { KittNative } {
+        let d = golden_dispatcher()
+        d.env.members = [Member { id: 42i64, name: "Bob", username: "bob" }]
+        // New tasks default disabled; enabling is explicit.
+        let _ = run1(mut d, 1u64,
+            ".kitt add greet\nreturn msg.message.includes('hi')\nawait msg.reply('hello there')")
+        let _ = run1(mut d, 2u64,
+            ".kitt add off-task\nreturn true\nawait msg.reply('never')")
+        let m = msg(10u64, 7i64, 42i64, "hi all")
+        let before = kitt_run_triggers(mut d, m)
+        assert before.matched == 0u64 && before.sends.is_empty()
+        let _ = run1(mut d, 3u64, ".kitt on 1")
+        let after = kitt_run_triggers(mut d, m)
+        assert after.matched == 1u64
+        assert after.sends.len() == 1u64
+        assert after.sends[0].text == "hello there"
+        // Non-matching message: no action, no sends.
+        let miss = kitt_run_triggers(mut d, msg(11u64, 7i64, 42i64, "bye"))
+        assert miss.matched == 0u64 && miss.sends.is_empty()
+        // Broken match script is isolated, other tasks still run.
+        let _ = run1(mut d, 4u64,
+            ".kitt add broken\nthrow new Error('match boom')\nawait msg.reply('never')")
+        let _ = run1(mut d, 5u64, ".kitt on 3")
+        let mixed = kitt_run_triggers(mut d, m)
+        assert mixed.matched == 1u64
+        assert has(std.text.join(mixed.logs, "\n"), "match boom")
+        // Sudo can never drive kitt (blacklist, section B overlap).
+        let sudo_try = dispatcher_dispatch(mut d, msg(12u64, 7i64, 2000i64, ".kitt ls"))
+        assert sudo_try.decision == Decision.DenySudoBlacklist
+    }
+}

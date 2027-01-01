@@ -1,0 +1,1393 @@
+namespace mtproto
+
+// MTProto session layer (stage 2 foundation A).
+// Auth-key generation completion + MTProto 2.0 encrypted session +
+// minimal TL RPC (invokeWithLayer 238 / initConnection / help.getConfig).
+// Protocol details per core.telegram.org/mtproto (auth_key, 2-0,
+// service_messages_about_messages). No account login, no stored session
+// reuse: every run generates a fresh auth key against production DC2.
+
+pub extern service Native {
+    fn aes_ige_encrypt(@ptr data: [u8], @ptr mut out: [u8], len: u64, @ptr key: [u8], @ptr iv: [u8]) -> i32 = "mt_aes_ige_encrypt"
+    fn aes_ige_decrypt(@ptr data: [u8], @ptr mut out: [u8], len: u64, @ptr key: [u8], @ptr iv: [u8]) -> i32 = "mt_aes_ige_decrypt"
+    fn rsa_raw(@ptr data: [u8], in_len: u64, @ptr mod: [u8], mod_len: u64, @ptr mut out: [u8], out_len: u64) -> i32 = "mt_rsa_raw"
+    fn modpow(@ptr base: [u8], base_len: u64, @ptr exp: [u8], exp_len: u64, @ptr mod: [u8], mod_len: u64, @ptr mut out: [u8], out_len: u64) -> i32 = "mt_modpow"
+    fn is_prime(@ptr n: [u8], len: u64) -> i32 = "mt_is_prime_be"
+    fn dh_check(@ptr p: [u8], p_len: u64, g: i64, @ptr ga: [u8], ga_len: u64) -> i32 = "mt_dh_check"
+    fn gunzip(@ptr data: [u8], len: u64, @ptr mut out: [u8], cap: u64, mut out_len: u64) -> i32 = "mt_gunzip"
+    fn write_file600(@ptr path: [u8], path_len: u64, @ptr data: [u8], data_len: u64) -> i32 = "mt_write_file600"
+    fn sha1(@ptr data: [u8], len: u64, @ptr mut out: [u8]) -> i32 = "mt_sha1"
+    fn sha256(@ptr data: [u8], len: u64, @ptr mut out: [u8]) -> i32 = "mt_sha256"
+    fn rand(@ptr mut out: [u8], len: u64) -> i32 = "mt_rand"
+    fn now_ns() -> u64 = "mt_now_ns"
+    fn factor64(pq: u64, mut p: u64) -> i32 = "mt_factor64"
+    fn sha512(@ptr data: [u8], len: u64, @ptr mut out: [u8]) -> i32 = "mt_sha512"
+    fn pbkdf2_hmac_sha512(@ptr pass: [u8], pass_len: u64, @ptr salt: [u8], salt_len: u64, iterations: i64, @ptr mut out: [u8], out_len: u64) -> i32 = "mt_pbkdf2_hmac_sha512"
+    fn bn_modmul(@ptr a: [u8], a_len: u64, @ptr b: [u8], b_len: u64, @ptr mod: [u8], mod_len: u64, @ptr mut out: [u8], out_len: u64) -> i32 = "mt_bn_modmul"
+    fn bn_modsub(@ptr a: [u8], a_len: u64, @ptr b: [u8], b_len: u64, @ptr mod: [u8], mod_len: u64, @ptr mut out: [u8], out_len: u64) -> i32 = "mt_bn_modsub"
+    fn bn_mul_add(@ptr a: [u8], a_len: u64, @ptr b: [u8], b_len: u64, @ptr c: [u8], c_len: u64, @ptr mut out: [u8], out_len: u64) -> i32 = "mt_bn_mul_add"
+    fn aes_ctr_crypt_at(@ptr data: [u8], @ptr mut out: [u8], len: u64, @ptr key: [u8], @ptr iv: [u8], byte_offset: u64) -> i32 = "mt_aes_ctr_crypt_at"
+    fn md5_init(@ptr mut state: [u8], state_len: u64) -> i32 = "mt_md5_init"
+    fn md5_update(@ptr mut state: [u8], state_len: u64, @ptr data: [u8], len: u64) -> i32 = "mt_md5_update"
+    fn md5_final(@ptr mut state: [u8], state_len: u64, @ptr mut out: [u8]) -> i32 = "mt_md5_final"
+    fn md5(@ptr data: [u8], len: u64, @ptr mut out: [u8]) -> i32 = "mt_md5"
+    fn sha256_init(@ptr mut state: [u8], state_len: u64) -> i32 = "mt_sha256_init"
+    fn sha256_update(@ptr mut state: [u8], state_len: u64, @ptr data: [u8], len: u64) -> i32 = "mt_sha256_update"
+    fn sha256_final(@ptr mut state: [u8], state_len: u64, @ptr mut out: [u8]) -> i32 = "mt_sha256_final"
+    fn truncate_file(@ptr path: [u8], path_len: u64, size: u64) -> i32 = "mt_truncate_file"
+    fn fsync_file(@ptr path: [u8], path_len: u64) -> i32 = "mt_fsync_file"
+}
+
+// Telegram production RSA public keys (official, e=65537).
+priv fn key1_modulus_hex() -> str {
+    "c8c11d635691fac091dd9489aedced2932aa8a0bcefef05fa800892d9b52ed03200865c9e97211cb2ee6c7ae96d3fb0e15aeffd66019b44a08a240cfdd2868a85e1f54d6fa5deaa041f6941ddf302690d61dc476385c2fa655142353cb4e4b59f6e5b6584db76fe8b1370263246c010c93d011014113ebdf987d093f9d37c2be48352d69a1683f8f6e6c2167983c761e3ab169fde5daaa12123fa1beab621e4da5935e9c198f82f35eae583a99386d8110ea6bd1abb0f568759f62694419ea5f69847c43462abef858b4cb5edc84e7b9226cd7bd7e183aa974a712c079dde85b9dc063b8a5c08e8f859c0ee5dcd824c7807f20153361a7f63cfd2a433a1be7f5"
+}
+priv fn key2_modulus_hex() -> str {
+    "e8bb3305c0b52c6cf2afdf7637313489e63e05268e5badb601af417786472e5f93b85438968e20e6729a301c0afc121bf7151f834436f7fda680847a66bf64accec78ee21c0b316f0edafe2f41908da7bd1f4a5107638eeb67040ace472a14f90d9f7c2b7def99688ba3073adb5750bb02964902a359fe745d8170e36876d4fd8a5d41b2a76cbff9a13267eb9580b2d06d10357448d20d9da2191cb5d8c93982961cdfdeda629e37f1fb09a0722027696032fe61ed663db7a37f6f263d370f69db53a0dc0a1748bdaaff6209d5645485e6e001d1953255757e4b8e42813347b11da6ab500fd0ace7e6dfa3736199ccaf9397ed0745a427dcfa6cd67bcb1acff3"
+}
+
+priv struct Session {
+    auth_key: Vec<u8>,
+    auth_key_id: u64,
+    salt: u64,
+    session_id: u64,
+    content_seq: u64,
+    last_msg_id: u64,
+    last_server_msg_id: u64,
+    time_offset: i64,
+    dc: u32,
+    ack_pending: Vec<u64>,
+}
+
+priv struct Outcome {
+    pong_count: u64,
+    last_pong_ping_id: u64,
+    config_ok: bool,
+    config_this_dc: u32,
+    config_dc_count: u64,
+    config_date: u32,
+    salts_count: u64,
+    new_session_seen: bool,
+    bad_msg_count: u64,
+    bad_salt_count: u64,
+    rpc_error_code: u32,
+    rpc_error_msg: str,
+    ack_from_server: u64,
+    container_seen: u64,
+    gzip_seen: u64,
+    unknown_count: u64,
+    result_req_id: u64,
+    result_body: Vec<u8>,
+    nearest_ok: bool,
+    nearest_country: str,
+    nearest_this_dc: i32,
+    nearest_dc: i32,
+    state_error_kind: str,
+    login_probe_kind: str,
+    // 主进程整合：全部 rpc_result（req_id/body 平行数组）与裸
+    // Updates 容器原体（server push / sendMessage 等结果），供
+    // client.blood 的 poll 面消费；旧单值字段保持不变。
+    rpc_req_ids: Vec<u64>,
+    rpc_bodies: Vec<Vec<u8>>,
+    update_bodies: Vec<Vec<u8>>,
+}
+
+priv fn empty_session() -> Session {
+    Session {
+        auth_key: Vec.filled(0u64, 0u8),
+        auth_key_id: 0u64,
+        salt: 0u64,
+        session_id: 0u64,
+        content_seq: 0u64,
+        last_msg_id: 0u64,
+        last_server_msg_id: 0u64,
+        time_offset: 0i64,
+        dc: 2u32,
+        ack_pending: [],
+    }
+}
+
+priv fn empty_outcome() -> Outcome {
+    Outcome {
+        pong_count: 0u64,
+        last_pong_ping_id: 0u64,
+        config_ok: false,
+        config_this_dc: 0u32,
+        config_dc_count: 0u64,
+        config_date: 0u32,
+        salts_count: 0u64,
+        new_session_seen: false,
+        bad_msg_count: 0u64,
+        bad_salt_count: 0u64,
+        rpc_error_code: 0u32,
+        rpc_error_msg: "",
+        ack_from_server: 0u64,
+        container_seen: 0u64,
+        gzip_seen: 0u64,
+        unknown_count: 0u64,
+        result_req_id: 0u64,
+        result_body: [],
+        nearest_ok: false,
+        nearest_country: "",
+        nearest_this_dc: 0i32,
+        nearest_dc: 0i32,
+        state_error_kind: "",
+        login_probe_kind: "",
+        rpc_req_ids: [],
+        rpc_bodies: [],
+        update_bodies: [],
+    }
+}
+
+priv fn log(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(s)?
+    std.sys.Stdio.write_out("\n")?
+}
+
+priv fn hex_val(c: u8) -> u64 {
+    if c >= 48u8 && c <= 57u8 { return (c - 48u8).to_u64() }
+    if c >= 97u8 && c <= 102u8 { return (c - 87u8).to_u64() }
+    0u64
+}
+
+priv fn hex_decode(s: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i + 1u64 < s.len() {
+        b.push_byte((hex_val(s.byte(i)) * 16u64 + hex_val(s.byte(i + 1u64))).to_u8())
+        i = i + 2u64
+    }
+    b.into_vec()
+}
+
+priv fn hex_encode(d: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for i in 0..d.len() {
+        let v = d[i].to_u64()
+        out.push(digits[(v / 16u64)..(v / 16u64 + 1u64)])
+        out.push(digits[(v % 16u64)..(v % 16u64 + 1u64)])
+    }
+    out
+}
+
+priv fn ascii_of(d: [u8]) -> str {
+    let table = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    let out = ""
+    for i in 0..d.len() {
+        let v = d[i].to_u64()
+        if v >= 32u64 && v <= 126u64 {
+            out.push(table[(v - 32u64)..(v - 31u64)])
+        } else {
+            out.push(".")
+        }
+    }
+    out
+}
+
+priv fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+priv fn concat2(a: [u8], b: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(a)
+    out.push_bytes(b)
+    out.into_vec()
+}
+
+priv fn slice_vec(d: [u8], at: u64, len: u64) -> Vec<u8> {
+    concat2(d[at..at + len], b"")
+}
+
+priv fn rand_vec(n: u64) -> Vec<u8> needs { Native } {
+    let v: Vec<u8> = Vec.filled(n, 0u8)
+    let _ = Native.rand(mut v, n)
+    v
+}
+
+priv fn rand_u64() -> u64 needs { Native } {
+    rd64le(rand_vec(8u64), 0u64)
+}
+
+priv fn sha1_of(d: [u8]) -> Vec<u8> needs { Native } {
+    let out: Vec<u8> = Vec.filled(20u64, 0u8)
+    let _ = Native.sha1(d, d.len(), mut out)
+    out
+}
+
+priv fn sha256_of(d: [u8]) -> Vec<u8> needs { Native } {
+    let out: Vec<u8> = Vec.filled(32u64, 0u8)
+    let _ = Native.sha256(d, d.len(), mut out)
+    out
+}
+
+priv fn rd32le(d: [u8], at: u64) -> u32 {
+    d[at].to_u32() | (d[at + 1u64].to_u32() << 8u32) | (d[at + 2u64].to_u32() << 16u32) | (d[at + 3u64].to_u32() << 24u32)
+}
+
+priv fn rd64le(d: [u8], at: u64) -> u64 {
+    rd32le(d, at).to_u64() | (rd32le(d, at + 4u64).to_u64() << 32u64)
+}
+
+// TL bytes/string header at `at`: (content_offset, content_len, next_offset).
+// Caller must bounds-check first byte exists.
+priv fn tl_bytes_at(d: [u8], at: u64) -> (u64, u64, u64) {
+    let first = d[at].to_u64()
+    let hdr: u64 = 1u64
+    let len: u64 = first
+    if first == 254u64 {
+        hdr = 4u64
+        len = d[at + 1u64].to_u64() | (d[at + 2u64].to_u64() << 8u64) | (d[at + 3u64].to_u64() << 16u64)
+    }
+    let total = hdr + len
+    let pad = (4u64 - (total % 4u64)) % 4u64
+    (at + hdr, len, at + total + pad)
+}
+
+priv fn push_tl_bytes(mut b: std.bytes.Bytes, d: [u8]) {
+    if d.len() < 254u64 {
+        b.push_byte(d.len().to_u8())
+    } else {
+        b.push_byte(254u8)
+        b.push_byte((d.len() & 255u64).to_u8())
+        b.push_byte(((d.len() >> 8u64) & 255u64).to_u8())
+        b.push_byte(((d.len() >> 16u64) & 255u64).to_u8())
+    }
+    b.push_bytes(d)
+    let total = (if d.len() < 254u64 { 1u64 } else { 4u64 }) + d.len()
+    let pad = (4u64 - (total % 4u64)) % 4u64
+    for _i in 0..pad { b.push_byte(0u8) }
+}
+
+priv fn push_tl_string(mut b: std.bytes.Bytes, s: str) {
+    push_tl_bytes(mut b, std.bytes.of_str(s))
+}
+
+priv fn be_bytes_min(v: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    let started: bool = false
+    let shift: u64 = 56u64
+    while true {
+        let byte = ((v >> shift) & 255u64).to_u8()
+        if byte != 0u8 { started = true }
+        if started { b.push_byte(byte) }
+        if shift == 0u64 { break }
+        shift = shift - 8u64
+    }
+    if b.len() == 0u64 { b.push_byte(0u8) }
+    b.into_vec()
+}
+
+priv fn be_to_u64(d: [u8]) -> u64 {
+    let v: u64 = 0u64
+    for i in 0..d.len() {
+        v = (v << 8u64) | d[i].to_u64()
+    }
+    v
+}
+
+priv fn ctor_hex(d: [u8], at: u64) -> str {
+    if at + 4u64 > d.len() { return "short" }
+    hex_encode(d[at..at + 4u64])
+}
+
+// ---- MTProto 2.0 envelope ----
+// msg_key = SHA256(auth_key[88+x..120+x] + plaintext)[8..24]
+// sha256_a = SHA256(msg_key + auth_key[x..36+x])
+// sha256_b = SHA256(auth_key[40+x..76+x] + msg_key)
+// aes_key = a[0..8]+b[8..24]+a[24..32]; aes_iv = b[0..8]+a[8..24]+b[24..32]
+// x=0 client->server, x=8 server->client.
+priv fn derive_aes(auth_key: [u8], msg_key: [u8], x: u64) -> (Vec<u8>, Vec<u8>) needs { Native } {
+    let a = sha256_of(concat2(msg_key, auth_key[x..x + 36u64]))
+    let b = sha256_of(concat2(auth_key[40u64 + x..76u64 + x], msg_key))
+    let key = std.bytes.Bytes.new()
+    key.push_bytes(a[0..8])
+    key.push_bytes(b[8..24])
+    key.push_bytes(a[24..32])
+    let iv = std.bytes.Bytes.new()
+    iv.push_bytes(b[0..8])
+    iv.push_bytes(a[8..24])
+    iv.push_bytes(b[24..32])
+    (key.into_vec(), iv.into_vec())
+}
+
+priv fn compute_msg_key(auth_key: [u8], plain: [u8], x: u64) -> Vec<u8> needs { Native } {
+    let h = sha256_of(concat2(auth_key[88u64 + x..120u64 + x], plain))
+    slice_vec(h, 8u64, 16u64)
+}
+
+// Encrypt one message body. Returns wire payload
+// auth_key_id(8) + msg_key(16) + AES-IGE(salt|session|msg_id|seq|len|body|pad).
+priv fn encrypt_payload(sess: Session, body: [u8], msg_id: u64, seq_no: u32, x: u64) -> Vec<u8> needs { Native } {
+    let plain = std.bytes.Bytes.new()
+    plain.push_u64_le(sess.salt)
+    plain.push_u64_le(sess.session_id)
+    plain.push_u64_le(msg_id)
+    plain.push_u32_le(seq_no)
+    plain.push_u32_le(body.len().to_u32())
+    plain.push_bytes(body)
+    let pad_len = 12u64 + ((16u64 - ((plain.len() + 12u64) % 16u64)) % 16u64)
+    plain.push_bytes(rand_vec(pad_len))
+    let msg_key = compute_msg_key(sess.auth_key, plain.view_of(), x)
+    let aes = derive_aes(sess.auth_key, msg_key, x)
+    let cipher: Vec<u8> = Vec.filled(plain.len(), 0u8)
+    let rc = Native.aes_ige_encrypt(plain.view_of(), mut cipher, plain.len(), aes.0, aes.1)
+    if rc != 0i32 { return Vec.filled(0u64, 0u8) }
+    let wire = std.bytes.Bytes.new()
+    wire.push_u64_le(sess.auth_key_id)
+    wire.push_bytes(msg_key)
+    wire.push_bytes(cipher)
+    wire.into_vec()
+}
+
+// Decrypt + verify. Returns plaintext (header+body+padding) or empty on
+// any mismatch: auth_key_id, length alignment, msg_key recomputation.
+priv fn decrypt_payload(sess: Session, payload: [u8], x: u64) -> Vec<u8> needs { Native } {
+    if payload.len() < 24u64 + 32u64 { return Vec.filled(0u64, 0u8) }
+    if rd64le(payload, 0u64) != sess.auth_key_id { return Vec.filled(0u64, 0u8) }
+    let cipher_len = payload.len() - 24u64
+    if cipher_len % 16u64 != 0u64 { return Vec.filled(0u64, 0u8) }
+    let msg_key = slice_vec(payload, 8u64, 16u64)
+    let aes = derive_aes(sess.auth_key, msg_key, x)
+    let plain: Vec<u8> = Vec.filled(cipher_len, 0u8)
+    let rc = Native.aes_ige_decrypt(payload[24u64..payload.len()], mut plain, cipher_len, aes.0, aes.1)
+    if rc != 0i32 { return Vec.filled(0u64, 0u8) }
+    if !bytes_eq(compute_msg_key(sess.auth_key, plain, x), msg_key) {
+        return Vec.filled(0u64, 0u8)
+    }
+    plain
+}
+
+priv fn next_msg_id(mut sess: Session) -> u64 needs { Native } {
+    let ns = Native.now_ns()
+    let secs = (ns / 1000000000u64).to_i64() + sess.time_offset
+    let frac = (((ns % 1000000000u64) * 4u64) & 4294967292u64)
+    let id = (secs.to_u64() << 32u64) | frac
+    if id <= sess.last_msg_id { id = sess.last_msg_id + 4u64 }
+    sess.last_msg_id = id
+    id
+}
+
+priv fn next_seq_no(mut sess: Session, content: bool) -> u32 {
+    if content {
+        let s = (sess.content_seq * 2u64 + 1u64).to_u32()
+        sess.content_seq = sess.content_seq + 1u64
+        return s
+    }
+    (sess.content_seq * 2u64).to_u32()
+}
+
+// ---- intermediate transport ----
+priv fn send_payload(fd: std.os.Fd, payload: [u8]) needs { std.sys.Net } fails { std.sys.IoError } {
+    let frame = std.bytes.Bytes.new()
+    frame.push_u32_le(payload.len().to_u32())
+    frame.push_bytes(payload)
+    std.sys.Net.send(fd, frame.view_of())?
+}
+
+// Returns payload length, negative transport error, -999 EOF.
+priv fn recv_payload(fd: std.os.Fd, mut out: std.bytes.Bytes) -> i64 needs { std.sys.Net } fails { std.sys.IoError } {
+    out.clear()
+    let hdr = std.bytes.Bytes.new()
+    while hdr.len() < 4u64 {
+        let got = std.sys.Net.recv_upto(fd, mut hdr, 4u64 - hdr.len())?
+        if got == 0u64 { return -999i64 }
+    }
+    let raw = rd32le(hdr.view_of(), 0u64)
+    if raw >= 2147483648u32 {
+        return raw.to_i64() - 4294967296i64
+    }
+    let want = raw.to_u64()
+    if want > 16777216u64 { return -997i64 }
+    while out.len() < want {
+        let got = std.sys.Net.recv_upto(fd, mut out, want - out.len())?
+        if got == 0u64 { return -998i64 }
+    }
+    want.to_i64()
+}
+
+// Plain (unencrypted) message for auth-key generation.
+priv fn send_plain(fd: std.os.Fd, body: [u8], mut sess: Session) -> u64 needs { Native, std.sys.Net } fails { std.sys.IoError } {
+    let payload = std.bytes.Bytes.new()
+    payload.push_u64_le(0u64)
+    let id = next_msg_id(mut sess)
+    payload.push_u64_le(id)
+    payload.push_u32_le(body.len().to_u32())
+    payload.push_bytes(body)
+    send_payload(fd, payload.view_of())?
+    id
+}
+
+// Encrypted message. Returns msg_id (0 on encrypt failure).
+priv fn send_encrypted(fd: std.os.Fd, mut sess: Session, body: [u8], content: bool) -> u64 needs { Native, std.sys.Net } fails { std.sys.IoError } {
+    let id = next_msg_id(mut sess)
+    let seq = next_seq_no(mut sess, content)
+    let wire = encrypt_payload(sess, body, id, seq, 0u64)
+    if wire.len() == 0u64 { return 0u64 }
+    send_payload(fd, wire)?
+    id
+}
+
+priv fn flush_ack(fd: std.os.Fd, mut sess: Session) needs { Native, std.sys.Net, std.sys.Stdio } fails { std.sys.IoError } {
+    if sess.ack_pending.len() == 0u64 { return }
+    let body = std.bytes.Bytes.new()
+    body.push_u32_le(1658238041u32)
+    body.push_u32_le(481674261u32)
+    body.push_u32_le(sess.ack_pending.len().to_u32())
+    for i in 0..sess.ack_pending.len() {
+        body.push_u64_le(sess.ack_pending[i])
+    }
+    log("  -> msgs_ack count=${sess.ack_pending.len()}")?
+    sess.ack_pending.clear()
+    let _ = send_encrypted(fd, mut sess, body.view_of(), false)?
+}
+
+// Container holding one ping; container itself is non-content (even seq),
+// inner ping is content (odd seq). Returns inner msg_id.
+priv fn send_ping_in_container(fd: std.os.Fd, mut sess: Session, ping_id: u64) -> u64 needs { Native, std.sys.Net } fails { std.sys.IoError } {
+    let ping = std.bytes.Bytes.new()
+    ping.push_u32_le(2059302892u32)
+    ping.push_u64_le(ping_id)
+    let inner_id = next_msg_id(mut sess)
+    let inner_seq = next_seq_no(mut sess, true)
+    let container = std.bytes.Bytes.new()
+    container.push_u32_le(1945237724u32)
+    container.push_u32_le(1u32)
+    container.push_u64_le(inner_id)
+    container.push_u32_le(inner_seq)
+    container.push_u32_le(ping.len().to_u32())
+    container.push_bytes(ping.view_of())
+    let outer_id = next_msg_id(mut sess)
+    let outer_seq = next_seq_no(mut sess, false)
+    let wire = encrypt_payload(sess, container.view_of(), outer_id, outer_seq, 0u64)
+    if wire.len() == 0u64 { return 0u64 }
+    send_payload(fd, wire)?
+    inner_id
+}
+
+// ---- inbound dispatch ----
+priv fn bad_msg_meaning(code: u32) -> str {
+    if code == 16u32 { return "msg_id too low (time sync + resend)" }
+    if code == 17u32 { return "msg_id too high (time sync + resend)" }
+    if code == 18u32 { return "incorrect two lower msg_id bits" }
+    if code == 19u32 { return "container msg_id duplicate" }
+    if code == 20u32 { return "message too old" }
+    if code == 32u32 { return "seq_no too low" }
+    if code == 33u32 { return "seq_no too high" }
+    if code == 34u32 { return "even seq_no expected" }
+    if code == 35u32 { return "odd seq_no expected" }
+    if code == 48u32 { return "incorrect server salt" }
+    if code == 64u32 { return "invalid container" }
+    "unknown"
+}
+
+// config#cc1a241e head (layer 238): flags date expires test_mode this_dc
+// dc_options:Vector<DcOption> dc_txt_domain_name chat_size_max ...
+priv fn parse_config(d: [u8], at: u64, mut out: Outcome) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if at + 24u64 > d.len() {
+        log("  config parse: short body")?
+        return
+    }
+    let flags = rd32le(d, at + 4u64)
+    let date = rd32le(d, at + 8u64)
+    let expires = rd32le(d, at + 12u64)
+    let test_ctor = rd32le(d, at + 16u64)
+    let this_dc = rd32le(d, at + 20u64)
+    let p = at + 24u64
+    if p + 8u64 > d.len() || rd32le(d, p) != 481674261u32 {
+        log("  config parse: dc_options vector missing at $p")?
+        return
+    }
+    let count = rd32le(d, p + 4u64).to_u64()
+    p = p + 8u64
+    let parsed: u64 = 0u64
+    let first_ip = ""
+    let first_port: u32 = 0u32
+    for _i in 0..count {
+        if p + 8u64 > d.len() || rd32le(d, p) != 414687501u32 { break }
+        let opt_flags = rd32le(d, p + 4u64)
+        let opt_id = rd32le(d, p + 8u64)
+        let ip_at = tl_bytes_at(d, p + 12u64)
+        if ip_at.2 + 4u64 > d.len() { break }
+        let ip = ascii_of(d[ip_at.0..ip_at.0 + ip_at.1])
+        let port = rd32le(d, ip_at.2)
+        p = ip_at.2 + 4u64
+        if (opt_flags & 1024u32) != 0u32 {
+            let secret_at = tl_bytes_at(d, p)
+            p = secret_at.2
+        }
+        if parsed == 0u64 {
+            first_ip = ip.clone()
+            first_port = port
+        }
+        if parsed < 6u64 {
+            log("    dc_option id=$opt_id flags=$opt_flags ip=$ip port=$port")?
+        }
+        let _ = opt_id
+        parsed = parsed + 1u64
+    }
+    let domain = ""
+    let chat_size_max: u32 = 0u32
+    if p < d.len() {
+        let dom_at = tl_bytes_at(d, p)
+        if dom_at.2 + 4u64 <= d.len() {
+            domain = ascii_of(d[dom_at.0..dom_at.0 + dom_at.1])
+            chat_size_max = rd32le(d, dom_at.2)
+        }
+    }
+    out.config_ok = parsed == count && count > 0u64
+    out.config_this_dc = this_dc
+    out.config_dc_count = parsed
+    out.config_date = date
+    log("  config flags=$flags date=$date expires=$expires test_mode_ctor=${ctor_hex(d, at + 16u64)} this_dc=$this_dc dc_options=$parsed/$count first=$first_ip:$first_port domain=$domain chat_size_max=$chat_size_max")?
+    let _ = test_ctor
+}
+
+// Dispatch one TL object body d[at..at+len]. msg_id/seq_no are the
+// enclosing message's (0/0 for nested rpc_result/gzip payloads).
+priv fn dispatch_body(d: [u8], at: u64, len: u64, msg_id: u64, seq_no: u32, mut sess: Session, mut out: Outcome, depth: u64) needs { Native, std.sys.Stdio } fails { std.sys.IoError } {
+    if len < 4u64 || at + len > d.len() || depth > 8u64 {
+        log("  dispatch: bad slice at=$at len=$len depth=$depth")?
+        return
+    }
+    let ctor = rd32le(d, at)
+    if seq_no % 2u32 == 1u32 && msg_id != 0u64 {
+        sess.ack_pending.push(msg_id)
+    }
+    if ctor == 1945237724u32 {
+        // msg_container#73f1f8dc messages:vector<message> (bare message)
+        if len < 8u64 { return }
+        let count = rd32le(d, at + 4u64).to_u64()
+        out.container_seen = out.container_seen + 1u64
+        log("  <- msg_container count=$count")?
+        let p = at + 8u64
+        for _i in 0..count {
+            if p + 16u64 > at + len { break }
+            let inner_id = rd64le(d, p)
+            let inner_seq = rd32le(d, p + 8u64)
+            let inner_len = rd32le(d, p + 12u64).to_u64()
+            if p + 16u64 + inner_len > at + len { break }
+            dispatch_body(d, p + 16u64, inner_len, inner_id, inner_seq, mut sess, mut out, depth + 1u64)?
+            p = p + 16u64 + inner_len
+        }
+        return
+    }
+    if ctor == 812830625u32 {
+        // gzip_packed#3072cfa1 packed_data:bytes
+        let packed_at = tl_bytes_at(d, at + 4u64)
+        if packed_at.2 > at + len { return }
+        let cap = packed_at.1 * 16u64 + 65536u64
+        let buf: Vec<u8> = Vec.filled(cap, 0u8)
+        let out_len: u64 = 0u64
+        let rc = Native.gunzip(d[packed_at.0..packed_at.0 + packed_at.1], packed_at.1, mut buf, cap, mut out_len)
+        out.gzip_seen = out.gzip_seen + 1u64
+        log("  <- gzip_packed packed=${packed_at.1} gunzip_rc=$rc unpacked=$out_len")?
+        if rc == 0i32 && out_len >= 4u64 {
+            dispatch_body(buf, 0u64, out_len, 0u64, 0u32, mut sess, mut out, depth + 1u64)?
+        }
+        return
+    }
+    if ctor == 4082920705u32 {
+        // rpc_result#f35c6d01 req_msg_id:long result:Object
+        if len < 16u64 { return }
+        let req_id = rd64le(d, at + 4u64)
+        out.result_req_id = req_id
+        out.result_body = slice_vec(d, at + 12u64, len - 12u64)
+        out.rpc_req_ids.push(req_id)
+        out.rpc_bodies.push(slice_vec(d, at + 12u64, len - 12u64))
+        log("  <- rpc_result req_msg_id=$req_id result_ctor=${ctor_hex(d, at + 12u64)} result_ctor_name=${tl_ctor_name(rd32le(d, at + 12u64))} result_bytes=${len - 12u64}")?
+        dispatch_body(d, at + 12u64, len - 12u64, 0u64, 0u32, mut sess, mut out, depth + 1u64)?
+        return
+    }
+    if ctor == 558156313u32 {
+        // rpc_error#2144ca19 error_code:int error_message:string
+        if len < 9u64 { return }
+        let code = rd32le(d, at + 4u64)
+        let msg_at = tl_bytes_at(d, at + 8u64)
+        let msg = ascii_of(d[msg_at.0..msg_at.0 + msg_at.1])
+        out.rpc_error_code = code
+        out.rpc_error_msg = msg.clone()
+        log("  <- rpc_error code=$code message=$msg")?
+        return
+    }
+    if ctor == 880243653u32 {
+        // pong#347773c5 msg_id:long ping_id:long
+        if len < 20u64 { return }
+        out.pong_count = out.pong_count + 1u64
+        out.last_pong_ping_id = rd64le(d, at + 12u64)
+        log("  <- pong for_msg=${rd64le(d, at + 4u64)} ping_id=${out.last_pong_ping_id}")?
+        return
+    }
+    if ctor == 2663516424u32 {
+        // new_session_created#9ec20908 first_msg_id unique_id server_salt
+        if len < 28u64 { return }
+        let new_salt = rd64le(d, at + 20u64)
+        out.new_session_seen = true
+        log("  <- new_session_created first_msg_id=${rd64le(d, at + 4u64)} unique_id=${rd64le(d, at + 12u64)} salt_changed=${new_salt != sess.salt}")?
+        sess.salt = new_salt
+        return
+    }
+    if ctor == 2817521681u32 || ctor == 3987424379u32 {
+        // bad_msg_notification / bad_server_salt
+        if len < 20u64 { return }
+        let bad_id = rd64le(d, at + 4u64)
+        let bad_seq = rd32le(d, at + 12u64)
+        let code = rd32le(d, at + 16u64)
+        out.bad_msg_count = out.bad_msg_count + 1u64
+        log("  <- bad_msg bad_msg_id=$bad_id bad_seq=$bad_seq code=$code (${bad_msg_meaning(code)})")?
+        if ctor == 3987424379u32 && len >= 28u64 {
+            sess.salt = rd64le(d, at + 20u64)
+            out.bad_salt_count = out.bad_salt_count + 1u64
+            log("     salt updated from bad_server_salt, resend required")?
+        }
+        if (code == 16u32 || code == 17u32) && sess.last_server_msg_id != 0u64 {
+            let server_secs = (sess.last_server_msg_id >> 32u64).to_i64()
+            let local_secs = (Native.now_ns() / 1000000000u64).to_i64()
+            sess.time_offset = server_secs - local_secs
+            log("     time_offset adjusted to ${sess.time_offset}s")?
+        }
+        return
+    }
+    if ctor == 2924480661u32 {
+        // future_salts#ae500895 req_msg_id now salts:vector<future_salt>
+        if len < 24u64 { return }
+        let now_srv = rd32le(d, at + 12u64)
+        // salts:vector<future_salt> is a bare vector: count, no ctor.
+        let count = rd32le(d, at + 16u64).to_u64()
+        let p = at + 20u64
+        if rd32le(d, at + 16u64) == 481674261u32 {
+            count = rd32le(d, at + 20u64).to_u64()
+            p = at + 24u64
+        }
+        // Elements are bare future_salt (16B, no ctor) in a bare vector.
+        let stride: u64 = 16u64
+        let field_off: u64 = 0u64
+        if p + 4u64 <= at + len && rd32le(d, p) == 155834844u32 {
+            stride = 20u64
+            field_off = 4u64
+        }
+        let seen: u64 = 0u64
+        for _i in 0..count {
+            if p + stride > at + len { break }
+            let valid_since = rd32le(d, p + field_off)
+            let valid_until = rd32le(d, p + field_off + 4u64)
+            let salt = rd64le(d, p + field_off + 8u64)
+            if seen < 4u64 {
+                log("    future_salt valid_since=$valid_since valid_until=$valid_until is_current=${salt == sess.salt}")?
+            }
+            if now_srv >= valid_since && now_srv <= valid_until {
+                sess.salt = salt
+            }
+            seen = seen + 1u64
+            p = p + stride
+        }
+        out.salts_count = seen
+        log("  <- future_salts now=$now_srv count=$seen/$count")?
+        return
+    }
+    if ctor == 1658238041u32 {
+        if len >= 12u64 && rd32le(d, at + 4u64) == 481674261u32 {
+            let count = rd32le(d, at + 8u64).to_u64()
+            out.ack_from_server = out.ack_from_server + count
+            log("  <- msgs_ack from server count=$count")?
+        }
+        return
+    }
+    if ctor == 3424265246u32 {
+        log("  <- config body_bytes=$len")?
+        parse_config(d, at, mut out)?
+        return
+    }
+    // Updates 家族（updates/updateShort/updateShortMessage/
+    // updateShortChatMessage/updatesCombined/updateShortSentMessage
+    // 等）：原体交给 updates engine / 主进程分发，不算 unknown。
+    let ctor_name = tl_ctor_name(ctor)
+    if ctor_name.starts_with("updates") || ctor_name.starts_with("updateShort") {
+        out.update_bodies.push(slice_vec(d, at, len))
+        log("  <- $ctor_name bytes=$len msg_id=$msg_id seq=$seq_no")?
+        return
+    }
+    out.unknown_count = out.unknown_count + 1u64
+    log("  <- unknown ctor=${ctor_hex(d, at)} name=$ctor_name bytes=$len msg_id=$msg_id seq=$seq_no")?
+}
+
+// Decrypt one inbound payload and dispatch. Returns false on bad envelope.
+priv fn handle_encrypted(payload: [u8], mut sess: Session, mut out: Outcome) -> bool needs { Native, std.sys.Stdio } fails { std.sys.IoError } {
+    let plain = decrypt_payload(sess, payload, 8u64)
+    if plain.len() == 0u64 {
+        log("  envelope FAIL: auth_key_id/msg_key/decrypt mismatch payload_bytes=${payload.len()}")?
+        return false
+    }
+    let salt = rd64le(plain, 0u64)
+    let session_id = rd64le(plain, 8u64)
+    let msg_id = rd64le(plain, 16u64)
+    let seq_no = rd32le(plain, 24u64)
+    let body_len = rd32le(plain, 28u64).to_u64()
+    let pad_len = plain.len() - 32u64 - body_len
+    sess.last_server_msg_id = msg_id
+    log("  envelope ok salt_match=${salt == sess.salt} session_match=${session_id == sess.session_id} msg_id=$msg_id msg_id_mod4=${msg_id % 4u64} seq=$seq_no body=$body_len pad=$pad_len")?
+    if session_id != sess.session_id { return false }
+    if body_len > plain.len() - 32u64 { return false }
+    dispatch_body(plain, 32u64, body_len, msg_id, seq_no, mut sess, mut out, 0u64)?
+    true
+}
+
+priv fn satisfied(out: Outcome, want: u64, target: u64) -> bool {
+    if want == 1u64 { return out.pong_count >= target }
+    if want == 2u64 { return out.config_ok || out.rpc_error_code != 0u32 }
+    if want == 3u64 { return out.salts_count > 0u64 }
+    if want == 4u64 { return out.result_body.len() > 0u64 || out.rpc_error_code != 0u32 }
+    if want == 5u64 { return out.rpc_error_code != 0u32 || out.result_body.len() > 0u64 }
+    false
+}
+
+// Receive frames until condition, bad_msg/bad_salt (caller resends),
+// transport error, or frame budget. want: 1 pong>=target 2 config/error
+// 3 future_salts.
+priv fn recv_until(fd: std.os.Fd, mut sess: Session, mut out: Outcome, want: u64, target: u64) -> bool needs { Native, std.sys.Net, std.sys.Stdio } fails { std.sys.IoError } {
+    let bad0 = out.bad_msg_count
+    let frame = std.bytes.Bytes.new()
+    for _i in 0..30u64 {
+        if satisfied(out, want, target) { return true }
+        let got = recv_payload(fd, mut frame)?
+        if got < 0i64 {
+            log("  recv transport_error=$got")?
+            return false
+        }
+        if got == 4i64 {
+            log("  recv transport error packet")?
+            return false
+        }
+        if frame.len() >= 8u64 && rd64le(frame.view_of(), 0u64) == 0u64 {
+            log("  recv plain message bytes=${frame.len()} ctor=${ctor_hex(frame.view_of(), 20u64)}")?
+            continue
+        }
+        let ok = handle_encrypted(frame.view_of(), mut sess, mut out)?
+        if !ok { return false }
+        if satisfied(out, want, target) { return true }
+        if out.bad_msg_count > bad0 { return false }
+    }
+    satisfied(out, want, target)
+}
+
+// ---- auth-key generation ----
+// RSA_PAD per official docs (see PoC README for the hash-input gotcha).
+priv fn rsa_pad_encrypt(data: [u8], modulus: [u8]) -> Vec<u8> needs { Native } {
+    let attempt: u64 = 0u64
+    while attempt < 100u64 {
+        attempt = attempt + 1u64
+        let padded = std.bytes.Bytes.new()
+        padded.push_bytes(data)
+        if data.len() < 192u64 {
+            padded.push_bytes(rand_vec(192u64 - data.len()))
+        }
+        let rev = std.bytes.Bytes.new()
+        let i: u64 = 192u64
+        while i > 0u64 {
+            i = i - 1u64
+            rev.push_byte(padded.view_of()[i])
+        }
+        let temp_key = rand_vec(32u64)
+        let hash = sha256_of(concat2(temp_key, padded.view_of()))
+        let plain = concat2(rev.view_of(), hash)
+        let zero_iv: Vec<u8> = Vec.filled(32u64, 0u8)
+        let cipher: Vec<u8> = Vec.filled(224u64, 0u8)
+        if Native.aes_ige_encrypt(plain, mut cipher, 224u64, temp_key, zero_iv) != 0i32 { continue }
+        let cipher_hash = sha256_of(cipher)
+        let blob = std.bytes.Bytes.new()
+        for j in 0..32u64 {
+            blob.push_byte(temp_key[j] ^ cipher_hash[j])
+        }
+        blob.push_bytes(cipher)
+        let less: bool = false
+        let greater: bool = false
+        for j in 0..256u64 {
+            if !less && !greater {
+                if blob.view_of()[j] < modulus[j] { less = true }
+                if blob.view_of()[j] > modulus[j] { greater = true }
+            }
+        }
+        if !less { continue }
+        let out: Vec<u8> = Vec.filled(256u64, 0u8)
+        if Native.rsa_raw(blob.view_of(), 256u64, modulus, modulus.len(), mut out, 256u64) == 0i32 {
+            return out
+        }
+    }
+    Vec.filled(0u64, 0u8)
+}
+
+priv fn tmp_aes(new_nonce: [u8], server_nonce: [u8]) -> (Vec<u8>, Vec<u8>) needs { Native } {
+    let h1 = sha1_of(concat2(new_nonce, server_nonce))
+    let h2 = sha1_of(concat2(server_nonce, new_nonce))
+    let h3 = sha1_of(concat2(new_nonce, new_nonce))
+    let key = std.bytes.Bytes.new()
+    key.push_bytes(h1)
+    key.push_bytes(h2[0..12])
+    let iv = std.bytes.Bytes.new()
+    iv.push_bytes(h2[12..20])
+    iv.push_bytes(h3)
+    iv.push_bytes(new_nonce[0..4])
+    (key.into_vec(), iv.into_vec())
+}
+
+// new_nonce_hashN = last 16 bytes of SHA1(new_nonce + byte N + aux_hash),
+// aux_hash = first 8 bytes of SHA1(auth_key).
+priv fn new_nonce_hash(new_nonce: [u8], n: u8, auth_key: [u8]) -> Vec<u8> needs { Native } {
+    let aux = sha1_of(auth_key)
+    let data = std.bytes.Bytes.new()
+    data.push_bytes(new_nonce)
+    data.push_byte(n)
+    data.push_bytes(aux[0..8])
+    slice_vec(sha1_of(data.view_of()), 4u64, 16u64)
+}
+
+// Full handshake on an open connection. Returns Session with auth_key set,
+// or empty auth_key on failure (caller may reconnect and restart).
+priv fn create_auth_key(fd: std.os.Fd, dc_id: u32) -> Session needs { Native, std.sys.Net, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let t0 = std.time.Timer.start()
+    let sess = empty_session()
+    sess.dc = dc_id
+    let nonce = rand_vec(16u64)
+    let req = std.bytes.Bytes.new()
+    req.push_u32_le(3195965169u32)
+    req.push_bytes(nonce)
+    let _ = send_plain(fd, req.view_of(), mut sess)?
+    let frame = std.bytes.Bytes.new()
+    let got1 = recv_payload(fd, mut frame)?
+    if got1 < 56i64 || rd32le(frame.view_of(), 20u64) != 85337187u32 {
+        log("  handshake FAIL resPQ got=$got1 ctor=${ctor_hex(frame.view_of(), 20u64)}")?
+        return sess
+    }
+    if !bytes_eq(frame.view_of()[24..40], nonce) {
+        log("  handshake FAIL resPQ nonce mismatch")?
+        return sess
+    }
+    let server_nonce = slice_vec(frame.view_of(), 40u64, 16u64)
+    let pq_at = tl_bytes_at(frame.view_of(), 56u64)
+    let pq_bytes = slice_vec(frame.view_of(), pq_at.0, pq_at.1)
+    let pq = be_to_u64(pq_bytes)
+    let vec_at = pq_at.2
+    let fp_count = rd32le(frame.view_of(), vec_at + 4u64).to_u64()
+    let modulus = hex_decode(key1_modulus_hex())
+    let fp_bits: u64 = 0u64
+    for i in 0..fp_count {
+        let fp = rd64le(frame.view_of(), vec_at + 8u64 + i * 8u64)
+        if fp == 12851189620792960515u64 { fp_bits = fp }
+        if fp == 15032203592031600005u64 {
+            fp_bits = fp
+            modulus = hex_decode(key2_modulus_hex())
+        }
+    }
+    if fp_bits == 0u64 {
+        log("  handshake FAIL no known RSA fingerprint")?
+        return sess
+    }
+    let p_out: u64 = 0u64
+    if Native.factor64(pq, mut p_out) != 0i32 {
+        log("  handshake FAIL factor64")?
+        return sess
+    }
+    let q_out = pq / p_out
+    log("  resPQ ok pq=$pq p=$p_out q=$q_out fingerprints=$fp_count ms=${t0.elapsed_ms()}")?
+    let new_nonce = rand_vec(32u64)
+    let inner = std.bytes.Bytes.new()
+    inner.push_u32_le(2851430293u32)
+    push_tl_bytes(mut inner, pq_bytes)
+    push_tl_bytes(mut inner, be_bytes_min(p_out))
+    push_tl_bytes(mut inner, be_bytes_min(q_out))
+    inner.push_bytes(nonce)
+    inner.push_bytes(server_nonce)
+    inner.push_bytes(new_nonce)
+    inner.push_u32_le(dc_id)
+    let encrypted = rsa_pad_encrypt(inner.view_of(), modulus)
+    if encrypted.len() != 256u64 {
+        log("  handshake FAIL rsa_pad")?
+        return sess
+    }
+    let req2 = std.bytes.Bytes.new()
+    req2.push_u32_le(3608339646u32)
+    req2.push_bytes(nonce)
+    req2.push_bytes(server_nonce)
+    push_tl_bytes(mut req2, be_bytes_min(p_out))
+    push_tl_bytes(mut req2, be_bytes_min(q_out))
+    req2.push_u64_le(fp_bits)
+    push_tl_bytes(mut req2, encrypted)
+    let _ = send_plain(fd, req2.view_of(), mut sess)?
+    let got2 = recv_payload(fd, mut frame)?
+    if got2 < 56i64 {
+        log("  handshake FAIL server_DH_params got=$got2")?
+        return sess
+    }
+    let ctor2 = rd32le(frame.view_of(), 20u64)
+    if ctor2 == 2043348061u32 {
+        // server_DH_params_fail: verify new_nonce_hash, then restart outside.
+        let expect = slice_vec(sha1_of(new_nonce), 4u64, 16u64)
+        log("  handshake server_DH_params_fail hash_ok=${bytes_eq(frame.view_of()[56..72], expect)}")?
+        return sess
+    }
+    if ctor2 != 3504867164u32 {
+        log("  handshake FAIL server_DH_params ctor=${ctor_hex(frame.view_of(), 20u64)}")?
+        return sess
+    }
+    if !bytes_eq(frame.view_of()[24..40], nonce) || !bytes_eq(frame.view_of()[40..56], server_nonce) {
+        log("  handshake FAIL server_DH_params_ok nonce mismatch")?
+        return sess
+    }
+    let enc_at = tl_bytes_at(frame.view_of(), 56u64)
+    let enc_answer = slice_vec(frame.view_of(), enc_at.0, enc_at.1)
+    let tmp = tmp_aes(new_nonce, server_nonce)
+    let plain: Vec<u8> = Vec.filled(enc_at.1, 0u8)
+    if Native.aes_ige_decrypt(enc_answer, mut plain, enc_at.1, tmp.0, tmp.1) != 0i32 {
+        log("  handshake FAIL decrypt server_DH answer")?
+        return sess
+    }
+    if rd32le(plain, 20u64) != 3045658042u32 {
+        log("  handshake FAIL server_DH_inner_data ctor=${ctor_hex(plain, 20u64)}")?
+        return sess
+    }
+    let at: u64 = 24u64
+    let nonce_ok = bytes_eq(plain[at..at + 16u64], nonce)
+    at = at + 16u64
+    let snonce_ok = bytes_eq(plain[at..at + 16u64], server_nonce)
+    at = at + 16u64
+    let g = rd32le(plain, at)
+    at = at + 4u64
+    let dh_at = tl_bytes_at(plain, at)
+    let dh_prime = slice_vec(plain, dh_at.0, dh_at.1)
+    at = dh_at.2
+    let ga_at = tl_bytes_at(plain, at)
+    let g_a = slice_vec(plain, ga_at.0, ga_at.1)
+    at = ga_at.2
+    let server_time = rd32le(plain, at).to_i64()
+    at = at + 4u64
+    let hash_ok = bytes_eq(sha1_of(plain[20..at]), plain[0..20])
+    let local_time = (Native.now_ns() / 1000000000u64).to_i64()
+    sess.time_offset = server_time - local_time
+    log("  server_DH_inner_data sha1_ok=$hash_ok nonce_ok=$nonce_ok server_nonce_ok=$snonce_ok g=$g dh_prime_bytes=${dh_at.1} dh_prime_first=${hex_encode(dh_prime[0..4])} g_a_bytes=${ga_at.1} server_time=$server_time time_offset=${sess.time_offset}")?
+    if !hash_ok || !nonce_ok || !snonce_ok {
+        log("  handshake FAIL inner validation")?
+        return sess
+    }
+    // Safe-prime + generator + g_a range checks (official conditions).
+    let td = std.time.Timer.start()
+    let mask = Native.dh_check(dh_prime, dh_prime.len(), g.to_i64(), g_a, g_a.len())
+    log("  dh_check mask=$mask (1=p_prime 2=half_prime 4=g_cond 8=g_a_range 16=2048bit) ms=${td.elapsed_ms()}")?
+    if mask != 31i32 {
+        log("  handshake FAIL dh_check")?
+        return sess
+    }
+    // set_client_DH_params, regenerating b on dh_gen_retry.
+    let retry_id: u64 = 0u64
+    for attempt in 0..5u64 {
+        let b_secret = rand_vec(256u64)
+        let g_be = be_bytes_min(g.to_u64())
+        let g_b: Vec<u8> = Vec.filled(256u64, 0u8)
+        let auth_key: Vec<u8> = Vec.filled(256u64, 0u8)
+        let rc1 = Native.modpow(g_be, g_be.len(), b_secret, 256u64, dh_prime, dh_prime.len(), mut g_b, 256u64)
+        let rc2 = Native.modpow(g_a, g_a.len(), b_secret, 256u64, dh_prime, dh_prime.len(), mut auth_key, 256u64)
+        if rc1 != 0i32 || rc2 != 0i32 {
+            log("  handshake FAIL modpow rc=$rc1/$rc2")?
+            return sess
+        }
+        let gb_mask = Native.dh_check(dh_prime, dh_prime.len(), g.to_i64(), g_b, g_b.len())
+        if (gb_mask & 8i32) == 0i32 {
+            log("  handshake g_b out of strict range, regenerating b")?
+            continue
+        }
+        let data = std.bytes.Bytes.new()
+        data.push_u32_le(1715713620u32)
+        data.push_bytes(nonce)
+        data.push_bytes(server_nonce)
+        data.push_u64_le(retry_id)
+        push_tl_bytes(mut data, g_b)
+        let with_hash = std.bytes.Bytes.new()
+        with_hash.push_bytes(sha1_of(data.view_of()))
+        with_hash.push_bytes(data.view_of())
+        let pad = (16u64 - (with_hash.len() % 16u64)) % 16u64
+        if pad > 0u64 { with_hash.push_bytes(rand_vec(pad)) }
+        let cipher: Vec<u8> = Vec.filled(with_hash.len(), 0u8)
+        if Native.aes_ige_encrypt(with_hash.view_of(), mut cipher, with_hash.len(), tmp.0, tmp.1) != 0i32 {
+            log("  handshake FAIL encrypt client_DH_inner_data")?
+            return sess
+        }
+        let req3 = std.bytes.Bytes.new()
+        req3.push_u32_le(4110704415u32)
+        req3.push_bytes(nonce)
+        req3.push_bytes(server_nonce)
+        push_tl_bytes(mut req3, cipher)
+        let _ = send_plain(fd, req3.view_of(), mut sess)?
+        let got3 = recv_payload(fd, mut frame)?
+        if got3 < 72i64 {
+            log("  handshake FAIL set_client_DH_params answer got=$got3")?
+            return sess
+        }
+        let ctor3 = rd32le(frame.view_of(), 20u64)
+        let ans_nonce_ok = bytes_eq(frame.view_of()[24..40], nonce) && bytes_eq(frame.view_of()[40..56], server_nonce)
+        let ans_hash = slice_vec(frame.view_of(), 56u64, 16u64)
+        if ctor3 == 1003222836u32 {
+            let ok_hash = bytes_eq(ans_hash, new_nonce_hash(new_nonce, 1u8, auth_key))
+            log("  dh_gen_ok attempt=$attempt nonce_ok=$ans_nonce_ok new_nonce_hash1_ok=$ok_hash ms=${t0.elapsed_ms()}")?
+            if !ans_nonce_ok || !ok_hash { return sess }
+            let key_hash = sha1_of(auth_key)
+            sess.auth_key = auth_key
+            sess.auth_key_id = rd64le(key_hash, 12u64)
+            let salt_bytes = std.bytes.Bytes.new()
+            for i in 0..8u64 {
+                salt_bytes.push_byte(new_nonce[i] ^ server_nonce[i])
+            }
+            sess.salt = rd64le(salt_bytes.view_of(), 0u64)
+            sess.session_id = rand_u64()
+            sess.content_seq = 0u64
+            log("  auth_key ready bytes=256 auth_key_id=${hex_encode(key_hash[12..20])} aux_hash=${hex_encode(key_hash[0..8])} initial_salt_set=true session_id_set=true")?
+            return sess
+        }
+        if ctor3 == 1188831161u32 {
+            let ok_hash = bytes_eq(ans_hash, new_nonce_hash(new_nonce, 2u8, auth_key))
+            log("  dh_gen_retry attempt=$attempt nonce_ok=$ans_nonce_ok new_nonce_hash2_ok=$ok_hash")?
+            if !ans_nonce_ok || !ok_hash { return sess }
+            retry_id = rd64le(sha1_of(auth_key), 0u64)
+            continue
+        }
+        if ctor3 == 2795351554u32 {
+            let ok_hash = bytes_eq(ans_hash, new_nonce_hash(new_nonce, 3u8, auth_key))
+            log("  dh_gen_fail attempt=$attempt nonce_ok=$ans_nonce_ok new_nonce_hash3_ok=$ok_hash (restart handshake)")?
+            return sess
+        }
+        log("  handshake FAIL unknown dh answer ctor=${ctor_hex(frame.view_of(), 20u64)}")?
+        return sess
+    }
+    log("  handshake FAIL dh_gen_retry exhausted")?
+    sess
+}
+
+// ---- minimal TL RPC builders ----
+// invokeWithLayer#da9b0d0d layer:int query
+// initConnection#c1cd5ea9 flags:# api_id device_model system_version
+//   app_version system_lang_code lang_pack lang_code query
+// help.getConfig#c4f9186b
+// api_id is a clearly-test value (12345); no account, no real app identity.
+// If the server rejects it with rpc_error, caller retries once with 0.
+priv fn build_get_config(api_id: u32) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(3667594509u32)
+    b.push_u32_le(238u32)
+    b.push_u32_le(3251461801u32)
+    b.push_u32_le(0u32)
+    b.push_u32_le(api_id)
+    push_tl_string(mut b, "MusegramBlood")
+    push_tl_string(mut b, "Linux")
+    push_tl_string(mut b, "0.0.1")
+    push_tl_string(mut b, "en")
+    push_tl_string(mut b, "")
+    push_tl_string(mut b, "en")
+    b.push_u32_le(3304659051u32)
+    b.into_vec()
+}
+
+priv fn build_ping(ping_id: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(2059302892u32)
+    b.push_u64_le(ping_id)
+    b.into_vec()
+}
+
+priv fn build_get_future_salts(num: u32) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(3105996036u32)
+    b.push_u32_le(num)
+    b.into_vec()
+}
+
+// ---- session persistence ----
+// Format v1 (fixed size, little-endian, see README):
+//   magic "MBSESS01" | version u32=1 | dc i32 | ip 4B | port u32 |
+//   time_offset i64 | server_salt u64 | auth_key_id u64 |
+//   created_unix u64 | auth_key 256B | sha256(all preceding) 32B
+// session_id/seq_no/msg_id are per-connection and intentionally absent.
+priv fn session_encode(sess: Session, ip: [u8], port: u32, created_unix: u64) -> Vec<u8> needs { Native } {
+    session_record_encode(SessionRecord {
+        dc: sess.dc.to_i32(), ip: slice_vec(ip, 0u64, ip.len()), port: port,
+        time_offset: sess.time_offset, server_salt: sess.salt,
+        auth_key_id: sess.auth_key_id, created_unix: created_unix,
+        auth_key: sess.auth_key.clone(),
+    })
+}
+
+// Verifies magic/version/checksum and that auth_key_id matches the key.
+// Returns dc on success, 0 on failure. Never logs key material.
+priv fn session_verify(d: [u8]) -> u32 needs { Native } {
+    let rec = session_record_decode(d)
+    if rec is .Some(r) { return r.dc.to_u32() }
+    0u32
+}
+
+priv fn save_and_verify_session(sess: Session, path: str) -> bool needs { Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let created = Native.now_ns() / 1000000000u64
+    let encoded = session_encode(sess, b"\x95\x9a\xa7\x33", 443u32, created)
+    let path_bytes = std.bytes.of_str(path)
+    let rc = Native.write_file600(path_bytes, path_bytes.len(), encoded, encoded.len())
+    if rc != 0i32 {
+        log("  session save FAIL rc=$rc path=$path")?
+        return false
+    }
+    let loaded = std.sys.Fs.read(path)?
+    let dc = session_verify(loaded)
+    log("  session saved path=$path bytes=${encoded.len()} mode=0600 reload_verify_dc=$dc ok=${dc == sess.dc}")?
+    dc == sess.dc
+}
+
+// ---- offline vectors ----
+priv fn run_vectors() -> bool needs { Native, std.sys.Stdio } fails { std.sys.IoError } {
+    let ok: bool = true
+    let key = hex_decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    let iv = hex_decode("202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f")
+    let pt = hex_decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f")
+    let want_ct = hex_decode("42e66e1a756cccf5b27acc47523ad074ee39bf54e3db37bbdf415df6b400fca977f708327c9e9341cc3dc8efd31e76463daa65b1f0d0252f790d77f1824a662c")
+    let ct: Vec<u8> = Vec.filled(64u64, 0u8)
+    let rc1 = Native.aes_ige_encrypt(pt, mut ct, 64u64, key, iv)
+    let ige_ok = rc1 == 0i32 && bytes_eq(ct, want_ct)
+    log("vector aes256_ige=$ige_ok")?
+    if !ige_ok { ok = false }
+    let sha_ok = bytes_eq(sha256_of(b"abc"), hex_decode("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
+    log("vector sha256_abc=$sha_ok")?
+    if !sha_ok { ok = false }
+    // gzip vector: gzip("hello mtproto gzip", mtime=0)
+    let gz = hex_decode("1f8b0800000000000203cb48cdc9c957c82d2928ca2fc95748afca2c0000e7a56d0212000000")
+    let gz_out: Vec<u8> = Vec.filled(4096u64, 0u8)
+    let gz_len: u64 = 0u64
+    let gz_rc = Native.gunzip(gz, gz.len(), mut gz_out, 4096u64, mut gz_len)
+    let gz_ok = gz_rc == 0i32 && bytes_eq(gz_out[0..gz_len], b"hello mtproto gzip")
+    log("vector gunzip=$gz_ok len=$gz_len")?
+    if !gz_ok { ok = false }
+    // Envelope roundtrip in server direction (x=8) with patterned key.
+    let sess = empty_session()
+    let patterned = std.bytes.Bytes.new()
+    for i in 0..256u64 { patterned.push_byte((i % 251u64).to_u8()) }
+    sess.auth_key = patterned.into_vec()
+    sess.auth_key_id = rd64le(sha1_of(sess.auth_key), 12u64)
+    sess.salt = 123456789u64
+    sess.session_id = 987654321u64
+    let wire = encrypt_payload(sess, build_ping(42u64), 4294967297u64, 1u32, 8u64)
+    let plain = decrypt_payload(sess, wire, 8u64)
+    let env_ok = plain.len() > 32u64 && rd64le(plain, 0u64) == sess.salt &&
+        rd64le(plain, 16u64) == 4294967297u64 && rd32le(plain, 28u64) == 12u32 &&
+        rd32le(plain, 32u64) == 2059302892u32
+    let tampered = concat2(wire[0..40], b"\xff")
+    let tamper_ok = decrypt_payload(sess, concat2(tampered, wire[41..wire.len()]), 8u64).len() == 0u64
+    log("vector envelope_roundtrip_x8=$env_ok tamper_rejected=$tamper_ok wire_bytes=${wire.len()}")?
+    if !env_ok || !tamper_ok { ok = false }
+    // Container + gzip dispatch with synthetic pong payloads.
+    let out = empty_outcome()
+    let container = std.bytes.Bytes.new()
+    container.push_u32_le(1945237724u32)
+    container.push_u32_le(1u32)
+    container.push_u64_le(4294967297u64)
+    container.push_u32_le(1u32)
+    container.push_u32_le(20u32)
+    container.push_u32_le(880243653u32)
+    container.push_u64_le(111u64)
+    container.push_u64_le(222u64)
+    dispatch_body(container.view_of(), 0u64, container.len(), 4294967301u64, 2u32, mut sess, mut out, 0u64)?
+    let gz_pong = hex_decode("1f8b08000000000002033b5a5c6ed2519e16ea62ac24a8c50001007023330b14000000")
+    let gz_body = std.bytes.Bytes.new()
+    gz_body.push_u32_le(812830625u32)
+    push_tl_bytes(mut gz_body, gz_pong)
+    dispatch_body(gz_body.view_of(), 0u64, gz_body.len(), 4294967305u64, 3u32, mut sess, mut out, 0u64)?
+    let dispatch_ok = out.pong_count == 2u64 && out.container_seen == 1u64 && out.gzip_seen == 1u64 && sess.ack_pending.len() == 2u64
+    log("vector container_gzip_dispatch=$dispatch_ok pongs=${out.pong_count} ack_pending=${sess.ack_pending.len()}")?
+    if !dispatch_ok { ok = false }
+    // Session format roundtrip + corruption rejection.
+    let encoded = session_encode(sess, b"\x95\x9a\xa7\x33", 443u32, 1700000000u64)
+    let sess_ok = session_verify(encoded) == 2u32
+    let corrupt = concat2(encoded[0..100], b"\xff")
+    let corrupt_ok = session_verify(concat2(corrupt, encoded[101..encoded.len()])) == 0u32
+    log("vector session_format=$sess_ok corrupt_rejected=$corrupt_ok bytes=${encoded.len()}")?
+    if !sess_ok || !corrupt_ok { ok = false }
+    // DH check on a small safe prime: p=23, (p-1)/2=11 prime, g=4 no
+    // condition; size/range bits must stay clear.
+    let dh_mask = Native.dh_check(hex_decode("17"), 1u64, 4i64, hex_decode("05"), 1u64)
+    log("vector dh_check_small_p23_g4_mask=$dh_mask expect=7")?
+    if dh_mask != 7i32 { ok = false }
+    ok
+}
+
+// One full run: fresh auth key -> encrypted ping/pong -> getConfig ->
+// get_future_salts -> container ping -> session save/verify.
+priv fn run_once(run_no: u64, session_path: str, probe_login: bool) -> bool needs { Native, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let t0 = std.time.Timer.start()
+    log("run $run_no: DC2 149.154.167.51:443 intermediate, fresh auth key, no login")?
+    let addr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([149u8, 154u8, 167u8, 51u8]), 443u16)
+    let fd: std.os.Fd = std.sys.Net.connect(addr, .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, b"\xee\xee\xee\xee")?
+    let sess = create_auth_key(fd, 2u32)?
+    if sess.auth_key.len() != 256u64 {
+        log("run $run_no FAIL auth key generation ms=${t0.elapsed_ms()}")?
+        return false
+    }
+    let out = empty_outcome()
+    // Encrypted ping/pong (resend once if bad_server_salt/bad_msg).
+    let ping_ok: bool = false
+    for _attempt in 0..2u64 {
+        if ping_ok { break }
+        let ping_id = rand_u64()
+        let sent_id = send_encrypted(fd, mut sess, build_ping(ping_id), true)?
+        log("  -> ping msg_id=$sent_id ping_id=$ping_id")?
+        if recv_until(fd, mut sess, mut out, 1u64, out.pong_count + 1u64)? &&
+            out.last_pong_ping_id == ping_id {
+            ping_ok = true
+        }
+    }
+    log("  ping_pong_ok=$ping_ok new_session_seen=${out.new_session_seen} ms=${t0.elapsed_ms()}")?
+    if !ping_ok { return false }
+    flush_ack(fd, mut sess)?
+    // invokeWithLayer(238)+initConnection+help.getConfig, unauthenticated.
+    let api_ids: Vec<u32> = [12345u32, 0u32]
+    for api_id in api_ids {
+        if out.config_ok { break }
+        out.rpc_error_code = 0u32
+        out.rpc_error_msg = ""
+        for _attempt in 0..2u64 {
+            if out.config_ok || out.rpc_error_code != 0u32 { break }
+            let sent_id = send_encrypted(fd, mut sess, build_get_config(api_id), true)?
+            log("  -> invokeWithLayer(238)+initConnection(api_id=$api_id)+help.getConfig msg_id=$sent_id")?
+            let _ = recv_until(fd, mut sess, mut out, 2u64, 0u64)?
+        }
+        if out.rpc_error_code != 0u32 {
+            log("  getConfig api_id=$api_id rpc_error=${out.rpc_error_code} ${out.rpc_error_msg}")?
+        }
+    }
+    log("  get_config_ok=${out.config_ok} this_dc=${out.config_this_dc} dc_options=${out.config_dc_count} ms=${t0.elapsed_ms()}")?
+    if !out.config_ok { return false }
+    flush_ack(fd, mut sess)?
+    // Stage-2 generated RPC: help.getNearestDc (unauthenticated),
+    // tracked in the RPC registry, decoded with generated codec.
+    let reg = rpc_registry_new()
+    out.rpc_error_code = 0u32
+    out.rpc_error_msg = ""
+    out.result_body = []
+    let nearest_w = std.bytes.Bytes.new()
+    tl_enc_help_get_nearest_dc(TlFnHelpGetNearestDc {}, mut nearest_w)
+    let nearest_id = send_encrypted(fd, mut sess, nearest_w.view_of(), true)?
+    let nearest_tag = rpc_register(mut reg, nearest_id, tl_help_get_nearest_dc_name(), Native.now_ns() / 1000000u64, 10000u64)
+    log("  -> help.getNearestDc msg_id=$nearest_id registry_tag=$nearest_tag")?
+    let _ = recv_until(fd, mut sess, mut out, 4u64, 0u64)?
+    if out.result_body.len() > 0u64 {
+        let done = rpc_complete(mut reg, out.result_req_id)
+        let r = tl_reader_new(out.result_body)
+        let decoded: Option<TlNearestDcEnum> = try tl_dec_help_get_nearest_dc_result(mut r)
+        if decoded is .Some(x) {
+            match x {
+                .NearestDc(nd) => {
+                    out.nearest_ok = true
+                    out.nearest_country = nd.country.clone()
+                    out.nearest_this_dc = nd.this_dc
+                    out.nearest_dc = nd.nearest_dc
+                },
+            }
+        }
+        log("  nearest_dc_ok=${out.nearest_ok} country=${out.nearest_country} this_dc=${out.nearest_this_dc} nearest_dc=${out.nearest_dc} registry_done=${done is .Some(_)} pending=${rpc_pending_count(reg)}")?
+    }
+    if !out.nearest_ok { return false }
+    flush_ack(fd, mut sess)?
+    // updates.getState without login: expect rpc_error 401, mapped
+    // through the generated rpc_error codec + classifier.
+    out.rpc_error_code = 0u32
+    out.rpc_error_msg = ""
+    out.result_body = []
+    let state_body = updates_build_get_state()
+    let state_id = send_encrypted(fd, mut sess, state_body, true)?
+    let state_tag = rpc_register(mut reg, state_id, tl_updates_get_state_name(), Native.now_ns() / 1000000u64, 10000u64)
+    log("  -> updates.getState (unauthenticated) msg_id=$state_id registry_tag=$state_tag")?
+    let _ = recv_until(fd, mut sess, mut out, 5u64, 0u64)?
+    if out.result_body.len() > 0u64 {
+        let done2 = rpc_complete(mut reg, out.result_req_id)
+        let info = rpc_parse_error_body(out.result_body)
+        if info is .Some(e) {
+            out.state_error_kind = rpc_kind_name(e.kind)
+            log("  getState rpc_error code=${e.code} message=${e.message} kind=${out.state_error_kind} registry_done=${done2 is .Some(_)} pending=${rpc_pending_count(reg)} completed=${reg.completed}")?
+        }
+    }
+    flush_ack(fd, mut sess)?
+    // Login probe (run 1 only, once): auth.sendCode with an obviously
+    // invalid number and the test api_id. No SMS can be sent; the
+    // point is live rpc_error -> login error classification.
+    if probe_login {
+        out.rpc_error_code = 0u32
+        out.rpc_error_msg = ""
+        out.result_body = []
+        let probe_body = login_build_send_code("+10000000000", 12345i32, "")
+        let probe_id = send_encrypted(fd, mut sess, probe_body, true)?
+        let probe_tag = rpc_register(mut reg, probe_id, tl_auth_send_code_name(), Native.now_ns() / 1000000u64, 10000u64)
+        log("  -> auth.sendCode probe invalid-number msg_id=$probe_id registry_tag=$probe_tag")?
+        let _ = recv_until(fd, mut sess, mut out, 5u64, 0u64)?
+        if out.result_body.len() > 0u64 {
+            let done3 = rpc_complete(mut reg, out.result_req_id)
+            let info = rpc_parse_error_body(out.result_body)
+            if info is .Some(e) {
+                let login_err = login_classify_error(e)
+                out.login_probe_kind = login_err_kind_name(login_err.kind)
+                log("  sendCode probe rpc_error code=${e.code} message=${e.message} login_kind=${out.login_probe_kind} registry_done=${done3 is .Some(_)} pending=${rpc_pending_count(reg)}")?
+            } else {
+                log("  sendCode probe unexpected non-error result ctor=${ctor_hex(out.result_body, 0u64)}")?
+            }
+        }
+        flush_ack(fd, mut sess)?
+    }
+    // Future salts (also refreshes current salt if a valid one is listed).
+    let salts_id = send_encrypted(fd, mut sess, build_get_future_salts(4u32), true)?
+    log("  -> get_future_salts num=4 msg_id=$salts_id")?
+    let salts_ok = recv_until(fd, mut sess, mut out, 3u64, 0u64)?
+    log("  future_salts_ok=$salts_ok count=${out.salts_count}")?
+    flush_ack(fd, mut sess)?
+    // Container-wrapped ping.
+    let ping2_id = rand_u64()
+    let inner_id = send_ping_in_container(fd, mut sess, ping2_id)?
+    log("  -> msg_container[ping] inner_msg_id=$inner_id ping_id=$ping2_id")?
+    let container_ping_ok = recv_until(fd, mut sess, mut out, 1u64, out.pong_count + 1u64)? &&
+        out.last_pong_ping_id == ping2_id
+    log("  container_ping_ok=$container_ping_ok")?
+    flush_ack(fd, mut sess)?
+    let saved = save_and_verify_session(sess, session_path)?
+    log("run $run_no done ping=$ping_ok config=${out.config_ok} login_probe=${out.login_probe_kind} salts=$salts_ok container_ping=$container_ping_ok session_saved=$saved pongs=${out.pong_count} ack_from_server=${out.ack_from_server} containers_seen=${out.container_seen} gzip_seen=${out.gzip_seen} bad_msg=${out.bad_msg_count} bad_salt=${out.bad_salt_count} unknown=${out.unknown_count} total_ms=${t0.elapsed_ms()}")?
+    ping_ok && out.config_ok && out.nearest_ok && out.state_error_kind == "unauthorized" && (!probe_login || out.login_probe_kind == "api_id_invalid" || out.login_probe_kind == "phone_number_invalid") && salts_ok && container_ping_ok && saved
+}
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        provide { Native } {
+            log("mtproto session layer start (stage2 foundation A, no login)")?
+            let vectors_ok = run_vectors()?
+            log("vectors_ok=$vectors_ok")?
+            let run1 = try {
+                run_once(1u64, "session-run1.bin", true)?
+            } catch {
+                std.sys.IoError { .. } => false,
+            }
+            let run2 = try {
+                run_once(2u64, "session-run2.bin", false)?
+            } catch {
+                std.sys.IoError { .. } => false,
+            }
+            log("mtproto done vectors=$vectors_ok run1=$run1 run2=$run2")?
+        }
+    }
+}
+
+test "tl bytes header" {
+    let b = std.bytes.Bytes.new()
+    push_tl_bytes(mut b, b"abc")
+    assert b.len() == 4u64
+    let at = tl_bytes_at(b.view_of(), 0u64)
+    assert at.1 == 3u64
+    assert at.2 == 4u64
+}
+
+test "hex roundtrip" {
+    assert hex_encode(hex_decode("deadbeef")) == "deadbeef"
+}

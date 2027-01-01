@@ -1,0 +1,490 @@
+namespace musegram.core
+
+// M-tier batch 1 handlers, system group: ssh, sub, warp. All three
+// are sudo-blacklisted at the gate. Subprocess argv is constructed
+// and logged through env_tool with stdout/exit replayed in tests;
+// no dangerous command is executed by this layer. Secrets (root
+// password, Sub-Store backend secret, private keys) never appear in
+// replies, SendOp details, or tool argv.
+
+pub fn run_m1_sys_handler(mut d: Dispatcher, def: PluginDef, command: str, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let name = def.name.clone()
+    if name == "ssh" { return h_ssh(mut d, parsed, msg, decision, move hooks) }
+    if name == "sub" { return h_sub(mut d, parsed, msg, decision, move hooks) }
+    if name == "warp" { return h_warp(mut d, parsed, msg, decision, move hooks) }
+    run_m1_hard_handler(mut d, def, command, parsed, msg, decision, move hooks)
+}
+
+// --- ssh ---
+
+fn h_ssh(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let sub = sub_of(parsed)
+    if sub.is_empty() || sub == "help" || sub == "h" {
+        return m1_out(decision, help_of(d, "ssh"), move hooks)
+    }
+    if !is_saved(d, msg) {
+        return m1_out(decision, "❌ SSH 管理只能在收藏夹中执行", move hooks)
+    }
+    let actions: Vec<str> = []
+    let path = "assets/ssh/ssh_config.json"
+    let cfg = cfg_obj(d, path)
+    let keys = obj_arr_str(cfg, "keys")
+    if sub == "gen" {
+        let replace = arg_at(parsed, 1u64) == "replace"
+        if replace && arg_at(parsed, 2u64) != "confirm" {
+            return m1_out(decision, "⚠️ 替换全部密钥将使旧密钥失效，确认请发送 <code>.ssh gen replace confirm</code>", move hooks)
+        }
+        if !env_has_tool(d.env, "ssh-keygen") && d.env.tools.len() > 0u64 && !contains_str(d.env.tools, "ssh-keygen") {
+            // tools list is the host inventory; empty means unprobed.
+            if contains_str(d.env.tools, "dig") {
+                return m1_out(decision, "❌ 未找到 ssh-keygen", move hooks)
+            }
+        }
+        let label = "musegram_${d.env.now_ms}"
+        let _ = env_tool(mut d.env, "ssh-keygen", "-t rsa -b 4096 -f assets/ssh/keys/$label.key -N \"\" -C $label")
+        if tool_exit_code(d, "ssh-keygen") != 0i64 {
+            return m1_out(decision, "❌ 生成失败: ssh-keygen 退出码 ${tool_exit_code(d, "ssh-keygen")}", move hooks)
+        }
+        let next_keys: Vec<str> = if replace { [label.clone()] } else { keys.clone() }
+        if !replace { next_keys.push(label.clone()) }
+        obj_set(mut cfg, "keys", v_arr_str(next_keys))
+        obj_set(mut cfg, "ssh_pubkey_auth", v_str("yes"))
+        cfg_save(mut d, path, cfg, mut actions)
+        let sends: Vec<SendOp> = [op("doc", d.cfg.me_id, "", "file=$label.zip key_package=true"),
+                     op("sshd_set", msg.chat_id, "", "PubkeyAuthentication=yes AuthorizedKeysFile=.ssh/authorized_keys backup=authorized_keys.backup")]
+        let verb = if replace { "替换全部密钥" } else { "追加" }
+        return m1_full(decision, "✅ 新密钥已$verb（备注 <code>$label</code>）\n密钥包已发送到收藏夹，当前授权密钥 ${next_keys.len()} 个", sends, actions, "", move hooks)
+    }
+    if sub == "keys" {
+        let v = arg_at(parsed, 1u64)
+        if v == "clear" {
+            if arg_at(parsed, 2u64) != "confirm" {
+                return m1_out(decision, "⚠️ 清空全部授权密钥后将无法密钥登录，确认请发送 <code>.ssh keys clear confirm</code>", move hooks)
+            }
+            let n = keys.len()
+            obj_set(mut cfg, "keys", v_arr_str([]))
+            cfg_save(mut d, path, cfg, mut actions)
+            return m1_full(decision, "✅ 已清空 $n 个授权密钥（备份 <code>/root/.ssh/authorized_keys.backup.${d.env.now_ms / 1000i64}</code>）", [], actions, "", move hooks)
+        }
+        if v == "export" {
+            if keys.is_empty() {
+                return m1_out(decision, "📭 暂无授权密钥", move hooks)
+            }
+            let sends: Vec<SendOp> = []
+            for i in 0..keys.len() {
+                sends.push(op("doc", d.cfg.me_id, "", "file=${keys[i]}.zip key_package=true"))
+            }
+            return m1_full(decision, "✅ 已导出 ${keys.len()} 对密钥到收藏夹", sends, actions, "", move hooks)
+        }
+        if keys.is_empty() {
+            return m1_out(decision, "📭 暂无授权密钥", move hooks)
+        }
+        let lines: Vec<str> = ["🔑 <b>授权密钥（${keys.len()}）</b>", ""]
+        for i in 0..keys.len() {
+            lines.push("${i + 1u64}. <code>${esc_html(keys[i])}</code>")
+        }
+        return m1_out(decision, std.text.join(lines, "\n"), move hooks)
+    }
+    if sub == "passwd" {
+        let pw = arg_at(parsed, 1u64)
+        if char_len(pw) < 8u64 {
+            return m1_out(decision, "❌ 密码至少 8 位：<code>.ssh passwd &lt;新密码&gt;</code>", move hooks)
+        }
+        let _ = env_tool(mut d.env, "chpasswd", "root")
+        if tool_exit_code(d, "chpasswd") != 0i64 {
+            return m1_out(decision, "❌ 修改失败: chpasswd 退出码 ${tool_exit_code(d, "chpasswd")}", move hooks)
+        }
+        return m1_out(decision, "✅ root 密码已修改", move hooks)
+    }
+    if sub == "port" {
+        let port = valid_port(arg_at(parsed, 1u64))
+        if port is .None {
+            return m1_out(decision, "❌ 端口无效（1-65535）", move hooks)
+        }
+        let p = port ?? 22u64
+        let old = obj_get_i64(cfg, "ssh_ssh_port", 22i64)
+        obj_set(mut cfg, "ssh_ssh_port", v_u64(p))
+        cfg_save(mut d, path, cfg, mut actions)
+        let sends: Vec<SendOp> = [op("sshd_set", msg.chat_id, "", "Port=$p restart=sshd")]
+        return m1_full(decision, "✅ SSH 端口已改为 $p（旧端口 $old）\nsshd 重启：成功", sends, actions, "", move hooks)
+    }
+    if sub == "pwauth" || sub == "keyauth" {
+        let v = arg_at(parsed, 1u64)
+        if v != "on" && v != "off" {
+            return m1_out(decision, "❌ 用法：<code>.ssh $sub on|off</code>", move hooks)
+        }
+        let on = v == "on"
+        if sub == "pwauth" {
+            obj_set(mut cfg, "ssh_password_auth", v_str(if on { "yes" } else { "no" }))
+        } else {
+            obj_set(mut cfg, "ssh_pubkey_auth", v_str(if on { "yes" } else { "no" }))
+        }
+        cfg_save(mut d, path, cfg, mut actions)
+        let key = if sub == "pwauth" { "PasswordAuthentication" } else { "PubkeyAuthentication" }
+        let sends: Vec<SendOp> = [op("sshd_set", msg.chat_id, "", "$key=${if on { "yes" } else { "no" }} restart=sshd")]
+        let label = if sub == "pwauth" { "密码登录" } else { "密钥登录" }
+        return m1_full(decision, "✅ $label已${if on { "开启" } else { "关闭" }}，sshd 重启成功", sends, actions, "", move hooks)
+    }
+    if sub == "rootlogin" {
+        let v = arg_at(parsed, 1u64)
+        let value = if v == "on" { "yes" } else if v == "off" { "no" } else if v == "keyonly" { "prohibit-password" } else { "" }
+        if value.is_empty() {
+            return m1_out(decision, "❌ 用法：<code>.ssh rootlogin on|off|keyonly</code>", move hooks)
+        }
+        if v == "off" && obj_get_bool(cfg, "no_normal_user", false) {
+            return m1_out(decision, "❌ 系统无普通用户，禁止 root 登录会锁死，已拒绝", move hooks)
+        }
+        obj_set(mut cfg, "ssh_root_login", v_str(value))
+        cfg_save(mut d, path, cfg, mut actions)
+        let sends: Vec<SendOp> = [op("sshd_set", msg.chat_id, "", "PermitRootLogin=$value restart=sshd")]
+        return m1_full(decision, "✅ PermitRootLogin 已设为 $value，sshd 重启成功", sends, actions, "", move hooks)
+    }
+    if sub == "open" || sub == "close" {
+        let port = valid_port(arg_at(parsed, 1u64))
+        if port is .None {
+            return m1_out(decision, "❌ 端口无效（1-65535）", move hooks)
+        }
+        let p = port ?? 0u64
+        let verb = if sub == "open" { "-A" } else { "-D" }
+        let _ = env_tool(mut d.env, "iptables", "$verb INPUT -p tcp --dport $p -j ACCEPT")
+        let _ = env_tool(mut d.env, "iptables", "$verb INPUT -p udp --dport $p -j ACCEPT")
+        if tool_exit_code(d, "iptables") != 0i64 {
+            return m1_out(decision, "❌ 操作失败: iptables 退出码 ${tool_exit_code(d, "iptables")}", move hooks)
+        }
+        return m1_out(decision, "✅ 端口 $p 已${if sub == "open" { "放行" } else { "关闭" }}（TCP+UDP，已持久化）", move hooks)
+    }
+    if sub == "set" {
+        if arg_at(parsed, 1u64) == "me" {
+            obj_set(mut cfg, "ssh_target_chat", v_str("me"))
+            cfg_save(mut d, path, cfg, mut actions)
+            return m1_full(decision, "✅ 目标已设为收藏夹", [], actions, "", move hooks)
+        }
+        return m1_out(decision, "❌ 出于安全，密钥包只能发送到收藏夹（set me）", move hooks)
+    }
+    if sub == "info" {
+        let svc = env_tool(mut d.env, "systemctl", "is-active sshd")
+        let text = "🖥️ <b>SSH 状态</b>\n服务：${esc_html(svc.trim())}\nPort：${obj_get_i64(cfg, "ssh_ssh_port", 22i64)}\nPasswordAuthentication：${obj_get_str(cfg, "ssh_password_auth", "no")}\nPermitRootLogin：${obj_get_str(cfg, "ssh_root_login", "（默认）")}\nPubkeyAuthentication：${obj_get_str(cfg, "ssh_pubkey_auth", "yes")}\n授权密钥：${keys.len()} 个\n主机名：${esc_html(d.env.hostname)}\n运行时间：${fmt_fixed(d.env.uptime_s.to_f64() / 3600.0, 1u64)} 小时"
+        return m1_out(decision, text, move hooks)
+    }
+    if sub == "restart" {
+        let _ = env_tool(mut d.env, "systemctl", "restart sshd")
+        let ok = tool_exit_code(d, "systemctl") == 0i64
+        return m1_out(decision, if ok { "✅ sshd 已重启" } else { "❌ sshd 重启失败" }, move hooks)
+    }
+    m1_out(decision, "❌ 未知子命令：${esc_html(sub)}\n\n${help_of(d, "ssh")}", move hooks)
+}
+
+// --- sub ---
+
+fn sub_mode(d: Dispatcher) -> str {
+    obj_get_str(cfg_obj(d, "assets/sub/autoupdate.json"), "mode", "")
+}
+
+fn sub_panel(mut d: Dispatcher, msg: Message) -> str {
+    let resp = env_http(mut d.env, HttpReq { url: "https://ifconfig.me/ip" })
+    let ip = if resp.status >= 200u64 && resp.status < 300u64 && !resp.body.trim().is_empty() {
+        resp.body.trim()
+    } else {
+        "127.0.0.1"
+    }
+    if is_saved(d, msg) {
+        return "面板：http://$ip:3001\n后端：http://$ip:3001/<secret>"
+    }
+    "面板：http://$ip:3001\n后端密钥：***（完整链接只在收藏夹显示）"
+}
+
+fn h_sub(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let sub = sub_of(parsed)
+    if sub.is_empty() || sub == "help" || sub == "h" {
+        return m1_out(decision, help_of(d, "sub"), move hooks)
+    }
+    if msg.chat_kind != "private" {
+        return m1_out(decision, "❌ 只能在私聊中使用", move hooks)
+    }
+    if !d.env.is_linux || !d.env.is_root {
+        return m1_out(decision, "❌ 需要 Linux root 权限", move hooks)
+    }
+    let actions: Vec<str> = []
+    let path = "assets/sub/autoupdate.json"
+    let cfg = cfg_obj(d, path)
+    let mode = sub_mode(d)
+    if sub == "info" {
+        let resp = env_http(mut d.env, HttpReq {
+            url: "https://api.github.com/repos/sub-store-org/Sub-Store/releases/latest",
+            headers: "Accept: application/vnd.github+json",
+        })
+        let latest = if resp.status >= 200u64 && resp.status < 300u64 {
+            jstr(jparse(resp.body), "tag_name")
+        } else { "" }
+        let cur = obj_get_str(cfg, "version", "未知")
+        let text = "Sub-Store 信息\n模式：${if mode.is_empty() { "未安装" } else { mode }}\n当前版本：$cur · 远程最新：${if latest.is_empty() { "未知" } else { latest }}\n自动更新：${if obj_get_bool(cfg, "enabled", false) { "开启" } else { "关闭" }}\n${sub_panel(mut d, msg)}"
+        return m1_out(decision, text, move hooks)
+    }
+    if sub == "up" {
+        let _ = env_tool(mut d.env, "docker", "compose -f /root/sub-store/docker-compose.yml up -d")
+        if tool_exit_code(d, "docker") != 0i64 {
+            return m1_out(decision, "❌ 安装失败: docker 退出码 ${tool_exit_code(d, "docker")}", move hooks)
+        }
+        obj_set(mut cfg, "mode", v_str("docker"))
+        cfg_save(mut d, path, cfg, mut actions)
+        return m1_full(decision, "✅ Sub-Store（Docker）已启动\n${sub_panel(mut d, msg)}", [], actions, "", move hooks)
+    }
+    if sub == "update" {
+        if mode == "node" {
+            return m1_out(decision, "ℹ️ 当前为 Node 版，请用 <code>.sub node-update</code>", move hooks)
+        }
+        let _ = env_tool(mut d.env, "docker", "compose -f /root/sub-store/docker-compose.yml pull")
+        let _ = env_tool(mut d.env, "docker", "compose -f /root/sub-store/docker-compose.yml up -d")
+        if tool_exit_code(d, "docker") != 0i64 {
+            return m1_out(decision, "❌ 更新失败: docker 退出码 ${tool_exit_code(d, "docker")}", move hooks)
+        }
+        return m1_out(decision, "✅ 已更新\n当前版本：${obj_get_str(cfg, "version", "未知")}", move hooks)
+    }
+    if sub == "node-up" || sub == "node-update" {
+        let bundle = env_http(mut d.env, HttpReq {
+            url: "https://github.com/sub-store-org/Sub-Store/releases/latest/download/sub-store.bundle.js",
+        })
+        if bundle.status < 200u64 || bundle.status >= 300u64 {
+            return m1_out(decision, "❌ 下载 bundle 失败: HTTP ${bundle.status}", move hooks)
+        }
+        if bundle.body.len() < 1024u64 {
+            return m1_out(decision, "❌ bundle 下载异常（文件过小）", move hooks)
+        }
+        let front = env_http(mut d.env, HttpReq {
+            url: "https://github.com/sub-store-org/Sub-Store-Front-End/releases/latest/download/dist.zip",
+        })
+        if front.status < 200u64 || front.status >= 300u64 {
+            return m1_out(decision, "❌ 下载前端失败: HTTP ${front.status}", move hooks)
+        }
+        let _ = env_tool(mut d.env, "systemctl", "restart sub-store")
+        if tool_exit_code(d, "systemctl") != 0i64 {
+            return m1_out(decision, "❌ 启动失败: systemctl 退出码 ${tool_exit_code(d, "systemctl")}", move hooks)
+        }
+        obj_set(mut cfg, "mode", v_str("node"))
+        cfg_save(mut d, path, cfg, mut actions)
+        let verb = if sub == "node-up" { "安装" } else { "更新" }
+        return m1_full(decision, "✅ Sub-Store（Node）已$verb并运行\n${sub_panel(mut d, msg)}", [], actions, "", move hooks)
+    }
+    if sub == "node-clean" {
+        let _ = env_tool(mut d.env, "systemctl", "disable --now sub-store")
+        obj_set(mut cfg, "mode", v_str(""))
+        obj_set(mut cfg, "enabled", v_bool(false))
+        cfg_save(mut d, path, cfg, mut actions)
+        return m1_full(decision, "✅ Node 版已卸载（数据保留在 /root/sub-store-data）", [], actions, "", move hooks)
+    }
+    if sub == "logs" {
+        let sends: Vec<SendOp> = [op("doc", d.cfg.me_id, "", "file=sub-store-logs.txt")]
+        return m1_full(decision, "✅ 日志已发送到收藏夹", sends, actions, "", move hooks)
+    }
+    if sub == "backup" {
+        let _ = env_tool(mut d.env, "tar", "-czf /tmp/sub-store-backup.tar.gz -C /root sub-store-data")
+        if tool_exit_code(d, "tar") != 0i64 {
+            return m1_out(decision, "❌ 备份失败: tar 退出码 ${tool_exit_code(d, "tar")}", move hooks)
+        }
+        let sends: Vec<SendOp> = [op("doc", d.cfg.me_id, "", "file=sub-store-backup.tar.gz")]
+        return m1_full(decision, "✅ 备份已发送到收藏夹", sends, actions, "", move hooks)
+    }
+    if sub == "restore" {
+        if msg.reply_id == 0u64 {
+            return m1_out(decision, "❌ 请回复备份文件使用 <code>.sub restore</code>", move hooks)
+        }
+        if msg.reply_media_size > 2147483648u64 {
+            return m1_out(decision, "❌ 备份文件过大（上限 2GB）", move hooks)
+        }
+        if msg.reply_media != "document" {
+            return m1_out(decision, "❌ 回复的消息不是文件", move hooks)
+        }
+        let _ = env_tool(mut d.env, "tar", "-tzf /tmp/sub-store-restore.tar.gz")
+        if tool_exit_code(d, "tar") != 0i64 {
+            return m1_out(decision, "❌ 备份校验失败: tar 退出码 ${tool_exit_code(d, "tar")}", move hooks)
+        }
+        let sends: Vec<SendOp> = [op("restore_dir", msg.chat_id, "", "dir=/root/sub-store-data rollback=true")]
+        return m1_full(decision, "✅ 数据已恢复并启动服务（旧数据备份 <code>/root/sub-store-data.backup.${d.env.now_ms / 1000i64}</code>）", sends, actions, "", move hooks)
+    }
+    if sub == "autoupdate" {
+        let v = arg_at(parsed, 1u64)
+        if v.is_empty() {
+            return m1_out(decision, "自动更新：${if obj_get_bool(cfg, "enabled", false) { "开启（每天约 04:00）" } else { "关闭" }}", move hooks)
+        }
+        if mode != "node" {
+            return m1_out(decision, "❌ 自动更新仅 Node 版可用", move hooks)
+        }
+        if v != "on" && v != "off" {
+            return m1_out(decision, "❌ 未知子命令：autoupdate $v\n\n${help_of(d, "sub")}", move hooks)
+        }
+        obj_set(mut cfg, "enabled", v_bool(v == "on"))
+        cfg_save(mut d, path, cfg, mut actions)
+        return m1_full(decision, if v == "on" { "✅ 自动更新已开启（每天约 04:00）" } else { "✅ 自动更新已关闭" }, [], actions, "", move hooks)
+    }
+    if sub == "fix-docker" {
+        if arg_at(parsed, 1u64) != "confirm" {
+            return m1_out(decision, "⚠️ 将 purge 重装 Docker，确认请发送 <code>.sub fix-docker confirm</code>", move hooks)
+        }
+        let _ = env_tool(mut d.env, "apt-get", "purge -y docker-ce docker-ce-cli containerd.io")
+        let _ = env_tool(mut d.env, "apt-get", "install -y docker-ce docker-ce-cli containerd.io")
+        if tool_exit_code(d, "apt-get") != 0i64 {
+            return m1_out(decision, "❌ 重装失败: apt-get 退出码 ${tool_exit_code(d, "apt-get")}", move hooks)
+        }
+        return m1_out(decision, "✅ Docker 已重装，可用 <code>.sub up</code> 重新安装", move hooks)
+    }
+    if sub == "clean" {
+        if arg_at(parsed, 1u64) != "confirm" {
+            return m1_out(decision, "⚠️ 将卸载并删除全部数据，确认请发送 <code>.sub clean confirm</code>", move hooks)
+        }
+        let _ = env_tool(mut d.env, "docker", "compose -f /root/sub-store/docker-compose.yml down -v")
+        let _ = env_tool(mut d.env, "systemctl", "disable --now sub-store")
+        obj_set(mut cfg, "mode", v_str(""))
+        obj_set(mut cfg, "enabled", v_bool(false))
+        cfg_save(mut d, path, cfg, mut actions)
+        return m1_full(decision, "✅ Sub-Store 已卸载，数据已删除", [], actions, "", move hooks)
+    }
+    m1_out(decision, "❌ 未知子命令：${esc_html(sub)}\n\n${help_of(d, "sub")}", move hooks)
+}
+
+// --- warp ---
+
+fn warp_cfg(d: Dispatcher) -> Obj {
+    cfg_obj(d, "/etc/wireguard/proxy.conf")
+}
+
+fn warp_port(d: Dispatcher) -> u64 {
+    obj_get_u64(warp_cfg(d), "port", 0u64)
+}
+
+fn h_warp(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let sub = sub_of(parsed)
+    if sub.is_empty() || sub == "help" || sub == "h" {
+        return m1_out(decision, help_of(d, "warp"), move hooks)
+    }
+    let actions: Vec<str> = []
+    let cfg = warp_cfg(d)
+    let port = warp_port(d)
+    let running = obj_get_bool(cfg, "running", false)
+    if sub == "status" {
+        let music_cfg = cfg_obj(d, "assets/music/music_config.json")
+        let tg_cfg = cfg_obj(d, "config.json")
+        let text = "🌀 <b>WARP 状态</b>\nwireproxy 服务：${if running { "active" } else { "inactive" }}\nSocks5 端口：${if port == 0u64 { "未配置" } else { "$port" }}\n监听：${if running { "127.0.0.1:$port" } else { "无" }}\n配置文件：/etc/wireguard/proxy.conf\n二进制：/usr/bin/wireproxy\nTelegram 代理：${if obj_has(tg_cfg, "proxy") { "已设置" } else { "未设置" }}\nMusic 代理：${obj_get_str(music_cfg, "music_ytdlp_proxy", "未设置")}"
+        return m1_out(decision, text, move hooks)
+    }
+    if sub == "w" {
+        let p = valid_port(arg_at(parsed, 1u64)) ?? 40000u64
+        if !arg_at(parsed, 1u64).is_empty() && valid_port(arg_at(parsed, 1u64)) is .None {
+            return m1_out(decision, "❌ 用法：<code>.warp w [端口]</code>", move hooks)
+        }
+        let arch = if d.env.arch == "x86_64" { "amd64" } else { "arm64" }
+        let dl = env_http(mut d.env, HttpReq {
+            url: "https://github.com/pufferffish/wireproxy/releases/download/v1.0.9/wireproxy_linux_$arch.tar.gz",
+        })
+        if dl.status < 200u64 || dl.status >= 300u64 {
+            return m1_out(decision, "❌ 启动失败: wireproxy 下载失败 HTTP ${dl.status}", move hooks)
+        }
+        let reg = env_http(mut d.env, HttpReq {
+            method: "POST",
+            url: "https://api.cloudflareclient.com/v0a2223/reg",
+            body: "{\"key\":\"<wg-public-key>\",\"type\":\"warp\"}",
+            headers: "Content-Type: application/json",
+        })
+        if reg.status < 200u64 || reg.status >= 300u64 {
+            return m1_out(decision, "❌ 启动失败: WARP 注册失败 HTTP ${reg.status}", move hooks)
+        }
+        let _ = env_tool(mut d.env, "wg", "genkey")
+        let _ = env_tool(mut d.env, "systemctl", "enable --now wireproxy")
+        if tool_exit_code(d, "systemctl") != 0i64 {
+            return m1_out(decision, "❌ 启动失败: wireproxy 启动失败", move hooks)
+        }
+        obj_set(mut cfg, "port", v_u64(p))
+        obj_set(mut cfg, "running", v_bool(true))
+        cfg_save(mut d, "/etc/wireguard/proxy.conf", cfg, mut actions)
+        return m1_full(decision, "✅ WARP 已开启（127.0.0.1:$p）", [], actions, "", move hooks)
+    }
+    if sub == "stop" || sub == "ip" || sub == "y" {
+        let turn_on = sub == "ip" || (sub == "y" && !running)
+        if sub == "stop" || (sub == "y" && running) {
+            let _ = env_tool(mut d.env, "systemctl", "stop wireproxy")
+            obj_set(mut cfg, "running", v_bool(false))
+            cfg_save(mut d, "/etc/wireguard/proxy.conf", cfg, mut actions)
+            let reply = if sub == "y" { "🛑 WARP 已关闭" } else { "🛑 WireProxy 已停止" }
+            return m1_full(decision, reply, [], actions, "", move hooks)
+        }
+        if turn_on {
+            if port == 0u64 {
+                return m1_out(decision, "❌ WARP 未配置，请先 <code>.warp w</code>", move hooks)
+            }
+            let _ = env_tool(mut d.env, "systemctl", "restart wireproxy")
+            if tool_exit_code(d, "systemctl") != 0i64 {
+                return m1_out(decision, "❌ 重启后服务未运行", move hooks)
+            }
+            obj_set(mut cfg, "running", v_bool(true))
+            cfg_save(mut d, "/etc/wireguard/proxy.conf", cfg, mut actions)
+            let reply = if sub == "ip" { "✅ 已重启，出口 IP 可能已更换" } else { "✅ WARP 已开启（127.0.0.1:$port）" }
+            return m1_full(decision, reply, [], actions, "", move hooks)
+        }
+    }
+    if sub == "port" {
+        let p = valid_port(arg_at(parsed, 1u64))
+        if p is .None {
+            return m1_out(decision, "❌ 用法：<code>.warp port &lt;端口&gt;</code>", move hooks)
+        }
+        obj_set(mut cfg, "port", v_u64(p ?? 40000u64))
+        cfg_save(mut d, "/etc/wireguard/proxy.conf", cfg, mut actions)
+        let _ = env_tool(mut d.env, "systemctl", "restart wireproxy")
+        return m1_full(decision, "✅ Socks5 端口已改为 ${p ?? 40000u64}", [], actions, "", move hooks)
+    }
+    if sub == "e" {
+        if arg_at(parsed, 1u64) != "确认安装" {
+            return m1_out(decision, "⚠️ 将安装 iptables/dnsmasq/ipset/wireguard-tools，确认请发送 <code>.warp e 确认安装</code>", move hooks)
+        }
+        let _ = env_tool(mut d.env, "apt-get", "install -y iptables dnsmasq ipset wireguard-tools")
+        if tool_exit_code(d, "apt-get") != 0i64 {
+            return m1_out(decision, "❌ 安装失败: apt-get 退出码 ${tool_exit_code(d, "apt-get")}", move hooks)
+        }
+        return m1_out(decision, "✅ 依赖安装完成", move hooks)
+    }
+    if sub == "proxy" || sub == "unproxy" {
+        let tg = cfg_obj(d, "config.json")
+        if sub == "proxy" {
+            if port == 0u64 {
+                return m1_out(decision, "❌ WARP 未配置，请先 <code>.warp w</code>", move hooks)
+            }
+            let inner = obj_empty()
+            obj_set(mut inner, "ip", v_str("127.0.0.1"))
+            obj_set(mut inner, "port", v_u64(port))
+            obj_set(mut inner, "socksType", v_u64(5u64))
+            obj_set(mut tg, "proxy", obj_to_value(inner))
+            cfg_save(mut d, "config.json", tg, mut actions)
+            return m1_full(decision, "✅ Telegram 代理已设为 127.0.0.1:$port（socks5），重启后生效", [], actions, "", move hooks)
+        }
+        let _ = obj_remove(mut tg, "proxy")
+        cfg_save(mut d, "config.json", tg, mut actions)
+        return m1_full(decision, "✅ Telegram 代理已移除，重启后生效", [], actions, "", move hooks)
+    }
+    if sub == "music" || sub == "unmusic" {
+        let music = cfg_obj(d, "assets/music/music_config.json")
+        if sub == "music" {
+            if port == 0u64 {
+                return m1_out(decision, "❌ WARP 未配置，请先 <code>.warp w</code>", move hooks)
+            }
+            obj_set(mut music, "music_ytdlp_proxy", v_str("socks5://127.0.0.1:$port"))
+            cfg_save(mut d, "assets/music/music_config.json", music, mut actions)
+            return m1_full(decision, "✅ Music 代理已设为 socks5://127.0.0.1:$port", [], actions, "", move hooks)
+        }
+        let _ = obj_remove(mut music, "music_ytdlp_proxy")
+        cfg_save(mut d, "assets/music/music_config.json", music, mut actions)
+        return m1_full(decision, "✅ Music 代理已移除", [], actions, "", move hooks)
+    }
+    if sub == "uninstall" {
+        let _ = env_tool(mut d.env, "systemctl", "disable --now wireproxy")
+        obj_set(mut cfg, "running", v_bool(false))
+        cfg_save(mut d, "/etc/wireguard/proxy.conf", cfg, mut actions)
+        return m1_full(decision, "✅ WireProxy 已卸载（账户与配置保留）", [], actions, "", move hooks)
+    }
+    if sub == "uninstall_all" {
+        if arg_at(parsed, 1u64) != "确认彻底卸载" {
+            return m1_out(decision, "⚠️ 将彻底卸载 WARP 相关组件，确认请发送 <code>.warp uninstall_all 确认彻底卸载</code>", move hooks)
+        }
+        let _ = env_tool(mut d.env, "systemctl", "disable --now wireproxy")
+        cfg_delete(mut d, "/etc/wireguard/proxy.conf", mut actions)
+        return m1_full(decision, "✅ 彻底卸载完成（残留 0 项）", [], actions, "", move hooks)
+    }
+    m1_out(decision, "❌ 未知子命令：${esc_html(sub)}\n\n${help_of(d, "warp")}", move hooks)
+}

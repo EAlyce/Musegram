@@ -1,0 +1,331 @@
+namespace mtproto
+
+// Stage-2 TL/RPC/updates tests: codec roundtrips (flags, flags2,
+// vectors, nesting, boxed recursion), rpc_error classification,
+// registry lifecycle, updates sequencing. No network, no account.
+
+priv fn sample_user() -> TlUserEnum {
+    TlUserEnum.User(TlUser {
+        self_: true, premium: true, close_friend: true,
+        id: 424242i64,
+        access_hash: .Some(-9876543210i64),
+        first_name: .Some("Ar"),
+        username: .Some("testuser"),
+        usernames: .Some([
+            TlUsernameEnum.Username(TlUsername {
+                editable: true, active: true, username: "testuser",
+            }),
+        ]),
+        bot_active_users: .Some(17i32),
+    })
+}
+
+test "user flags and flags2 roundtrip" {
+    let w = std.bytes.Bytes.new()
+    tl_enc_user_enum(sample_user(), mut w)
+    let bytes = w.into_vec()
+    // ctor user#b1b8cc83 little-endian
+    assert bytes[0] == 131u8 && bytes[1] == 204u8 && bytes[2] == 184u8 && bytes[3] == 177u8
+    let r = tl_reader_new(bytes)
+    let back: Option<TlUserEnum> = try tl_dec_user_enum(mut r)
+    assert back is .Some(_)
+    assert tl_reader_done(r)
+    let u = back ?? TlUserEnum.UserEmpty(TlUserEmpty {})
+    match u {
+        .User(x) => {
+            assert x.self_ && x.premium && x.close_friend
+            assert !x.bot && !x.scam
+            assert x.id == 424242i64
+            assert (x.access_hash ?? 0i64) == -9876543210i64
+            assert (x.first_name ?? "") == "Ar"
+            assert (x.username ?? "") == "testuser"
+            assert x.last_name is .None
+            assert (x.bot_active_users ?? 0i32) == 17i32
+            let names = x.usernames ?? []
+            assert names.len() == 1u64
+            match names[0] {
+                .Username(n) => {
+                    assert n.editable && n.active && !n.deletable
+                    assert n.username == "testuser"
+                },
+            }
+        },
+        .UserEmpty(_) => assert false,
+    }
+}
+
+test "message nested media vector roundtrip" {
+    let photo = TlPhotoEnum.Photo(TlPhoto {
+        has_stickers: true,
+        id: 111i64, access_hash: 222i64,
+        file_reference: [1u8, 2u8, 3u8, 4u8, 5u8],
+        date: 1700000000i32,
+        sizes: [
+            TlPhotoSizeEnum.PhotoSize(TlPhotoSize {
+                type_: "m", w: 320i32, h: 240i32, size: 12345i32,
+            }),
+            TlPhotoSizeEnum.PhotoSizeEmpty(TlPhotoSizeEmpty { type_: "s" }),
+        ],
+        dc_id: 2i32,
+    })
+    let msg = TlMessageEnum.Message(TlMessage {
+        out: true, pinned: true,
+        id: 77i32,
+        from_id: .Some(TlPeerEnum.PeerUser(TlPeerUser { user_id: 424242i64 })),
+        peer_id: TlPeerEnum.PeerChannel(TlPeerChannel { channel_id: 555i64 }),
+        date: 1700000100i32,
+        message: "hello tl",
+        media: .Some(TlMessageMediaEnum.MessageMediaPhoto(TlMessageMediaPhoto {
+            spoiler: true, photo: .Some(photo), ttl_seconds: .Some(60i32),
+        })),
+        views: .Some(9i32),
+    })
+    let w = std.bytes.Bytes.new()
+    tl_enc_message_enum(msg, mut w)
+    let r = tl_reader_new(w.into_vec())
+    let back: Option<TlMessageEnum> = try tl_dec_message_enum(mut r)
+    assert back is .Some(_)
+    assert tl_reader_done(r)
+    let m = back ?? TlMessageEnum.MessageEmpty(TlMessageEmpty {})
+    match m {
+        .Message(x) => {
+            assert x.out && x.pinned && !x.silent
+            assert x.id == 77i32
+            assert x.message == "hello tl"
+            assert (x.views ?? 0i32) == 9i32
+            match x.peer_id {
+                .PeerChannel(p) => assert p.channel_id == 555i64,
+                _ => assert false,
+            }
+            let media = x.media ?? TlMessageMediaEnum.MessageMediaEmpty(TlMessageMediaEmpty {})
+            match media {
+                .MessageMediaPhoto(mp) => {
+                    assert mp.spoiler
+                    assert (mp.ttl_seconds ?? 0i32) == 60i32
+                    let ph = mp.photo ?? TlPhotoEnum.PhotoEmpty(TlPhotoEmpty {})
+                    match ph {
+                        .Photo(p) => {
+                            assert p.has_stickers
+                            assert p.file_reference.len() == 5u64
+                            assert p.sizes.len() == 2u64
+                            assert p.dc_id == 2i32
+                        },
+                        .PhotoEmpty(_) => assert false,
+                    }
+                },
+                _ => assert false,
+            }
+        },
+        _ => assert false,
+    }
+}
+
+test "rpc request encode and vector result decode" {
+    let req = TlFnMessagesGetHistory {
+        peer: TlInputPeerEnum.InputPeerUser(TlInputPeerUser {
+            user_id: 424242i64, access_hash: 777i64,
+        }),
+        limit: 50i32, hash: -1i64,
+    }
+    let w = std.bytes.Bytes.new()
+    tl_enc_messages_get_history(req, mut w)
+    let bytes = w.into_vec()
+    let r = tl_reader_new(bytes)
+    assert tl_peek_ctor(r) == tl_messages_get_history_ctor_id()
+    assert tl_ctor_name(tl_peek_ctor(r)) == "messages.getHistory"
+    // users.getUsers result: Vector<User>
+    let w2 = std.bytes.Bytes.new()
+    w2.push_u32_le(481674261u32)
+    w2.push_u32_le(2u32)
+    tl_enc_user_enum(sample_user(), mut w2)
+    tl_enc_user_enum(TlUserEnum.UserEmpty(TlUserEmpty { id: 5i64 }), mut w2)
+    let r2 = tl_reader_new(w2.into_vec())
+    let users: Option<Vec<TlUserEnum>> = try tl_dec_users_get_users_result(mut r2)
+    assert users is .Some(_)
+    assert (users ?? []).len() == 2u64
+    assert tl_reader_done(r2)
+}
+
+test "boxed recursion input peer from message" {
+    let peer = TlInputPeerEnum.InputPeerUserFromMessage(TlInputPeerUserFromMessage {
+        peer: Box.new(TlInputPeerEnum.InputPeerChannel(TlInputPeerChannel {
+            channel_id: 555i64, access_hash: 999i64,
+        })),
+        msg_id: 77i32, user_id: 424242i64,
+    })
+    let w = std.bytes.Bytes.new()
+    tl_enc_input_peer_enum(peer, mut w)
+    let r = tl_reader_new(w.into_vec())
+    let back: Option<TlInputPeerEnum> = try tl_dec_input_peer_enum(mut r)
+    assert back is .Some(_)
+    assert tl_reader_done(r)
+    match back ?? TlInputPeerEnum.InputPeerEmpty(TlInputPeerEmpty {}) {
+        .InputPeerUserFromMessage(x) => {
+            assert x.msg_id == 77i32 && x.user_id == 424242i64
+            match x.peer.view() {
+                .InputPeerChannel(p) => assert p.channel_id == 555i64,
+                _ => assert false,
+            }
+        },
+        _ => assert false,
+    }
+}
+
+test "decode rejects unknown ctor and truncation" {
+    let r = tl_reader_new([255u8, 255u8, 255u8, 255u8, 0u8, 0u8, 0u8, 0u8])
+    let bad: Option<TlUserEnum> = try tl_dec_user_enum(mut r)
+    assert bad is .None
+    let w = std.bytes.Bytes.new()
+    tl_enc_user_enum(sample_user(), mut w)
+    let full = w.into_vec()
+    let r2 = tl_reader_new(full[0..full.len() - 3u64])
+    let trunc: Option<TlUserEnum> = try tl_dec_user_enum(mut r2)
+    assert trunc is .None
+}
+
+test "rpc error classification" {
+    let flood = rpc_classify_error(420i32, "FLOOD_WAIT_37")
+    assert flood.kind == .FloodWait && flood.flood_wait_secs == 37u64
+    let premium = rpc_classify_error(420i32, "FLOOD_PREMIUM_WAIT_5")
+    assert premium.kind == .FloodWait && premium.flood_wait_secs == 5u64
+    let mig = rpc_classify_error(303i32, "PHONE_MIGRATE_4")
+    assert mig.kind == .MigrateDc && mig.migrate_dc == 4i32
+    let net = rpc_classify_error(303i32, "NETWORK_MIGRATE_2")
+    assert net.kind == .MigrateDc && net.migrate_dc == 2i32
+    let chat = rpc_classify_error(400i32, "MIGRATE_CHAT_ID_123456")
+    assert chat.kind == .MigrateChat && chat.migrate_chat_id == 123456i64
+    let unauth = rpc_classify_error(401i32, "AUTH_KEY_UNREGISTERED")
+    assert unauth.kind == .Unauthorized
+    let internal = rpc_classify_error(500i32, "Timeout")
+    assert internal.kind == .Internal
+    // body parse through generated rpc_error codec
+    let w = std.bytes.Bytes.new()
+    tl_enc_rpc_error(TlRpcError { error_code: 420i32, error_message: "FLOOD_WAIT_9" }, mut w)
+    let parsed = rpc_parse_error_body(w.into_vec())
+    assert parsed is .Some(_)
+    let info = parsed ?? RpcErrorInfo {}
+    assert info.kind == .FloodWait && info.flood_wait_secs == 9u64
+    assert rpc_parse_error_body([1u8, 2u8, 3u8, 4u8]) is .None
+}
+
+test "rpc registry lifecycle and timeout" {
+    let reg = rpc_registry_new()
+    let t1 = rpc_register(mut reg, 1001u64, "messages.getHistory", 1000u64, 5000u64)
+    let t2 = rpc_register(mut reg, 1002u64, "users.getUsers", 1000u64, 100u64)
+    assert t1 != 0u64 && t2 != 0u64 && t1 != t2
+    assert rpc_register(mut reg, 1001u64, "dup", 1000u64, 0u64) == 0u64
+    assert rpc_pending_count(reg) == 2u64
+    let done = rpc_complete(mut reg, 1001u64)
+    assert done is .Some(_)
+    assert (done ?? RpcPending {}).name == "messages.getHistory"
+    assert rpc_complete(mut reg, 1001u64) is .None
+    assert reg.unknown_results == 1u64
+    let expired = rpc_expire(mut reg, 1200u64)
+    assert expired.len() == 1u64
+    assert expired[0].name == "users.getUsers"
+    assert rpc_pending_count(reg) == 0u64
+    assert reg.completed == 1u64 && reg.expired == 1u64
+}
+
+test "updates pts qts seq verdicts" {
+    let st = UpdatesState { pts: 100i32, qts: 10i32, seq: 5i32, date: 1000i32, initialized: true }
+    assert updates_check_pts(st, 101i32, 1i32) == .Apply
+    assert updates_check_pts(st, 103i32, 3i32) == .Apply
+    assert updates_check_pts(st, 100i32, 1i32) == .Duplicate
+    assert updates_check_pts(st, 105i32, 1i32) == .Gap
+    assert updates_check_pts(st, -1i32, 0i32) == .Unordered
+    assert updates_check_qts(st, 11i32) == .Apply
+    assert updates_check_qts(st, 10i32) == .Duplicate
+    assert updates_check_qts(st, 13i32) == .Gap
+    assert updates_check_seq(st, 6i32) == .Apply
+    assert updates_check_seq(st, 5i32) == .Duplicate
+    assert updates_check_seq(st, 8i32) == .Gap
+    assert updates_check_seq(st, 0i32) == .Unordered
+}
+
+test "updates buffer reorders and dedups" {
+    let buf = UpdatesBuffer {}
+    buf.state = UpdatesState { pts: 100i32, qts: 0i32, date: 0i32, seq: 0i32, initialized: true }
+    // 103 arrives before 101/102: buffered; duplicate of 100 dropped.
+    assert updates_buffer_push(mut buf, SeqItem { pts: 103i32, pts_count: 1i32 }) == .Buffered
+    assert updates_buffer_push(mut buf, SeqItem { pts: 100i32, pts_count: 1i32 }) == .Duplicate
+    assert updates_buffer_push(mut buf, SeqItem { pts: 102i32, pts_count: 1i32 }) == .Buffered
+    assert buf.state.pts == 100i32
+    // 101 fills the hole: 101, 102, 103 all apply in order.
+    assert updates_buffer_push(mut buf, SeqItem { pts: 101i32, pts_count: 1i32, date: 2000i32 }) == .Applied
+    assert buf.state.pts == 103i32
+    assert buf.state.date == 2000i32
+    assert buf.pending.len() == 0u64
+    assert buf.applied == 3u64 && buf.duplicates == 1u64
+    // qts-only update with a gap, then the filler.
+    assert updates_buffer_push(mut buf, SeqItem { qts: 2i32 }) == .Buffered
+    assert updates_buffer_push(mut buf, SeqItem { qts: 1i32 }) == .Applied
+    assert buf.state.qts == 2i32
+    // overflow asks for reset
+    let small = UpdatesBuffer { cap: 1u64 }
+    small.state = UpdatesState { pts: 0i32, initialized: true }
+    assert updates_buffer_push(mut small, SeqItem { pts: 5i32, pts_count: 1i32 }) == .Buffered
+    assert updates_buffer_push(mut small, SeqItem { pts: 6i32, pts_count: 1i32 }) == .Overflow
+}
+
+test "updates difference fold and builders" {
+    let st = UpdatesState { pts: 100i32, qts: 1i32, date: 1000i32, seq: 3i32, initialized: true }
+    let slice = TlUpdatesDifferenceEnum.DifferenceSlice(TlUpdatesDifferenceSlice {
+        intermediate_state: TlUpdatesStateEnum.State(TlUpdatesState {
+            pts: 150i32, qts: 2i32, date: 1100i32, seq: 4i32, unread_count: 0i32,
+        }),
+    })
+    assert updates_apply_difference(mut st, slice) == .NeedMore
+    assert st.pts == 150i32 && st.seq == 4i32
+    let full = TlUpdatesDifferenceEnum.Difference(TlUpdatesDifference {
+        state: TlUpdatesStateEnum.State(TlUpdatesState {
+            pts: 160i32, qts: 2i32, date: 1200i32, seq: 5i32, unread_count: 1i32,
+        }),
+    })
+    assert updates_apply_difference(mut st, full) == .Applied
+    assert st.pts == 160i32 && st.date == 1200i32
+    let empty = TlUpdatesDifferenceEnum.DifferenceEmpty(TlUpdatesDifferenceEmpty {
+        date: 1300i32, seq: 6i32,
+    })
+    assert updates_apply_difference(mut st, empty) == .Empty
+    assert st.date == 1300i32 && st.seq == 6i32 && st.pts == 160i32
+    let too_long = TlUpdatesDifferenceEnum.DifferenceTooLong(TlUpdatesDifferenceTooLong { pts: 999i32 })
+    assert updates_apply_difference(mut st, too_long) == .TooLong
+    assert !st.initialized && st.pts == 999i32
+    // builders encode the generated fn structs
+    let gs = updates_build_get_state()
+    assert gs.len() == 4u64
+    let gd = updates_build_get_difference(
+        UpdatesState { pts: 160i32, qts: 2i32, date: 1200i32, seq: 5i32, initialized: true }, 100i32)
+    let r = tl_reader_new(gd)
+    assert tl_peek_ctor(r) == tl_updates_get_difference_ctor_id()
+    let _ = tl_rd_u32(mut r) ?? 0u32
+    let req: Option<TlFnUpdatesGetDifference> = try tl_dec_updates_get_difference_fields(mut r)
+    assert req is .Some(_)
+    let q = req ?? TlFnUpdatesGetDifference {}
+    assert q.pts == 160i32 && q.qts == 2i32 && q.date == 1200i32
+    assert (q.pts_limit ?? 0i32) == 100i32
+}
+
+test "update seq extraction from generated enum" {
+    let u = TlUpdateEnum.UpdateNewMessage(TlUpdateNewMessage {
+        message: TlMessageEnum.MessageEmpty(TlMessageEmpty { id: 1i32 }),
+        pts: 101i32, pts_count: 1i32,
+    })
+    let item = updates_seq_item(u, 1700000000i32)
+    assert item.pts == 101i32 && item.pts_count == 1i32 && item.qts == -1i32
+    // difference roundtrip through generated codec
+    let diff = TlUpdatesDifferenceEnum.DifferenceEmpty(TlUpdatesDifferenceEmpty {
+        date: 1700000000i32, seq: 7i32,
+    })
+    let w = std.bytes.Bytes.new()
+    tl_enc_updates_difference_enum(diff, mut w)
+    let r = tl_reader_new(w.into_vec())
+    let back: Option<TlUpdatesDifferenceEnum> = try tl_dec_updates_get_difference_result(mut r)
+    assert back is .Some(_)
+    match back ?? TlUpdatesDifferenceEnum.DifferenceTooLong(TlUpdatesDifferenceTooLong {}) {
+        .DifferenceEmpty(x) => assert x.seq == 7i32,
+        _ => assert false,
+    }
+}
+

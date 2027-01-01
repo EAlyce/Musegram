@@ -1,0 +1,183 @@
+namespace musegram.core
+
+// Ordered JSON object: key order preserved, nested values kept as
+// std.json.Value so number text and nesting survive a round trip exactly.
+pub struct Obj {
+    order: Vec<str> = []
+    fields: Map<str, std.json.Value> = Map.new<str, std.json.Value>()
+}
+
+pub fn obj_empty() -> Obj {
+    Obj {}
+}
+
+pub fn obj_clone(o: Obj) -> Obj {
+    let out = Obj {}
+    for i in 0..o.order.len() {
+        out.order.push(o.order[i].clone())
+        let v = o.fields.lookup(o.order[i])
+        if v is .Some(x) {
+            out.fields.insert(o.order[i].clone(), x.clone())
+        }
+    }
+    out
+}
+
+pub fn obj_len(o: Obj) -> u64 {
+    o.order.len()
+}
+
+pub fn obj_has(o: Obj, key: str) -> bool {
+    o.fields.contains(key)
+}
+
+pub fn obj_get(o: Obj, key: str) -> Option<std.json.Value> {
+    o.fields.lookup(key)
+}
+
+pub fn obj_get_str(o: Obj, key: str, fallback: str) -> str {
+    let v = o.fields.lookup(key)
+    if v is .Some(x) {
+        let s = x.as_str()
+        if s is .Some(t) { return t.clone() }
+    }
+    fallback.clone()
+}
+
+pub fn obj_get_u64(o: Obj, key: str, fallback: u64) -> u64 {
+    let v = o.fields.lookup(key)
+    if v is .Some(x) {
+        let n = x.as_u64()
+        if n is .Some(t) { return t }
+    }
+    fallback
+}
+
+pub fn obj_get_i64(o: Obj, key: str, fallback: i64) -> i64 {
+    let v = o.fields.lookup(key)
+    if v is .Some(x) {
+        let n = x.as_i64()
+        if n is .Some(t) { return t }
+    }
+    fallback
+}
+
+pub fn obj_get_bool(o: Obj, key: str, fallback: bool) -> bool {
+    let v = o.fields.lookup(key)
+    if v is .Some(x) {
+        let b = x.as_bool()
+        if b is .Some(t) { return t }
+    }
+    fallback
+}
+
+pub fn obj_set(mut o: Obj, key: str, move value: std.json.Value) {
+    if !o.fields.contains(key) {
+        o.order.push(key.clone())
+    }
+    o.fields.insert(key.clone(), move value)
+}
+
+pub fn obj_remove(mut o: Obj, key: str) -> bool {
+    if !o.fields.contains(key) { return false }
+    let _ = o.fields.remove(key)
+    let kept: Vec<str> = []
+    for i in 0..o.order.len() {
+        if o.order[i] != key { kept.push(o.order[i].clone()) }
+    }
+    o.order = kept
+    true
+}
+
+// Shallow merge: each top-level key of src replaces dst's, new keys append.
+pub fn obj_merge_into(mut dst: Obj, src: Obj) {
+    for i in 0..src.order.len() {
+        let v = src.fields.lookup(src.order[i])
+        if v is .Some(x) {
+            obj_set(mut dst, src.order[i], x.clone())
+        }
+    }
+}
+
+pub fn obj_from_value(v: std.json.Value) -> Option<Obj> {
+    if v is .Object { keys, values } {
+        let o = Obj {}
+        for i in 0..keys.len() {
+            obj_set(mut o, keys[i], values[i].clone())
+        }
+        return .Some(o)
+    }
+    .None
+}
+
+pub fn obj_parse(text: str) -> Option<Obj> {
+    let v: Option<std.json.Value> = try std.json.Value.parse(text)
+    if v is .Some(x) {
+        return obj_from_value(x)
+    }
+    .None
+}
+
+pub fn obj_encode(o: Obj) -> str {
+    let s = "{"
+    for i in 0..o.order.len() {
+        if i > 0u64 { s.push(",") }
+        s.push(std.json.Value.Str { value: o.order[i].clone() }.encode())
+        s.push(":")
+        let v = o.fields.lookup(o.order[i])
+        if v is .Some(x) {
+            s.push(x.encode())
+        } else {
+            s.push("null")
+        }
+    }
+    s.push("}")
+    s
+}
+
+pub fn obj_to_value(o: Obj) -> std.json.Value {
+    let v: Option<std.json.Value> = try std.json.Value.parse(obj_encode(o))
+    if v is .Some(x) { return x }
+    std.json.Value.Null
+}
+
+pub fn v_str(s: str) -> std.json.Value {
+    std.json.Value.Str { value: s.clone() }
+}
+
+pub fn v_u64(n: u64) -> std.json.Value {
+    std.json.Value.from_u64(n)
+}
+
+pub fn v_i64(n: i64) -> std.json.Value {
+    std.json.Value.from_i64(n)
+}
+
+pub fn v_bool(b: bool) -> std.json.Value {
+    std.json.Value.Bool { value: b }
+}
+
+pub fn v_null() -> std.json.Value {
+    std.json.Value.Null
+}
+
+// Parse JSONL text: first line is the snapshot, later lines shallow-merge
+// over it. Blank lines are ignored; malformed or non-object lines are
+// skipped and counted (a torn tail line must not lose the snapshot).
+// Returns (merged object, skipped line count).
+pub fn obj_parse_jsonl(text: str) -> (Obj, u64) {
+    let out = Obj {}
+    let skipped: u64 = 0u64
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() { continue }
+        let parsed = obj_parse(line)
+        if parsed is .Some(o) {
+            obj_merge_into(mut out, o)
+        } else {
+            skipped = skipped + 1u64
+        }
+    }
+    (out, skipped)
+}

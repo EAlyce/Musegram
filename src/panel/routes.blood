@@ -1,0 +1,193 @@
+namespace panel
+
+// 67 端点路由表（方法展开计数，与现行 panel.rs router() 一一对应）。
+// auth: public=免登录 / admin=管理员（owner 或 admins 名单）/ owner=仅 owner。
+// batch: C=地基C；D1..D6=各批次（见 ENDPOINTS.md），67/67 已全部实装，
+// 无 501 占位端点（main.blood 501 仅为理论兜底）。
+
+pub struct Endpoint {
+    id: u32,
+    method: str,
+    pattern: str,
+    auth: str,
+    batch: str,
+}
+
+priv fn ep(id: u32, method: str, pattern: str, auth: str, batch: str) -> Endpoint {
+    Endpoint { id, method: method.clone(), pattern: pattern.clone(), auth: auth.clone(), batch: batch.clone() }
+}
+
+pub fn endpoints() -> Vec<Endpoint> {
+    let v: Vec<Endpoint> = Vec.new()
+    v.push(ep(1u32, "POST", "/api/auth/telegram", "public", "C"))
+    v.push(ep(2u32, "POST", "/api/auth/app", "public", "C"))
+    v.push(ep(3u32, "GET", "/api/health", "public", "C"))
+    v.push(ep(4u32, "GET", "/api/me", "admin", "C"))
+    v.push(ep(5u32, "GET", "/api/app-token", "owner", "C"))
+    v.push(ep(6u32, "POST", "/api/app-token", "owner", "D1"))
+    v.push(ep(7u32, "DELETE", "/api/app-token", "owner", "D1"))
+    v.push(ep(8u32, "GET", "/api/status", "admin", "D2"))
+    v.push(ep(9u32, "GET", "/api/logs", "admin", "D2"))
+    v.push(ep(10u32, "GET", "/api/tpm/search", "admin", "D3"))
+    v.push(ep(11u32, "GET", "/api/tpm/builtin", "admin", "D3"))
+    v.push(ep(12u32, "GET", "/api/tpm/installed", "admin", "D3"))
+    v.push(ep(13u32, "POST", "/api/tpm/install", "admin", "D3"))
+    v.push(ep(14u32, "POST", "/api/tpm/enable", "admin", "D3"))
+    v.push(ep(15u32, "POST", "/api/tpm/disable", "admin", "D3"))
+    v.push(ep(16u32, "POST", "/api/tpm/uninstall", "admin", "D3"))
+    v.push(ep(17u32, "POST", "/api/tpm/update", "admin", "D3"))
+    v.push(ep(18u32, "GET", "/api/tpm/update/stream", "admin", "D3"))
+    v.push(ep(19u32, "GET", "/api/tpm/source", "admin", "D3"))
+    v.push(ep(20u32, "POST", "/api/tpm/source", "admin", "D3"))
+    v.push(ep(21u32, "GET", "/api/tpm/source-file/{name}", "admin", "D3"))
+    v.push(ep(22u32, "POST", "/api/tpm/upload/inspect", "admin", "D3"))
+    v.push(ep(23u32, "POST", "/api/tpm/upload/install", "admin", "D3"))
+    v.push(ep(24u32, "POST", "/api/openlist/test", "admin", "D4"))
+    v.push(ep(25u32, "GET", "/api/openlist/dirs", "admin", "D4"))
+    v.push(ep(26u32, "GET", "/api/openlist/list", "admin", "D4"))
+    v.push(ep(27u32, "GET", "/api/openlist/get", "admin", "D4"))
+    v.push(ep(28u32, "POST", "/api/openlist/download-link", "admin", "D4"))
+    v.push(ep(29u32, "GET", "/api/openlist/search", "admin", "D4"))
+    v.push(ep(30u32, "POST", "/api/openlist/mkdir", "admin", "D4"))
+    v.push(ep(31u32, "POST", "/api/openlist/rename", "admin", "D4"))
+    v.push(ep(32u32, "POST", "/api/openlist/remove", "admin", "D4"))
+    v.push(ep(33u32, "POST", "/api/openlist/move", "admin", "D4"))
+    v.push(ep(34u32, "POST", "/api/openlist/copy", "admin", "D4"))
+    v.push(ep(35u32, "GET", "/api/openlist/trash", "admin", "D4"))
+    v.push(ep(36u32, "POST", "/api/openlist/trash/restore", "admin", "D4"))
+    v.push(ep(37u32, "POST", "/api/openlist/trash/purge", "admin", "D4"))
+    v.push(ep(38u32, "POST", "/api/openlist/trash/empty", "admin", "D4"))
+    v.push(ep(39u32, "PUT", "/api/openlist/upload", "admin", "D4"))
+    v.push(ep(40u32, "GET", "/api/openlist/preview", "admin", "D4"))
+    v.push(ep(41u32, "GET", "/api/openlist/download", "admin", "D4"))
+    v.push(ep(42u32, "GET", "/api/help", "admin", "D2"))
+    v.push(ep(43u32, "GET", "/api/help/all", "admin", "D2"))
+    v.push(ep(44u32, "POST", "/api/help/run", "owner", "D2"))
+    v.push(ep(45u32, "GET", "/api/help/{command}", "admin", "D2"))
+    v.push(ep(46u32, "GET", "/api/plugins", "admin", "D2"))
+    v.push(ep(47u32, "GET", "/api/tools/speedtest/status", "owner", "D5"))
+    v.push(ep(48u32, "GET", "/api/tools/ssh/status", "owner", "D5"))
+    v.push(ep(49u32, "POST", "/api/tools/ssh/passwd", "owner", "D5"))
+    v.push(ep(50u32, "GET", "/api/tools/sub/status", "owner", "D5"))
+    v.push(ep(51u32, "POST", "/api/tools/sub/restore", "owner", "D5"))
+    v.push(ep(52u32, "GET", "/api/tools/entities", "owner", "D5"))
+    v.push(ep(53u32, "GET", "/api/tools/sunremove/groups", "owner", "D5"))
+    v.push(ep(54u32, "GET", "/api/tools/sunremove/preview", "owner", "D5"))
+    v.push(ep(55u32, "POST", "/api/tools/sunremove/run", "owner", "D5"))
+    v.push(ep(56u32, "POST", "/api/tools/files/link", "owner", "D5"))
+    v.push(ep(57u32, "POST", "/api/tools/files/delete", "owner", "D5"))
+    v.push(ep(58u32, "POST", "/api/tools/run", "owner", "D5"))
+    v.push(ep(59u32, "GET", "/api/tools/files/download", "owner", "D5"))
+    v.push(ep(60u32, "GET", "/api/settings", "admin", "D6"))
+    v.push(ep(61u32, "GET", "/api/settings/{id}", "admin", "D6"))
+    v.push(ep(62u32, "PUT", "/api/settings/{id}", "admin", "D6"))
+    v.push(ep(63u32, "GET", "/api/admins", "admin", "D1"))
+    v.push(ep(64u32, "POST", "/api/admins", "owner", "D1"))
+    v.push(ep(65u32, "DELETE", "/api/admins/{userId}", "owner", "D1"))
+    v.push(ep(66u32, "GET", "/api/config", "admin", "D1"))
+    v.push(ep(67u32, "PUT", "/api/config", "owner", "D1"))
+    v
+}
+
+pub fn method_of(name: str) -> http.Method {
+    if name == "POST" { return http.Method.Post }
+    if name == "PUT" { return http.Method.Put }
+    if name == "DELETE" { return http.Method.Delete }
+    if name == "OPTIONS" { return http.Method.Options }
+    if name == "HEAD" { return http.Method.Head }
+    http.Method.Get
+}
+
+pub fn method_name(m: http.Method) -> str {
+    if m == http.Method.Post { return "POST" }
+    if m == http.Method.Put { return "PUT" }
+    if m == http.Method.Delete { return "DELETE" }
+    if m == http.Method.Options { return "OPTIONS" }
+    if m == http.Method.Head { return "HEAD" }
+    if m == http.Method.Patch { return "PATCH" }
+    "GET"
+}
+
+// 注册 67 API + 静态前端占位 + app-manifest。
+// pkg/http 路由把尾斜杠视为不同路径，故 handle() 内先 normalize_path 再按本表分发，
+// 路由注册主要承担方法表/参数形状与 body 上限的声明面。
+pub fn register_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    for e in endpoints() {
+        b.add(method_of(e.method), e.pattern, e.id)?
+    }
+    b.add(http.Method.Get, "/", 1000u32)?
+    b.add(http.Method.Get, "/index.html", 1001u32)?
+    b.add(http.Method.Get, "/app.js", 1002u32)?
+    b.add(http.Method.Get, "/styles.css", 1003u32)?
+    b.add(http.Method.Get, "/sw.js", 1004u32)?
+    b.add(http.Method.Get, "/logo-circle.png", 1005u32)?
+    b.add(http.Method.Get, "/logo.png", 1006u32)?
+    b.add(http.Method.Get, "/app-manifest.json", 1007u32)?
+}
+
+// 路径模板匹配：{param} 段匹配任意单段，返回参数值列表；不匹配 .None。
+pub fn match_pattern(pattern: str, path: str) -> Option<Vec<str>> {
+    let pseg = pattern.split("/")
+    let aseg = path.split("/")
+    if pseg.len() != aseg.len() { return .None }
+    let params: Vec<str> = Vec.new()
+    for i in 0..pseg.len() {
+        let p = pseg[i]
+        if p.starts_with("{") && p.ends_with("}") {
+            params.push(url_decode(aseg[i]))
+        } else if p != aseg[i] {
+            return .None
+        }
+    }
+    .Some(params)
+}
+
+// settings providers 16（与现行 PROVIDERS 一致；schema/values/apply 见 settings.blood）。
+pub struct SettingProvider {
+    id: str,
+    title: str,
+    desc: str,
+    category: str,
+    always_show: bool,
+}
+
+pub fn setting_providers() -> Vec<SettingProvider> {
+    let v: Vec<SettingProvider> = Vec.new()
+    v.push(SettingProvider { id: "builtin-plugins", title: "内置插件", desc: "内置插件启停", category: "系统", always_show: false })
+    v.push(SettingProvider { id: "panel", title: "Panel 本体", desc: "面板开关与连接", category: "系统", always_show: false })
+    v.push(SettingProvider { id: "prefix", title: "命令前缀", desc: "指令前缀", category: "系统", always_show: false })
+    v.push(SettingProvider { id: "status", title: "Status 模板", desc: ".status 输出模板", category: "系统", always_show: false })
+    v.push(SettingProvider { id: "alias", title: "命令别名", desc: "别名映射", category: "系统", always_show: false })
+    v.push(SettingProvider { id: "env", title: "运行环境", desc: ".env 环境变量", category: "系统", always_show: false })
+    v.push(SettingProvider { id: "tpm", title: "TPM 插件管理", desc: "第三方插件源", category: "系统", always_show: false })
+    v.push(SettingProvider { id: "workbench", title: "工作台队列", desc: "后台任务队列", category: "系统", always_show: false })
+    v.push(SettingProvider { id: "sudo", title: "Sudo 用户", desc: "委托执行名单", category: "权限", always_show: false })
+    v.push(SettingProvider { id: "openlist", title: "OpenList", desc: "文件管理连接", category: "插件配置", always_show: true })
+    v.push(SettingProvider { id: "loglevel", title: "日志等级", desc: "logger 等级", category: "插件配置", always_show: false })
+    v.push(SettingProvider { id: "watchdog", title: "掉线看门狗", desc: "掉线通知", category: "插件配置", always_show: false })
+    v.push(SettingProvider { id: "update", title: "框架更新", desc: "自动更新", category: "插件配置", always_show: false })
+    v.push(SettingProvider { id: "memory", title: "内存守护", desc: "leakfix 阈值", category: "插件配置", always_show: false })
+    v.push(SettingProvider { id: "kitt", title: "K.I.T.T 触发器", desc: "消息触发任务", category: "插件配置", always_show: false })
+    v.push(SettingProvider { id: "sendLog", title: "发送日志", desc: "日志发送目标", category: "插件配置", always_show: false })
+    v
+}
+
+// 插件 panelAdapter 14（adapter_target 真实文件映射见 settings.blood；schema 表见 schemas.blood）。
+pub fn panel_adapters() -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    v.push("aban")
+    v.push("acron")
+    v.push("clean_member")
+    v.push("fbi")
+    v.push("gif")
+    v.push("google")
+    v.push("git")
+    v.push("pic_to_sticker")
+    v.push("keyword")
+    v.push("mode")
+    v.push("music")
+    v.push("name")
+    v.push("pmcaptcha")
+    v.push("checkin")
+    v
+}

@@ -1,0 +1,857 @@
+namespace musegram.core
+
+// S-tier batch 1 handlers, media/MTProto group: oxost (0x0), parsehub,
+// listusernames, sendLog, eat, eatgif, gif, clear_sticker,
+// audio_to_voice, pic_to_sticker, sticker_to_pic, atadmins, atall.
+// Media download/convert/upload/send steps are SendOp values for the
+// MTProto layer (ffmpeg argv preserved in detail); validation, config
+// handling, chunking and reply text run here and are unit tested.
+
+pub fn run_s1_media_handler(mut d: Dispatcher, def: PluginDef, command: str, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let name = def.name.clone()
+    if name == "oxost" { return h_oxost(mut d, parsed, msg, decision, move hooks) }
+    if name == "parsehub" { return h_parsehub(mut d, parsed, msg, decision, move hooks) }
+    if name == "listusernames" { return h_listusernames(mut d, parsed, msg, decision, move hooks) }
+    if name == "sendLog" { return h_sendlog(mut d, parsed, msg, decision, move hooks) }
+    if name == "eat" { return h_eat(mut d, command, parsed, msg, decision, move hooks) }
+    if name == "eatgif" { return h_eatgif(mut d, parsed, msg, decision, move hooks) }
+    if name == "gif" { return h_gif(mut d, parsed, msg, decision, move hooks) }
+    if name == "clear_sticker" { return h_clear_sticker(mut d, parsed, msg, decision, move hooks) }
+    if name == "audio_to_voice" { return h_audio_to_voice(mut d, parsed, msg, decision, move hooks) }
+    if name == "pic_to_sticker" { return h_pic_to_sticker(mut d, parsed, msg, decision, move hooks) }
+    if name == "sticker_to_pic" { return h_sticker_to_pic(mut d, parsed, msg, decision, move hooks) }
+    if name == "atadmins" { return h_atadmins(mut d, parsed, msg, decision, move hooks) }
+    if name == "atall" { return h_atall(mut d, parsed, msg, decision, move hooks) }
+    let action = "unimplemented:${def.name}"
+    Outcome { decision, action, hooks }
+}
+
+// --- oxost (0x0) ---
+
+fn h_oxost(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let help = "📤 <b>0x0 - 上传文件到 0x0.st</b>\n\n回复媒体消息 + <code>.0x0 [expires=&lt;小时&gt;] [secret]</code>\n• expires 1-8760 小时\n• secret 生成不易猜测的链接\n⚠️ 上传后为公开链接，任何人可访问；单文件上限 100MB"
+    for i in 0..parsed.args.len() {
+        if parsed.args[i] == "help" || parsed.args[i] == "h" {
+            return s1_out(decision, help, move hooks)
+        }
+    }
+    let expires: i64 = -1i64
+    let secret = false
+    for i in 0..parsed.args.len() {
+        let tok = parsed.args[i]
+        if tok == "secret" {
+            secret = true
+        } else if tok.starts_with("expires=") {
+            let v = tok[8..tok.len()]
+            let n = parse_i64(v)
+            if n is .None {
+                return s1_out(decision, "❌ expires 必须是整数小时", move hooks)
+            }
+            let hours = n ?? 0i64
+            if hours < 1i64 || hours > 8760i64 {
+                return s1_out(decision, "❌ expires 需在 1-8760 之间", move hooks)
+            }
+            expires = hours
+        } else {
+            return s1_out(decision, "❌ 未知参数：${esc_html(tok)}", move hooks)
+        }
+    }
+    if msg.reply_id == 0u64 {
+        return s1_out(decision, "❌ 请回复要上传的媒体消息", move hooks)
+    }
+    if msg.reply_media.is_empty() {
+        return s1_out(decision, "❌ 被回复的消息没有媒体", move hooks)
+    }
+    if msg.reply_media_size > 100u64 * 1024u64 * 1024u64 {
+        return s1_out(decision, "❌ 文件超过 100MB 上限", move hooks)
+    }
+    // MTProto layer downloads the media, then multipart POST to
+    // https://0x0.st (file + optional expires/secret fields). The
+    // upload itself goes through env_http here with a placeholder
+    // body marker; byte transfer plugs in with MTProto.
+    let filename = msg.reply_media_name.clone()
+    if filename.is_empty() {
+        if msg.reply_media == "photo" { filename = "photo.jpg" }
+        else if msg.reply_media == "sticker" { filename = "sticker.webp" }
+        else { filename = "file.bin" }
+    }
+    filename = trunc_chars(filename, 128u64)
+    let fields = "file=$filename"
+    if expires > 0i64 { fields.push(" expires=$expires") }
+    if secret { fields.push(" secret=1") }
+    let resp = env_http(mut d.env, HttpReq {
+        method: "POST",
+        url: "https://0x0.st",
+        body: "multipart:$fields",
+        headers: "User-Agent: curl/8.0.1 Content-Type: multipart/form-data",
+    })
+    if !resp.error.is_empty() {
+        return s1_out(decision, "❌ 上传失败：${esc_html(resp.error)}", move hooks)
+    }
+    let url = resp.body.trim()
+    if url.starts_with("https://0x0.st/") {
+        return s1_out(decision, "✅ 上传成功（公开链接）\n${esc_html(url)}", move hooks)
+    }
+    s1_out(decision, "❌ 上传失败：${esc_html(trunc_chars(url, 200u64))}", move hooks)
+}
+
+// --- parsehub ---
+
+pub fn extract_links(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let words = replace_all(replace_all(text, "\n", " "), "\t", " ").split(" ")
+    for i in 0..words.len() {
+        let w = words[i]
+        let start = find_sub(w, "http://")
+        let start2 = find_sub(w, "https://")
+        let start3 = find_sub(w, "www.")
+        let at: i64 = -1i64
+        if start >= 0i64 { at = start }
+        if start2 >= 0i64 && (at < 0i64 || start2 < at) { at = start2 }
+        if start3 >= 0i64 && (at < 0i64 || start3 < at) { at = start3 }
+        if at < 0i64 { continue }
+        let link = w[at.to_u64()..w.len()].clone()
+        // strip trailing punctuation like the Rust regex cleanup
+        while !link.is_empty() {
+            if link.ends_with(")") || link.ends_with("]") || link.ends_with("}") || link.ends_with(">") {
+                link = link[0..link.len() - 1u64].clone()
+            } else {
+                break
+            }
+        }
+        // CJK trailing punctuation (multi-byte)
+        let cjk = ["。", "：", "！", "？", "、", "，"]
+        let stripped = true
+        while stripped && !link.is_empty() {
+            stripped = false
+            for j in 0..cjk.len() {
+                if link.ends_with(cjk[j]) {
+                    link = link[0..link.len() - cjk[j].len()].clone()
+                    stripped = true
+                }
+            }
+        }
+        if link.starts_with("www.") {
+            link = "https://$link"
+        }
+        if link.len() > 2048u64 { continue }
+        if !link.starts_with("http://") && !link.starts_with("https://") { continue }
+        if !out.contains(link) { out.push(link) }
+    }
+    out
+}
+
+pub fn parsehub_is_progress(text: str) -> bool {
+    let cleaned = replace_all(replace_all(text, "​", ""), "﻿", "")
+    let markers = ["解 析 中", "已有相同任务正在解析", "下 载 中", "上 传 中",
+        "解析中", "下载中", "上传中"]
+    for i in 0..markers.len() {
+        if cleaned.contains(markers[i]) { return true }
+    }
+    false
+}
+
+fn h_parsehub(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let help = "🔗 <b>parsehub - 链接解析（经 @ParseHubot）</b>\n\n• <code>.parsehub &lt;链接&gt;</code>\n• 回复含链接的消息 + <code>.parsehub</code>\n只处理第一个链接；同一时间只跑一个任务"
+    let links = extract_links(parsed.arg_text)
+    if links.is_empty() && msg.reply_id != 0u64 {
+        links = extract_links(msg.reply_text)
+    }
+    if links.is_empty() {
+        return s1_out(decision, help, move hooks)
+    }
+    if d.env.parsehub_busy {
+        return s1_out(decision,
+            "⏳ 已有解析任务进行中（已 ${d.env.parsehub_busy_secs} 秒），请稍后再试",
+            move hooks)
+    }
+    let link = links[0].clone()
+    // MTProto layer: resolve @ParseHubot, unblock+mute, baseline,
+    // send link, poll for finals (progress extends deadline), forward
+    // results drop-author, delete command message.
+    let sends: Vec<SendOp> = [
+        SendOp { kind: "send_to_bot", text: link.clone(), detail: "bot=@ParseHubot unblock mute baseline" },
+        SendOp { kind: "poll_forward", chat_id: msg.chat_id, detail: "deadline=600s hard_cap=1800s progress_extend=120s" },
+        SendOp { kind: "delete", chat_id: msg.chat_id, detail: "id=${msg.id}" },
+    ]
+    s1_out_sends(decision, "🔗 解析中…", sends, move hooks)
+}
+
+// --- listusernames ---
+
+fn h_listusernames(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    // MTProto layer: channels.GetAdminedPublicChannels; env.admined
+    // carries the resolved list.
+    let channels: Vec<str> = []
+    let groups: Vec<str> = []
+    for i in 0..d.env.admined.len() {
+        let c = d.env.admined[i]
+        let uname = if c.username.is_empty() { "无用户名" } else { "@${esc_html(c.username)}" }
+        let line = "• ${esc_html(c.title)} $uname <code>${c.id}</code>"
+        if c.broadcast { channels.push(line) } else { groups.push(line) }
+    }
+    if channels.is_empty() && groups.is_empty() {
+        return s1_out(decision, "📋 没有管理中的公开频道/群组", move hooks)
+    }
+    let out = "📋 <b>我管理的公开频道/群组</b>\n"
+    if !channels.is_empty() {
+        out.push("\n📢 <b>频道（${channels.len()}）</b>\n${std.text.join(channels, "\n")}\n")
+    }
+    if !groups.is_empty() {
+        out.push("\n👥 <b>群组（${groups.len()}）</b>\n${std.text.join(groups, "\n")}\n")
+    }
+    out.push("\n共 ${channels.len() + groups.len()} 个（频道 ${channels.len()} / 群组 ${groups.len()}）")
+    s1_out(decision, out, move hooks)
+}
+
+// --- sendLog ---
+
+fn h_sendlog(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    if !parsed.args.is_empty() {
+        let sub = parsed.args[0]
+        if sub == "set" {
+            if parsed.args.len() < 2u64 {
+                return s1_out(decision, "用法: sendlog set <对话ID|@用户名|me>", move hooks)
+            }
+            let target = parsed.args[1].clone()
+            // MTProto layer resolves the target before saving; the
+            // simulated resolver accepts me/@name/numeric id.
+            let resolvable = target == "me" || target.starts_with("@")
+                || parse_i64(target) is .Some(_)
+            if !resolvable {
+                return s1_out(decision, "❌ 无法解析该目标，未保存", move hooks)
+            }
+            d.env.sendlog_target = target
+            let outcome = s1_out(decision, "✅ 日志发送目标已更新", move hooks)
+            outcome.action = "store:assets/sendlog/sendlog.json"
+            return outcome
+        }
+        if sub == "clean" {
+            let removed = d.env.log_files.len()
+            d.env.log_files = []
+            if removed == 0u64 {
+                return s1_out(decision, "没有找到可清理的日志文件", move hooks)
+            }
+            return s1_out(decision, "✅ 已清理 $removed 个日志文件", move hooks)
+        }
+        return s1_out(decision,
+            "未知子命令: $sub\n用法: sendlog / sendlog set <目标> / sendlog clean",
+            move hooks)
+    }
+    if d.env.log_files.is_empty() {
+        return s1_out(decision, "没有找到日志文件（logs/musegram.log 等）", move hooks)
+    }
+    let sends: Vec<SendOp> = []
+    for i in 0..d.env.log_files.len() {
+        sends.push(SendOp {
+            kind: "doc",
+            text: "📋 日志 ${d.env.log_files[i]}",
+            detail: "target=${d.env.sendlog_target} file=${d.env.log_files[i]}",
+        })
+    }
+    s1_out_sends(decision, "✅ 日志已发送", sends, move hooks)
+}
+
+// --- eat / eatgif ---
+
+fn eat_list(config_json: str) -> str {
+    let v = jparse(config_json)
+    let resources = jget(v, "resources")
+    let obj = obj_from_value(resources)
+    if obj is .None { return "" }
+    let o = obj ?? obj_empty()
+    let keys = o.order.clone()
+    sort_strs(mut keys)
+    let lines: Vec<str> = []
+    for i in 0..keys.len() {
+        let entry = jget(resources, keys[i])
+        lines.push("${keys[i]} - ${jstr(entry, "name")}")
+    }
+    std.text.join(lines, "\n")
+}
+
+pub fn sort_strs(mut v: Vec<str>) {
+    for i in 0..v.len() {
+        for j in i + 1u64..v.len() {
+            if v[j] < v[i] {
+                let tmp = v[i].clone()
+                v[i] = v[j].clone()
+                v[j] = tmp
+            }
+        }
+    }
+}
+
+fn eat_load_config(mut d: Dispatcher, url: str) -> str {
+    // returns "" on success, else error text
+    let host = url_host(url)
+    if !url.starts_with("https://") || (host != "github.com" && host != "raw.githubusercontent.com") {
+        return "不允许的资源域名: $host"
+    }
+    let resp = env_http(mut d.env, HttpReq { url: url.clone() })
+    if !resp.error.is_empty() { return resp.error.clone() }
+    let v = jparse(resp.body)
+    if jget(v, "resources") is .Null {
+        return "配置文件格式错误，缺少resources 字段"
+    }
+    let parts = url.split("/")
+    if parts.len() < 8u64 || parts[5] != "refs" || parts[6] != "heads" {
+        return "URL格式不正确"
+    }
+    d.env.eat_config = resp.body.clone()
+    ""
+}
+
+pub fn url_host(url: str) -> str {
+    let rest = url.clone()
+    let pos = find_sub(url, "://")
+    if pos >= 0i64 { rest = url[pos.to_u64() + 3u64..url.len()].clone() }
+    let slash = find_sub(rest, "/")
+    if slash >= 0i64 { return rest[0..slash.to_u64()].clone() }
+    rest.clone()
+}
+
+fn h_eat(mut d: Dispatcher, command: str, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let is_eat2 = command == "eat2"
+    let default_url = "https://raw.githubusercontent.com/MusegramOrg/Musegram-Plugins/refs/heads/main/eat/config.json"
+    if msg.reply_id == 0u64 {
+        if !parsed.args.is_empty() && parsed.args[0] == "set" {
+            let url = if parsed.args.len() > 1u64 { parsed.args[1].clone() } else { default_url.clone() }
+            let err = eat_load_config(mut d, url)
+            if !err.is_empty() {
+                return s1_out(decision, "❌ $err", move hooks)
+            }
+            return s1_out(decision,
+                "✅ 已强制更新表情包配置\n当前表情包：\n${eat_list(d.env.eat_config)}",
+                move hooks)
+        }
+        if d.env.eat_config.is_empty() {
+            let err = eat_load_config(mut d, default_url)
+            if !err.is_empty() {
+                return s1_out(decision, "❌ $err", move hooks)
+            }
+        }
+        return s1_out(decision, "当前表情包：\n${eat_list(d.env.eat_config)}", move hooks)
+    }
+    if d.env.eat_config.is_empty() {
+        let err = eat_load_config(mut d, default_url)
+        if !err.is_empty() {
+            return s1_out(decision, "❌ $err", move hooks)
+        }
+    }
+    let v = jparse(d.env.eat_config)
+    let resources = jget(v, "resources")
+    let entry_name = ""
+    let entry = v_null()
+    if parsed.args.is_empty() {
+        // random entry; deterministic first in simulation
+        let obj = obj_from_value(resources)
+        if obj is .Some(o) {
+            if o.order.is_empty() {
+                return s1_out(decision, "❌ 表情包配置为空", move hooks)
+            }
+            entry_name = o.order[0].clone()
+            entry = jget(resources, entry_name)
+        }
+    } else {
+        entry_name = parsed.args[0].clone()
+        entry = jget(resources, entry_name)
+        if entry is .Null {
+            return s1_out(decision,
+                "找不到 $entry_name 该表情包，目前可用表情包如下:\n${eat_list(d.env.eat_config)}",
+                move hooks)
+        }
+    }
+    let name = jstr(entry, "name")
+    if is_eat2 && msg.reply_media.is_empty() {
+        return s1_out(decision, "请回复一条图片消息", move hooks)
+    }
+    if !is_eat2 && msg.reply_sender_id == 0i64 {
+        return s1_out(decision, "无法获取对方头像", move hooks)
+    }
+    // MTProto/ffmpeg layer: avatar (or reply image for eat2) +
+    // base/stamp assets from GitHub, composite, send webp sticker.
+    let mode = if is_eat2 { "reply_image" } else { "avatar" }
+    let sends: Vec<SendOp> = [
+        SendOp {
+            kind: "convert_sticker",
+            chat_id: msg.chat_id,
+            text: name.clone(),
+            detail: "eat entry=$entry_name mode=$mode url=${jstr(entry, "url")}",
+        },
+        SendOp { kind: "delete", chat_id: msg.chat_id, detail: "id=${msg.id}" },
+    ]
+    s1_out_sends(decision, "正在生成 $name 表情包···", sends, move hooks)
+}
+
+fn eatgif_list(config_json: str) -> str {
+    let v = jparse(config_json)
+    let obj = obj_from_value(v)
+    let items: Vec<str> = []
+    if obj is .Some(o) {
+        let keys = o.order.clone()
+        sort_strs(mut keys)
+        for i in 0..keys.len() {
+            let entry = jget(v, keys[i])
+            items.push("• ${keys[i]} - ${jstr(entry, "desc")}")
+        }
+    }
+    "🧩 可用表情列表\n使用：.eatgif <名称>（需回复Ta）\n\n${std.text.join(items, "\n")}"
+}
+
+fn h_eatgif(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let help = "🧩 头像动图表情\n\n用法：\n.eatgif [list|clear|名称]\n• 空 / list：查看表情列表\n• clear：清理缓存并刷新配置\n• 生成：回复目标消息并输入名称（用自己与对方头像融合）"
+    let base = "https://github.com/MusegramOrg/Musegram-Plugins/raw/refs/heads/main/eatgif/"
+    if d.env.eatgif_config.is_empty() {
+        let resp = env_http(mut d.env, HttpReq { url: "${base}config.json" })
+        if !resp.error.is_empty() {
+            return s1_out(decision, "❌ 失败：${resp.error}", move hooks)
+        }
+        d.env.eatgif_config = resp.body.clone()
+    }
+    let sub = if parsed.args.is_empty() { "" } else { lower_ascii(parsed.args[0]) }
+    if sub.is_empty() || sub == "list" {
+        return s1_out(decision, eatgif_list(d.env.eatgif_config), move hooks)
+    }
+    if sub == "help" {
+        return s1_out(decision, help, move hooks)
+    }
+    if sub == "clear" {
+        let resp = env_http(mut d.env, HttpReq { url: "${base}config.json" })
+        if !resp.error.is_empty() {
+            return s1_out(decision, "❌ 失败：${resp.error}", move hooks)
+        }
+        d.env.eatgif_config = resp.body.clone()
+        let outcome = s1_out(decision, "🧹 已清理缓存并刷新配置", move hooks)
+        outcome.action = "clear:assets/eatgif"
+        return outcome
+    }
+    let v = jparse(d.env.eatgif_config)
+    let entry = jget(v, sub)
+    if entry is .Null {
+        return s1_out(decision, "❌ 未找到 $sub\n\n${eatgif_list(d.env.eatgif_config)}", move hooks)
+    }
+    if msg.reply_id == 0u64 {
+        return s1_out(decision,
+            "💡 请先回复一个用户的消息再执行\n\n使用：.eatgif list 查看表情列表", move hooks)
+    }
+    let desc = jstr(entry, "desc")
+    let sends: Vec<SendOp> = [
+        SendOp {
+            kind: "convert_sticker",
+            chat_id: msg.chat_id,
+            text: desc.clone(),
+            detail: "eatgif entry=$sub detail=${jstr(entry, "url")} base=$base",
+        },
+        SendOp { kind: "delete", chat_id: msg.chat_id, detail: "id=${msg.id}" },
+    ]
+    s1_out_sends(decision, "⏳ 正在生成 $desc...", sends, move hooks)
+}
+
+// --- gif ---
+
+fn h_gif(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let arg = lower_ascii(parsed.arg_text.trim())
+    let max_size = clamp_i64(d.env.gif_max_size_mb, 1i64, 50i64)
+    let max_dur = clamp_i64(d.env.gif_max_dur, 1i64, 60i64)
+    let max_w = clamp_i64(d.env.gif_max_w, 100i64, 1920i64)
+    let max_h = clamp_i64(d.env.gif_max_h, 100i64, 1920i64)
+    let quality = clamp_i64(d.env.gif_quality, 1i64, 31i64)
+    if arg == "help" || arg == "h" {
+        return s1_out(decision,
+            "🎭 GIF 转贴纸插件帮助\n\n基本用法：\n回复包含 GIF 或视频的消息，然后发送 .gif\n\n支持格式：\n• GIF 动图\n• MP4, AVI, MOV, WEBM 等视频格式\n\n限制条件：\n• 文件大小：≤ ${max_size}MB\n• 视频时长：≤ ${max_dur}秒\n• 分辨率：自动调整至 ${max_w}x${max_h} 以内\n\n其他命令：\n• .gif help - 显示此帮助\n• .gif clear - 清理临时文件\n\n注意事项：\n• 转换后的贴纸将以 WebM 格式发送\n• 过长或过大的视频会被自动裁剪和压缩\n• 建议使用时长较短的 GIF 或视频以获得最佳效果",
+            move hooks)
+    }
+    if arg == "clear" || arg == "c" {
+        let outcome = s1_out(decision, "✅ 已清理 0 个临时文件。", move hooks)
+        outcome.action = "clear:temp/gif"
+        return outcome
+    }
+    if msg.reply_id == 0u64 {
+        return s1_out(decision,
+            "❌ 请回复一个包含 GIF 或视频的消息后使用此命令。\n\n💡 请回复 GIF 或视频后再试。",
+            move hooks)
+    }
+    let mime = lower_ascii(msg.reply_media_mime)
+    let fname = lower_ascii(msg.reply_media_name)
+    let valid = mime == "image/gif"
+        || mime == "video/mp4" || mime == "video/avi" || mime == "video/mov"
+        || mime == "video/webm" || mime == "video/mkv" || mime == "video/flv"
+        || mime == "video/wmv" || mime == "video/3gp"
+        || fname.ends_with(".gif") || fname.ends_with(".mp4")
+        || fname.ends_with(".webm") || fname.ends_with(".mov")
+        || fname.ends_with(".avi")
+        || msg.reply_media == "gif" || msg.reply_media == "video"
+    if !valid {
+        return s1_out(decision,
+            "❌ 回复的消息不包含 GIF 或视频文件。\n\n支持的格式：GIF、MP4、AVI、MOV、WEBM 等视频格式。",
+            move hooks)
+    }
+    if msg.reply_media_size > max_size.to_u64() * 1024u64 * 1024u64 {
+        let mb = fmt_fixed(msg.reply_media_size.to_f64() / 1048576.0, 0u64)
+        return s1_out(decision,
+            "❌ 转换失败：文件过大 (${mb}MB)，最大支持 ${max_size}MB\n\n💡 请检查支持的格式和限制。",
+            move hooks)
+    }
+    let sends: Vec<SendOp> = [
+        SendOp {
+            kind: "convert_sticker",
+            chat_id: msg.chat_id,
+            detail: "ffmpeg -nostdin -i input -t $max_dur -vf scale=${max_w}:${max_h}:force_original_aspect_ratio=decrease -c:v libvpx-vp9 -crf $quality -b:v 0 -an -f webm -y sticker.webm",
+        },
+        SendOp { kind: "delete", chat_id: msg.chat_id, detail: "id=${msg.id}" },
+    ]
+    s1_out_sends(decision, "✅ 贴纸转换完成！", sends, move hooks)
+}
+
+// --- clear_sticker ---
+
+fn h_clear_sticker(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    if parsed.args.len() > 1u64 {
+        return s1_out(decision,
+            "❌ 参数过多，用法：<code>.clear_sticker [数量]</code>", move hooks)
+    }
+    let max: u64 = 2000u64
+    if !parsed.args.is_empty() {
+        let n = parse_u64(parsed.args[0])
+        if n is .None || (n ?? 0u64) == 0u64 {
+            return s1_out(decision, "❌ 数量须为正整数", move hooks)
+        }
+        max = n ?? 0u64
+        if max > 2000u64 { max = 2000u64 }
+    }
+    if msg.chat_kind == "private" {
+        return s1_out(decision, "❌ 请在群组/频道中使用该命令", move hooks)
+    }
+    // MTProto layer scans history in batches of 100 deleting sticker
+    // messages up to max; env.sticker_ids is the scanned set.
+    let deleted = if d.env.sticker_ids.len() < max { d.env.sticker_ids.len() } else { max }
+    if deleted == 0u64 {
+        return s1_out(decision, "ℹ️ 未找到贴纸消息。", move hooks)
+    }
+    let cap_note = if deleted >= max { "（已达上限）" } else { "" }
+    let ids: Vec<str> = []
+    for i in 0..deleted {
+        ids.push("${d.env.sticker_ids[i]}")
+    }
+    let sends: Vec<SendOp> = [
+        SendOp {
+            kind: "delete",
+            chat_id: msg.chat_id,
+            detail: "ids=${std.text.join(ids, ",")}",
+        },
+        SendOp { kind: "delete_later", chat_id: msg.chat_id, detail: "id=${msg.id} delay=3s" },
+    ]
+    s1_out_sends(decision, "✅ 已删除 $deleted 条贴纸消息$cap_note", sends, move hooks)
+}
+
+// --- audio_to_voice ---
+
+fn h_audio_to_voice(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let from_reply = msg.reply_id != 0u64 && msg.reply_media == "audio"
+    let from_self = msg.media == "audio"
+    if !from_reply && !from_self {
+        return s1_out(decision, "请回复一个音乐文件", move hooks)
+    }
+    if !env_has_tool(d.env, "ffmpeg") {
+        return s1_out(decision, "❌ 未找到 ffmpeg，请先安装 ffmpeg 后重试", move hooks)
+    }
+    let sends: Vec<SendOp> = [
+        SendOp {
+            kind: "voice",
+            chat_id: msg.chat_id,
+            detail: "ffmpeg -y -i input -vn -acodec libopus -b:a 64k -ar 48000 -ac 1 voice.ogg",
+        },
+        SendOp { kind: "delete", chat_id: msg.chat_id, detail: "id=${msg.id}" },
+    ]
+    s1_out_sends(decision, "⏳ 正在转换为语音消息…", sends, move hooks)
+}
+
+// --- pic_to_sticker ---
+
+fn h_pic_to_sticker(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let help = "🖼 <b>pic_to_sticker - 图片转贴纸</b>\n\n• 回复图片 + <code>.pts [emoji]</code>\n• 回复相册图片 + <code>.pts batch</code> - 批量（≤10）\n• <code>.pts config</code> - 查看配置\n• <code>.pts config emoji &lt;emoji&gt;|size &lt;256-512&gt;|quality &lt;1-100&gt;</code>\n• <code>.pts config bg transparent|white|black</code>\n• <code>.pts config auto on|off</code> · <code>format webp|png</code> · <code>compression &lt;0-9&gt;</code>\n依赖系统 ffmpeg 转换"
+    let arg = parsed.arg_text.trim().clone()
+    if arg == "help" || arg == "h" {
+        return s1_out(decision, help, move hooks)
+    }
+    if arg == "config" || arg.starts_with("config ") {
+        let rest = arg[6..arg.len()].trim().clone()
+        if rest.is_empty() {
+            let auto_show = if d.env.pts_auto { "开" } else { "关" }
+            return s1_out(decision,
+                "🖼 <b>pic_to_sticker 配置</b>\n默认 emoji：${d.env.pts_emoji}\n尺寸：${d.env.pts_size}\n质量：${d.env.pts_quality}\n格式：${d.env.pts_format}\n背景：${d.env.pts_bg}\n压缩等级：${d.env.pts_compression}\n自动删除命令：$auto_show",
+                move hooks)
+        }
+        let parts = rest.split(" ")
+        let key = parts[0].clone()
+        let value = if rest.len() > key.len() {
+            rest[key.len()..rest.len()].trim().clone()
+        } else { "" }
+        if key == "emoji" {
+            if value.is_empty() {
+                return s1_out(decision, "❌ 请给出 emoji", move hooks)
+            }
+            d.env.pts_emoji = value
+        } else if key == "size" {
+            let n = parse_i64(value)
+            if n is .None { return s1_out(decision, "❌ size 须为 256-512", move hooks) }
+            d.env.pts_size = clamp_i64(n ?? 0i64, 256i64, 512i64)
+        } else if key == "quality" {
+            let n = parse_i64(value)
+            if n is .None { return s1_out(decision, "❌ quality 须为 1-100", move hooks) }
+            d.env.pts_quality = clamp_i64(n ?? 0i64, 1i64, 100i64)
+        } else if key == "bg" || key == "background" {
+            if value != "transparent" && value != "white" && value != "black" {
+                return s1_out(decision, "❌ 背景须为 transparent/white/black", move hooks)
+            }
+            d.env.pts_bg = value
+        } else if key == "auto" {
+            if value == "on" { d.env.pts_auto = true }
+            else if value == "off" { d.env.pts_auto = false }
+            else { return s1_out(decision, "❌ auto 须为 on/off", move hooks) }
+        } else if key == "format" {
+            if value != "webp" && value != "png" {
+                return s1_out(decision, "❌ 格式须为 webp/png", move hooks)
+            }
+            d.env.pts_format = value
+        } else if key == "compression" || key == "compressionlevel" {
+            let n = parse_i64(value)
+            if n is .None { return s1_out(decision, "❌ compression 须为 0-9", move hooks) }
+            d.env.pts_compression = clamp_i64(n ?? 0i64, 0i64, 9i64)
+        } else {
+            return s1_out(decision, help, move hooks)
+        }
+        let outcome = s1_out(decision, "✅ 配置已更新", move hooks)
+        outcome.action = "store:assets/pic_to_sticker/config.json"
+        return outcome
+    }
+    if msg.reply_id == 0u64 {
+        return s1_out(decision, "❌ 请回复要转换的图片", move hooks)
+    }
+    if arg == "batch" {
+        let count = msg.reply_grouped_count
+        if count == 0u64 { count = 1u64 }
+        if count > 10u64 { count = 10u64 }
+        let sends: Vec<SendOp> = []
+        for _i in 0..count {
+            sends.push(SendOp {
+                kind: "convert_sticker",
+                chat_id: msg.chat_id,
+                text: d.env.pts_emoji.clone(),
+                detail: pts_ffmpeg_detail(d.env),
+            })
+        }
+        return s1_out_sends(decision,
+            "🖼 批量转换完成：成功 $count，失败 0", sends, move hooks)
+    }
+    if msg.reply_media != "photo" {
+        return s1_out(decision,
+            "❌ 只支持 Telegram 图片（photo），不支持文件形式的图片", move hooks)
+    }
+    if msg.reply_media_size > 20u64 * 1024u64 * 1024u64 {
+        return s1_out(decision, "❌ 图片超过 20MB", move hooks)
+    }
+    if !env_has_tool(d.env, "ffmpeg") {
+        return s1_out(decision, "❌ 服务器未安装 ffmpeg，无法转换", move hooks)
+    }
+    let emoji = if arg.is_empty() { d.env.pts_emoji.clone() } else { arg.clone() }
+    let sends: Vec<SendOp> = [SendOp {
+        kind: "convert_sticker",
+        chat_id: msg.chat_id,
+        text: emoji,
+        detail: pts_ffmpeg_detail(d.env),
+    }]
+    if d.env.pts_auto {
+        sends.push(SendOp { kind: "delete", chat_id: msg.chat_id, detail: "id=${msg.id}" })
+        return s1_out_sends(decision, "", sends, move hooks)
+    }
+    s1_out_sends(decision, "✅ 已转换为贴纸", sends, move hooks)
+}
+
+fn pts_ffmpeg_detail(env: PluginEnv) -> str {
+    let pad = "black@0"
+    if env.pts_bg == "white" { pad = "white" }
+    else if env.pts_bg == "black" { pad = "black" }
+    let size = clamp_i64(env.pts_size, 256i64, 512i64)
+    "ffmpeg -y -i input -vf scale=${size}:${size}:force_original_aspect_ratio=decrease,pad=${size}:${size}:(ow-iw)/2:(oh-ih)/2:color=$pad format=${env.pts_format} quality=${env.pts_quality} compression=${env.pts_compression}"
+}
+
+// --- sticker_to_pic ---
+
+fn h_sticker_to_pic(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let help = "<b>贴纸转图片</b>\n\n回复贴纸发送 <code>.sticker_to_pic</code>（别名 <code>.stp</code>）\n参数可组合：<code>png</code>、<code>transparent</code>（PNG 透明）、<code>doc</code>（文档发送）\n<code>.stp check</code> 检查 ImageMagick\n依赖系统命令 convert（ImageMagick），不自动装包"
+    let arg = lower_ascii(parsed.arg_text.trim())
+    if arg == "help" || arg == "h" {
+        return s1_out(decision, help, move hooks)
+    }
+    if arg == "check" {
+        if env_has_tool(d.env, "convert") {
+            let out = env_tool(mut d.env, "convert", "-version")
+            let first = ""
+            let lines = out.lines()
+            if !lines.is_empty() { first = lines[0].clone() }
+            return s1_out(decision,
+                "✅ ImageMagick 可用\n<code>${esc_html(first)}</code>", move hooks)
+        }
+        return s1_out(decision,
+            "❌ 未安装 ImageMagick（convert）\n请安装：<code>apt install imagemagick</code>",
+            move hooks)
+    }
+    let png = false
+    let transparent = false
+    let doc = false
+    for i in 0..parsed.args.len() {
+        let tok = lower_ascii(parsed.args[i])
+        if tok == "png" { png = true }
+        else if tok == "transparent" { transparent = true; png = true }
+        else if tok == "doc" { doc = true }
+        else {
+            return s1_out(decision, "❌ 未知参数：${esc_html(tok)}\n\n$help", move hooks)
+        }
+    }
+    if msg.reply_id == 0u64 {
+        return s1_out(decision, "❌ 请回复一张贴纸使用\n\n$help", move hooks)
+    }
+    if msg.reply_media != "sticker" {
+        return s1_out(decision, "❌ 回复的消息不是贴纸", move hooks)
+    }
+    if msg.reply_media_size > 10u64 * 1024u64 * 1024u64 {
+        return s1_out(decision, "❌ 贴纸过大（上限 10MB）", move hooks)
+    }
+    if !env_has_tool(d.env, "convert") {
+        return s1_out(decision,
+            "❌ 未安装 ImageMagick（convert）\n请安装：<code>apt install imagemagick</code>",
+            move hooks)
+    }
+    let fmt = if png { "png" } else { "jpg" }
+    let alpha = ""
+    if !(png && transparent) {
+        alpha = " -background white -alpha remove"
+        if !png { alpha.push(" -alpha off") }
+    }
+    let kind = if doc { "doc" } else { "photo" }
+    let sends: Vec<SendOp> = [
+        SendOp {
+            kind,
+            chat_id: msg.chat_id,
+            detail: "convert -limit memory 256MiB -limit map 512MiB sticker.webp$alpha pic.$fmt",
+        },
+        SendOp { kind: "delete", chat_id: msg.chat_id, detail: "id=${msg.id}" },
+    ]
+    s1_out_sends(decision, "⏳ 正在转换...", sends, move hooks)
+}
+
+// --- atadmins / atall ---
+
+pub fn mention_html(id: i64, name: str) -> str {
+    "<a href=\"tg://user?id=$id\">${esc_html(name)}</a>"
+}
+
+fn h_atadmins(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let help = "📣 <b>atadmins 召唤管理员</b>\n• <code>.atadmins [附言]</code> 在群内 @ 所有管理员\n仅限群组/超级群/频道使用。"
+    if !parsed.args.is_empty() && parsed.args[0] == "help" {
+        return s1_out(decision, help, move hooks)
+    }
+    if msg.chat_kind == "private" {
+        return s1_out(decision, "❌ 请在群组/频道中使用该命令", move hooks)
+    }
+    let header = if parsed.arg_text.trim().is_empty() {
+        trunc_chars(d.env.atadmins_default, 200u64)
+    } else {
+        trunc_chars(parsed.arg_text.trim(), 200u64)
+    }
+    let mentions: Vec<str> = []
+    let bot_count: u64 = 0u64
+    for i in 0..d.env.members.len() {
+        let m = d.env.members[i]
+        if !m.admin { continue }
+        if m.bot { bot_count = bot_count + 1u64; continue }
+        mentions.push(mention_html(m.id, m.name))
+    }
+    if mentions.is_empty() {
+        return s1_out(decision,
+            "ℹ️ 本群没有可召唤的管理员（Bot 管理员 $bot_count 个）", move hooks)
+    }
+    // chunk: max 25 mentions / 3500 chars (panel defaults)
+    let sends: Vec<SendOp> = []
+    let cur: Vec<str> = []
+    let cur_len: u64 = 0u64
+    for i in 0..mentions.len() {
+        let add = char_len(mentions[i]) + 2u64
+        if !cur.is_empty() && (cur.len() >= 25u64 || cur_len + add > 3500u64) {
+            sends.push(SendOp {
+                kind: "send",
+                chat_id: msg.chat_id,
+                text: "${esc_html(header)}：\n\n${std.text.join(cur, ", ")}",
+                detail: "html interval_ms=800",
+            })
+            cur = []
+            cur_len = 0u64
+        }
+        cur_len = cur_len + add
+        cur.push(mentions[i].clone())
+    }
+    if !cur.is_empty() {
+        sends.push(SendOp {
+            kind: "send",
+            chat_id: msg.chat_id,
+            text: "${esc_html(header)}：\n\n${std.text.join(cur, ", ")}",
+            detail: "html interval_ms=800",
+        })
+    }
+    sends.push(SendOp { kind: "delete", chat_id: msg.chat_id, detail: "id=${msg.id}" })
+    s1_out_sends(decision, "", sends, move hooks)
+}
+
+fn h_atall(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let help = "📣 <b>atall @所有人</b>\n• <code>.atall</code> @ 本群所有成员\n\n⚠️ <b>极高封号风险</b>：频繁 @所有人极易被举报封号，请谨慎使用。"
+    let args = parsed.arg_text.trim()
+    if args == "help" {
+        return s1_out(decision, help, move hooks)
+    }
+    if !args.is_empty() {
+        return s1_out(decision, "❌ 该命令不接受参数", move hooks)
+    }
+    if msg.chat_kind == "private" {
+        return s1_out(decision, "❌ 请在群组/频道中使用该命令", move hooks)
+    }
+    let header = trunc_chars(d.env.atall_header, 100u64)
+    let mentions: Vec<str> = []
+    for i in 0..d.env.members.len() {
+        let m = d.env.members[i]
+        if d.env.atall_skip_bots && m.bot { continue }
+        if !m.username.is_empty() {
+            mentions.push("@${m.username}")
+        } else if !m.name.is_empty() {
+            mentions.push(mention_html(m.id, m.name))
+        }
+    }
+    if mentions.is_empty() {
+        return s1_out(decision, "ℹ️ 没有可 @ 的成员", move hooks)
+    }
+    // split at 4000 chars (panel default)
+    let chunks: Vec<str> = []
+    let cur = ""
+    for i in 0..mentions.len() {
+        let m = mentions[i]
+        if !cur.is_empty() && char_len(cur) + char_len(m) + 1u64 > 4000u64 {
+            chunks.push(cur.clone())
+            cur = ""
+        }
+        if !cur.is_empty() { cur.push(" ") }
+        cur.push(m)
+    }
+    if !cur.is_empty() { chunks.push(cur) }
+    let sends: Vec<SendOp> = []
+    for i in 0..chunks.len() {
+        sends.push(SendOp {
+            kind: "send",
+            chat_id: msg.chat_id,
+            text: "<b>${esc_html(header)}</b>\n${chunks[i]}",
+            detail: "html interval_ms=500",
+        })
+    }
+    sends.push(SendOp { kind: "delete", chat_id: msg.chat_id, detail: "id=${msg.id}" })
+    s1_out_sends(decision, "", sends, move hooks)
+}

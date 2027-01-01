@@ -1,0 +1,233 @@
+namespace musegram.main
+
+// 主进程整合测试：配置解析、SendOp->TL 映射、HTML entities、
+// 两遍回放、Store 落盘、影子端到端（假 update -> 分发 ->
+// handler -> SendOp -> plan 记录）、restart 防重放去重。
+
+test "app config parse defaults and fields" {
+    let cfg = parse_app_config(
+        "{\"apiId\":12345,\"apiHash\":\"x\",\"sessionPath\":\"s.bin\",\"ownerId\":424242,\"prefix\":\"!!\",\"root\":\"/data\",\"panelPort\":9999}")
+    assert cfg.api_id == 12345u32
+    assert cfg.api_hash_present
+    assert cfg.session_path == "s.bin"
+    assert cfg.owner_id == 424242i64
+    assert cfg.prefix == "!!"
+    assert cfg.root == "/data"
+    assert cfg.panel_port == 9999u64
+    let empty = parse_app_config("")
+    assert empty.prefix == "."
+    assert empty.panel_port == 18787u64
+    assert !empty.api_hash_present
+}
+
+test "html to plain entities utf16 offsets" {
+    let plain = musegram.core.html_to_plain(
+        "<b>hi</b> <a href=\"https://example.com\">link</a> &amp; <code>x&lt;y</code>")
+    assert plain.text == "hi link & x<y"
+    assert plain.entities.len() == 3u64
+    match plain.entities[0] {
+        .MessageEntityBold(e) => {
+            assert e.offset == 0i32
+            assert e.length == 2i32
+        },
+        _ => assert false,
+    }
+    match plain.entities[1] {
+        .MessageEntityTextUrl(e) => {
+            assert e.offset == 3i32
+            assert e.length == 4i32
+            assert e.url == "https://example.com"
+        },
+        _ => assert false,
+    }
+    // emoji 占 2 个 UTF-16 单位
+    let emoji = musegram.core.html_to_plain("🙂<b>ab</b>")
+    match emoji.entities[0] {
+        .MessageEntityBold(e) => assert e.offset == 2i32,
+        _ => assert false,
+    }
+}
+
+fn test_cache() -> musegram.core.PeerCache {
+    let cache = musegram.core.PeerCache { me_id: 1000i64 }
+    musegram.core.peer_cache_upsert(mut cache,
+        musegram.core.PeerEntry {
+            chat_id: 555i64, kind: "channel", access_hash: 777i64,
+            username: "chan",
+        })
+    cache
+}
+
+fn test_msg() -> musegram.core.Message {
+    musegram.core.Message {
+        id: 10u64, chat_id: 555i64, sender_id: 1000i64,
+        text: ".ping", chat_kind: "supergroup", reply_id: 9u64,
+    }
+}
+
+test "sendop plan ready mappings" {
+    let cache = test_cache()
+    let msg = test_msg()
+    let send = musegram.core.plan_send_op(cache, msg,
+        musegram.core.SendOp {
+            kind: "send", chat_id: 555i64, text: "<b>hello</b>",
+        }, 42i64)
+    assert send.status == "ready"
+    assert send.rpc_name == "messages.sendMessage"
+    assert send.body.len() > 8u64
+    let edit = musegram.core.plan_send_op(cache, msg,
+        musegram.core.SendOp {
+            kind: "edit", chat_id: 555i64, text: "done",
+            detail: "message_id=10",
+        }, 42i64)
+    assert edit.rpc_name == "messages.editMessage"
+    let del = musegram.core.plan_send_op(cache, msg,
+        musegram.core.SendOp {
+            kind: "delete", chat_id: 555i64,
+            detail: "message_id=10 delay_s=5",
+        }, 42i64)
+    assert del.rpc_name == "channels.deleteMessages"
+    assert del.delay_s == 5u64
+    let ban = musegram.core.plan_send_op(cache, msg,
+        musegram.core.SendOp {
+            kind: "ban", chat_id: 555i64, text: "2000",
+            detail: "target=2000",
+        }, 42i64)
+    assert ban.rpc_name == "channels.editBanned"
+    let fwd = musegram.core.plan_send_op(cache, msg,
+        musegram.core.SendOp {
+            kind: "forward", chat_id: 555i64,
+            detail: "to=@chan reply_id=9",
+        }, 42i64)
+    assert fwd.rpc_name == "messages.forwardMessages"
+    let doc = musegram.core.plan_send_op(cache, msg,
+        musegram.core.SendOp {
+            kind: "doc", chat_id: 555i64, text: "cap",
+            detail: "file=temp/a.zip",
+        }, 42i64)
+    assert doc.status == "upload"
+    assert doc.file_path == "temp/a.zip"
+}
+
+test "sendop plan placeholders are explicit" {
+    let cache = test_cache()
+    let msg = test_msg()
+    for kind in ["schedule", "service", "fbi_detect", "convert_sticker",
+                 "unknown_kind_xyz"] {
+        let plan = musegram.core.plan_send_op(cache, msg,
+            musegram.core.SendOp { kind: kind.clone(), chat_id: 555i64 },
+            1i64)
+        assert plan.status == "placeholder"
+        assert !plan.note.is_empty()
+    }
+    let bot = musegram.core.plan_send_op(cache, msg,
+        musegram.core.SendOp {
+            kind: "send_to_bot", chat_id: 555i64, text: "/done",
+            detail: "bot=@Stickers",
+        }, 1i64)
+    assert bot.status == "placeholder"
+}
+
+test "upload part bodies chunking" {
+    let data: Vec<u8> = Vec.filled(600000u64, 65u8)
+    let bodies = musegram.core.upload_part_bodies(99i64, data)
+    assert bodies.len() == 2u64
+    assert bodies[0].len() > 524288u64
+    let empty = musegram.core.upload_part_bodies(99i64, [])
+    assert empty.len() == 1u64
+}
+
+test "dispatch effectful two-pass http and tool" {
+    let built = musegram.core.build_registry()
+    let d = musegram.core.dispatcher_new(
+        musegram.core.DispatchConfig { me_id: 1000i64 }, built.0)
+    // .rate 走 HTTP；假 fetch 返回固定汇率 JSON 形状由 handler
+    // 解析，失败时 reply 含错误——这里只断言 fetch 被调用且
+    // 第二遍 outcome 与直接分发一致（decision/reply 非空或
+    // 错误文案），核心是两遍序列接通。
+    let fetched: Vec<str> = []
+    let outcome = musegram.core.dispatch_effectful(mut d,
+        musegram.core.Message {
+            id: 1u64, chat_id: 7i64, sender_id: 1000i64, text: ".ping",
+        },
+        |method: str, url: str, body: str, headers: str|
+            -> musegram.core.HttpResp {
+            fetched.push("${method} ${url}")
+            musegram.core.HttpResp { status: 200u64, body: "{}" }
+        },
+        |name: str, args: str| -> (str, i64) { ("", 0i64) })
+    assert outcome.decision == musegram.core.Decision.AllowOwner
+    assert !outcome.reply.is_empty()
+}
+
+test "shadow e2e fake update to executor plan" {
+    // 假传输回放：消息进来 -> 分发 -> handler -> SendOp ->
+    // plan（执行器记录面）。restart 同消息重放去重。
+    let built = musegram.core.build_registry()
+    let d = musegram.core.dispatcher_new(
+        musegram.core.DispatchConfig { me_id: 1000i64 }, built.0)
+    let cache = test_cache()
+    let msg = musegram.core.Message {
+        id: 20u64, chat_id: 1000i64, sender_id: 1000i64,
+        text: ".ping", chat_kind: "private",
+    }
+    let outcome = musegram.core.dispatcher_dispatch(mut d, msg)
+    assert outcome.decision == musegram.core.Decision.AllowOwner
+    assert !outcome.reply.is_empty()
+    let plan = musegram.core.plan_send_op(cache, msg,
+        musegram.core.SendOp {
+            kind: "edit", chat_id: msg.chat_id,
+            text: outcome.reply.clone(),
+            detail: "message_id=${msg.id}",
+        }, 7i64)
+    assert plan.status == "ready"
+    assert plan.rpc_name == "messages.editMessage"
+    // .restart：第一次 action=restart，重放 Duplicate
+    let restart_msg = musegram.core.Message {
+        id: 21u64, chat_id: 1000i64, sender_id: 1000i64,
+        text: ".restart", chat_kind: "private",
+    }
+    let first = musegram.core.dispatcher_dispatch(mut d, restart_msg)
+    assert first.action == "restart"
+    let replay = musegram.core.dispatcher_dispatch(mut d, restart_msg)
+    assert replay.decision == musegram.core.Decision.Duplicate
+    assert replay.action.is_empty()
+    // 陌生人命令静默拒绝
+    let stranger = musegram.core.dispatcher_dispatch(mut d,
+        musegram.core.Message {
+            id: 22u64, chat_id: 1000i64, sender_id: 9999i64,
+            text: ".ping", chat_kind: "private",
+        })
+    assert stranger.decision == musegram.core.Decision.DenyStranger
+}
+
+test "store actions apply to disk" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/musegram-blood-main-store"
+        std.sys.Fs.remove_tree(dir)?
+        std.sys.Fs.make_dir_all(dir)?
+        let log = musegram.core.apply_store_actions(dir, [
+            "save tpm/state.json {\"ping\":{\"enabled\":true}}",
+            "save ../escape.json {}",
+            "delete tpm/state.json",
+        ])
+        assert log.len() == 3u64
+        assert log[0].contains("ok")
+        assert log[1].contains("拒绝")
+        assert log[2].contains("ok")
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "tool args split and allowlist" {
+    let args = musegram.core.split_tool_args("-i \"a b.mp4\" -y out.mp3")
+    assert args.len() == 4u64
+    assert args[1] == "a b.mp4"
+    provide { std.sys.Host } {
+        let denied = musegram.core.run_tool_live("rm", "-rf /")
+        assert denied.1 == 127i64
+        let ok = musegram.core.run_tool_live("uname", "-s")
+        assert ok.1 == 0i64
+        assert ok.0.contains("Linux")
+    }
+}

@@ -1,0 +1,300 @@
+namespace musegram.core
+
+// Plugin registry. All 86 plugins are compiled in (25 builtin + 61
+// official); there is no runtime code loading. A PluginDef is the
+// interface contract: identity, flat commands (each command at most one
+// alias), classification, help text, and lifecycle interest
+// (on_command via handler id, on_message, on_start). Blood traits are
+// pure-only, so effectful handlers dispatch by handler id instead of a
+// trait object; an empty handler id means the slot is registered but
+// not yet transcribed.
+//
+// State is three-valued: enabled / disabled / uninstalled. No record
+// means enabled, except auto-side-effect plugins which start disabled.
+// Core plugins are always enabled and cannot be disabled/uninstalled;
+// builtin plugins cannot be uninstalled.
+
+@derive(Copy, Eq, Show)
+pub enum Origin {
+    Builtin,
+    Official,
+}
+
+@derive(Copy, Eq, Show)
+pub enum PluginState {
+    Enabled,
+    Disabled,
+    Uninstalled,
+}
+
+pub struct CommandDef {
+    name: str
+    alias: str = ""
+    desc: str = ""
+}
+
+pub struct PluginDef {
+    name: str
+    desc: str = ""
+    origin: Origin = Origin.Official
+    core: bool = false
+    auto_side_effect: bool = false
+    commands: Vec<CommandDef> = []
+    help: str = ""
+    handler: str = ""
+    on_message: bool = false
+    on_start: bool = false
+}
+
+pub struct Registry {
+    plugins: Vec<PluginDef> = []
+    states: Map<str, PluginState> = Map.new<str, PluginState>()
+}
+
+pub fn registry_new() -> Registry {
+    Registry {}
+}
+
+pub fn state_name(st: PluginState) -> str {
+    match st {
+        .Enabled => "enabled",
+        .Disabled => "disabled",
+        .Uninstalled => "uninstalled",
+    }
+}
+
+pub fn state_from_name(s: str) -> Option<PluginState> {
+    if s == "enabled" { return .Some(PluginState.Enabled) }
+    if s == "disabled" { return .Some(PluginState.Disabled) }
+    if s == "uninstalled" { return .Some(PluginState.Uninstalled) }
+    .None
+}
+
+// Plugins deleted by the owner (58) plus quote. Registering any of
+// these is rejected outright so they can never creep back in.
+pub fn deleted_plugin_names() -> Vec<str> {
+    [
+        "ai", "aitc", "uai", "sum", "codex_image", "banana", "deepwiki",
+        "checkapi", "bgp", "biko", "bizhi", "botmzt", "bs", "calc",
+        "cosplay", "crazy4", "cy", "dbdj", "duckduckgo", "epic",
+        "fadian", "bulk_delete", "im",
+        "hitokoto", "httpcat", "ip", "isalive", "javdb", "jupai", "kkp",
+        "komari", "lu_bs", "moyu", "news", "nezha", "nodeseek", "ntp",
+        "pangu", "portball", "premium", "restore_pin", "rev", "save",
+        "say", "search", "service", "subinfo", "t", "teletype",
+        "tmp_admin", "tts", "whois", "xmsl", "yinglish", "yt-dlp",
+        "yvlu", "zhijiao", "zpr",
+        "quote",
+    ]
+}
+
+pub fn is_deleted_plugin(name: str) -> bool {
+    let names = deleted_plugin_names()
+    for i in 0..names.len() {
+        if names[i] == name { return true }
+    }
+    false
+}
+
+fn token_taken(r: Registry, token: str) -> bool {
+    for i in 0..r.plugins.len() {
+        for j in 0..r.plugins[i].commands.len() {
+            if r.plugins[i].commands[j].name == token { return true }
+            if r.plugins[i].commands[j].alias == token && !token.is_empty() { return true }
+        }
+    }
+    false
+}
+
+// Register one plugin. Returns "" on success, else the rejection reason.
+pub fn registry_register(mut r: Registry, def: PluginDef) -> str {
+    if def.name.is_empty() { return "empty plugin name" }
+    if is_deleted_plugin(def.name) {
+        return "deleted plugin must not be restored: ${def.name}"
+    }
+    for i in 0..r.plugins.len() {
+        if r.plugins[i].name == def.name {
+            return "duplicate plugin: ${def.name}"
+        }
+    }
+    if def.commands.is_empty() {
+        return "plugin has no commands: ${def.name}"
+    }
+    for j in 0..def.commands.len() {
+        let cmd = def.commands[j]
+        if cmd.name.is_empty() { return "empty command in ${def.name}" }
+        if cmd.alias == cmd.name {
+            return "alias equals command: ${cmd.name}"
+        }
+        if cmd.name == "restart" && !cmd.alias.is_empty() {
+            return "restart must not have an alias"
+        }
+        if token_taken(r, cmd.name) {
+            return "duplicate command: ${cmd.name}"
+        }
+        if !cmd.alias.is_empty() && token_taken(r, cmd.alias) {
+            return "duplicate alias: ${cmd.alias}"
+        }
+        for k in 0..j {
+            if def.commands[k].name == cmd.name {
+                return "duplicate command: ${cmd.name}"
+            }
+            if !cmd.alias.is_empty() && def.commands[k].alias == cmd.alias {
+                return "duplicate alias: ${cmd.alias}"
+            }
+            if def.commands[k].name == cmd.alias && !cmd.alias.is_empty() {
+                return "alias collides with command: ${cmd.alias}"
+            }
+            if def.commands[k].alias == cmd.name && !def.commands[k].alias.is_empty() {
+                return "command collides with alias: ${cmd.name}"
+            }
+        }
+    }
+    r.plugins.push(def.clone())
+    ""
+}
+
+pub fn registry_find(r: Registry, name: str) -> Option<u64> {
+    for i in 0..r.plugins.len() {
+        if r.plugins[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+// Resolve a command token (name or its single alias) to
+// (plugin index, canonical command name).
+pub fn registry_resolve(r: Registry, token: str) -> Option<(u64, str)> {
+    for i in 0..r.plugins.len() {
+        for j in 0..r.plugins[i].commands.len() {
+            if r.plugins[i].commands[j].name == token {
+                return .Some((i, token.clone()))
+            }
+            if !r.plugins[i].commands[j].alias.is_empty() && r.plugins[i].commands[j].alias == token {
+                return .Some((i, r.plugins[i].commands[j].name.clone()))
+            }
+        }
+    }
+    .None
+}
+
+pub fn registry_state(r: Registry, def: PluginDef) -> PluginState {
+    if def.core { return PluginState.Enabled }
+    let recorded = r.states.lookup(def.name)
+    if recorded is .Some(st) { return st }
+    if def.auto_side_effect { return PluginState.Disabled }
+    PluginState.Enabled
+}
+
+pub fn registry_state_of(r: Registry, name: str) -> Option<PluginState> {
+    let idx = registry_find(r, name)
+    if idx is .Some(i) {
+        return .Some(registry_state(r, r.plugins[i]))
+    }
+    .None
+}
+
+// Returns "" on success, else the rejection reason.
+pub fn registry_set_state(mut r: Registry, name: str, st: PluginState) -> str {
+    let idx = registry_find(r, name)
+    if idx is .None { return "unknown plugin: $name" }
+    let i = idx ?? 0u64
+    let def = r.plugins[i]
+    if def.core && st != PluginState.Enabled {
+        return "core plugin is always enabled: $name"
+    }
+    if def.origin == Origin.Builtin && st == PluginState.Uninstalled {
+        return "builtin plugin cannot be uninstalled: $name"
+    }
+    r.states.insert(name.clone(), st)
+    ""
+}
+
+pub fn registry_counts(r: Registry) -> (u64, u64, u64) {
+    let builtin: u64 = 0u64
+    let official: u64 = 0u64
+    let commands: u64 = 0u64
+    for i in 0..r.plugins.len() {
+        if r.plugins[i].origin == Origin.Builtin {
+            builtin = builtin + 1u64
+        } else {
+            official = official + 1u64
+        }
+        commands = commands + r.plugins[i].commands.len()
+    }
+    (builtin, official, commands)
+}
+
+// --- state persistence, compatible with the production tpm file shape:
+// top level maps plugin name -> object; production objects carry
+// desc/url/_updatedAt, so state is merged into the inner object and
+// unknown inner fields are preserved. Legacy inner shapes
+// {"enabled": bool} and {"installed": bool} are also understood.
+
+pub fn registry_states_from_obj(mut r: Registry, o: Obj) {
+    for i in 0..o.order.len() {
+        let name = o.order[i]
+        let v = obj_get(o, name)
+        if v is .Some(x) {
+            let inner = obj_from_value(x)
+            if inner is .Some(io) {
+                let named = state_from_name(obj_get_str(io, "state", ""))
+                if named is .Some(st) {
+                    r.states.insert(name.clone(), st)
+                } else if obj_has(io, "installed") && !obj_get_bool(io, "installed", true) {
+                    r.states.insert(name.clone(), PluginState.Uninstalled)
+                } else if obj_has(io, "enabled") {
+                    if obj_get_bool(io, "enabled", true) {
+                        r.states.insert(name.clone(), PluginState.Enabled)
+                    } else {
+                        r.states.insert(name.clone(), PluginState.Disabled)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Merge current states into an existing tpm-shaped object in place.
+pub fn registry_states_into_obj(r: Registry, mut o: Obj) {
+    for i in 0..r.plugins.len() {
+        let def = r.plugins[i]
+        let inner = obj_empty()
+        let existing = obj_get(o, def.name)
+        if existing is .Some(x) {
+            let parsed = obj_from_value(x)
+            if parsed is .Some(io) {
+                obj_merge_into(mut inner, io)
+            }
+        }
+        obj_set(mut inner, "state", v_str(state_name(registry_state(r, def))))
+        obj_set(mut o, def.name, obj_to_value(inner))
+    }
+}
+
+// builtin/config.json shape: {"disabled": [...], "enabled": [...]}.
+pub fn registry_states_from_builtin_config(mut r: Registry, o: Obj) {
+    let disabled = obj_get(o, "disabled")
+    if disabled is .Some(x) {
+        for i in 0..x.len() {
+            let item: Option<std.json.Value> = try x.at(i)
+            if item is .Some(v) {
+                let s = v.as_str()
+                if s is .Some(name) {
+                    r.states.insert(name.clone(), PluginState.Disabled)
+                }
+            }
+        }
+    }
+    let enabled = obj_get(o, "enabled")
+    if enabled is .Some(x) {
+        for i in 0..x.len() {
+            let item: Option<std.json.Value> = try x.at(i)
+            if item is .Some(v) {
+                let s = v.as_str()
+                if s is .Some(name) {
+                    r.states.insert(name.clone(), PluginState.Enabled)
+                }
+            }
+        }
+    }
+}

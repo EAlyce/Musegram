@@ -1,0 +1,308 @@
+namespace panel
+
+// Panel 鉴权纯逻辑：Telegram initData 验签、两段 HMAC session、
+// mg1 app 配对串（AES-256-GCM）。与现行 Rust panel.rs 逐字兼容：
+// - initData: secret = HMAC_SHA256("WebAppData", bot_token)，
+//   hash = hex(HMAC_SHA256(secret, data_check_string))，
+//   dcs 为除 hash 外 key=value 按 key 排序以 \n 连接，auth_date 年龄 -60..86400s。
+// - session: b64url({"uid","u","n","exp"}) + "." + b64url(HMAC_SHA256(sessionSecret, payload_b64))
+// - mg1: "mg1." + b64url(iv12) + "." + b64url(AES-256-GCM(key=SHA256("musegram-app-pairing-v1"),
+//   plain={"v":1,"u":publicBaseUrl,"s":secret}))，密文含 16B tag。
+// 密码学用 std.crypto 原生实现（hmac_sha256 / sha256 / aes_gcm_seal / aes_gcm_open），
+// 不走 OpenSSL FFI shim：零 FFI、与 mtproto-poc 的 shim 路线解耦。
+// 注意 Blood 官方标注 std.crypto 为 unaudited，上线前需复核（见 README）。
+
+pub struct InitUser {
+    uid: i64,
+    username: str,
+    first_name: str,
+    auth_date: i64,
+}
+
+pub struct Session {
+    uid: i64,
+    username: str,
+    first_name: str,
+    exp: i64,
+}
+
+priv fn arr32_vec(a: [u8; 32]) -> Vec<u8> {
+    let v: Vec<u8> = Vec.new()
+    for i in 0..32u64 { v.push(a[i]) }
+    v
+}
+
+pub fn b64u_encode(d: [u8]) -> str {
+    std.enc.base64_str(d, std.enc.Base64.UrlNoPad)
+}
+
+pub fn b64u_decode(s: str) -> Option<Vec<u8>> {
+    let t = s.trim()
+    let end = t.len()
+    while end > 0u64 && t.byte(end - 1u64) == 61u8 { end = end - 1u64 }
+    let clean = t[0u64..end]
+    let r: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(clean), std.enc.Base64.UrlNoPad)
+    r
+}
+
+pub fn hex_encode(d: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for i in 0..d.len() {
+        let v = d[i].to_u64()
+        out.push(digits[(v / 16u64)..(v / 16u64 + 1u64)])
+        out.push(digits[(v % 16u64)..(v % 16u64 + 1u64)])
+    }
+    out
+}
+
+pub fn ct_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let diff: u8 = 0u8
+    for i in 0..a.len() { diff = diff | (a[i] ^ b[i]) }
+    diff == 0u8
+}
+
+pub fn lower_ascii(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 65u8 && c <= 90u8 { out.push_byte(c + 32u8) } else { out.push_byte(c) }
+    }
+    let r: Option<str> = try out.to_str()
+    r ?? s
+}
+
+pub fn hmac256(key: [u8], msg: [u8]) -> Vec<u8> {
+    arr32_vec(std.crypto.hmac_sha256(key, msg))
+}
+
+pub fn sha256_of(d: [u8]) -> Vec<u8> {
+    arr32_vec(std.crypto.sha256(d))
+}
+
+pub fn url_decode(s: str) -> str {
+    let out = ""
+    std.enc.push_percent_decode_lossy(mut out, s)
+    out
+}
+
+pub fn json_escape(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 34u8 { out.push_str("\\\"") }
+        else if c == 92u8 { out.push_str("\\\\") }
+        else if c == 10u8 { out.push_str("\\n") }
+        else if c == 13u8 { out.push_str("\\r") }
+        else if c == 9u8 { out.push_str("\\t") }
+        else if c < 32u8 {
+            out.push_str("\\u00")
+            out.push_str(hex_encode([c]))
+        } else {
+            out.push_byte(c)
+        }
+    }
+    let r: Option<str> = try out.to_str()
+    r ?? ""
+}
+
+priv fn json_str_field(body: [u8], key: str) -> Option<str> {
+    let cur = std.json.Cursor.new(body)
+    let r: Option<Option<str>> = try cur.opt_str(key)
+    match r {
+        .Some(v) => v,
+        .None => .None,
+    }
+}
+
+priv fn json_i64_field(body: [u8], key: str) -> Option<i64> {
+    let cur = std.json.Cursor.new(body)
+    let r: Option<Option<i64>> = try cur.opt_i64(key)
+    match r {
+        .Some(v) => v,
+        .None => .None,
+    }
+}
+
+// 校验 initData 并解析 user。失败一律 .None（调用方统一 401，不区分原因）。
+pub fn verify_init_data(bot_token: str, init_data: str, now_sec: i64) -> Option<InitUser> {
+    if bot_token.is_empty() || init_data.is_empty() { return .None }
+    let keys: Vec<str> = Vec.new()
+    let vals: Vec<str> = Vec.new()
+    for part in init_data.split("&") {
+        if part.is_empty() { continue }
+        let eq: Option<u64> = try part.find("=")
+        let k = ""
+        let v = ""
+        match eq {
+            .Some(at) => { k = url_decode(part[0u64..at]); v = url_decode(part[(at + 1u64)..part.len()]) },
+            .None => { k = url_decode(part); v = "" },
+        }
+        keys.push(k)
+        vals.push(v)
+    }
+    for probe in ["hash", "auth_date", "user"] {
+        let count: u64 = 0u64
+        for k in keys { if k == probe { count = count + 1u64 } }
+        if count > 1u64 { return .None }
+    }
+    let hash = ""
+    let auth_date_s = ""
+    let user_s = ""
+    for i in 0..keys.len() {
+        if keys[i] == "hash" { hash = vals[i] }
+        if keys[i] == "auth_date" { auth_date_s = vals[i] }
+        if keys[i] == "user" { user_s = vals[i] }
+    }
+    if hash.is_empty() || user_s.is_empty() { return .None }
+    // data_check_string: 除 hash 外按 key 排序（插入排序，字段数个位数）
+    let order: Vec<u64> = Vec.new()
+    for i in 0..keys.len() {
+        if keys[i] == "hash" { continue }
+        let pos = order.len()
+        while pos > 0u64 && keys[order[pos - 1u64]] > keys[i] { pos = pos - 1u64 }
+        order.push(i)
+        let j = order.len() - 1u64
+        while j > pos {
+            order[j] = order[j - 1u64]
+            j = j - 1u64
+        }
+        order[pos] = i
+    }
+    let dcs = ""
+    for n in 0..order.len() {
+        if n > 0u64 { dcs.push("\n") }
+        dcs.push(keys[order[n]])
+        dcs.push("=")
+        dcs.push(vals[order[n]])
+    }
+    let secret = hmac256(std.bytes.of_str("WebAppData"), std.bytes.of_str(bot_token))
+    let calc = hex_encode(hmac256(secret, std.bytes.of_str(dcs)))
+    if !ct_eq(std.bytes.of_str(calc), std.bytes.of_str(lower_ascii(hash))) { return .None }
+    let parsed_date: Option<i64> = try std.num.parse_i64(auth_date_s)
+    let auth_date: i64 = parsed_date ?? 0i64
+    let age = now_sec - auth_date
+    if age < -60i64 || age > 86400i64 { return .None }
+    let user_bytes = std.bytes.of_str(user_s)
+    let uid = json_i64_field(user_bytes, "id") ?? 0i64
+    if uid == 0i64 { return .None }
+    .Some(InitUser {
+        uid,
+        username: json_str_field(user_bytes, "username") ?? "",
+        first_name: json_str_field(user_bytes, "first_name") ?? "",
+        auth_date,
+    })
+}
+
+pub fn issue_session(secret: str, uid: i64, username: str, first_name: str, exp_ms: i64) -> str {
+    let payload = "{\"uid\":"
+    std.text.push_i64(mut payload, uid)
+    payload.push(",\"u\":\"")
+    payload.push(json_escape(username))
+    payload.push("\",\"n\":\"")
+    payload.push(json_escape(first_name))
+    payload.push("\",\"exp\":")
+    std.text.push_i64(mut payload, exp_ms)
+    payload.push("}")
+    let payload_b64 = b64u_encode(std.bytes.of_str(payload))
+    let sig = hmac256(std.bytes.of_str(secret), std.bytes.of_str(payload_b64))
+    "${payload_b64}.${b64u_encode(sig)}"
+}
+
+pub fn verify_session(secret: str, token: str, now_ms: i64) -> Option<Session> {
+    if secret.is_empty() { return .None }
+    let dot: Option<u64> = try token.find(".")
+    let at = dot ?? 0u64
+    if at == 0u64 { return .None }
+    let payload_b64 = token[0u64..at]
+    let sig_b64 = token[(at + 1u64)..token.len()]
+    if sig_b64.contains(".") { return .None }
+    let expect = hmac256(std.bytes.of_str(secret), std.bytes.of_str(payload_b64))
+    let got = b64u_decode(sig_b64) ?? Vec.new()
+    if !ct_eq(expect, got) { return .None }
+    let payload = b64u_decode(payload_b64) ?? Vec.new()
+    let exp = json_i64_field(payload, "exp") ?? 0i64
+    if exp <= now_ms { return .None }
+    .Some(Session {
+        uid: json_i64_field(payload, "uid") ?? 0i64,
+        username: json_str_field(payload, "u") ?? "",
+        first_name: json_str_field(payload, "n") ?? "",
+        exp,
+    })
+}
+
+priv fn pairing_key() -> Vec<u8> {
+    sha256_of(std.bytes.of_str("musegram-app-pairing-v1"))
+}
+
+pub fn pairing_seal(public_base_url: str, secret: str, iv: [u8]) -> Option<str> {
+    if iv.len() != 12u64 { return .None }
+    let plain = "{\"v\":1,\"u\":\""
+    plain.push(json_escape(public_base_url))
+    plain.push("\",\"s\":\"")
+    plain.push(json_escape(secret))
+    plain.push("\"}")
+    let out = std.bytes.Bytes.new()
+    let r: Option<()> = try std.crypto.aes_gcm_seal(pairing_key(), iv, b"", std.bytes.of_str(plain), mut out)
+    if r is .None { return .None }
+    .Some("mg1.${b64u_encode(iv)}.${b64u_encode(out.view_of())}")
+}
+
+// 返回 (publicBaseUrl, secret)
+pub fn pairing_open(token: str) -> Option<(str, str)> {
+    let parts = token.split(".")
+    if parts.len() != 3u64 || parts[0] != "mg1" { return .None }
+    let iv = b64u_decode(parts[1]) ?? Vec.new()
+    let ct = b64u_decode(parts[2]) ?? Vec.new()
+    if iv.len() != 12u64 || ct.len() < 16u64 { return .None }
+    let out = std.bytes.Bytes.new()
+    let r: Option<()> = try std.crypto.aes_gcm_open(pairing_key(), iv, b"", ct, mut out)
+    if r is .None { return .None }
+    let plain = out.view_of()
+    let secret = json_str_field(plain, "s") ?? ""
+    if secret.is_empty() { return .None }
+    .Some((json_str_field(plain, "u") ?? "", secret))
+}
+
+// 尾斜杠规范化：/api/me/ -> /api/me，// -> /，/ 不变。
+pub fn normalize_path(path: str) -> str {
+    if path.len() <= 1u64 { return path.clone() }
+    let end = path.len()
+    while end > 1u64 && path.byte(end - 1u64) == 47u8 { end = end - 1u64 }
+    if end == path.len() { return path.clone() }
+    path[0u64..end]
+}
+
+priv fn authority_host(authority: str) -> str {
+    let head = authority.split("/")[0]
+    if head.starts_with("[") {
+        let close: Option<u64> = try head.find("]")
+        match close {
+            .Some(at) => head[1u64..at].clone(),
+            .None => "",
+        }
+    } else {
+        head.split(":")[0].clone()
+    }
+}
+
+// CORS：同域任意端口（只比主机名）/ *.telegram.org / localhost 放行，
+// 返回应回显的 Origin；不放行返回 .None（不带 CORS 头，与现行一致）。
+pub fn cors_origin(origin: Option<str>, host: Option<str>) -> Option<str> {
+    let o = (origin ?? "").clone()
+    if o.is_empty() { return .None }
+    let scheme_end: Option<u64> = try o.find("://")
+    let authority = match scheme_end {
+        .Some(at) => o[(at + 3u64)..o.len()].clone(),
+        .None => "",
+    }
+    let hostname = authority_host(authority)
+    if hostname.is_empty() { return .None }
+    let host_name = authority_host(host ?? "")
+    let lower = lower_ascii(hostname)
+    if lower == lower_ascii(host_name) && !host_name.is_empty() { return .Some(o) }
+    if lower == "telegram.org" || lower.ends_with(".telegram.org") { return .Some(o) }
+    if lower == "localhost" || lower == "127.0.0.1" || lower == "::1" { return .Some(o) }
+    .None
+}

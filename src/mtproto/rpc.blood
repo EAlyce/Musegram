@@ -1,0 +1,201 @@
+namespace mtproto
+
+// RPC registry + rpc_error classification (stage 2).
+// Blood stored closures cannot capture, so callbacks are modelled as
+// tags: register returns a tag, completion/expiry hands the pending
+// record (tag + method name) back to the caller, which dispatches.
+// Error strings per core.telegram.org/api/errors: FLOOD_WAIT_%d,
+// *_MIGRATE_%d (303), MIGRATE_CHAT_ID_%d, AUTH_KEY_UNREGISTERED (401).
+
+@derive(std.Eq) pub enum RpcErrKind {
+    FloodWait,
+    MigrateDc,
+    MigrateChat,
+    Unauthorized,
+    Forbidden,
+    NotFound,
+    BadRequest,
+    Internal,
+    Other,
+}
+
+pub struct RpcErrorInfo {
+    code: i32 = 0i32
+    message: str = ""
+    kind: RpcErrKind = .Other
+    flood_wait_secs: u64 = 0u64
+    migrate_dc: i32 = 0i32
+    migrate_chat_id: i64 = 0i64
+}
+
+priv fn rpc_parse_suffix_u64(s: str, prefix: str) -> Option<u64> {
+    if !s.starts_with(prefix) { return .None }
+    let rest = s[prefix.len()..s.len()]
+    if rest.len() == 0u64 { return .None }
+    let v: u64 = 0u64
+    for i in 0..rest.len() {
+        let c = rest.byte(i)
+        if c < 48u8 || c > 57u8 { return .None }
+        v = v * 10u64 + (c - 48u8).to_u64()
+    }
+    .Some(v)
+}
+
+pub fn rpc_classify_error(code: i32, message: str) -> RpcErrorInfo {
+    let info = RpcErrorInfo { code: code, message: message.clone() }
+    let flood_prefixes: Vec<str> = ["FLOOD_WAIT_", "FLOOD_PREMIUM_WAIT_", "SLOWMODE_WAIT_"]
+    for i in 0..flood_prefixes.len() {
+        let secs = rpc_parse_suffix_u64(message, flood_prefixes[i])
+        if secs is .Some(n) {
+            info.kind = .FloodWait
+            info.flood_wait_secs = n
+            return info
+        }
+    }
+    let migrate_prefixes: Vec<str> = [
+        "PHONE_MIGRATE_", "NETWORK_MIGRATE_", "USER_MIGRATE_",
+        "FILE_MIGRATE_", "STATS_MIGRATE_",
+    ]
+    for i in 0..migrate_prefixes.len() {
+        let dc = rpc_parse_suffix_u64(message, migrate_prefixes[i])
+        if dc is .Some(n) {
+            info.kind = .MigrateDc
+            info.migrate_dc = n.to_i32()
+            return info
+        }
+    }
+    let chat = rpc_parse_suffix_u64(message, "MIGRATE_CHAT_ID_")
+    if chat is .Some(n) {
+        info.kind = .MigrateChat
+        info.migrate_chat_id = n.to_i64()
+        return info
+    }
+    if code == 303i32 {
+        info.kind = .MigrateDc
+    } else if code == 420i32 {
+        info.kind = .FloodWait
+    } else if code == 401i32 {
+        info.kind = .Unauthorized
+    } else if code == 403i32 {
+        info.kind = .Forbidden
+    } else if code == 404i32 {
+        info.kind = .NotFound
+    } else if code == 400i32 || code == 406i32 {
+        info.kind = .BadRequest
+    } else if code >= 500i32 {
+        info.kind = .Internal
+    }
+    info
+}
+
+// Parse an rpc_error#2144ca19 body (ctor included). .None if the body
+// is not rpc_error or is truncated.
+pub fn rpc_parse_error_body(body: [u8]) -> Option<RpcErrorInfo> {
+    let r = tl_reader_new(body)
+    if tl_peek_ctor(r) != tl_rpc_error_ctor_id() { return .None }
+    let _ = tl_rd_u32(mut r) ?? 0u32
+    let decoded: Option<TlRpcError> = try tl_dec_rpc_error_fields(mut r)
+    if decoded is .Some(e) {
+        return .Some(rpc_classify_error(e.error_code, e.error_message))
+    }
+    .None
+}
+
+pub fn rpc_kind_name(kind: RpcErrKind) -> str {
+    match kind {
+        .FloodWait => "flood_wait",
+        .MigrateDc => "migrate_dc",
+        .MigrateChat => "migrate_chat",
+        .Unauthorized => "unauthorized",
+        .Forbidden => "forbidden",
+        .NotFound => "not_found",
+        .BadRequest => "bad_request",
+        .Internal => "internal",
+        .Other => "other",
+    }
+}
+
+// ---- request registry ----
+
+pub struct RpcPending {
+    msg_id: u64 = 0u64
+    tag: u64 = 0u64
+    name: str = ""
+    sent_ms: u64 = 0u64
+    timeout_ms: u64 = 0u64
+}
+
+pub struct RpcRegistry {
+    pending: Vec<RpcPending> = []
+    next_tag: u64 = 1u64
+    completed: u64 = 0u64
+    expired: u64 = 0u64
+    unknown_results: u64 = 0u64
+}
+
+pub fn rpc_registry_new() -> RpcRegistry {
+    RpcRegistry {}
+}
+
+// Register an in-flight request. Returns its callback tag, or 0 if
+// msg_id is already pending (duplicate registration is a bug).
+pub fn rpc_register(mut reg: RpcRegistry, msg_id: u64, name: str, now_ms: u64, timeout_ms: u64) -> u64 {
+    for i in 0..reg.pending.len() {
+        if reg.pending[i].msg_id == msg_id { return 0u64 }
+    }
+    let tag = reg.next_tag
+    reg.next_tag = reg.next_tag + 1u64
+    reg.pending.push(RpcPending {
+        msg_id: msg_id, tag: tag, name: name.clone(),
+        sent_ms: now_ms, timeout_ms: timeout_ms,
+    })
+    tag
+}
+
+pub fn rpc_pending_count(reg: RpcRegistry) -> u64 {
+    reg.pending.len()
+}
+
+pub fn rpc_is_pending(reg: RpcRegistry, msg_id: u64) -> bool {
+    for i in 0..reg.pending.len() {
+        if reg.pending[i].msg_id == msg_id { return true }
+    }
+    false
+}
+
+// Complete by req_msg_id from rpc_result. .None (and counted) when the
+// result is unknown or already expired.
+pub fn rpc_complete(mut reg: RpcRegistry, msg_id: u64) -> Option<RpcPending> {
+    for i in 0..reg.pending.len() {
+        if reg.pending[i].msg_id == msg_id {
+            let done = reg.pending[i].clone()
+            let kept: Vec<RpcPending> = []
+            for j in 0..reg.pending.len() {
+                if j != i { kept.push(reg.pending[j].clone()) }
+            }
+            reg.pending = kept
+            reg.completed = reg.completed + 1u64
+            return .Some(done)
+        }
+    }
+    reg.unknown_results = reg.unknown_results + 1u64
+    .None
+}
+
+// Remove and return every request whose deadline has passed
+// (timeout_ms == 0 means no deadline).
+pub fn rpc_expire(mut reg: RpcRegistry, now_ms: u64) -> Vec<RpcPending> {
+    let out: Vec<RpcPending> = []
+    let kept: Vec<RpcPending> = []
+    for i in 0..reg.pending.len() {
+        let p = reg.pending[i]
+        if p.timeout_ms > 0u64 && now_ms >= p.sent_ms + p.timeout_ms {
+            out.push(p.clone())
+        } else {
+            kept.push(p.clone())
+        }
+    }
+    reg.pending = kept
+    reg.expired = reg.expired + out.len()
+    out
+}

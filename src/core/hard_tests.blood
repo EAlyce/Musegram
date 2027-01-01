@@ -1,0 +1,504 @@
+namespace musegram.core
+
+// Hard batch tests (collectbot + kitt): logic layer over simulated
+// media/history and simulated downloads; kitt JS runs for real
+// through the QuickJS shim (host calls fulfilled by the Blood-side
+// dispatcher, sends recorded, http mock-replayed, sleep recorded).
+// No Telegram login, no external network, sample data only.
+
+fn hard_fresh() -> Dispatcher {
+    let built = build_registry()
+    let d = dispatcher_new(DispatchConfig { me_id: 1000i64 }, built.0)
+    let _ = registry_set_state(mut d.registry, "collectbot",
+        PluginState.Enabled)
+    d.env.members = [
+        Member { id: 42i64, name: "Bob", username: "bob" },
+        Member { id: 1000i64, name: "Owner", username: "owner" },
+    ]
+    d
+}
+
+fn collect_cfg() -> CollectConfig {
+    CollectConfig {
+        bot_id: 777i64,
+        owner_id: 1000i64,
+        base_dir: "/root/Openlist",
+        public_base_url: "https://example.com/",
+    }
+}
+
+fn media_msg(id: u64, kind: str, name: str, size: u64) -> CollectMedia {
+    CollectMedia {
+        id,
+        chat_id: 777i64,
+        outgoing: true,
+        kind: kind.clone(),
+        file_name: name.clone(),
+        mime: "",
+        size,
+        date_ms: 1767225600000i64,
+        media_key: "doc:$id",
+    }
+}
+
+test "hard catalog 86 of 86 handlers commands 143" {
+    let built = build_registry()
+    assert built.1 == ""
+    let counts = registry_counts(built.0)
+    assert counts.0 == 25u64 && counts.1 == 61u64 && counts.2 == 143u64
+    let with_handler: u64 = 0u64
+    for i in 0..built.0.plugins.len() {
+        if !built.0.plugins[i].handler.is_empty() {
+            with_handler = with_handler + 1u64
+        }
+    }
+    assert with_handler == 86u64
+    // collectbot: auto-side-effect, starts disabled; kitt enabled,
+    // its tasks default disabled instead.
+    assert registry_state_of(built.0, "collectbot") ==
+        .Some(PluginState.Disabled)
+    assert registry_state_of(built.0, "kitt") ==
+        .Some(PluginState.Enabled)
+    let scan = registry_resolve(built.0, "collectscan")
+    assert scan is .Some(_)
+    assert built.0.plugins[(scan ?? (0u64, "")).0].name == "collectbot"
+    assert registry_resolve(built.0, "collectbot").is_none()
+    // Deleted 58 + quote stay deleted.
+    assert is_deleted_plugin("quote") && deleted_plugin_names().len() == 59u64
+}
+
+test "collect category full table" {
+    let cases = [
+        (".apk", "安卓APK"), (".exe", "安装包"), (".msi", "安装包"),
+        (".zip", "压缩包"), (".7z", "压缩包"), (".rar", "压缩包"),
+        (".tar", "压缩包"), (".gz", "压缩包"),
+        (".jpg", "图片"), (".jpeg", "图片"), (".png", "图片"),
+        (".gif", "图片"), (".webp", "图片"), (".heic", "图片"),
+        (".mp4", "视频"), (".mkv", "视频"), (".ts", "视频"),
+        (".mov", "视频"), (".webm", "视频"), (".avi", "视频"),
+        (".mp3", "音频"), (".flac", "音频"), (".ogg", "音频"),
+        (".wav", "音频"), (".m4a", "音频"),
+        (".pdf", "文档"), (".txt", "文档"), (".md", "文档"),
+        (".epub", "文档"), (".docx", "文档"), (".xlsx", "文档"),
+        (".pptx", "文档"), (".bin", "其他"), ("", "其他"),
+    ]
+    for i in 0..cases.len() {
+        assert collect_category(cases[i].0) == cases[i].1
+    }
+    assert collect_ext("Photo.HEIC") == ".heic"
+    assert collect_ext("archive.tar.gz") == ".gz"
+    assert collect_ext(".gitignore") == ""
+    assert collect_ext("noext") == ""
+    assert collect_fmt_size(512u64) == "1 KB"
+    assert collect_fmt_size(1536u64) == "2 KB"
+    assert collect_fmt_size(1572864u64) == "1.5 MB"
+}
+
+test "collect plan naming dedup and guards" {
+    let cfg = collect_cfg()
+    let reg = obj_empty()
+    let plan = collect_plan_save(cfg, reg,
+        media_msg(10u64, "video", "movie.AVI", 2048u64), [],
+        1767225600000i64, "abc123")
+    assert plan.action == "save"
+    assert plan.category == "视频"
+    assert plan.job.dest_path == "/root/Openlist/视频/movie.AVI"
+    assert plan.job.part_path == "/root/Openlist/视频/movie.10.abc123.part"
+    assert plan.job.tag == 10u64 && plan.job.total_size == 2048i64
+    assert plan.job.chunk_limit == 524288u64 && plan.job.cdn_supported
+    assert plan.job.label == "collectbot:10"
+    // Name collision walks the candidate order.
+    let clash = collect_plan_save(cfg, reg,
+        media_msg(10u64, "video", "movie.AVI", 2048u64),
+        ["/root/Openlist/视频/movie.AVI"], 1767225600000i64, "abc123")
+    assert clash.job.dest_path == "/root/Openlist/视频/movie_10.avi"
+    // Hostile names cannot escape the category dir.
+    let evil = collect_plan_save(cfg, reg,
+        media_msg(11u64, "document", "..\\..\\evil.epub", 10u64), [],
+        1767225600000i64, "abc123")
+    assert evil.job.dest_path == "/root/Openlist/文档/evil.epub"
+    // Synthesized name from mime (photo with no document name).
+    let photo = media_msg(12u64, "photo", "", 100u64)
+    photo.mime = "image/jpeg"
+    let photo_plan = collect_plan_save(cfg, reg, photo, [],
+        1767225600000i64, "abc123")
+    assert photo_plan.file_name == "file_1767225600000_12.jpg"
+    assert photo_plan.category == "图片"
+    // Guards: unconfigured / wrong chat / incoming / no media / big.
+    let unconfigured = collect_plan_save(CollectConfig {}, reg,
+        media_msg(13u64, "photo", "a.jpg", 1u64), [], 0i64, "x")
+    assert unconfigured.action == "skip_unconfigured"
+    let wrong = media_msg(13u64, "photo", "a.jpg", 1u64)
+    wrong.chat_id = 888i64
+    assert collect_plan_save(cfg, reg, wrong, [], 0i64, "x").action ==
+        "skip_not_bot"
+    let incoming = media_msg(13u64, "photo", "a.jpg", 1u64)
+    incoming.outgoing = false
+    assert collect_plan_save(cfg, reg, incoming, [], 0i64, "x").action ==
+        "skip_not_outgoing"
+    assert collect_plan_save(cfg, reg,
+        media_msg(13u64, "", "", 0u64), [], 0i64, "x").action ==
+        "skip_no_media"
+    let big = collect_plan_save(cfg, reg,
+        media_msg(13u64, "document", "big.zip", 4294967297u64), [],
+        0i64, "x")
+    assert big.action == "skip_too_big" && has(big.error, "4 GB")
+    // Exactly 4GB is allowed.
+    assert collect_plan_save(cfg, reg,
+        media_msg(13u64, "document", "big.zip", 4294967296u64), [],
+        0i64, "x").action == "save"
+}
+
+test "collect processed registry 426 dedup semantics" {
+    let reg = obj_empty()
+    for i in 1..427u64 {
+        collect_mark_processed(mut reg, i, "/root/Openlist/其他/f$i.bin",
+            100u64, "document", "2026-01-01T00:00:00+00:00")
+    }
+    assert collect_registry_count(reg) == 426u64
+    assert collect_registry_has(reg, 426u64)
+    assert !collect_registry_has(reg, 427u64)
+    // Plain-JSON round trip (processed.json shape, no jsonl).
+    let text = obj_encode(reg)
+    let back = collect_registry_parse(text)
+    assert collect_registry_count(back) == 426u64
+    assert collect_registry_has(back, 1u64)
+    // A processed msg is skipped by the planner; a new one saves
+    // and marking it grows the registry to 427.
+    let cfg = collect_cfg()
+    assert collect_plan_save(cfg, back,
+        media_msg(426u64, "document", "f426.bin", 100u64), [],
+        0i64, "x").action == "skip_processed"
+    let plan = collect_plan_save(cfg, back,
+        media_msg(427u64, "document", "new.docx", 100u64), [],
+        0i64, "x")
+    assert plan.action == "save" && plan.category == "文档"
+    collect_mark_processed(mut back, 427u64, plan.job.dest_path, 100u64,
+        "document", "2026-01-01T00:00:00+00:00")
+    assert collect_registry_count(back) == 427u64
+    // Corrupt registry text parses to empty, never crashes.
+    assert collect_registry_count(collect_registry_parse("not json")) == 0u64
+}
+
+test "collect scan plan windows order and busy" {
+    let cfg = collect_cfg()
+    let reg = obj_empty()
+    collect_mark_processed(mut reg, 3u64, "/x", 1u64, "photo", "t")
+    let now = 1767225600000i64
+    let history = [
+        media_msg(5u64, "photo", "e.jpg", 10u64),
+        media_msg(4u64, "", "", 0u64),
+        media_msg(3u64, "photo", "c.jpg", 10u64),
+        media_msg(2u64, "video", "b.mp4", 10u64),
+        media_msg(1u64, "photo", "old.jpg", 10u64),
+    ]
+    history[4].date_ms = now - 3600000i64
+    let incoming = media_msg(6u64, "photo", "in.jpg", 10u64)
+    incoming.outgoing = false
+    let with_incoming: Vec<CollectMedia> = [incoming]
+    for i in 0..history.len() { with_incoming.push(history[i].clone()) }
+    // 20-minute periodic window: the hour-old msg is out.
+    let scan = collect_scan_plan(cfg, reg, with_incoming, [],
+        now - 20i64 * 60000i64, now, "abc123", false)
+    assert scan.scanned == 5u64
+    assert scan.media == 3u64
+    assert scan.skipped == 1u64
+    assert scan.plans.len() == 2u64
+    // Oldest first.
+    assert scan.plans[0].job.tag == 2u64
+    assert scan.plans[1].job.tag == 5u64
+    // Already scanning: no-op.
+    let busy = collect_scan_plan(cfg, reg, with_incoming, [],
+        now - 1200000i64, now, "abc123", true)
+    assert busy.busy && busy.plans.is_empty()
+    // Schedule constants: startup 10s/180min, periodic 300s/20min.
+    assert collect_startup_delay_s() == 10u64
+    assert collect_startup_window_min() == 180i64
+    assert collect_periodic_interval_s() == 300u64
+    assert collect_periodic_window_min() == 20i64
+    assert collect_max_parallel() == 3u64
+    let waves = collect_job_waves(scan.plans)
+    assert waves.len() == 1u64 && waves[0].len() == 2u64
+    assert collect_scan_minutes("") == 180i64
+    assert collect_scan_minutes("30") == 30i64
+    assert collect_scan_minutes("0") == 180i64
+    assert collect_scan_minutes("999999") == 43200i64
+    assert collect_scan_minutes("abc") == 180i64
+}
+
+test "collect simulated download retry matrix" {
+    let cfg = collect_cfg()
+    let plan = collect_plan_save(cfg, obj_empty(),
+        media_msg(20u64, "audio", "song.m4a", 1000u64), [],
+        0i64, "abc123")
+    assert plan.category == "音频"
+    let ok = collect_sim_download(plan, [
+        CollectAttempt { ok: true, size: 1000u64 }])
+    assert ok.saved && ok.attempts == 1u64 && ok.size == 1000u64
+    // Empty then success: one backoff (2s) and one ref refresh.
+    let retry = collect_sim_download(plan, [
+        CollectAttempt { ok: true, size: 0u64 },
+        CollectAttempt { ok: true, size: 1000u64 }])
+    assert retry.saved && retry.attempts == 2u64
+    assert retry.sleeps.len() == 1u64 && retry.sleeps[0] == 2u64
+    assert retry.refreshes == 1u64
+    // Three failures: sleeps 2s/4s, cleanup part+placeholder.
+    let fail = collect_sim_download(plan, [
+        CollectAttempt { error: "boom" },
+        CollectAttempt { error: "boom" },
+        CollectAttempt { error: "boom" }])
+    assert !fail.saved && fail.attempts == 3u64
+    assert fail.sleeps.len() == 2u64 && fail.sleeps[1] == 4u64
+    assert fail.cleanup_part && fail.cleanup_dest
+    // Oversized after download stops immediately.
+    let big = collect_sim_download(plan, [
+        CollectAttempt { ok: true, size: 4294967297u64 }])
+    assert !big.saved && big.attempts == 1u64 && has(big.error, "已删除")
+    // No downloadable media stops immediately.
+    let none = collect_sim_download(plan, [
+        CollectAttempt { has_media: false }])
+    assert !none.saved && none.attempts == 1u64
+    assert has(none.error, "无可下载媒体")
+}
+
+test "collect notify texts token source and compare" {
+    let cfg = collect_cfg()
+    let plan = collect_plan_save(cfg, obj_empty(),
+        media_msg(30u64, "document", "my book.epub", 1572864u64), [],
+        0i64, "abc123")
+    assert collect_notify_start("my book.epub", 1572864u64) ==
+        "⏳ 下载中 · my book.epub (1.5 MB)"
+    let success = collect_notify_success(cfg, plan, 1572864u64)
+    assert has(success, "https://example.com/")
+    assert has(success, "%20")
+    assert has(success, "文档/my book.epub")
+    assert has(success, "(1.5 MB)")
+    assert collect_notify_failure("a<b>.zip", "boom") ==
+        "❌ 保存失败: a&lt;b&gt;.zip · boom"
+    assert collect_notify_sleep(1u64, 0u64) == 2i64
+    assert collect_notify_sleep(2u64, 0u64) == 4i64
+    assert collect_notify_sleep(1u64, 30u64) == 30i64
+    assert collect_notify_sleep(3u64, 0u64) == -1i64
+    // bot.py token-source contract (fake token, never a real one).
+    let token = collect_token_from_botpy(
+        "# tg-collect\nTOKEN = \"123456:fake-token-for-test\"\n")
+    assert token == .Some("123456:fake-token-for-test")
+    assert collect_token_from_botpy("X = 1\n").is_none()
+    // Compare: source media missing from the bot chat.
+    let src: Vec<CollectMedia> = [
+        media_msg(41u64, "photo", "a.jpg", 1u64),
+        media_msg(42u64, "video", "b.mp4", 1u64),
+    ]
+    src[0].media_key = "photo:111"
+    src[1].media_key = "doc:222"
+    let missing = collect_compare_missing(["photo:111"], src)
+    assert missing.len() == 1u64 && missing[0] == "42:video"
+    assert collect_compare_reply("@src", 2u64, missing) ==
+        "对比 @src：源媒体 2，缺 1 条\n42:video"
+}
+
+test "collectscan command simulated end to end" {
+    let d = hard_fresh()
+    d.env.collect_bot_id = 777i64
+    d.env.collect_owner_id = 1000i64
+    let now = d.env.now_ms
+    let a = media_msg(51u64, "photo", "a.heic", 100u64)
+    a.date_ms = now
+    let b = media_msg(52u64, "audio", "b.wav", 200u64)
+    b.date_ms = now
+    let c = media_msg(53u64, "document", "c.xlsx", 300u64)
+    c.date_ms = now
+    d.env.collect_history = [c, b, a]
+    d.env.collect_processed = "{\"51\":{\"dest\":\"/x\",\"size\":100,\"kind\":\"photo\",\"at\":\"t\"}}"
+    d.env.collect_fail_ids = [53i64]
+    let out = run1(mut d, 1u64, ".collectscan 60")
+    assert has(out.reply, "补收保存 1 条")
+    assert has(out.reply, "媒体 3")
+    assert has(out.reply, "已收录跳过 1")
+    assert out.action == "collectscan:60"
+    assert store_has(out, "save_plain collectbot/processed.json")
+    let reg = collect_registry_parse(d.env.collect_processed)
+    assert collect_registry_has(reg, 52u64)
+    assert !collect_registry_has(reg, 53u64)
+    assert has(sends_detail(out), "collect_notify")
+    // Second scan: 52 now processed too, only the failure remains.
+    let again = run1(mut d, 2u64, ".collectscan")
+    assert has(again.reply, "补收保存 0 条")
+    assert has(again.reply, "已收录跳过 2")
+    // Compare usage + unconfigured guards.
+    let usage = run1(mut d, 3u64, ".collectscan compare")
+    assert usage.reply == "用法: .collectscan compare <源>"
+    let d2 = hard_fresh()
+    let unconfigured = run1(mut d2, 1u64, ".collectscan compare @src")
+    assert unconfigured.reply == "未配置 COLLECTBOT_BOT_ID"
+    // Disabled plugin never reaches the handler.
+    let d3 = dispatcher_new(DispatchConfig { me_id: 1000i64 },
+        build_registry().0)
+    let disabled = run1(mut d3, 1u64, ".collectscan")
+    assert disabled.decision == Decision.PluginDisabled
+}
+
+test "kitt command add ls on off rm" {
+    let d = hard_fresh()
+    let empty = run1(mut d, 1u64, ".kitt ls")
+    assert empty.reply == "当前没有任何任务"
+    let bad = run1(mut d, 2u64, ".kitt add only-remark")
+    assert has(bad.reply, "三行式格式")
+    let added = run1(mut d, 3u64,
+        ".kitt add 打招呼\nreturn msg.message.includes('hi')\nawait msg.reply('hello')")
+    assert has(added.reply, "任务 <code>1</code> 已添加（默认禁用")
+    assert store_has(added, "assets/kitt/kitt_config.json")
+    let ls = run1(mut d, 4u64, ".kitt ls")
+    assert has(ls.reply, "已禁用的任务")
+    assert has(ls.reply, "打招呼")
+    let verbose = run1(mut d, 5u64, ".kitt ls -v")
+    assert has(verbose.reply, "return msg.message.includes")
+    assert !has(verbose.reply, "可使用")
+    let on = run1(mut d, 6u64, ".kitt on 1")
+    assert has(on.reply, "已启用")
+    let ls2 = run1(mut d, 7u64, ".kitt ls")
+    assert has(ls2.reply, "已启用的任务")
+    let off = run1(mut d, 8u64, ".kitt off 1")
+    assert has(off.reply, "已禁用")
+    let missing = run1(mut d, 9u64, ".kitt rm 99")
+    assert has(missing.reply, "不存在")
+    let usage = run1(mut d, 10u64, ".kitt rm")
+    assert usage.reply == "用法: .kitt rm [id]"
+    let unknown = run1(mut d, 11u64, ".kitt bogus")
+    assert has(unknown.reply, "未知子命令")
+    assert has(unknown.reply, ".kitt add")
+    let removed = run1(mut d, 12u64, ".kitt rm 1")
+    assert has(removed.reply, "已删除")
+    let empty2 = run1(mut d, 13u64, ".kitt ls")
+    assert empty2.reply == "当前没有任何任务"
+    // Index keeps counting after removal.
+    let added2 = run1(mut d, 14u64, ".kitt add second\nreturn true\nreturn 1")
+    assert has(added2.reply, "<code>2</code>")
+}
+
+test "kitt js match host calls and sandbox" {
+    provide { KittNative } {
+        let d = hard_fresh()
+        let m = msg(1u64, 7i64, 42i64, "hello kitt")
+        let input = kitt_input_json(d, m)
+        let match_run = kitt_run_js(mut d, m, input,
+            "return msg.message.includes('kitt') && sender.username === 'bob' && !isEdited && typeof process === 'undefined' && typeof require === 'undefined'",
+            kitt_match_limits())
+        assert match_run.error == ""
+        assert match_run.truthy
+        let action = kitt_run_js(mut d, m, input,
+            "const sent = await msg.reply({message:'hi <b>bob</b>', parseMode:'html'}); console.log('sent', sent.id); return sent.id > 0",
+            kitt_action_limits())
+        assert action.error == ""
+        assert action.truthy
+        assert action.host_calls.len() == 1u64
+        assert action.host_calls[0] == "msg.reply"
+        assert action.sends.len() == 1u64
+        assert action.sends[0].kind == "reply"
+        assert action.sends[0].text == "hi bob"
+        assert has(action.sends[0].detail, "bold:3:3")
+        assert has(action.logs, "sent")
+        // client / formatEntity / run / sleep host ops.
+        let host = kitt_run_js(mut d, m, input,
+            "const me = await client.getMe(); const f = await formatEntity(sender); await sleep(5); await run('.ping'); return me.username === 'owner' && f.display.includes('Bob')",
+            kitt_action_limits())
+        assert host.error == ""
+        assert host.truthy
+        assert d.env.kitt_sleeps.len() == 1u64 && d.env.kitt_sleeps[0] == 5u64
+        assert has(sends_detail(Outcome { sends: host.sends }), "send_own")
+        // lodash + dayjs subsets from the prelude.
+        let libs = kitt_run_js(mut d, m, input,
+            "const users=[{name:'a',age:3},{name:'b',age:5}]; const day = dayjs(1700000000000); return _.sumBy(users,'age')===8 && _(users).map('name').join(',').value()==='a,b' && day.format('YYYY-MM-DD HH:mm:ss')==='2023-11-15 06:13:20'",
+            kitt_action_limits())
+        assert libs.error == ""
+        assert libs.truthy
+        // Api / client.invoke explicit unsupported errors.
+        let api = kitt_run_js(mut d, m, input,
+            "await client.invoke({})", kitt_action_limits())
+        assert has(api.error, "不支持")
+        // Syntax and runtime errors surface, never fake success.
+        let syntax = kitt_run_js(mut d, m, input, "return msg.",
+            kitt_match_limits())
+        assert has(syntax.error, "语法")
+        let boom = kitt_run_js(mut d, m, input,
+            "throw new Error('boom')", kitt_match_limits())
+        assert has(boom.error, "boom")
+    }
+}
+
+test "kitt js axios over mock http and host error" {
+    provide { KittNative } {
+        let d = hard_fresh()
+        d.env.http_queue = [HttpResp {
+            status: 200u64, body: "{\"n\":41}" }]
+        let m = msg(1u64, 7i64, 42i64, "fetch")
+        let input = kitt_input_json(d, m)
+        let run = kitt_run_js(mut d, m, input,
+            "const r = await axios.get('https://example.com/api'); return r.data.n + 1 === 42",
+            kitt_action_limits())
+        assert run.error == ""
+        assert run.truthy
+        assert d.env.http_log.len() == 1u64
+        assert d.env.http_log[0] == "GET https://example.com/api"
+        // Bad scheme is rejected on the Blood side.
+        let bad = kitt_run_js(mut d, m, input,
+            "await axios.get('file:///etc/passwd')", kitt_action_limits())
+        assert has(bad.error, "不支持的 URL")
+        assert d.env.http_log.len() == 1u64
+    }
+}
+
+test "kitt js timeout step budget and memory limit" {
+    provide { KittNative } {
+        let d = hard_fresh()
+        let m = msg(1u64, 7i64, 42i64, "loop")
+        let input = kitt_input_json(d, m)
+        let timed = kitt_run_js(mut d, m, input, "while (true) {}",
+            KittLimits { timeout_ms: 300u64 })
+        assert has(timed.error, "超时")
+        assert timed.steps > 1000u64
+        let stepped = kitt_run_js(mut d, m, input, "while (true) {}",
+            KittLimits { timeout_ms: 10000u64, max_steps: 1000u64 })
+        assert has(stepped.error, "步数上限")
+        let memory = kitt_run_js(mut d, m, input,
+            "const a=[]; while (true) a.push(new Array(100000).fill('x'.repeat(100)));",
+            KittLimits { timeout_ms: 10000u64, memory_bytes: 4194304u64 })
+        assert memory.error != ""
+        // Parallel host calls queue and all resolve.
+        let parallel = kitt_run_js(mut d, m, input,
+            "const r = await Promise.all([sleep(1), sleep(2), sleep(3)]); return r.length === 3",
+            kitt_action_limits())
+        assert parallel.error == "" && parallel.truthy
+        assert parallel.host_calls.len() == 3u64
+    }
+}
+
+test "kitt triggers match action disabled and error isolation" {
+    provide { KittNative } {
+        let d = hard_fresh()
+        let _ = run1(mut d, 1u64,
+            ".kitt add greet\nreturn msg.message.includes('hi')\nawait msg.reply('hello there')")
+        let _ = run1(mut d, 2u64,
+            ".kitt add broken\nthrow new Error('match boom')\nawait msg.reply('never')")
+        let _ = run1(mut d, 3u64,
+            ".kitt add off-task\nreturn true\nawait msg.reply('disabled')")
+        let _ = run1(mut d, 4u64, ".kitt on 1")
+        let _ = run1(mut d, 5u64, ".kitt on 2")
+        // Task 3 stays disabled (new-task default).
+        let m = msg(10u64, 7i64, 42i64, "hi all")
+        let result = kitt_run_triggers(mut d, m)
+        assert result.matched == 1u64
+        assert result.sends.len() == 1u64
+        assert result.sends[0].text == "hello there"
+        let logs = std.text.join(result.logs, "\n")
+        assert has(logs, "任务 1 greet 匹配成功")
+        assert has(logs, "任务 2 broken 匹配时出错")
+        assert has(logs, "match boom")
+        assert !has(logs, "off-task")
+        // Non-matching message: no sends, broken task still isolated.
+        let m2 = msg(11u64, 7i64, 42i64, "bye")
+        let result2 = kitt_run_triggers(mut d, m2)
+        assert result2.matched == 0u64
+        assert result2.sends.is_empty()
+    }
+}

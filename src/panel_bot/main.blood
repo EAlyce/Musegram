@@ -1,0 +1,752 @@
+namespace panel_bot
+
+// Panel bot 主循环：长轮询 getUpdates（无 webhook），配置每轮重读
+// 热生效（启停/换 token/改显示名/URL/owner 无需重启），只认主人 ID，
+// 白名单外消息静默、callback 只空 ack。offset 每条 update 处理前
+// 持久化（at-most-once，重启不重放）；指纹变化重跑 setup 并持久化。
+// 重启走「编辑原消息→写标记→确认 offset→main 返回退出 0 靠
+// systemd Restart=always 拉起→启动编辑原消息回报耗时」，与 Rust
+// exit(0) 等价且不需 FFI。集成方式见 README。
+
+priv fn log_line(msg: str) needs { std.sys.Stdio } {
+    let r: Option<()> = try std.sys.Stdio.write_out("[PANEL-BOT] ${msg}\n")
+    let _ = r
+}
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1000000i64
+}
+
+priv fn env_or(key: str, fallback: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var(key) ?? fallback
+}
+
+priv fn env_u64(key: str, fallback: u64) -> u64 needs { std.sys.Env } {
+    let raw = std.sys.Env.var(key) ?? ""
+    if raw.is_empty() { return fallback }
+    let parsed: Option<u64> = try std.num.parse_u64(raw.trim())
+    parsed ?? fallback
+}
+
+priv fn panel_root() -> str needs { std.sys.Env } {
+    env_or("PANEL_ROOT", ".")
+}
+
+priv fn config_path() -> str needs { std.sys.Env, std.sys.Fs } {
+    let explicit = env_or("PANEL_BOT_CONFIG", "")
+    if !explicit.is_empty() { return explicit }
+    let panel_cfg = env_or("PANEL_CONFIG", "")
+    if !panel_cfg.is_empty() { return panel_cfg }
+    let jsonl = "${panel_root()}/assets/panel/config.jsonl"
+    let exists: Option<bool> = try std.sys.Fs.exists(jsonl)
+    if exists is .Some(true) { return jsonl }
+    "${panel_root()}/assets/panel/config.json"
+}
+
+priv fn dir_name(path: str) -> str {
+    let at: i64 = -1i64
+    for i in 0..path.len() {
+        if path.byte(i) == 47u8 { at = i.to_i64() }
+    }
+    if at <= 0i64 { return "." }
+    path[0u64..at.to_u64()].clone()
+}
+
+priv fn state_path() -> str needs { std.sys.Env, std.sys.Fs } {
+    let explicit = env_or("PANEL_BOT_STATE", "")
+    if !explicit.is_empty() { return explicit }
+    "${dir_name(config_path())}/bot_state.json"
+}
+
+priv fn marker_path() -> str needs { std.sys.Env } {
+    let explicit = env_or("PANEL_BOT_RESTART_MARKER", "")
+    if !explicit.is_empty() { return explicit }
+    "${panel_root()}/temp/exit/bot-restart.json"
+}
+
+priv fn read_or_empty(path: str) -> str needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    text ?? ""
+}
+
+priv fn run_quiet(prog: str, args: Vec<str>) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(prog)
+    for a in args { cmd.args.push(a.clone()) }
+    let out: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    out is .Some
+}
+
+priv fn remove_file(path: str) needs { std.sys.Process } {
+    if path.is_empty() { return }
+    let args: Vec<str> = Vec.new()
+    args.push("-f")
+    args.push(path.clone())
+    let _ = run_quiet("rm", args)
+}
+
+// 原子写文本：sibling tmp 先 chmod 600 再写 + rename，per-path 锁
+// （同 panel 后端 save_text_atomic 口径）。
+priv fn save_text_atomic(path: str, text: str) -> bool
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let lock_r: Option<std.sys.Fs.Lock> = try std.sys.Fs.lock_path("${path}.lock")
+    let lock = match lock_r {
+        .Some(l) => l,
+        .None => return false,
+    }
+    let ok = save_text_locked(path, text)
+    std.sys.Fs.Lock.release(move lock)
+    ok
+}
+
+priv fn save_text_locked(path: str, text: str) -> bool
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let tmp = "${path}.tmp"
+    let fd_r: Option<std.os.Fd> = try std.sys.Fs.open(tmp, std.sys.OpenHow.Truncate)
+    let fd = match fd_r {
+        .Some(f) => f,
+        .None => return false,
+    }
+    let args: Vec<str> = Vec.new()
+    args.push("600")
+    args.push(tmp.clone())
+    let _ = run_quiet("chmod", args)
+    let w: Option<()> = try std.sys.Fs.write_all(fd, std.bytes.of_str(text))
+    std.sys.Fs.close_quiet(move fd)
+    if w is .None { return false }
+    let r: Option<()> = try std.sys.Fs.rename(tmp, path)
+    r is .Some
+}
+
+priv fn load_config() -> BotConfig needs { std.sys.Env, std.sys.Fs } {
+    let cfg = parse_bot_config(read_or_empty(config_path()))
+    let owner_override = env_or("PANEL_BOT_OWNER_ID", "")
+    if !owner_override.is_empty() {
+        let parsed: Option<i64> = try std.num.parse_i64(owner_override.trim())
+        if parsed is .Some(v) && v > 0i64 { cfg.owner_id = v }
+    }
+    cfg
+}
+
+priv fn load_state() -> BotState needs { std.sys.Env, std.sys.Fs } {
+    parse_bot_state(read_or_empty(state_path()))
+}
+
+priv fn save_state(st: BotState) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+{
+    save_text_atomic(state_path(), serialize_bot_state(st))
+}
+
+priv fn sleep_sec(sec: u64) needs { std.sys.Clock } {
+    if sec > 0u64 {
+        std.time.sleep(std.time.millis((sec * 1000u64).to_i64()))
+    }
+}
+
+// ---------------------------------------------------------------- 状态采样
+
+priv fn proc_kb(text: str, key: str) -> u64 {
+    for line in text.split("\n") {
+        if line.starts_with(key) {
+            for part in line.split(" ") {
+                let t = part.trim()
+                let n: Option<u64> = try std.num.parse_u64(t)
+                if n is .Some(v) { return v }
+            }
+            return 0u64
+        }
+    }
+    0u64
+}
+
+// /proc/stat 首行 (total, idle+iowait, 核数)
+priv fn cpu_times() -> (u64, u64, u64) needs { std.sys.Fs } {
+    let text = read_or_empty("/proc/stat")
+    let total: u64 = 0u64
+    let idle: u64 = 0u64
+    let cores: u64 = 0u64
+    for line in text.split("\n") {
+        if line.starts_with("cpu ") {
+            let idx: u64 = 0u64
+            for part in line.split(" ") {
+                let t = part.trim()
+                if t.is_empty() || t == "cpu" { continue }
+                let n: Option<u64> = try std.num.parse_u64(t)
+                let v = n ?? 0u64
+                total = total + v
+                if idx == 3u64 || idx == 4u64 { idle = idle + v }
+                idx = idx + 1u64
+            }
+        } else if line.starts_with("cpu") && line.len() > 3u64 {
+            let c = line.byte(3u64)
+            if c >= 48u8 && c <= 57u8 { cores = cores + 1u64 }
+        }
+    }
+    if cores == 0u64 { cores = 1u64 }
+    (total, idle, cores)
+}
+
+// /proc/self/stat 余下字段（state 起）：utime/stime 下标 11/12，
+// starttime 下标 19；首字段为 pid。
+priv fn self_stat_fields() -> (i64, u64, u64) needs { std.sys.Fs } {
+    let text = read_or_empty("/proc/self/stat")
+    let pid_text = text.split(" ")[0]
+    let pid_parsed: Option<i64> = try std.num.parse_i64(pid_text)
+    let pid = pid_parsed ?? 0i64
+    let close_at: i64 = -1i64
+    for i in 0..text.len() {
+        if text.byte(i) == 41u8 { close_at = i.to_i64() }
+    }
+    if close_at < 0i64 { return (pid, 0u64, 0u64) }
+    let rest = text[(close_at.to_u64() + 1u64)..text.len()].clone()
+    let fields: Vec<str> = Vec.new()
+    for part in rest.split(" ") {
+        if !part.trim().is_empty() { fields.push(part.trim().clone()) }
+    }
+    let ticks: u64 = 0u64
+    let start_ticks: u64 = 0u64
+    if fields.len() > 12u64 {
+        let u: Option<u64> = try std.num.parse_u64(fields[11])
+        let s: Option<u64> = try std.num.parse_u64(fields[12])
+        ticks = (u ?? 0u64) + (s ?? 0u64)
+    }
+    if fields.len() > 19u64 {
+        let st: Option<u64> = try std.num.parse_u64(fields[19])
+        start_ticks = st ?? 0u64
+    }
+    (pid, ticks, start_ticks)
+}
+
+priv fn process_uptime_sec(start_ticks: u64) -> u64
+    needs { std.sys.Fs, std.sys.Clock }
+{
+    let text = read_or_empty("/proc/stat")
+    for line in text.split("\n") {
+        if line.starts_with("btime ") {
+            let n: Option<u64> = try std.num.parse_u64(line[6u64..line.len()].trim())
+            if n is .Some(btime) {
+                let now_sec = (now_ms() / 1000i64).to_u64()
+                let started = btime + start_ticks / 100u64
+                if now_sec > started { return now_sec - started }
+            }
+        }
+    }
+    0u64
+}
+
+priv fn disk_usage(root: str) -> (u64, u64, u64) needs { std.sys.Process } {
+    let cmd = std.sys.command("df")
+    cmd.args.push("-k")
+    cmd.args.push("-P")
+    cmd.args.push(root.clone())
+    let out_r: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let out = match out_r {
+        .Some(o) => o,
+        .None => return (0u64, 0u64, 0u64),
+    }
+    let lines = out.stdout.split("\n")
+    let last = ""
+    for line in lines {
+        if !line.trim().is_empty() { last = line.clone() }
+    }
+    let fields: Vec<str> = Vec.new()
+    for part in last.split(" ") {
+        if !part.trim().is_empty() { fields.push(part.trim().clone()) }
+    }
+    if fields.len() < 5u64 { return (0u64, 0u64, 0u64) }
+    let total_kb: Option<u64> = try std.num.parse_u64(fields[1])
+    let used_kb: Option<u64> = try std.num.parse_u64(fields[2])
+    let pct_text = fields[4].replace("%", "")
+    let pct: Option<u64> = try std.num.parse_u64(pct_text)
+    ((used_kb ?? 0u64) * 1024u64, (total_kb ?? 0u64) * 1024u64, pct ?? 0u64)
+}
+
+priv fn collect_status() -> StatusInfo
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process }
+{
+    let cpu0 = cpu_times()
+    let self0 = self_stat_fields()
+    // 500ms 采样窗口算 CPU（同 Rust §3.1 口径）
+    std.time.sleep(std.time.millis(500i64))
+    let cpu1 = cpu_times()
+    let self1 = self_stat_fields()
+    let cpu_percent: i64 = -1i64
+    if cpu1.0 > cpu0.0 {
+        let busy = (cpu1.0 - cpu0.0) - (cpu1.1 - cpu0.1)
+        cpu_percent = (busy * 100u64 / (cpu1.0 - cpu0.0)).to_i64()
+    }
+    let proc_cpu: i64 = -1i64
+    if self1.1 >= self0.1 {
+        // ticks 差 / USER_HZ(100) / 0.5s * 100
+        proc_cpu = ((self1.1 - self0.1) * 2u64).to_i64()
+    }
+    let meminfo = read_or_empty("/proc/meminfo")
+    let mem_total_kb = proc_kb(meminfo, "MemTotal:")
+    let mem_avail_kb = proc_kb(meminfo, "MemAvailable:")
+    let mem_used_kb = if mem_total_kb > mem_avail_kb {
+        mem_total_kb - mem_avail_kb
+    } else { 0u64 }
+    let disk = disk_usage(panel_root())
+    let rss_kb = proc_kb(read_or_empty("/proc/self/status"), "VmRSS:")
+    let mtproto_env = std.sys.Env.var("PANEL_MTPROTO_CONNECTED")
+    let mtproto_known = mtproto_env is .Some
+    let mtproto_connected = match mtproto_env {
+        .Some(v) => v == "1" || lower_ascii(v.trim()) == "true",
+        .None => false,
+    }
+    StatusInfo {
+        uptime_sec: process_uptime_sec(self1.2),
+        mtproto_connected,
+        mtproto_known,
+        cpu_percent,
+        cpu_cores: cpu1.2,
+        proc_cpu_percent: proc_cpu,
+        mem_used: mem_used_kb * 1024u64,
+        mem_total: mem_total_kb * 1024u64,
+        disk_used: disk.0,
+        disk_total: disk.1,
+        disk_percent: disk.2,
+        rss: rss_kb * 1024u64,
+        pid: self1.0,
+    }
+}
+
+// ---------------------------------------------------------------- 日志
+
+priv fn log_candidates() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<str> = Vec.new()
+    let override = env_or("PANEL_BOT_LOG_FILE", "")
+    if !override.is_empty() {
+        out.push(override)
+        return out
+    }
+    let dirs: Vec<str> = Vec.new()
+    dirs.push("${panel_root()}/logs")
+    dirs.push("/var/log/musegram")
+    let home = env_or("HOME", "")
+    if !home.is_empty() { dirs.push("${home}/.pm2/logs") }
+    for dir in dirs {
+        let entries: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+        for e in entries ?? Vec.new() {
+            let name = lower_ascii(e.name)
+            if !name.ends_with(".log") { continue }
+            if dir.ends_with(".pm2/logs")
+                && !name.contains("musegram") && !name.contains("telebox") {
+                continue
+            }
+            out.push("${dir}/${e.name}")
+        }
+    }
+    let single = "${panel_root()}/musegram.log"
+    let exists: Option<bool> = try std.sys.Fs.exists(single)
+    if exists is .Some(true) { out.push(single) }
+    out
+}
+
+priv fn logs_reply() -> str needs { std.sys.Fs, std.sys.Env } {
+    let newest = ""
+    let newest_modified: i64 = -1i64
+    for path in log_candidates() {
+        let st: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+        if st is .Some(s) {
+            let modified = s.modified.ns / 1000000i64
+            if modified > newest_modified {
+                newest_modified = modified
+                newest = path.clone()
+            }
+        }
+    }
+    if newest.is_empty() {
+        return "暂无日志文件（logs/、/var/log/musegram/、~/.pm2/logs/ 均未找到）。"
+    }
+    let text = read_or_empty(newest)
+    let tail = text
+    if tail.len() > 262144u64 {
+        let cut = tail.floor_char_boundary(tail.len() - 262144u64)
+        tail = tail[cut..tail.len()].clone()
+    }
+    let name = newest.clone()
+    let slash: i64 = -1i64
+    for i in 0..newest.len() {
+        if newest.byte(i) == 47u8 { slash = i.to_i64() }
+    }
+    if slash >= 0i64 {
+        name = newest[(slash.to_u64() + 1u64)..newest.len()].clone()
+    }
+    logs_html(name, tail)
+}
+
+// ---------------------------------------------------------------- 动作回复
+
+// 返回 (文本, parse_mode)；键盘由调用方按场景选。
+priv fn action_reply(cfg: BotConfig, action: str, u: Update) -> (str, str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process }
+{
+    if action == "start" || action == "panel" || action == "status" {
+        return (status_text(cfg, collect_status()), "")
+    }
+    if action == "plugins" { return (plugins_text(cfg), "") }
+    if action == "logs" { return (logs_reply(), "HTML") }
+    if action == "help" { return (help_text(cfg), "") }
+    if action == "whoami" {
+        return (whoami_text(u.user_id, u.username, u.first_name), "")
+    }
+    if action == "restart" { return (restart_confirm_text(), "") }
+    ("", "")
+}
+
+priv fn markup_for(cfg: BotConfig, action: str, is_message: bool) -> str {
+    if action == "restart" { return restart_confirm_keyboard_json() }
+    if is_message && action == "start" { return reply_keyboard_json(cfg) }
+    inline_keyboard_json(cfg)
+}
+
+// ---------------------------------------------------------------- setup
+
+priv fn apply_set_name(bot: Bot, cfg: BotConfig, mut st: BotState)
+    needs { http.Client, std.sys.Clock, std.sys.Stdio }
+{
+    let decision = set_name_decision(st, cfg, now_ms())
+    if decision != 0i64 { return }
+    let resp = bot_call(bot, "setMyName",
+        "{\"name\":\"${json_escape(cfg.display_name)}\"}", 25u64)
+    st.set_name_name = cfg.display_name.clone()
+    st.set_name_token_hash = token_hash(cfg.bot_token)
+    if resp.ok {
+        st.set_name_ok = true
+        st.set_name_retry_after_ms = 0i64
+    } else {
+        let wait_sec: i64 = if resp.retry_after > 0i64 {
+            resp.retry_after
+        } else if resp.code == 429i64 { 3600i64 } else { 300i64 }
+        st.set_name_ok = false
+        st.set_name_retry_after_ms = now_ms() + wait_sec * 1000i64
+        log_line("setMyName 失败（${wait_sec}s 后再试）: ${resp.code} ${resp.description}")
+    }
+}
+
+// 指纹变化时跑一遍：deleteWebhook/setMyName/setMyCommands 四范围/
+// setChatMenuButton 默认+主人私聊/回复键盘版本落后推送。
+priv fn apply_setup(bot: Bot, cfg: BotConfig, mut st: BotState)
+    needs { http.Client, std.sys.Clock, std.sys.Stdio }
+{
+    let del = bot_call(bot, "deleteWebhook",
+        "{\"drop_pending_updates\":true}", 25u64)
+    if !del.ok {
+        log_line("deleteWebhook 失败: ${del.code} ${del.description}")
+    }
+    apply_set_name(bot, cfg, mut st)
+    for params in set_commands_params() {
+        let resp = bot_call(bot, "setMyCommands", params, 25u64)
+        if !resp.ok {
+            log_line("setMyCommands 失败: ${resp.code} ${resp.description}")
+        }
+    }
+    for params in set_menu_button_params(cfg) {
+        let resp = bot_call(bot, "setChatMenuButton", params, 25u64)
+        if !resp.ok {
+            log_line("setChatMenuButton 失败: ${resp.code} ${resp.description}")
+        }
+    }
+    let keyboard_version = if cfg.reply_keyboard_version > st.reply_keyboard_version {
+        cfg.reply_keyboard_version
+    } else { st.reply_keyboard_version }
+    if keyboard_version < REPLY_KEYBOARD_VERSION {
+        let sent = bot_send(bot, cfg.owner_id,
+            "${cfg.display_name} 面板键盘已更新，点下方按钮或发 /start 打开菜单。",
+            reply_keyboard_json(cfg), "")
+        if sent.ok {
+            st.reply_keyboard_version = REPLY_KEYBOARD_VERSION
+        } else {
+            log_line("推送新回复键盘失败（主人可能未启动 bot）: ${sent.code} ${sent.description}")
+        }
+    }
+    st.fingerprint = config_fingerprint(cfg)
+    st.token_hash = token_hash(cfg.bot_token)
+}
+
+// 启动检查重启标记：编辑原消息回报耗时，0/1.5/3/6 秒重试，
+// 成功或 message-not-modified 即删标记（同 Rust）。
+// 返回 true = 标记已处理完（无标记/已回报/已删）。cooperative
+// （主进程 tick 驱动）时单次尝试不 sleep，调用方下个 tick 重试。
+priv fn report_restart(bot: Bot, cfg: BotConfig, cooperative: bool) -> bool
+    needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Process,
+            std.sys.Clock, std.sys.Stdio }
+{
+    let path = marker_path()
+    let text = read_or_empty(path)
+    if text.trim().is_empty() { return true }
+    let marker = parse_restart_marker(text)
+    if !marker.valid {
+        remove_file(path)
+        return true
+    }
+    let reply = restart_done_text(marker.time_ms, now_ms())
+    let delays: Vec<i64> = if cooperative { [0i64] } else { [0i64, 1500i64, 3000i64, 6000i64] }
+    for delay_ms in delays {
+        if delay_ms > 0i64 {
+            std.time.sleep(std.time.millis(delay_ms))
+        }
+        let resp = bot_edit(bot, marker.chat_id, marker.message_id,
+            reply, inline_keyboard_json(cfg), "")
+        if resp.ok || resp.description.contains("message is not modified") {
+            remove_file(path)
+            return true
+        }
+        log_line("回报重启耗时失败（将重试）: ${resp.code} ${resp.description}")
+    }
+    cooperative == false
+}
+
+// ---------------------------------------------------------------- 重启执行
+
+// 确认重启：编辑原消息→写标记→getUpdates 确认 offset→持久化→
+// 返回 true 让 main 退出 0（systemd 拉起后 report_restart 回报）。
+priv fn do_restart(bot: Bot, cfg: BotConfig, mut st: BotState, u: Update,
+                   next_offset: i64) -> bool
+    needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Process,
+            std.sys.Clock, std.sys.Stdio }
+{
+    let report_message_id = u.message_id
+    let edited = bot_edit(bot, u.chat_id, u.message_id, "🔄 正在重启…", "", "")
+    if !edited.ok {
+        let sent = bot_send(bot, u.chat_id, "🔄 正在重启…", "", "")
+        if sent.ok {
+            let mid = result_message_id(sent.result_raw)
+            if mid != 0i64 { report_message_id = mid }
+        }
+    }
+    let path = marker_path()
+    let parent = dir_name(path)
+    let mk: Option<()> = try std.sys.Fs.make_dir_all(parent)
+    let _ = mk
+    let payload = restart_marker_json(u.chat_id, report_message_id,
+        now_ms(), u.update_id)
+    if !save_text_atomic(path, payload) {
+        log_line("写重启标记失败")
+    }
+    let _confirm = bot_call(bot, "getUpdates",
+        "{\"offset\":${next_offset},\"timeout\":0,\"limit\":1}", 25u64)
+    st.token_hash = token_hash(cfg.bot_token)
+    st.offset = next_offset
+    st.last_restart_update_id = u.update_id
+    let _ = save_state(st)
+    std.time.sleep(std.time.millis(500i64))
+    log_line("按面板 bot 指令重启进程")
+    true
+}
+
+// ---------------------------------------------------------------- update 处理
+
+// 返回 true 表示已确认重启、主循环应退出。
+priv fn handle_update(bot: Bot, cfg: BotConfig, mut st: BotState, u: Update,
+                      next_offset: i64) -> bool
+    needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Process,
+            std.sys.Clock, std.sys.Stdio }
+{
+    if u.kind == "message" {
+        if !is_owner(cfg, u.user_id) { return false }
+        let action = parse_action(u.text)
+        if action.is_empty() || u.chat_id == 0i64 { return false }
+        let reply = action_reply(cfg, action, u)
+        let sent = bot_send(bot, u.chat_id, reply.0,
+            markup_for(cfg, action, true), reply.1)
+        if !sent.ok {
+            log_line("回复消息失败: ${sent.code} ${sent.description}")
+        }
+        return false
+    }
+    if u.kind == "callback_query" {
+        if !is_owner(cfg, u.user_id) {
+            let _ack = bot_answer_callback(bot, u.callback_id)
+            return false
+        }
+        let _ack = bot_answer_callback(bot, u.callback_id)
+        if u.chat_id == 0i64 || u.message_id == 0i64 { return false }
+        let action = parse_callback(u.callback_data)
+        if action == "restart:confirm" {
+            if u.update_id > 0i64 && u.update_id <= st.last_restart_update_id {
+                log_line("忽略重放的重启确认 update_id=${u.update_id}")
+                return false
+            }
+            return do_restart(bot, cfg, mut st, u, next_offset)
+        }
+        if action == "restart:cancel" {
+            let _edit = bot_edit(bot, u.chat_id, u.message_id,
+                "已取消重启。", inline_keyboard_json(cfg), "")
+            return false
+        }
+        if action.is_empty() { return false }
+        let reply = action_reply(cfg, action, u)
+        let markup = markup_for(cfg, action, false)
+        let edited = bot_edit(bot, u.chat_id, u.message_id,
+            reply.0, markup, reply.1)
+        if !edited.ok
+            && !edited.description.contains("message is not modified") {
+            let _sent = bot_send(bot, u.chat_id, reply.0, markup, reply.1)
+        }
+        return false
+    }
+    false
+}
+
+// ---------------------------------------------------------------- 主循环
+
+// BotRunner：主进程整合的步进面。step() 做一轮（配置重读/setup/
+// getUpdates 一次/分发），不 sleep（退避/空闲由调用方按返回码排程）：
+//   0 = 已轮询一轮；1 = 未启用/未配置（idle）；
+//   2 = 失败退避 next_delay_sec 秒；3 = 已确认重启，进程应退出 0。
+// 独立 main 的 run_loop 用长轮询超时 + sleep 驱动同一 step。
+pub struct BotRunner {
+    base: str = ""
+    poll_timeout: u64 = 25u64
+    cooperative: bool = false
+    st: BotState
+    offset: i64 = 0i64
+    offset_token_hash: str = ""
+    failures: u64 = 0u64
+    restart_reported: bool = false
+    restart_report_attempts: u64 = 0u64
+    last_disabled_reason: str = ""
+    next_delay_sec: u64 = 0u64
+    enabled_now: bool = false
+    polls: u64 = 0u64
+}
+
+pub fn bot_runner_new(base: str, poll_timeout: u64, cooperative: bool) -> BotRunner
+    needs { std.sys.Env, std.sys.Fs }
+{
+    BotRunner {
+        base: base.clone(), poll_timeout: poll_timeout,
+        cooperative: cooperative, st: load_state(),
+    }
+}
+
+pub fn bot_runner_step(mut r: BotRunner) -> i64
+    needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Process,
+            std.sys.Clock, std.sys.Stdio }
+{
+    r.polls = r.polls + 1u64
+    let cfg = load_config()
+    let reason = ""
+    if r.base.is_empty() {
+        reason = "PANEL_BOT_API_BASE 不合法（须 https 或 loopback http）"
+    } else if !cfg.enabled {
+        reason = "面板 bot 未启用（enabled=false）"
+    } else if cfg.bot_token.is_empty() {
+        reason = "未配置 botToken"
+    } else if cfg.owner_id <= 0i64 {
+        reason = "未配置 ownerId（只认主人 ID）"
+    }
+    if !reason.is_empty() {
+        r.enabled_now = false
+        if reason != r.last_disabled_reason {
+            log_line(reason)
+            r.last_disabled_reason = reason.clone()
+        }
+        return 1i64
+    }
+    r.enabled_now = true
+    r.last_disabled_reason = ""
+    let bot = Bot { base: r.base.clone(), token: cfg.bot_token.clone() }
+    let current_hash = token_hash(cfg.bot_token)
+    if r.offset_token_hash != current_hash {
+        // 首次/换 token：恢复同 token 持久 offset，防重启重放
+        r.st = load_state()
+        r.offset = restored_offset(r.st, cfg)
+        r.offset_token_hash = current_hash.clone()
+    }
+    if r.st.fingerprint != config_fingerprint(cfg) {
+        apply_setup(bot, cfg, mut r.st)
+        let _ = save_state(r.st)
+        log_line("面板 bot 已启动（长轮询）")
+    } else if set_name_decision(r.st, cfg, now_ms()) == 0i64 {
+        apply_set_name(bot, cfg, mut r.st)
+        let _ = save_state(r.st)
+    }
+    if !r.restart_reported {
+        r.restart_report_attempts = r.restart_report_attempts + 1u64
+        if report_restart(bot, cfg, r.cooperative) ||
+            r.restart_report_attempts >= 4u64 {
+            r.restart_reported = true
+        }
+    }
+    let resp = bot_call(bot, "getUpdates",
+        get_updates_params(r.offset, r.poll_timeout), r.poll_timeout)
+    if !resp.ok {
+        r.failures = r.failures + 1u64
+        let max_backoff = env_u64("PANEL_BOT_MAX_BACKOFF_SEC", 300u64)
+        let delay = backoff_sec(resp.code, resp.retry_after, r.failures)
+        if delay > max_backoff { delay = max_backoff }
+        r.next_delay_sec = delay
+        if resp.code == 401i64 || resp.code == 404i64 {
+            log_line("botToken 无效，等待配置修正: ${resp.code} ${resp.description}")
+        } else if r.failures <= 3u64 || r.failures % 10u64 == 0u64 {
+            log_line("getUpdates 失败（第 ${r.failures} 次，${delay}s 后重试）: ${resp.code} ${resp.description}")
+        }
+        return 2i64
+    }
+    r.failures = 0u64
+    for raw in parse_updates_result(resp.result_raw) {
+        let u = parse_update(raw)
+        if u.update_id > 0i64 && u.update_id + 1i64 > r.offset {
+            r.offset = u.update_id + 1i64
+        }
+        // 处理前持久化 offset：崩溃/重启不重放（at-most-once）
+        r.st.token_hash = current_hash.clone()
+        r.st.offset = r.offset
+        let _ = save_state(r.st)
+        if handle_update(bot, cfg, mut r.st, u, r.offset) {
+            return 3i64
+        }
+    }
+    0i64
+}
+
+priv fn run_loop(base: str)
+    needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Process,
+            std.sys.Clock, std.sys.Stdio }
+{
+    let poll_timeout = env_u64("PANEL_BOT_POLL_TIMEOUT_SEC", POLL_TIMEOUT_SEC)
+    if poll_timeout > 50u64 { poll_timeout = 50u64 }
+    let max_polls = env_u64("PANEL_BOT_MAX_POLLS", 0u64)
+    let idle_sec = env_u64("PANEL_BOT_IDLE_SEC", 5u64)
+    let runner = bot_runner_new(base, poll_timeout, false)
+    while max_polls == 0u64 || runner.polls < max_polls {
+        let code = bot_runner_step(mut runner)
+        if code == 3i64 { return }
+        if code == 1i64 { sleep_sec(idle_sec) }
+        if code == 2i64 { sleep_sec(runner.next_delay_sec) }
+    }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let raw_base = env_or("PANEL_BOT_API_BASE", "https://api.telegram.org")
+        let base = normalize_api_base(raw_base)
+        // 明文 http 只可能通过 loopback 校验，此时才放行私网/明文；
+        // 生产 https 走 fail-closed 默认（TLS 1.3 / AWS-LC）。
+        let allow_http = base.starts_with("http://")
+        let has_socks = !env_or("SOCKS_PROXY", "").is_empty()
+            || !env_or("socks_proxy", "").is_empty()
+        let has_http_proxy = !env_or("HTTPS_PROXY", "").is_empty()
+            || !env_or("HTTP_PROXY", "").is_empty()
+            || !env_or("ALL_PROXY", "").is_empty()
+        if has_socks && !has_http_proxy {
+            log_line("仅配置了 SOCKS_PROXY，面板 bot 不支持 socks 代理，将直连 Bot API")
+        }
+        provide { tls.awslc.Sys, tls.awslc.Live } {
+            provide {
+                http.DnsLookup,
+                http.ClientFetch(http.ClientFetchConfig {
+                    allow_http,
+                    allow_private_ips: allow_http,
+                }),
+            } {
+                run_loop(base)
+            }
+        }
+    }
+}

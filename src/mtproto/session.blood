@@ -1,0 +1,92 @@
+namespace mtproto
+
+// MBSESS01 session record (stage 2): the portable core of a logged-in
+// session, one DC. Fixed 344-byte little-endian layout (see README):
+//   magic "MBSESS01" | version u32=1 | dc i32 | ip 4B | port u32 |
+//   time_offset i64 | server_salt u64 | auth_key_id u64 |
+//   created_unix u64 | auth_key 256B | sha256(all preceding) 32B
+// session_id/seq_no/msg_id are per-connection and intentionally
+// absent. Conversion to/from grammers SqliteSession lives in
+// tools/session_convert.py; this file is the Blood-side codec both
+// sides are cross-checked against. The record contains a live auth
+// key: keep files 0600, never log key material.
+
+pub struct SessionRecord {
+    dc: i32 = 2i32
+    ip: Vec<u8> = []
+    port: u32 = 443u32
+    time_offset: i64 = 0i64
+    server_salt: u64 = 0u64
+    auth_key_id: u64 = 0u64
+    created_unix: u64 = 0u64
+    auth_key: Vec<u8> = []
+}
+
+pub fn session_record_bytes_len() -> u64 { 344u64 }
+
+// auth_key_id = last 8 bytes of SHA1(auth_key), little-endian u64.
+pub fn session_auth_key_id(auth_key: [u8]) -> u64 needs { Native } {
+    if auth_key.len() != 256u64 { return 0u64 }
+    rd64le(sha1_of(auth_key), 12u64)
+}
+
+// Encode; empty Vec when ip/auth_key lengths are wrong. auth_key_id
+// is recomputed from the key so a stale field cannot desync.
+pub fn session_record_encode(rec: SessionRecord) -> Vec<u8> needs { Native } {
+    if rec.ip.len() != 4u64 || rec.auth_key.len() != 256u64 { return [] }
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(b"MBSESS01")
+    b.push_u32_le(1u32)
+    b.push_u32_le(rec.dc.to_u32())
+    b.push_bytes(rec.ip)
+    b.push_u32_le(rec.port)
+    b.push_u64_le(rec.time_offset.to_u64())
+    b.push_u64_le(rec.server_salt)
+    b.push_u64_le(session_auth_key_id(rec.auth_key))
+    b.push_u64_le(rec.created_unix)
+    b.push_bytes(rec.auth_key)
+    b.push_bytes(sha256_of(b.view_of()))
+    b.into_vec()
+}
+
+// Decode + verify magic/version/checksum/auth_key_id. .None on any
+// mismatch; never returns a partially trusted record.
+pub fn session_record_decode(d: [u8]) -> Option<SessionRecord> needs { Native } {
+    if d.len() != 344u64 { return .None }
+    if !bytes_eq(d[0..8], b"MBSESS01") { return .None }
+    if rd32le(d, 8u64) != 1u32 { return .None }
+    if !bytes_eq(sha256_of(d[0..312]), d[312..344]) { return .None }
+    let key = slice_vec(d, 56u64, 256u64)
+    if session_auth_key_id(key) != rd64le(d, 40u64) { return .None }
+    .Some(SessionRecord {
+        dc: rd32le(d, 12u64).to_i32(),
+        ip: slice_vec(d, 16u64, 4u64),
+        port: rd32le(d, 20u64),
+        time_offset: rd64le(d, 24u64).to_i64(),
+        server_salt: rd64le(d, 32u64),
+        auth_key_id: rd64le(d, 40u64),
+        created_unix: rd64le(d, 48u64),
+        auth_key: key,
+    })
+}
+
+// Known production DC addresses (grammers-session 0.12
+// KNOWN_DC_OPTIONS; help.getConfig dc_options supersede these at
+// runtime). "" for unknown dc.
+pub fn dc_default_ipv4(dc: i32) -> str {
+    if dc == 1i32 { return "149.154.175.53" }
+    if dc == 2i32 { return "149.154.167.41" }
+    if dc == 3i32 { return "149.154.175.100" }
+    if dc == 4i32 { return "149.154.167.92" }
+    if dc == 5i32 { return "91.108.56.104" }
+    ""
+}
+
+pub fn dc_default_ipv6(dc: i32) -> str {
+    if dc == 1i32 { return "2001:b28:f23d:f001::a" }
+    if dc == 2i32 { return "2001:67c:4e8:f002::a" }
+    if dc == 3i32 { return "2001:b28:f23d:f003::a" }
+    if dc == 4i32 { return "2001:67c:4e8:f004::a" }
+    if dc == 5i32 { return "2001:b28:f23f:f005::a" }
+    ""
+}

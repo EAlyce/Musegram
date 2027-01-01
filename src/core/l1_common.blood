@@ -1,0 +1,229 @@
+namespace musegram.core
+
+// L/XL batch shared logic: duration/cron parsing, nested config
+// access over the simulated Store, and the batch permission +
+// rate-limit planner shared by aban (sb/unsb) and clean_member.
+// Handlers emit SendOp + Store actions only; nothing here touches
+// Telegram, the network, processes, or the real filesystem.
+
+pub fn l1_out(decision: Decision, reply: str, move hooks: Vec<str>) -> Outcome {
+    m1_out(decision, reply, move hooks)
+}
+
+pub fn l1_full(decision: Decision, reply: str, sends: Vec<SendOp>, actions: Vec<str>, action: str, move hooks: Vec<str>) -> Outcome {
+    m1_full(decision, reply, sends, actions, action, move hooks)
+}
+
+// Nested object field as Obj ({} when absent/not an object).
+pub fn obj_child(o: Obj, key: str) -> Obj {
+    let v = obj_get(o, key)
+    if v is .Some(x) {
+        let inner = obj_from_value(x)
+        if inner is .Some(io) { return io }
+    }
+    obj_empty()
+}
+
+pub fn obj_set_child(mut o: Obj, key: str, child: Obj) {
+    obj_set(mut o, key, obj_to_value(child))
+}
+
+// Duration like 60s/5m/1h/1d/30秒/5分钟/2小时/1天 or a bare number
+// of seconds. Returns -1 when unparsable. Suffixes are checked
+// longest-first so 分钟/小时 win over 分/时.
+pub fn parse_duration_s(s: str) -> i64 {
+    let t = s.trim()
+    if t.is_empty() { return -1i64 }
+    let suffixes: Vec<str> = ["分钟", "小时", "秒", "分", "时", "天", "s", "m", "h", "d"]
+    let mults = [60i64, 3600i64, 1i64, 60i64, 3600i64, 86400i64, 1i64, 60i64, 3600i64, 86400i64]
+    for i in 0..suffixes.len() {
+        if t.ends_with(suffixes[i]) && t.len() > suffixes[i].len() {
+            let num = t[0..t.len() - suffixes[i].len()].trim()
+            let n = parse_i64(num)
+            if n is .Some(v) {
+                if v < 0i64 { return -1i64 }
+                return v * mults[i]
+            }
+            return -1i64
+        }
+    }
+    let n = parse_i64(t)
+    if n is .Some(v) {
+        if v < 0i64 { return -1i64 }
+        return v
+    }
+    -1i64
+}
+
+// HH:MM (24h) validation; returns minutes since midnight or -1.
+// parse_i64 goes through JSON decode, which rejects leading zeros
+// ("08"); clock fields need this tolerant variant.
+pub fn parse_i64_z(s: str) -> Option<i64> {
+    let t = s.trim()
+    let neg = t.starts_with("-")
+    let digits = if neg { t[1u64..t.len()].clone() } else { t.clone() }
+    let start: u64 = 0u64
+    while start + 1u64 < digits.len() && digits.byte(start) == 48u8 {
+        start = start + 1u64
+    }
+    let stripped = digits[start..digits.len()].clone()
+    let norm = if stripped.is_empty() { "0" } else { stripped }
+    parse_i64(if neg { "-$norm" } else { norm.clone() })
+}
+
+pub fn parse_hhmm(s: str) -> i64 {
+    let parts = s.trim().split(":")
+    if parts.len() != 2u64 { return -1i64 }
+    let h = parse_i64_z(parts[0])
+    let m = parse_i64_z(parts[1])
+    if h is .None || m is .None { return -1i64 }
+    let hv = h ?? -1i64
+    let mv = m ?? -1i64
+    if hv < 0i64 || hv > 23i64 || mv < 0i64 || mv > 59i64 { return -1i64 }
+    hv * 60i64 + mv
+}
+
+fn cron_field_ok(field: str, lo: i64, hi: i64) -> bool {
+    if field.is_empty() { return false }
+    let items = field.split(",")
+    for i in 0..items.len() {
+        let item = items[i].trim()
+        if item.is_empty() { return false }
+        // step part: */n or a-b/n
+        let base = item.clone()
+        let slash = find_sub(item, "/")
+        if slash >= 0i64 {
+            let step = parse_i64(item[slash.to_u64() + 1u64..item.len()])
+            if step is .None || (step ?? 0i64) < 1i64 { return false }
+            base = item[0..slash.to_u64()].clone()
+        }
+        if base == "*" { continue }
+        let dash = find_sub(base, "-")
+        if dash > 0i64 {
+            let a = parse_i64(base[0..dash.to_u64()])
+            let b = parse_i64(base[dash.to_u64() + 1u64..base.len()])
+            if a is .None || b is .None { return false }
+            if (a ?? -1i64) < lo || (b ?? -1i64) > hi || (a ?? 0i64) > (b ?? 0i64) {
+                return false
+            }
+        } else {
+            let n = parse_i64(base)
+            if n is .None { return false }
+            if (n ?? -1i64) < lo || (n ?? 0i64) > hi { return false }
+        }
+    }
+    true
+}
+
+// 6-field cron (sec min hour dom mon dow), acron's format. Names
+// (jan/mon) are not accepted here; numeric fields only.
+pub fn cron6_valid(expr: str) -> bool {
+    let fields: Vec<str> = []
+    let parts = expr.trim().split(" ")
+    for i in 0..parts.len() {
+        if !parts[i].trim().is_empty() { fields.push(parts[i].trim().clone()) }
+    }
+    if fields.len() != 6u64 { return false }
+    let los = [0i64, 0i64, 0i64, 1i64, 1i64, 0i64]
+    let his = [59i64, 59i64, 23i64, 31i64, 12i64, 7i64]
+    for i in 0..6u64 {
+        if !cron_field_ok(fields[i], los[i], his[i]) { return false }
+    }
+    true
+}
+
+// --- batch permission + rate-limit planning (aban sb/unsb,
+// clean_member) ---
+//
+// Production semantics: only chats where the owner actually holds
+// ban rights are touched (admined list is that filter), admins are
+// never targets, work runs at bounded concurrency (panel
+// batch_concurrency, default 4, clamped 1..16), and a FLOOD_WAIT
+// pauses the whole batch for the reported seconds instead of
+// hammering. The planner is pure so tests can assert the exact
+// chunking/backoff the effectful layer must follow.
+
+pub fn batch_concurrency(panel_value: i64) -> u64 {
+    if panel_value < 1i64 { return 1u64 }
+    if panel_value > 16i64 { return 16u64 }
+    panel_value.to_u64()
+}
+
+// Split target ids into concurrency-sized waves, order preserved.
+pub fn batch_waves(ids: Vec<i64>, concurrency: u64) -> Vec<Vec<i64>> {
+    let waves: Vec<Vec<i64>> = []
+    let width = if concurrency < 1u64 { 1u64 } else { concurrency }
+    let i: u64 = 0u64
+    while i < ids.len() {
+        let wave: Vec<i64> = []
+        let j: u64 = 0u64
+        while j < width && i + j < ids.len() {
+            wave.push(ids[i + j])
+            j = j + 1u64
+        }
+        waves.push(wave)
+        i = i + width
+    }
+    waves
+}
+
+// FLOOD_WAIT_<n> / "retry after <n>" extraction; 0 = not a flood wait.
+pub fn flood_wait_s(err: str) -> u64 {
+    let pos = find_sub(err, "FLOOD_WAIT_")
+    let start = if pos >= 0i64 { pos.to_u64() + 11u64 } else { 0u64 }
+    if pos < 0i64 {
+        let p2 = find_sub(err, "retry after ")
+        if p2 < 0i64 { return 0u64 }
+        start = p2.to_u64() + 12u64
+    }
+    let digits = ""
+    let i = start
+    while i < err.len() {
+        let c = err.byte(i)
+        if c < 48u8 || c > 57u8 { break }
+        digits.push(err[i..i + 1u64])
+        i = i + 1u64
+    }
+    parse_u64(digits) ?? 0u64
+}
+
+// Backoff before the next wave after a flood wait: the reported
+// wait plus a fixed 1s guard, capped at 3600s so a bogus huge value
+// cannot park the batch forever.
+pub fn batch_backoff_s(flood_s: u64) -> u64 {
+    if flood_s == 0u64 { return 0u64 }
+    let v = flood_s + 1u64
+    if v > 3600u64 { return 3600u64 }
+    v
+}
+
+// Deterministic xorshift64 step for lottery draws / name rotation
+// in tests; production wiring seeds from real entropy.
+pub fn rand_next(seed: u64) -> u64 {
+    let x = if seed == 0u64 { 88172645463325252u64 } else { seed }
+    x = x ^ (x * 8192u64)
+    x = x ^ (x / 131072u64)
+    x = x ^ (x * 32u64)
+    x
+}
+
+pub fn rand_below(mut seed: u64, n: u64) -> u64 {
+    if n == 0u64 { return 0u64 }
+    seed = rand_next(seed)
+    seed % n
+}
+
+// Remove ids from a list, preserving order.
+pub fn ids_without(ids: Vec<i64>, drop: Vec<i64>) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in 0..ids.len() {
+        if !contains_i64(drop, ids[i]) { out.push(ids[i]) }
+    }
+    out
+}
+
+pub fn ids_with(ids: Vec<i64>, add: i64) -> Vec<i64> {
+    let out = ids.clone()
+    if !contains_i64(out, add) { out.push(add) }
+    out
+}

@@ -1,0 +1,1148 @@
+namespace panel
+
+// D6 settings 3 端点：GET /api/settings、GET/PUT /api/settings/{id}。
+// 语义对照现行 Rust panel.rs settings 段：16 providers schema/values/
+// apply + 插件 panelAdapter（14 个 adapter_target 真实文件映射，
+// schema 表 27 个见 schemas.blood，其余插件空 schema + panel_config
+// 透传，同 Rust 默认分支）。写回走 Store 路径（.json -> .jsonl，
+// 见 store.blood），样例自造、不读生产 secret。
+// 与 Rust 的有意偏差：未安装（TPM 三态 remote）的插件不出现在列表、
+// GET/PUT 404（openlist always_show 除外）；values 中 password/secret
+// 字段与常见 secret 键名脱敏为 MASK（Rust adapter 原样返回），
+// clean_patch 丢弃 MASK 占位，往返不覆盖真值。
+
+priv fn set_json_resp(status: u16, move body: str) -> http.Response {
+    http.Response.text(status, move body)
+        .with_content_type("application/json; charset=utf-8")
+        .with_header("Cache-Control", "no-store")
+}
+
+priv fn set_err_resp(status: u16, msg: str) -> http.Response {
+    set_json_resp(status, "{\"error\":\"${json_escape(msg)}\"}")
+}
+
+priv fn fld(key: str, label: str, ty: str) -> str {
+    "{\"key\":${quoted(key)},\"label\":${quoted(label)},\"type\":${quoted(ty)}}"
+}
+
+priv fn fld_extra(key: str, label: str, ty: str, extra: str) -> str {
+    "{\"key\":${quoted(key)},\"label\":${quoted(label)},\"type\":${quoted(ty)},${extra}}"
+}
+
+priv fn schema_join(items: Vec<str>) -> str {
+    let out = "["
+    for i in 0..items.len() {
+        if i > 0u64 { out.push(",") }
+        out.push(items[i])
+    }
+    out.push("]")
+    out
+}
+
+pub fn provider_of(id: str) -> Option<SettingProvider> {
+    for p in setting_providers() {
+        if p.id == id {
+            return .Some(SettingProvider {
+                id: p.id.clone(), title: p.title.clone(),
+                desc: p.desc.clone(), category: p.category.clone(),
+                always_show: p.always_show,
+            })
+        }
+    }
+    .None
+}
+
+priv fn provider_of_ci(id: str) -> Option<SettingProvider> {
+    for p in setting_providers() {
+        if lower_ascii(p.id) == lower_ascii(id) {
+            return .Some(SettingProvider {
+                id: p.id.clone(), title: p.title.clone(),
+                desc: p.desc.clone(), category: p.category.clone(),
+                always_show: p.always_show,
+            })
+        }
+    }
+    .None
+}
+
+// 未安装 = TPM 三态 remote（远程插件显式 uninstalled）；内置永不 remote。
+pub fn plugin_remote(root: str, name: str) -> bool needs { std.sys.Fs } {
+    if builtin_info_of(name) is .Some { return false }
+    recorded_state(load_state(root), name) == "uninstalled"
+}
+
+priv fn catalog_has_ci(name: str) -> bool {
+    for p in catalog() {
+        if lower_ascii(p.name) == lower_ascii(name) { return true }
+    }
+    false
+}
+
+// 可见性：provider 系统类/always_show 恒可见，其余 provider 需对应插件
+// 在目录且未卸载；非 provider 需插件在目录且未卸载（未安装不显示）。
+pub fn settings_visible(root: str, id: str) -> bool needs { std.sys.Fs } {
+    let prov = provider_of_ci(id)
+    if prov is .Some(p) {
+        if p.category == "系统" || p.always_show { return true }
+        if !catalog_has_ci(p.id) { return false }
+        // provider id 与 catalog 名大小写可能不同（sendLog/sendlog），
+        // 内置插件不查 remote；远程 provider 插件卸载后隐藏
+        for plugin in catalog() {
+            if lower_ascii(plugin.name) == lower_ascii(p.id) {
+                return !plugin_remote(root, plugin.name)
+            }
+        }
+        return false
+    }
+    if catalog_plugin(id) is .None { return false }
+    !plugin_remote(root, id)
+}
+
+// 插件 adapter 真实配置文件映射（同 Rust adapter_target；
+// subkey 非空表示写真实文件内的该子对象）。
+pub fn adapter_target(id: str) -> Option<(str, str)> {
+    if id == "aban" { return .Some(("assets/aban/aban_cache.json", "panel_config")) }
+    if id == "acron" { return .Some(("assets/acron/config.json", "")) }
+    if id == "clean_member" { return .Some(("assets/clean_member/clean_member_cache.json", "panel_config")) }
+    if id == "fbi" { return .Some(("assets/fbi/db.json", "")) }
+    if id == "gif" { return .Some(("assets/gif/config.json", "")) }
+    if id == "google" { return .Some(("assets/google/config.json", "")) }
+    if id == "git" { return .Some(("assets/git/config.json", "")) }
+    if id == "pic_to_sticker" { return .Some(("assets/pic_to_sticker/config.json", "")) }
+    if id == "keyword" { return .Some(("assets/keyword/keyword.json", "")) }
+    if id == "mode" { return .Some(("assets/mode/config.json", "")) }
+    if id == "music" { return .Some(("assets/music/music_config.json", "")) }
+    if id == "name" { return .Some(("assets/name/name.json", "")) }
+    if id == "pmcaptcha" { return .Some(("assets/pmcaptcha/pmcaptcha_config.json", "")) }
+    if id == "checkin" { return .Some(("assets/checkin/checkin_config.json", "")) }
+    .None
+}
+
+// ---- .env 读写（同 Rust env_file/env_set） ----
+
+priv fn env_pairs(root: str) -> Vec<CfgField> needs { std.sys.Fs } {
+    let out: Vec<CfgField> = Vec.new()
+    for line in read_or_empty("${root}/.env").split("\n") {
+        let eq: Option<u64> = try line.find("=")
+        if eq is .Some(at) {
+            let key = line[0u64..at].trim().clone()
+            let value = line[(at + 1u64)..line.len()].trim().clone()
+            let start: u64 = 0u64
+            let end = value.len()
+            while start < end && value.byte(start) == 34u8 { start = start + 1u64 }
+            while end > start && value.byte(end - 1u64) == 34u8 { end = end - 1u64 }
+            out.push(CfgField { key, raw: value[start..end].clone() })
+        }
+    }
+    out
+}
+
+priv fn env_get(root: str, key: str) -> str needs { std.sys.Fs } {
+    for p in env_pairs(root) {
+        if p.key == key { return p.raw.clone() }
+    }
+    ""
+}
+
+priv fn env_set(root: str, updates: Vec<CfgField>) -> bool
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let lines: Vec<str> = Vec.new()
+    for line in read_or_empty("${root}/.env").split("\n") {
+        lines.push(line.clone())
+    }
+    // 去掉尾部空行，写回时统一补一个换行（同 Rust join + "\n"）
+    while !lines.is_empty() && lines[lines.len() - 1u64].is_empty() {
+        let kept: Vec<str> = Vec.new()
+        for i in 0..(lines.len() - 1u64) { kept.push(lines[i].clone()) }
+        lines = kept
+    }
+    for u in updates {
+        let prefix = "${u.key}="
+        let done = false
+        for i in 0..lines.len() {
+            if lines[i].starts_with(prefix) {
+                lines[i] = "${u.key}=${u.raw}"
+                done = true
+                break
+            }
+        }
+        if !done { lines.push("${u.key}=${u.raw}") }
+    }
+    let text = ""
+    for line in lines {
+        text.push(line)
+        text.push("\n")
+    }
+    save_text_atomic_tpm("${root}/.env", text)
+}
+
+// ---- alias 解析（同 plugin.rs parse_alias_value 三种形状） ----
+
+pub fn parse_alias_entries(fields: Vec<CfgField>) -> Vec<CfgField> {
+    let out: Vec<CfgField> = Vec.new()
+    let aliases_raw = field_get_raw(fields, "aliases")
+    if aliases_raw is .Some(raw) {
+        let v = jparse(raw)
+        if v.is_array() {
+            for i in 0..v.len() {
+                let item: Option<std.json.Value> = try v.at(i)
+                if item is .Some(iv) {
+                    let original = jstr(iv, "original")
+                    let final = jstr(iv, "final")
+                    if !original.is_empty() {
+                        field_set_str(mut out, original, final)
+                    }
+                }
+            }
+            return out
+        }
+        if v is .Object {
+            for f in jfields(v) {
+                let s = raw_str(f.raw)
+                if jparse(f.raw).is_str() {
+                    field_set_str(mut out, f.key, s)
+                }
+            }
+            return out
+        }
+    }
+    for f in fields {
+        if jparse(f.raw).is_str() {
+            field_set_str(mut out, f.key, raw_str(f.raw))
+        }
+    }
+    out
+}
+
+priv fn auto_update_path(root: str) -> str needs { std.sys.Env } {
+    let override = std.sys.Env.var("PANEL_AUTO_UPDATE_FILE") ?? ""
+    if !override.is_empty() { return override }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if !home.is_empty() { return "${home}/.musegram/auto_update.json" }
+    "${root}/assets/panel/auto_update.json"
+}
+
+priv fn workbench_overview(tasks_raw: str) -> str {
+    let v = jparse(tasks_raw)
+    let lines: Vec<str> = Vec.new()
+    for i in 0..v.len() {
+        let item: Option<std.json.Value> = try v.at(i)
+        if item is .Some(iv) {
+            lines.push("${jstr(iv, "id")} ${jstr(iv, "lane")} ${jstr(iv, "status")}")
+        }
+    }
+    let out = ""
+    for i in 0..lines.len() {
+        if i > 0u64 { out.push("\n") }
+        out.push(lines[i])
+    }
+    out
+}
+
+// provider/插件的 schema 原文 + values 字段表（secret 在 handler 脱敏）。
+priv fn schema_values(root: str, id: str, cfg: PanelConfig, version: str)
+    -> Option<(str, Vec<CfgField>)>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+{
+    let values: Vec<CfgField> = Vec.new()
+    if id == "builtin-plugins" {
+        let state = load_state(root)
+        let bcfg = load_builtin_cfg(root, state)
+        let items: Vec<str> = Vec.new()
+        for info in builtin_infos() {
+            let marks: Vec<str> = Vec.new()
+            if info.core { marks.push("核心") }
+            if info.self_use { marks.push("自用") }
+            if info.auto { marks.push("自动") }
+            let label = info.label.clone()
+            if !marks.is_empty() {
+                let joined = ""
+                for i in 0..marks.len() {
+                    if i > 0u64 { joined.push("/") }
+                    joined.push(marks[i])
+                }
+                label = "${info.label}（${joined}）"
+            }
+            items.push(fld(info.name, label, "boolean"))
+            field_set_raw(mut values, info.name,
+                bool_s(builtin_enabled_cfg(bcfg, info.name)))
+        }
+        return .Some((schema_join(items), values))
+    }
+    if id == "panel" {
+        let items: Vec<str> = Vec.new()
+        items.push(fld("enabled", "启用 Panel", "boolean"))
+        items.push(fld_extra("botToken", "Bot Token", "password", "\"secret\":true"))
+        items.push(fld("publicBaseUrl", "公网地址", "string"))
+        items.push(fld_extra("bindHost", "监听地址", "string",
+            "\"pickOptions\":[{\"value\":\"0.0.0.0\",\"label\":\"0.0.0.0\"},{\"value\":\"127.0.0.1\",\"label\":\"127.0.0.1\"}]"))
+        items.push(fld_extra("bindPort", "监听端口", "number",
+            "\"min\":1,\"max\":65535,\"step\":1"))
+        items.push(fld("displayName", "显示名", "string"))
+        field_set_raw(mut values, "enabled", bool_s(cfg.enabled))
+        field_set_str(mut values, "botToken",
+            if cfg.bot_token.is_empty() { "" } else { MASK })
+        field_set_str(mut values, "publicBaseUrl", cfg.public_base_url)
+        field_set_str(mut values, "bindHost", cfg.bind_host)
+        field_set_raw(mut values, "bindPort", std.text.show(cfg.bind_port))
+        field_set_str(mut values, "displayName", cfg.display_name)
+        return .Some((schema_join(items), values))
+    }
+    if id == "prefix" {
+        let prefs = current_prefixes()
+        let joined = ""
+        for i in 0..prefs.len() {
+            if i > 0u64 { joined.push(" ") }
+            joined.push(prefs[i])
+        }
+        field_set_str(mut values, "prefixes", joined)
+        let items: Vec<str> = Vec.new()
+        items.push(fld("prefixes", "命令前缀（空格分隔）", "string"))
+        return .Some((schema_join(items), values))
+    }
+    if id == "status" {
+        let fields = store_read_fields(root, "assets/status/config.json")
+        field_set_str(mut values, "template", fields_str(fields, "template"))
+        let items: Vec<str> = Vec.new()
+        items.push(fld("template", "模板", "textarea"))
+        return .Some((schema_join(items), values))
+    }
+    if id == "alias" {
+        let fields = store_read_fields(root, "assets/alias/alias.json")
+        let entries = parse_alias_entries(fields)
+        field_set_str(mut values, "entries", pretty_raw(fields_json(entries)))
+        let items: Vec<str> = Vec.new()
+        items.push(fld("entries", "别名（JSON {别名:原命令}）", "textarea"))
+        return .Some((schema_join(items), values))
+    }
+    if id == "sudo" {
+        let fields = store_read_fields(root, "assets/sudo/sudo.json")
+        let users = field_get_raw(fields, "users") ?? "[]"
+        let chats = field_get_raw(fields, "chats") ?? "[]"
+        let chats_v = jparse(chats)
+        let scope = if chats_v.is_array() && chats_v.len() > 0u64 {
+            "仅白名单对话可用"
+        } else {
+            "⚠️ 对话白名单为空，默认拒绝所有对话"
+        }
+        field_set_str(mut values, "chatScope", scope)
+        field_set_str(mut values, "users", pretty_raw(users))
+        field_set_str(mut values, "chats", pretty_raw(chats))
+        let items: Vec<str> = Vec.new()
+        items.push(fld("chatScope", "对话范围", "status"))
+        items.push(fld("users", "用户（JSON [{uid,username}]）", "textarea"))
+        items.push(fld("chats", "对话（JSON [{id,name}]）", "textarea"))
+        return .Some((schema_join(items), values))
+    }
+    if id == "env" {
+        field_set_raw(mut values, "MUSEGRAM_CMD_IGNORE_EDITED",
+            bool_s(env_get(root, "MUSEGRAM_CMD_IGNORE_EDITED") == "true"))
+        let node_env = env_get(root, "NODE_ENV")
+        field_set_str(mut values, "NODE_ENV",
+            if node_env.is_empty() { "production" } else { node_env })
+        let items: Vec<str> = Vec.new()
+        items.push(fld("MUSEGRAM_CMD_IGNORE_EDITED", "忽略编辑后的指令", "boolean"))
+        items.push(fld_extra("NODE_ENV", "NODE_ENV", "select",
+            "\"options\":[{\"value\":\"production\",\"label\":\"production\"},{\"value\":\"development\",\"label\":\"development\"}]"))
+        return .Some((schema_join(items), values))
+    }
+    if id == "tpm" {
+        let state = load_state(root)
+        let first = ""
+        if !state.sources.is_empty() {
+            first = jstr(jparse(state.sources[0]), "url")
+        }
+        field_set_str(mut values, "customSourceUrl", first)
+        field_set_raw(mut values, "clearCustomSource", "false")
+        let items: Vec<str> = Vec.new()
+        items.push(fld("customSourceUrl", "第三方源 URL", "string"))
+        items.push(fld("clearCustomSource", "清空全部第三方源", "boolean"))
+        return .Some((schema_join(items), values))
+    }
+    if id == "openlist" {
+        let fields = store_read_fields(root, "assets/panel/openlist.json")
+        let mode = fields_str(fields, "connectionMode")
+        field_set_str(mut values, "connectionMode",
+            if mode.is_empty() { "auto" } else { mode })
+        field_set_str(mut values, "baseUrl", fields_str(fields, "baseUrl"))
+        field_set_str(mut values, "username", fields_str(fields, "username"))
+        field_set_str(mut values, "password", fields_str(fields, "password"))
+        field_set_str(mut values, "token", fields_str(fields, "token"))
+        let default_path = fields_str(fields, "defaultPath")
+        field_set_str(mut values, "defaultPath",
+            if default_path.is_empty() { "/" } else { default_path })
+        field_set_raw(mut values, "trashEnabled",
+            bool_s(fields_bool(fields, "trashEnabled", true)))
+        field_set_raw(mut values, "trashRetentionDays",
+            std.text.show(fields_i64(fields, "trashRetentionDays", 30i64)))
+        field_set_raw(mut values, "timeoutSec",
+            std.text.show(fields_i64(fields, "timeoutSec", 120i64)))
+        let items: Vec<str> = Vec.new()
+        items.push(fld_extra("connectionMode", "连接模式", "select",
+            "\"options\":[{\"value\":\"auto\",\"label\":\"auto（本机优先）\"},{\"value\":\"local\",\"label\":\"local（强制本机）\"},{\"value\":\"manual\",\"label\":\"manual（强制手动）\"}]"))
+        items.push(fld("baseUrl", "地址", "string"))
+        items.push(fld("username", "用户名", "string"))
+        items.push(fld_extra("password", "密码", "password", "\"secret\":true"))
+        items.push(fld_extra("token", "Token（优先于账密）", "password", "\"secret\":true"))
+        items.push(fld("defaultPath", "默认路径", "string"))
+        items.push(fld("trashEnabled", "回收站", "boolean"))
+        items.push(fld_extra("trashRetentionDays", "回收站保留天数", "number",
+            "\"min\":1,\"max\":365,\"step\":1"))
+        items.push(fld_extra("timeoutSec", "超时（秒）", "number",
+            "\"min\":5,\"max\":3600,\"step\":1"))
+        return .Some((schema_join(items), values))
+    }
+    if id == "workbench" {
+        let tasks = workbench_json()
+        field_set_str(mut values, "workbench_overview", workbench_overview(tasks))
+        field_set_str(mut values, "workbench_action", "")
+        field_set_raw(mut values, "workbench_tasks", tasks)
+        field_set_raw(mut values, "workbench_flood_wait", "null")
+        let items: Vec<str> = Vec.new()
+        items.push(fld_extra("workbench_overview", "队列概览", "textarea",
+            "\"readonly\":true"))
+        items.push(fld("workbench_action",
+            "动作 pause:/resume:/cancel:/retry:/delete:<任务ID>", "string"))
+        return .Some((schema_join(items), values))
+    }
+    if id == "loglevel" {
+        let level = read_or_empty("${root}/.loglevel").trim().clone()
+        field_set_str(mut values, "level",
+            if level.is_empty() { "info" } else { level })
+        let items: Vec<str> = Vec.new()
+        items.push(fld_extra("level", "日志等级", "string",
+            "\"pickOptions\":[{\"value\":\"debug\",\"label\":\"debug\"},{\"value\":\"info\",\"label\":\"info\"},{\"value\":\"warning\",\"label\":\"warning\"},{\"value\":\"error\",\"label\":\"error\"},{\"value\":\"silent\",\"label\":\"silent\"}]"))
+        return .Some((schema_join(items), values))
+    }
+    if id == "watchdog" {
+        let fields = store_read_fields(root, "assets/watchdog/watchdog_config.json")
+        field_set_raw(mut values, "enabled",
+            bool_s(fields_bool(fields, "enabled", false)))
+        field_set_str(mut values, "email", fields_str(fields, "email"))
+        field_set_str(mut values, "ntfyTopic", fields_str(fields, "ntfyTopic"))
+        let items: Vec<str> = Vec.new()
+        items.push(fld("enabled", "启用", "boolean"))
+        items.push(fld("email", "通知邮箱", "string"))
+        items.push(fld("ntfyTopic", "ntfy Topic", "string"))
+        items.push(fld_extra("testNotify", "发送测试通知", "action",
+            "\"actionLabel\":\"发送测试\""))
+        return .Some((schema_join(items), values))
+    }
+    if id == "update" {
+        let fields = jfields(jparse(read_or_empty(auto_update_path(root))))
+        field_set_str(mut values, "version", version)
+        field_set_raw(mut values, "autoEnabled",
+            bool_s(fields_bool(fields, "enabled", false)))
+        let items: Vec<str> = Vec.new()
+        items.push(fld("version", "当前版本", "status"))
+        items.push(fld("autoEnabled", "自动更新", "boolean"))
+        return .Some((schema_join(items), values))
+    }
+    if id == "memory" {
+        let fields = store_read_fields(root, "assets/health/config.json")
+        let mem_t = fields_i64(fields, "memoryThreshold", 150i64)
+        let rss_t = fields_i64(fields, "rssThreshold", 512i64)
+        let preset = if mem_t == 120i64 && rss_t == 420i64 { "safe" }
+            else if mem_t == 220i64 && rss_t == 768i64 { "aggressive" }
+            else { "normal" }
+        field_set_raw(mut values, "leakfixEnabled",
+            bool_s(fields_bool(fields, "leakfixEnabled", false)))
+        field_set_str(mut values, "preset", preset)
+        field_set_raw(mut values, "memoryThreshold",
+            field_get_raw(fields, "memoryThreshold") ?? "150")
+        field_set_raw(mut values, "rssThreshold",
+            field_get_raw(fields, "rssThreshold") ?? "512")
+        field_set_raw(mut values, "runtimeGrowthThreshold",
+            field_get_raw(fields, "runtimeGrowthThreshold") ?? "120")
+        field_set_raw(mut values, "silentEnabled",
+            bool_s(fields_bool(fields, "silentEnabled", false)))
+        let items: Vec<str> = Vec.new()
+        items.push(fld("leakfixEnabled", "leakfix", "boolean"))
+        items.push(fld_extra("preset", "预设", "string",
+            "\"pickOptions\":[{\"value\":\"safe\",\"label\":\"safe\"},{\"value\":\"normal\",\"label\":\"normal\"},{\"value\":\"aggressive\",\"label\":\"aggressive\"}]"))
+        items.push(fld("memoryThreshold", "内存阈值", "number"))
+        items.push(fld("rssThreshold", "RSS 阈值", "number"))
+        items.push(fld("runtimeGrowthThreshold", "运行时增长阈值", "number"))
+        items.push(fld("silentEnabled", "静默", "boolean"))
+        return .Some((schema_join(items), values))
+    }
+    if id == "kitt" {
+        let fields = store_read_fields(root, "assets/kitt/kitt_config.json")
+        let tasks = field_get_raw(fields, "tasks") ?? "[]"
+        field_set_str(mut values, "tasks", pretty_raw(tasks))
+        field_set_str(mut values, "taskAction", "")
+        let items: Vec<str> = Vec.new()
+        items.push(fld_extra("tasks", "任务", "textarea", "\"readonly\":true"))
+        items.push(fld("taskAction", "动作 on:/off:/rm:<任务ID>", "string"))
+        return .Some((schema_join(items), values))
+    }
+    if id == "sendLog" {
+        let fields = store_read_fields(root, "assets/sendlog/sendlog.json")
+        let target = fields_str(fields, "target")
+        field_set_str(mut values, "currentTarget",
+            if target.is_empty() { "收藏夹" } else { target })
+        field_set_str(mut values, "target", target)
+        let items: Vec<str> = Vec.new()
+        items.push(fld("currentTarget", "当前目标", "status"))
+        items.push(fld_extra("target", "发送目标", "string",
+            "\"pickOptions\":[{\"value\":\"me\",\"label\":\"收藏夹\"}]"))
+        return .Some((schema_join(items), values))
+    }
+    // 插件 adapter / 普通插件：schema 表 + defaults 底 + 真实文件现值
+    // + panel_config 透传覆盖（同 Rust adapter_schema_values + pc 合并）
+    if catalog_plugin(id) is .None { return .None }
+    let schema_raw = "[]"
+    let found = panel_schema_of(id)
+    if found is .Some(s) { schema_raw = s.raw.clone() }
+    let schema = parse_schema(schema_raw)
+    for f in schema {
+        if f.has_default {
+            field_set_raw(mut values, f.key, f.default_raw)
+        }
+    }
+    let target = adapter_target(id)
+    if target is .Some(pair) {
+        let real = store_read_fields(root, pair.0)
+        let src: Vec<CfgField> = Vec.new()
+        if pair.1.is_empty() {
+            src = real
+        } else {
+            let sub_raw = field_get_raw(real, pair.1) ?? "{}"
+            src = jfields(jparse(sub_raw))
+        }
+        for f in schema {
+            let real_key = if id == "music" && !f.key.starts_with("music_") {
+                "music_${f.key}"
+            } else {
+                f.key.clone()
+            }
+            let raw = field_get_raw(src, real_key)
+            if raw is .Some(r) {
+                field_set_raw(mut values, f.key, r)
+            }
+        }
+    }
+    let pc = store_read_fields(root, "assets/${id}/panel_config.json")
+    for f in pc {
+        field_set_raw(mut values, f.key, f.raw)
+    }
+    .Some((schema_raw, values))
+}
+
+// ---- apply（同 Rust provider_apply；返回 ok/status/msg/extra） ----
+
+priv struct ApplyResult {
+    ok: bool,
+    status: u16,
+    msg: str,
+    extra: Vec<CfgField>,
+}
+
+priv fn apply_ok(move extra: Vec<CfgField>) -> ApplyResult {
+    ApplyResult { ok: true, status: 200u16, msg: "", extra }
+}
+
+priv fn apply_err(status: u16, msg: str) -> ApplyResult {
+    ApplyResult { ok: false, status, msg: msg.clone(), extra: Vec.new() }
+}
+
+priv fn patch_has(patch: Vec<CfgField>, key: str) -> bool {
+    field_get_raw(patch, key) is .Some
+}
+
+// 同步 .jsonl 镜像：把 D3/D4 既有 .json 文件内容写入 Store .jsonl。
+priv fn sync_store_mirror(root: str, rel: str) -> bool
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let fields = jfields(jparse(read_or_empty("${root}/${rel}")))
+    store_write_fields(root, rel, fields, true)
+}
+
+priv fn provider_apply(root: str, id: str, patch: Vec<CfgField>,
+                       mut cfg: PanelConfig, now_ms: i64) -> ApplyResult
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process }
+{
+    let extra: Vec<CfgField> = Vec.new()
+    if id == "builtin-plugins" {
+        for entry in patch {
+            let info = builtin_info_of(entry.key)
+            if info is .Some(i) && !i.core {
+                let _ = save_builtin_toggle(root, entry.key,
+                    raw_bool(entry.raw, false))
+            }
+        }
+        let _ = sync_store_mirror(root, "assets/builtin/config.json")
+        return apply_ok(move extra)
+    }
+    if id == "panel" {
+        for key in ["enabled", "publicBaseUrl", "bindHost", "bindPort",
+                    "displayName"] {
+            let raw = field_get_raw(patch, key)
+            if raw is .Some(r) { cfg_set_raw(mut cfg, key, r) }
+        }
+        if patch_has(patch, "enabled") {
+            cfg.enabled = fields_bool(patch, "enabled", cfg.enabled)
+        }
+        if patch_has(patch, "publicBaseUrl") {
+            cfg.public_base_url = fields_str(patch, "publicBaseUrl")
+        }
+        if patch_has(patch, "bindHost") {
+            cfg.bind_host = fields_str(patch, "bindHost")
+        }
+        if patch_has(patch, "bindPort") {
+            let port = fields_i64(patch, "bindPort", 8787i64)
+            if port >= 1i64 && port <= 65535i64 {
+                cfg.bind_port = port.to_u64()
+            }
+        }
+        if patch_has(patch, "displayName") {
+            cfg.display_name = fields_str(patch, "displayName")
+        }
+        if patch_has(patch, "botToken") {
+            let token = fields_str(patch, "botToken")
+            if !token.contains("•") {
+                cfg.bot_token = token.clone()
+                cfg_set_str(mut cfg, "botToken", token)
+            }
+        }
+        if save_config(mut cfg) is .None {
+            return apply_err(500u16, "配置保存失败")
+        }
+        field_set_str(mut extra, "__action_result",
+            "Panel 配置已保存（bindHost/bindPort 变更需重启进程生效）")
+        return apply_ok(move extra)
+    }
+    if id == "prefix" {
+        if patch_has(patch, "prefixes") {
+            let parsed = parse_prefixes(fields_str(patch, "prefixes"))
+            if parsed.is_empty() {
+                return apply_err(400u16, "至少保留一个前缀")
+            }
+            let joined = ""
+            for i in 0..parsed.len() {
+                if i > 0u64 { joined.push(",") }
+                joined.push(parsed[i])
+            }
+            let updates: Vec<CfgField> = Vec.new()
+            updates.push(CfgField { key: "MUSEGRAM_PREFIX", raw: joined })
+            if !env_set(root, updates) {
+                return apply_err(500u16, ".env 写入失败")
+            }
+        }
+        return apply_ok(move extra)
+    }
+    if id == "status" {
+        if patch_has(patch, "template") {
+            let p: Vec<CfgField> = Vec.new()
+            p.push(CfgField {
+                key: "template",
+                raw: field_get_raw(patch, "template") ?? "\"\"",
+            })
+            if !store_patch_fields(root, "assets/status/config.json", p,
+                                   Vec.new(), false) {
+                return apply_err(500u16, "保存失败")
+            }
+        }
+        return apply_ok(move extra)
+    }
+    if id == "alias" {
+        if patch_has(patch, "entries") {
+            let text = fields_str(patch, "entries")
+            let parsed = jparse(text)
+            if !(parsed is .Object) {
+                if text.trim().starts_with("{") {
+                    return apply_err(400u16, "别名 JSON 不合法")
+                }
+                return apply_err(400u16, "别名须为 JSON 对象 {别名:原命令}")
+            }
+            let arr = "["
+            let count: u64 = 0u64
+            for f in jfields(parsed) {
+                if jparse(f.raw).is_str() {
+                    if count > 0u64 { arr.push(",") }
+                    count = count + 1u64
+                    arr.push("{\"original\":${quoted(f.key)},\"final\":${f.raw}}")
+                }
+            }
+            arr.push("]")
+            let fields: Vec<CfgField> = Vec.new()
+            field_set_raw(mut fields, "aliases", arr)
+            if !store_write_fields(root, "assets/alias/alias.json",
+                                   fields, false) {
+                return apply_err(500u16, "保存失败")
+            }
+        }
+        return apply_ok(move extra)
+    }
+    if id == "sudo" {
+        let p: Vec<CfgField> = Vec.new()
+        for key in ["users", "chats"] {
+            if patch_has(patch, key) {
+                let text = fields_str(patch, key)
+                let parsed = jparse(text)
+                if parsed is .Null && text.trim() != "null" {
+                    return apply_err(400u16, "${key} JSON 不合法")
+                }
+                p.push(CfgField { key: key.clone(), raw: parsed.encode() })
+            }
+        }
+        if !store_patch_fields(root, "assets/sudo/sudo.json", p,
+                               Vec.new(), false) {
+            return apply_err(500u16, "保存失败")
+        }
+        return apply_ok(move extra)
+    }
+    if id == "env" {
+        let updates: Vec<CfgField> = Vec.new()
+        if patch_has(patch, "MUSEGRAM_CMD_IGNORE_EDITED") {
+            updates.push(CfgField {
+                key: "MUSEGRAM_CMD_IGNORE_EDITED",
+                raw: if fields_bool(patch, "MUSEGRAM_CMD_IGNORE_EDITED", false) {
+                    "true"
+                } else {
+                    "false"
+                },
+            })
+        }
+        if patch_has(patch, "NODE_ENV") {
+            updates.push(CfgField {
+                key: "NODE_ENV", raw: fields_str(patch, "NODE_ENV"),
+            })
+        }
+        if !env_set(root, updates) {
+            return apply_err(500u16, ".env 写入失败")
+        }
+        field_set_str(mut extra, "__action_result", "已写入 .env，重启后生效")
+        return apply_ok(move extra)
+    }
+    if id == "tpm" {
+        if fields_bool(patch, "clearCustomSource", false) {
+            if !save_sources(root, Vec.new()) {
+                return apply_err(500u16, "保存失败")
+            }
+        } else if patch_has(patch, "customSourceUrl") {
+            let url = fields_str(patch, "customSourceUrl").trim().clone()
+            if !url.is_empty() {
+                let hash = hex_encode(sha256_of(std.bytes.of_str(url)))
+                let source_id = "custom-${hash[0u64..8u64]}"
+                let state = load_state(root)
+                let sources: Vec<str> = Vec.new()
+                for raw in state.sources {
+                    if jstr(jparse(raw), "url") != url {
+                        sources.push(raw.clone())
+                    }
+                }
+                sources.push("{\"id\":${quoted(source_id)},\"name\":\"\",\"url\":${quoted(url)},\"official\":false,\"pluginCount\":0,\"error\":null,\"warnings\":[]}")
+                if !save_sources(root, sources) {
+                    return apply_err(500u16, "保存失败")
+                }
+            }
+        }
+        let _ = sync_store_mirror(root, "assets/tpm/state.json")
+        return apply_ok(move extra)
+    }
+    if id == "openlist" {
+        let p: Vec<CfgField> = Vec.new()
+        let remove: Vec<str> = Vec.new()
+        for entry in patch {
+            if (entry.key == "password" || entry.key == "token")
+                && raw_str(entry.raw).is_empty()
+                && jparse(entry.raw).is_str() {
+                remove.push(entry.key.clone())
+            } else {
+                p.push(CfgField {
+                    key: entry.key.clone(), raw: entry.raw.clone(),
+                })
+            }
+        }
+        if !store_patch_fields(root, "assets/panel/openlist.json", p,
+                               remove, true) {
+            return apply_err(500u16, "保存失败")
+        }
+        return apply_ok(move extra)
+    }
+    if id == "workbench" {
+        let action = fields_str(patch, "workbench_action")
+        if !action.is_empty() {
+            let colon: Option<u64> = try action.find(":")
+            if colon is .None {
+                return apply_err(400u16,
+                    "workbench_action 格式应为 <动作>:<任务ID>")
+            }
+            let at = colon ?? 0u64
+            let verb = action[0u64..at].clone()
+            let task_id = action[(at + 1u64)..action.len()].clone()
+            let path = std.sys.Env.var("PANEL_WORKBENCH_FILE")
+                ?? "${root}/assets/workbench/queue.jsonl"
+            let text = read_or_empty(path)
+            let last = ""
+            for line in text.split("\n") {
+                if !line.trim().is_empty() { last = line.clone() }
+            }
+            let tasks_v = jparse(last)
+            let tasks: Vec<str> = Vec.new()
+            for i in 0..tasks_v.len() {
+                let item: Option<std.json.Value> = try tasks_v.at(i)
+                if item is .Some(iv) { tasks.push(iv.encode()) }
+            }
+            if verb == "delete" {
+                let kept: Vec<str> = Vec.new()
+                for raw in tasks {
+                    if jstr(jparse(raw), "id") != task_id {
+                        kept.push(raw.clone())
+                    }
+                }
+                tasks = kept
+            } else if verb == "pause" || verb == "resume"
+                || verb == "cancel" || verb == "retry" {
+                let next = if verb == "pause" { "paused" }
+                    else if verb == "cancel" { "cancelled" }
+                    else { "pending" }
+                let found = false
+                for i in 0..tasks.len() {
+                    let fields = jfields(jparse(tasks[i]))
+                    if fields_str(fields, "id") == task_id {
+                        field_set_str(mut fields, "status", next)
+                        tasks[i] = fields_json(fields)
+                        found = true
+                    }
+                }
+                if !found { return apply_err(404u16, "任务不存在") }
+            } else {
+                return apply_err(400u16, "未知 workbench 动作")
+            }
+            let arr = "["
+            for i in 0..tasks.len() {
+                if i > 0u64 { arr.push(",") }
+                arr.push(tasks[i])
+            }
+            arr.push("]\n")
+            if !save_text_atomic_tpm(path, arr) {
+                return apply_err(500u16, "保存失败")
+            }
+            field_set_str(mut extra, "__action_result", "已执行 ${action}")
+        }
+        return apply_ok(move extra)
+    }
+    if id == "loglevel" {
+        if patch_has(patch, "level") {
+            let level = fields_str(patch, "level")
+            let valid = false
+            for v in ["debug", "info", "warning", "error", "silent"] {
+                if level == v { valid = true }
+            }
+            if !valid { return apply_err(400u16, "日志等级不合法") }
+            if !save_text_atomic_tpm("${root}/.loglevel", "${level}\n") {
+                return apply_err(500u16, "保存失败")
+            }
+        }
+        return apply_ok(move extra)
+    }
+    if id == "watchdog" {
+        let p: Vec<CfgField> = Vec.new()
+        for key in ["enabled", "email", "ntfyTopic"] {
+            let raw = field_get_raw(patch, key)
+            if raw is .Some(r) {
+                p.push(CfgField { key: key.clone(), raw: r })
+            }
+        }
+        if patch_has(patch, "email") || patch_has(patch, "ntfyTopic") {
+            field_set_raw(mut p, "enabled", "true")
+        }
+        if !store_patch_fields(root,
+                "assets/watchdog/watchdog_config.json", p, Vec.new(), false) {
+            return apply_err(500u16, "保存失败")
+        }
+        if fields_str(patch, "__action") == "testNotify" {
+            let fields = store_read_fields(root,
+                "assets/watchdog/watchdog_config.json")
+            let results: Vec<str> = Vec.new()
+            let topic = fields_str(fields, "ntfyTopic")
+            if !topic.is_empty() {
+                let args: Vec<str> = Vec.new()
+                args.push("-sS")
+                args.push("--max-time")
+                args.push("10")
+                args.push("-d")
+                args.push("Musegram watchdog 测试通知")
+                args.push("https://ntfy.sh/${topic}")
+                let out = run_quiet("curl", args)
+                results.push(if out is .Some { "ntfy 已发送" }
+                             else { "ntfy 发送失败" })
+            }
+            let email = fields_str(fields, "email")
+            if !email.is_empty() {
+                let args: Vec<str> = Vec.new()
+                args.push("-sS")
+                args.push("--max-time")
+                args.push("10")
+                args.push("-H")
+                args.push("Content-Type: application/json")
+                args.push("-d")
+                args.push("{\"subject\":\"Musegram watchdog 测试\",\"message\":\"测试通知\"}")
+                args.push("https://formsubmit.co/ajax/${email}")
+                let out = run_quiet("curl", args)
+                results.push(if out is .Some { "邮件已发送" }
+                             else { "邮件发送失败" })
+            }
+            let joined = ""
+            for i in 0..results.len() {
+                if i > 0u64 { joined.push("；") }
+                joined.push(results[i])
+            }
+            field_set_str(mut extra, "__action_result",
+                if results.is_empty() { "未配置通知渠道" } else { joined })
+        }
+        return apply_ok(move extra)
+    }
+    if id == "update" {
+        let path = auto_update_path(root)
+        let fields = jfields(jparse(read_or_empty(path)))
+        if patch_has(patch, "autoEnabled") {
+            field_set_raw(mut fields, "enabled",
+                field_get_raw(patch, "autoEnabled") ?? "false")
+        }
+        if !save_text_atomic_tpm(path, fields_json(fields)) {
+            return apply_err(500u16, "保存失败")
+        }
+        return apply_ok(move extra)
+    }
+    if id == "memory" {
+        let p: Vec<CfgField> = Vec.new()
+        for entry in patch {
+            if entry.key == "preset" {
+                let preset = raw_str(entry.raw)
+                let heap: i64 = 0i64
+                let rss: i64 = 0i64
+                let growth: i64 = 0i64
+                if preset == "safe" {
+                    heap = 120i64; rss = 420i64; growth = 80i64
+                } else if preset == "normal" {
+                    heap = 150i64; rss = 512i64; growth = 120i64
+                } else if preset == "aggressive" {
+                    heap = 220i64; rss = 768i64; growth = 180i64
+                }
+                if heap > 0i64 {
+                    field_set_raw(mut p, "memoryThreshold",
+                        std.text.show(heap))
+                    field_set_raw(mut p, "rssThreshold",
+                        std.text.show(rss))
+                    field_set_raw(mut p, "runtimeGrowthThreshold",
+                        std.text.show(growth))
+                }
+            } else {
+                let allowed = false
+                for k in ["leakfixEnabled", "memoryThreshold",
+                          "rssThreshold", "runtimeGrowthThreshold",
+                          "silentEnabled"] {
+                    if entry.key == k { allowed = true }
+                }
+                if allowed {
+                    field_set_raw(mut p, entry.key, entry.raw)
+                }
+            }
+        }
+        if !store_patch_fields(root, "assets/health/config.json", p,
+                               Vec.new(), false) {
+            return apply_err(500u16, "保存失败")
+        }
+        return apply_ok(move extra)
+    }
+    if id == "kitt" {
+        let action = fields_str(patch, "taskAction")
+        if !action.is_empty() {
+            let colon: Option<u64> = try action.find(":")
+            if colon is .None {
+                return apply_err(400u16,
+                    "taskAction 格式应为 on:/off:/rm:<任务ID>")
+            }
+            let at = colon ?? 0u64
+            let verb = action[0u64..at].clone()
+            let task_id = action[(at + 1u64)..action.len()].clone()
+            let fields = store_read_fields(root,
+                "assets/kitt/kitt_config.json")
+            let tasks_v = jparse(field_get_raw(fields, "tasks") ?? "[]")
+            let tasks: Vec<str> = Vec.new()
+            for i in 0..tasks_v.len() {
+                let item: Option<std.json.Value> = try tasks_v.at(i)
+                if item is .Some(iv) { tasks.push(iv.encode()) }
+            }
+            if verb == "rm" {
+                let kept: Vec<str> = Vec.new()
+                for raw in tasks {
+                    if jstr(jparse(raw), "id") != task_id {
+                        kept.push(raw.clone())
+                    }
+                }
+                tasks = kept
+            } else if verb == "on" || verb == "off" {
+                let found = false
+                for i in 0..tasks.len() {
+                    let item_fields = jfields(jparse(tasks[i]))
+                    if fields_str(item_fields, "id") == task_id {
+                        field_set_raw(mut item_fields, "enabled",
+                            bool_s(verb == "on"))
+                        tasks[i] = fields_json(item_fields)
+                        found = true
+                    }
+                }
+                if !found { return apply_err(404u16, "任务不存在") }
+            } else {
+                return apply_err(400u16, "未知 kitt 动作")
+            }
+            let arr = "["
+            for i in 0..tasks.len() {
+                if i > 0u64 { arr.push(",") }
+                arr.push(tasks[i])
+            }
+            arr.push("]")
+            let p: Vec<CfgField> = Vec.new()
+            field_set_raw(mut p, "tasks", arr)
+            if !store_patch_fields(root, "assets/kitt/kitt_config.json",
+                                   p, Vec.new(), false) {
+                return apply_err(500u16, "保存失败")
+            }
+            field_set_str(mut extra, "__action_result", "已执行 ${action}")
+        }
+        return apply_ok(move extra)
+    }
+    if id == "sendLog" {
+        if patch_has(patch, "target") {
+            let p: Vec<CfgField> = Vec.new()
+            p.push(CfgField {
+                key: "target",
+                raw: field_get_raw(patch, "target") ?? "\"\"",
+            })
+            if !store_patch_fields(root, "assets/sendlog/sendlog.json",
+                                   p, Vec.new(), false) {
+                return apply_err(500u16, "保存失败")
+            }
+        }
+        return apply_ok(move extra)
+    }
+    // 插件 adapter：镜像 panel_config + 写真实配置文件（adapter_target）
+    if !store_patch_fields(root, "assets/${id}/panel_config.json",
+                           patch, Vec.new(), false) {
+        return apply_err(500u16, "保存失败")
+    }
+    let target = adapter_target(id)
+    if target is .Some(pair) {
+        let real = store_read_fields(root, pair.0)
+        if pair.1.is_empty() {
+            for entry in patch {
+                let key = if id == "music"
+                    && !entry.key.starts_with("music_") {
+                    "music_${entry.key}"
+                } else {
+                    entry.key.clone()
+                }
+                field_set_raw(mut real, key, entry.raw)
+            }
+        } else {
+            let sub = jfields(jparse(field_get_raw(real, pair.1) ?? "{}"))
+            for entry in patch {
+                field_set_raw(mut sub, entry.key, entry.raw)
+            }
+            field_set_raw(mut real, pair.1, fields_json(sub))
+        }
+        if !store_write_fields(root, pair.0, real, false) {
+            return apply_err(500u16, "保存失败")
+        }
+    }
+    let _ = now_ms
+    apply_ok(move extra)
+}
+
+// ---- handlers ----
+
+priv fn settings_list(root: str) -> http.Response needs { std.sys.Fs } {
+    let items = "["
+    let count: u64 = 0u64
+    for p in setting_providers() {
+        if !settings_visible(root, p.id) { continue }
+        if count > 0u64 { items.push(",") }
+        count = count + 1u64
+        items.push("{\"id\":${quoted(p.id)},\"title\":${quoted(p.title)},\"description\":${quoted(p.desc)},\"category\":${quoted(p.category)}}")
+    }
+    for plugin in catalog() {
+        if provider_of_ci(plugin.name) is .Some { continue }
+        if plugin_remote(root, plugin.name) { continue }
+        if count > 0u64 { items.push(",") }
+        count = count + 1u64
+        items.push("{\"id\":${quoted(plugin.name)},\"title\":${quoted(plugin.name)},\"description\":${quoted(plugin.desc)},\"category\":\"插件配置\"}")
+    }
+    items.push("]")
+    set_json_resp(200u16, "{\"items\":${items}}")
+}
+
+priv fn settings_meta(id: str) -> Option<(str, str, str)> {
+    let prov = provider_of(id)
+    if prov is .Some(p) {
+        return .Some((p.title.clone(), p.desc.clone(), p.category.clone()))
+    }
+    let plugin = catalog_plugin(id)
+    if plugin is .Some(p) {
+        return .Some((p.name.clone(), p.desc.clone(), "插件配置"))
+    }
+    .None
+}
+
+pub fn settings_handle(ep: Endpoint, params: Vec<str>, body: [u8],
+                       root: str, mut cfg: PanelConfig, version: str,
+                       now_ms: i64) -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random }
+{
+    if ep.pattern == "/api/settings" {
+        return settings_list(root)
+    }
+    let id = if params.is_empty() { "" } else { params[0].clone() }
+    if !settings_visible(root, id) {
+        return set_err_resp(404u16, "设置项不存在")
+    }
+    if ep.method == "GET" {
+        let meta = settings_meta(id)
+        let sv = schema_values(root, id, cfg, version)
+        if meta is .None || sv is .None {
+            return set_err_resp(404u16, "设置项不存在")
+        }
+        let m = meta ?? ("", "", "")
+        let pair = sv ?? ("[]", Vec.new())
+        let values = pair.1
+        mask_secret_values(parse_schema(pair.0), mut values)
+        return set_json_resp(200u16,
+            "{\"id\":${quoted(id)},\"title\":${quoted(m.0)},\"description\":${quoted(m.1)},\"category\":${quoted(m.2)},\"schema\":${pair.0},\"values\":${fields_json(values)}}")
+    }
+    // PUT（fallback 守卫已在 dispatch 拦截）
+    if !body_obj_ok(body) {
+        return set_err_resp(400u16, "JSON 解析失败")
+    }
+    let sv = schema_values(root, id, cfg, version)
+    if sv is .None {
+        return set_err_resp(404u16, "设置项不存在")
+    }
+    let pair = sv ?? ("[]", Vec.new())
+    let body_v = body_value(body)
+    let patch = clean_patch(parse_schema(pair.0), body_v)
+    for key in ["__action", "__action_arg", "__action_confirm"] {
+        let raw = field_get_raw(jfields(body_v), key)
+        if raw is .Some(r) {
+            field_set_raw(mut patch, key, r)
+        }
+    }
+    let result = provider_apply(root, id, patch, mut cfg, now_ms)
+    if !result.ok {
+        return set_err_resp(result.status, result.msg)
+    }
+    // 回读最新 values（panel provider 改配置后以新配置为准）
+    let fresh_cfg = load_config()
+    let sv2 = schema_values(root, id, fresh_cfg, version)
+    let pair2 = sv2 ?? ("[]", Vec.new())
+    let values = pair2.1
+    mask_secret_values(parse_schema(pair2.0), mut values)
+    for entry in result.extra {
+        field_set_raw(mut values, entry.key, entry.raw)
+    }
+    set_json_resp(200u16,
+        "{\"ok\":true,\"values\":${fields_json(values)}}")
+}

@@ -1,0 +1,899 @@
+namespace mtproto
+
+// Multi-DC skeleton (stage 2 media batch): dcOption endpoint
+// selection, IPv4/IPv6 parsing, DC connection pool state,
+// auth.exportAuthorization/importAuthorization copy flow, temp
+// auth keys + auth.bindTempAuthKey (PFS), obfuscated2 transport
+// header + AES-256-CTR stream, padded-intermediate framing.
+// Pure logic/builders; caller owns sockets and auth-key DH
+// (main.blood create_auth_key, parameterised by dc for
+// p_q_inner_data_dc; temp keys use p_q_inner_data_temp_dc with
+// expires_in). Rules per core.telegram.org/mtproto/
+// mtproto-transports, /api/pfs, /method/auth.bindTempAuthKey,
+// /method/auth.exportAuthorization.
+
+// ---- IP address parsing ----
+
+pub fn parse_ipv4(s: str) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let value: u64 = 0u64
+    let digits: u64 = 0u64
+    for i in 0..s.len() + 1u64 {
+        let c: u8 = 46u8
+        if i < s.len() { c = s.byte(i) }
+        if c == 46u8 {
+            if digits == 0u64 || value > 255u64 { return .None }
+            if digits > 1u64 && s.byte(i - digits) == 48u8 { return .None }
+            out.push(value.to_u8())
+            value = 0u64
+            digits = 0u64
+        } else if c >= 48u8 && c <= 57u8 {
+            value = value * 10u64 + (c - 48u8).to_u64()
+            digits = digits + 1u64
+            if digits > 3u64 { return .None }
+        } else {
+            return .None
+        }
+    }
+    if out.len() != 4u64 { return .None }
+    .Some(out)
+}
+
+priv fn hex_digit_val(c: u8) -> i64 {
+    if c >= 48u8 && c <= 57u8 { return (c - 48u8).to_i64() }
+    if c >= 97u8 && c <= 102u8 { return (c - 87u8).to_i64() }
+    if c >= 65u8 && c <= 70u8 { return (c - 55u8).to_i64() }
+    -1i64
+}
+
+// Parse one side of an IPv6 address (no "::") into 16-bit groups;
+// an embedded dotted-quad tail counts as two groups.
+priv fn parse_ipv6_side(s: str) -> Option<Vec<u64>> {
+    let groups: Vec<u64> = []
+    if s.len() == 0u64 { return .Some(groups) }
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= s.len() {
+        if i == s.len() || s.byte(i) == 58u8 {
+            let part = s[start..i]
+            if part.len() == 0u64 { return .None }
+            let has_dot: bool = false
+            for j in 0..part.len() {
+                if part.byte(j) == 46u8 { has_dot = true }
+            }
+            if has_dot {
+                if i != s.len() { return .None }
+                let v4 = parse_ipv4(part)
+                if v4 is .None { return .None }
+                let b = v4 ?? []
+                groups.push(b[0].to_u64() * 256u64 + b[1].to_u64())
+                groups.push(b[2].to_u64() * 256u64 + b[3].to_u64())
+            } else {
+                if part.len() > 4u64 { return .None }
+                let v: u64 = 0u64
+                for j in 0..part.len() {
+                    let d = hex_digit_val(part.byte(j))
+                    if d < 0i64 { return .None }
+                    v = v * 16u64 + d.to_u64()
+                }
+                groups.push(v)
+            }
+            start = i + 1u64
+        }
+        i = i + 1u64
+    }
+    .Some(groups)
+}
+
+pub fn parse_ipv6(s: str) -> Option<Vec<u8>> {
+    let text = s
+    if text.len() >= 2u64 && text.byte(0u64) == 91u8 {
+        // Bracketed form [addr] (port already stripped by caller).
+        if text.byte(text.len() - 1u64) != 93u8 { return .None }
+        text = text[1u64..text.len() - 1u64]
+    }
+    // Zone ids (fe80::1%eth0) are not valid DC addresses.
+    for i in 0..text.len() {
+        if text.byte(i) == 37u8 { return .None }
+    }
+    let dc_at: i64 = -1i64
+    let i: u64 = 0u64
+    while i + 1u64 < text.len() {
+        if text.byte(i) == 58u8 && text.byte(i + 1u64) == 58u8 {
+            if dc_at >= 0i64 { return .None }
+            dc_at = i.to_i64()
+            i = i + 2u64
+        } else {
+            i = i + 1u64
+        }
+    }
+    let groups: Vec<u64> = []
+    if dc_at < 0i64 {
+        let side = parse_ipv6_side(text)
+        if side is .None { return .None }
+        groups = side ?? []
+        if groups.len() != 8u64 { return .None }
+    } else {
+        let at = dc_at.to_u64()
+        let left = parse_ipv6_side(text[0u64..at])
+        let right = parse_ipv6_side(text[at + 2u64..text.len()])
+        if left is .None || right is .None { return .None }
+        let lg = left ?? []
+        let rg = right ?? []
+        if lg.len() + rg.len() > 7u64 { return .None }
+        for j in 0..lg.len() { groups.push(lg[j]) }
+        for _j in 0..8u64 - lg.len() - rg.len() { groups.push(0u64) }
+        for j in 0..rg.len() { groups.push(rg[j]) }
+    }
+    let out: Vec<u8> = Vec.filled(16u64, 0u8)
+    for j in 0..8u64 {
+        out[j * 2u64] = (groups[j] / 256u64).to_u8()
+        out[j * 2u64 + 1u64] = (groups[j] % 256u64).to_u8()
+    }
+    .Some(out)
+}
+
+priv fn hex_group(v: u64) -> str {
+    if v == 0u64 { return "0" }
+    let digits = "0123456789abcdef"
+    let out = ""
+    let shift: u64 = 12u64
+    let started: bool = false
+    while true {
+        let d = (v >> shift) & 15u64
+        if d != 0u64 { started = true }
+        if started { out.push(digits[d..d + 1u64]) }
+        if shift == 0u64 { break }
+        shift = shift - 4u64
+    }
+    out
+}
+
+// Canonical text form: longest zero run (>= 2 groups) as "::".
+pub fn format_ipv6(bytes: [u8]) -> str {
+    if bytes.len() != 16u64 { return "" }
+    let groups: Vec<u64> = []
+    for j in 0..8u64 {
+        groups.push(bytes[j * 2u64].to_u64() * 256u64 + bytes[j * 2u64 + 1u64].to_u64())
+    }
+    let best_at: i64 = -1i64
+    let best_len: u64 = 0u64
+    let run_at: u64 = 0u64
+    let run_len: u64 = 0u64
+    for j in 0..9u64 {
+        let zero = j < 8u64 && groups[j] == 0u64
+        if zero {
+            if run_len == 0u64 { run_at = j }
+            run_len = run_len + 1u64
+        } else {
+            if run_len > best_len {
+                best_len = run_len
+                best_at = run_at.to_i64()
+            }
+            run_len = 0u64
+        }
+    }
+    if best_len < 2u64 { best_at = -1i64 }
+    let out = ""
+    let j: u64 = 0u64
+    while j < 8u64 {
+        if best_at >= 0i64 && j == best_at.to_u64() {
+            out.push("::")
+            j = j + best_len
+            if j >= 8u64 { break }
+            continue
+        }
+        if out.len() > 0u64 && out.byte(out.len() - 1u64) != 58u8 {
+            out.push(":")
+        }
+        out.push(hex_group(groups[j]))
+        j = j + 1u64
+    }
+    if best_at >= 0i64 && best_at.to_u64() + best_len >= 8u64 &&
+        out.byte(out.len() - 1u64) != 58u8 {
+        out.push(":")
+    }
+    if out.len() == 0u64 { return "::" }
+    out
+}
+
+pub fn format_ipv4(bytes: [u8]) -> str {
+    if bytes.len() != 4u64 { return "" }
+    "${bytes[0]}.${bytes[1]}.${bytes[2]}.${bytes[3]}"
+}
+
+// ---- DC endpoints from help.getConfig dc_options ----
+
+pub struct DcEndpoint {
+    dc_id: i32 = 0i32
+    ip: str = ""
+    ip_bytes: Vec<u8> = []
+    port: i32 = 443i32
+    ipv6: bool = false
+    media_only: bool = false
+    tcpo_only: bool = false
+    cdn: bool = false
+    static_: bool = false
+    this_port_only: bool = false
+    secret: Vec<u8> = []
+    valid: bool = false
+}
+
+pub fn dc_endpoint_from_option(opt: TlDcOptionEnum) -> DcEndpoint {
+    match opt {
+        .DcOption(o) => {
+            let ep = DcEndpoint {
+                dc_id: o.id, ip: o.ip_address.clone(), port: o.port,
+                ipv6: o.ipv6, media_only: o.media_only,
+                tcpo_only: o.tcpo_only, cdn: o.cdn, static_: o.static,
+                this_port_only: o.this_port_only,
+                secret: o.secret.clone() ?? [],
+            }
+            let parsed: Option<Vec<u8>> = .None
+            if o.ipv6 {
+                parsed = parse_ipv6(o.ip_address)
+            } else {
+                parsed = parse_ipv4(o.ip_address)
+            }
+            if parsed is .Some(b) {
+                ep.ip_bytes = b
+                ep.valid = o.port > 0i32 && o.port < 65536i32
+            }
+            ep
+        },
+    }
+}
+
+// Pick an endpoint for (dc_id, media?, cdn?): cdn flag must match
+// exactly; media downloads prefer media_only endpoints, main
+// connections exclude them; tcpo_only (MTProxy-only) is excluded
+// for direct connections; IPv6 only when preferred, static as a
+// tiebreak. .None when nothing usable (caller falls back to the
+// known-DC table in session.blood).
+pub fn dc_select_endpoint(options: Vec<TlDcOptionEnum>, dc_id: i32, want_media: bool, want_cdn: bool, prefer_ipv6: bool) -> Option<DcEndpoint> {
+    let best: Option<DcEndpoint> = .None
+    let best_score: i64 = -1i64
+    for i in 0..options.len() {
+        let ep = dc_endpoint_from_option(options[i])
+        if !ep.valid || ep.dc_id != dc_id { continue }
+        if ep.cdn != want_cdn { continue }
+        if ep.tcpo_only { continue }
+        if !want_media && ep.media_only { continue }
+        if ep.ipv6 && !prefer_ipv6 { continue }
+        let score: i64 = 0i64
+        if want_media && ep.media_only { score = score + 8i64 }
+        if prefer_ipv6 && ep.ipv6 { score = score + 4i64 }
+        if !prefer_ipv6 && !ep.ipv6 { score = score + 4i64 }
+        if ep.static_ { score = score + 2i64 }
+        if ep.port == 443i32 { score = score + 1i64 }
+        if score > best_score {
+            best_score = score
+            best = .Some(ep)
+        }
+    }
+    best
+}
+
+// Fallback endpoint from the known-DC table (session.blood).
+pub fn dc_default_endpoint(dc_id: i32, prefer_ipv6: bool) -> Option<DcEndpoint> {
+    if prefer_ipv6 {
+        let ip6 = dc_default_ipv6(dc_id)
+        if ip6.len() > 0u64 {
+            let parsed = parse_ipv6(ip6)
+            if parsed is .Some(b) {
+                return .Some(DcEndpoint {
+                    dc_id: dc_id, ip: ip6, ip_bytes: b, port: 443i32,
+                    ipv6: true, valid: true,
+                })
+            }
+        }
+    }
+    let ip4 = dc_default_ipv4(dc_id)
+    if ip4.len() == 0u64 { return .None }
+    let parsed4 = parse_ipv4(ip4)
+    if parsed4 is .None { return .None }
+    .Some(DcEndpoint {
+        dc_id: dc_id, ip: ip4, ip_bytes: parsed4 ?? [], port: 443i32,
+        valid: true,
+    })
+}
+
+// ---- DC connection pool ----
+
+@derive(std.Eq) pub enum DcConnState {
+    Empty,
+    Connecting,
+    AuthKeyReady,
+    Authorized,
+    BoundTemp,
+    Closed,
+    Failed,
+}
+
+pub struct DcSlot {
+    dc_id: i32 = 0i32
+    endpoint: DcEndpoint = DcEndpoint {}
+    state: DcConnState = .Empty
+    is_home: bool = false
+    is_media: bool = false
+    is_cdn: bool = false
+    auth_key_id: u64 = 0u64
+    session_id: u64 = 0u64
+    salt: u64 = 0u64
+    // Temp-key (PFS) bookkeeping; 0 = permanent key in use.
+    temp_expires_at: i64 = 0i64
+    perm_auth_key_id: u64 = 0u64
+    connect_attempts: u64 = 0u64
+    last_error: str = ""
+}
+
+pub struct DcPool {
+    home_dc: i32 = 0i32
+    slots: Vec<DcSlot> = []
+}
+
+pub fn dc_pool_new(home_dc: i32) -> DcPool {
+    DcPool { home_dc: home_dc }
+}
+
+pub fn dc_pool_find(pool: DcPool, dc_id: i32, is_media: bool, is_cdn: bool) -> Option<u64> {
+    for i in 0..pool.slots.len() {
+        let s = pool.slots[i]
+        if s.dc_id == dc_id && s.is_media == is_media && s.is_cdn == is_cdn {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+// Insert or refresh the endpoint of a slot; returns slot index.
+// Refreshing the endpoint of a live slot keeps its state (the
+// caller reconnects explicitly), a dead slot resets to Empty.
+pub fn dc_pool_upsert(mut pool: DcPool, endpoint: DcEndpoint, is_media: bool, is_cdn: bool) -> u64 {
+    let found = dc_pool_find(pool, endpoint.dc_id, is_media, is_cdn)
+    if found is .Some(i) {
+        pool.slots[i].endpoint = endpoint.clone()
+        if pool.slots[i].state == .Failed || pool.slots[i].state == .Closed {
+            pool.slots[i].state = .Empty
+        }
+        return i
+    }
+    pool.slots.push(DcSlot {
+        dc_id: endpoint.dc_id, endpoint: endpoint.clone(),
+        is_home: endpoint.dc_id == pool.home_dc && !is_media && !is_cdn,
+        is_media: is_media, is_cdn: is_cdn,
+    })
+    pool.slots.len() - 1u64
+}
+
+pub fn dc_pool_mark(mut pool: DcPool, index: u64, state: DcConnState, error: str) {
+    if index >= pool.slots.len() { return }
+    pool.slots[index].state = state.clone()
+    if state == .Connecting {
+        pool.slots[index].connect_attempts = pool.slots[index].connect_attempts + 1u64
+    }
+    if error.len() > 0u64 {
+        pool.slots[index].last_error = error.clone()
+    }
+}
+
+// A non-home, non-CDN slot with an auth key but no authorization
+// needs export (home) + import (target) before media RPCs; CDN
+// slots never import (file_token is the credential), home is
+// authorized by login itself.
+pub fn dc_slot_needs_import(slot: DcSlot) -> bool {
+    !slot.is_home && !slot.is_cdn && slot.state == .AuthKeyReady
+}
+
+pub fn dc_slot_ready_for_media(slot: DcSlot) -> bool {
+    if slot.is_cdn {
+        return slot.state == .AuthKeyReady || slot.state == .Authorized ||
+            slot.state == .BoundTemp
+    }
+    slot.state == .Authorized || slot.state == .BoundTemp
+}
+
+// Temp key needs rebinding/renewal shortly before expiry.
+pub fn dc_slot_temp_expiring(slot: DcSlot, now_unix: i64, margin_secs: i64) -> bool {
+    slot.temp_expires_at > 0i64 && now_unix + margin_secs >= slot.temp_expires_at
+}
+
+// ---- export / import authorization ----
+
+pub struct ExportedAuth {
+    user_id: i64 = 0i64
+    bytes: Vec<u8> = []
+}
+
+pub fn multidc_build_export_authorization(dc_id: i32) -> Vec<u8> {
+    let w = std.bytes.Bytes.new()
+    tl_enc_auth_export_authorization(TlFnAuthExportAuthorization { dc_id: dc_id }, mut w)
+    w.into_vec()
+}
+
+pub fn multidc_parse_exported(body: [u8]) -> Option<ExportedAuth> {
+    let r = tl_reader_new(body)
+    let decoded: Option<TlAuthExportedAuthorizationEnum> =
+        try tl_dec_auth_export_authorization_result(mut r)
+    if decoded is .Some(x) {
+        match x {
+            .ExportedAuthorization(e) => {
+                return .Some(ExportedAuth { user_id: e.id, bytes: e.bytes.clone() })
+            },
+        }
+    }
+    .None
+}
+
+pub fn multidc_build_import_authorization(exported: ExportedAuth) -> Vec<u8> {
+    let w = std.bytes.Bytes.new()
+    tl_enc_auth_import_authorization(TlFnAuthImportAuthorization {
+        id: exported.user_id, bytes: exported.bytes.clone(),
+    }, mut w)
+    w.into_vec()
+}
+
+// Import result -> authorized user id (0 = sign-up required or
+// unparsable; AUTH_BYTES_INVALID arrives as rpc_error instead).
+pub fn multidc_parse_import_user_id(body: [u8]) -> i64 {
+    let r = tl_reader_new(body)
+    let decoded: Option<TlAuthAuthorizationEnum> =
+        try tl_dec_auth_import_authorization_result(mut r)
+    if decoded is .Some(x) {
+        return login_authorization_user_id(x)
+    }
+    0i64
+}
+
+@derive(std.Eq) pub enum DcAuthAction {
+    ConnectTarget,
+    ExportFromHome,
+    ImportOnTarget,
+    Ready,
+    Failed,
+}
+
+// Next step to make a slot media-ready, given whether an exported
+// authorization blob is already in hand.
+pub fn dc_auth_next_action(slot: DcSlot, have_exported: bool) -> DcAuthAction {
+    if dc_slot_ready_for_media(slot) { return .Ready }
+    if slot.state == .Failed { return .Failed }
+    if slot.state == .Empty || slot.state == .Closed ||
+        slot.state == .Connecting {
+        return .ConnectTarget
+    }
+    if dc_slot_needs_import(slot) {
+        if have_exported { return .ImportOnTarget }
+        return .ExportFromHome
+    }
+    .ConnectTarget
+}
+
+// ---- CDN config (RSA keys for CDN DCs) ----
+
+pub fn multidc_build_get_cdn_config() -> Vec<u8> {
+    let w = std.bytes.Bytes.new()
+    tl_enc_help_get_cdn_config(TlFnHelpGetCdnConfig {}, mut w)
+    w.into_vec()
+}
+
+// PEM public key for a CDN dc_id from help.getCdnConfig; "" when
+// absent (caller must not generate a CDN auth key then).
+pub fn multidc_cdn_public_key(body: [u8], dc_id: i32) -> str {
+    let r = tl_reader_new(body)
+    let decoded: Option<TlCdnConfigEnum> = try tl_dec_help_get_cdn_config_result(mut r)
+    if decoded is .Some(x) {
+        match x {
+            .CdnConfig(cfg) => {
+                for i in 0..cfg.public_keys.len() {
+                    match cfg.public_keys[i] {
+                        .CdnPublicKey(k) => {
+                            if k.dc_id == dc_id { return k.public_key.clone() }
+                        },
+                    }
+                }
+            },
+        }
+    }
+    ""
+}
+
+// ---- temp auth keys + PFS bind ----
+
+// p_q_inner_data_temp_dc body for temp-key DH (manual encoding:
+// pq/p/q are TL strings holding raw bytes, as in main.blood).
+// dc is the target DC (negative for media DCs per auth_key docs
+// when the caller wants a media temp key), expires_in seconds.
+pub fn multidc_build_pq_inner_temp_dc(pq: [u8], p: [u8], q: [u8], nonce: [u8], server_nonce: [u8], new_nonce: [u8], dc: i32, expires_in: i32) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(tl_p_q_inner_data_temp_dc_ctor_id())
+    push_tl_bytes(mut b, pq)
+    push_tl_bytes(mut b, p)
+    push_tl_bytes(mut b, q)
+    b.push_bytes(nonce)
+    b.push_bytes(server_nonce)
+    b.push_bytes(new_nonce)
+    b.push_u32_le(dc.to_u32())
+    b.push_u32_le(expires_in.to_u32())
+    b.into_vec()
+}
+
+pub struct TempKeyPlan {
+    dc_id: i32 = 0i32
+    is_media: bool = false
+    expires_in: i32 = 86400i32
+    expires_at: i64 = 0i64
+    temp_session_id: u64 = 0u64
+    nonce: i64 = 0i64
+}
+
+pub fn temp_key_plan_new(dc_id: i32, is_media: bool, now_unix: i64, expires_in: i32) -> TempKeyPlan needs { Native } {
+    TempKeyPlan {
+        dc_id: dc_id, is_media: is_media, expires_in: expires_in,
+        expires_at: now_unix + expires_in.to_i64(),
+        temp_session_id: rand_u64(),
+        nonce: rand_u64().to_i64(),
+    }
+}
+
+// MTProto v1 key derivation (bind message only; x = 0):
+// msg_key = SHA1(plaintext)[4..20]
+// sha1_a = SHA1(msg_key + auth_key[0..32])
+// sha1_b = SHA1(auth_key[32..48] + msg_key + auth_key[48..64])
+// sha1_c = SHA1(auth_key[64..96] + msg_key)
+// sha1_d = SHA1(msg_key + auth_key[96..128])
+// aes_key = a[0..8]+b[8..20]+c[4..16]
+// aes_iv  = a[8..20]+b[0..8]+c[16..20]+d[0..8]
+priv fn mtproto_v1_derive(auth_key: [u8], msg_key: [u8]) -> (Vec<u8>, Vec<u8>) needs { Native } {
+    let a = sha1_of(concat2(msg_key, auth_key[0..32]))
+    let b_in = std.bytes.Bytes.new()
+    b_in.push_bytes(auth_key[32..48])
+    b_in.push_bytes(msg_key)
+    b_in.push_bytes(auth_key[48..64])
+    let b = sha1_of(b_in.view_of())
+    let c = sha1_of(concat2(auth_key[64..96], msg_key))
+    let d = sha1_of(concat2(msg_key, auth_key[96..128]))
+    let key = std.bytes.Bytes.new()
+    key.push_bytes(a[0..8])
+    key.push_bytes(b[8..20])
+    key.push_bytes(c[4..16])
+    let iv = std.bytes.Bytes.new()
+    iv.push_bytes(a[8..20])
+    iv.push_bytes(b[0..8])
+    iv.push_bytes(c[16..20])
+    iv.push_bytes(d[0..8])
+    (key.into_vec(), iv.into_vec())
+}
+
+pub struct BindRequest {
+    // auth.bindTempAuthKey body; MUST be sent on the temp-key
+    // connection with temp_session_id and envelope msg_id equal
+    // to msg_id below (the encrypted_message embeds it).
+    body: Vec<u8> = []
+    msg_id: u64 = 0u64
+    nonce: i64 = 0i64
+    expires_at: i32 = 0i32
+    encrypted_message: Vec<u8> = []
+}
+
+// Build auth.bindTempAuthKey: bind_auth_key_inner encrypted with
+// the permanent key in MTProto v1 form:
+//   plain = random16 | msg_id | seqno=0 | msg_len=40 | inner(40)
+//   msg_key = SHA1(plain)[4..20], pad to 16-byte alignment,
+//   encrypted_message = perm_auth_key_id | msg_key | IGE(plain)
+// random16/padding are injected for deterministic vectors; the
+// production wrapper below supplies real randomness.
+pub fn multidc_build_bind_temp_auth_key(perm_auth_key: [u8], temp_auth_key_id: u64, plan: TempKeyPlan, msg_id: u64, random16: [u8], padding: [u8]) -> BindRequest needs { Native } {
+    if perm_auth_key.len() != 256u64 || random16.len() != 16u64 {
+        return BindRequest {}
+    }
+    let perm_id = session_auth_key_id(perm_auth_key)
+    let inner_w = std.bytes.Bytes.new()
+    tl_enc_bind_auth_key_inner(TlBindAuthKeyInner {
+        nonce: plan.nonce,
+        temp_auth_key_id: temp_auth_key_id.to_i64(),
+        perm_auth_key_id: perm_id.to_i64(),
+        temp_session_id: plan.temp_session_id.to_i64(),
+        expires_at: plan.expires_at.to_i32(),
+    }, mut inner_w)
+    let inner = inner_w.into_vec()
+    let plain = std.bytes.Bytes.new()
+    plain.push_bytes(random16)
+    plain.push_u64_le(msg_id)
+    plain.push_u32_le(0u32)
+    plain.push_u32_le(inner.len().to_u32())
+    plain.push_bytes(inner)
+    let msg_key = slice_vec(sha1_of(plain.view_of()), 4u64, 16u64)
+    let pad_len = (16u64 - (plain.len() % 16u64)) % 16u64
+    if padding.len() < pad_len { return BindRequest {} }
+    plain.push_bytes(padding[0..pad_len])
+    let aes = mtproto_v1_derive(perm_auth_key, msg_key)
+    let cipher: Vec<u8> = Vec.filled(plain.len(), 0u8)
+    if Native.aes_ige_encrypt(plain.view_of(), mut cipher, plain.len(), aes.0, aes.1) != 0i32 {
+        return BindRequest {}
+    }
+    let encrypted = std.bytes.Bytes.new()
+    encrypted.push_u64_le(perm_id)
+    encrypted.push_bytes(msg_key)
+    encrypted.push_bytes(cipher)
+    let encrypted_bytes = encrypted.into_vec()
+    let body_w = std.bytes.Bytes.new()
+    tl_enc_auth_bind_temp_auth_key(TlFnAuthBindTempAuthKey {
+        perm_auth_key_id: perm_id.to_i64(),
+        nonce: plan.nonce,
+        expires_at: plan.expires_at.to_i32(),
+        encrypted_message: encrypted_bytes.clone(),
+    }, mut body_w)
+    BindRequest {
+        body: body_w.into_vec(), msg_id: msg_id, nonce: plan.nonce,
+        expires_at: plan.expires_at.to_i32(),
+        encrypted_message: encrypted_bytes,
+    }
+}
+
+pub fn multidc_build_bind_temp_auth_key_random(perm_auth_key: [u8], temp_auth_key_id: u64, plan: TempKeyPlan, msg_id: u64) -> BindRequest needs { Native } {
+    multidc_build_bind_temp_auth_key(
+        perm_auth_key, temp_auth_key_id, plan, msg_id,
+        rand_vec(16u64), rand_vec(16u64))
+}
+
+// Server-side check used by tests (and by a future local relay):
+// decrypt encrypted_message with the perm key, verify msg_key,
+// return the inner record. .None on any mismatch.
+pub fn multidc_bind_decrypt_verify(perm_auth_key: [u8], encrypted_message: [u8]) -> Option<TlBindAuthKeyInner> needs { Native } {
+    if perm_auth_key.len() != 256u64 { return .None }
+    if encrypted_message.len() < 24u64 + 80u64 { return .None }
+    if rd64le(encrypted_message, 0u64) != session_auth_key_id(perm_auth_key) {
+        return .None
+    }
+    let msg_key = slice_vec(encrypted_message, 8u64, 16u64)
+    let cipher = encrypted_message[24u64..encrypted_message.len()]
+    if cipher.len() % 16u64 != 0u64 { return .None }
+    let aes = mtproto_v1_derive(perm_auth_key, msg_key)
+    let plain: Vec<u8> = Vec.filled(cipher.len(), 0u8)
+    if Native.aes_ige_decrypt(cipher, mut plain, cipher.len(), aes.0, aes.1) != 0i32 {
+        return .None
+    }
+    if rd32le(plain, 24u64) != 0u32 { return .None }
+    let msg_len = rd32le(plain, 28u64).to_u64()
+    if 32u64 + msg_len > plain.len() { return .None }
+    let check = slice_vec(sha1_of(plain[0..32u64 + msg_len]), 4u64, 16u64)
+    if !bytes_eq(check, msg_key) { return .None }
+    let r = tl_reader_new(plain[32u64..32u64 + msg_len])
+    let ctor = tl_rd_u32(mut r) ?? 0u32
+    if ctor != tl_bind_auth_key_inner_ctor_id() { return .None }
+    let decoded: Option<TlBindAuthKeyInner> = try tl_dec_bind_auth_key_inner_fields(mut r)
+    decoded
+}
+
+pub fn multidc_parse_bind_result(body: [u8]) -> Option<bool> {
+    let r = tl_reader_new(body)
+    let decoded: Option<bool> = try tl_dec_auth_bind_temp_auth_key_result(mut r)
+    decoded
+}
+
+// ---- obfuscated2 transport ----
+
+// Protocol identifiers inserted at header offset 56.
+pub fn obfuscated_protocol_abridged() -> u32 { 4025479151u32 }
+pub fn obfuscated_protocol_intermediate() -> u32 { 4008636142u32 }
+pub fn obfuscated_protocol_padded() -> u32 { 3722304989u32 }
+
+// Header validity before protocol/dc insertion: first byte not
+// 0xef, first int not a known protocol/HTTP verb, bytes 4..8 not
+// zero (full-transport seqno 0).
+pub fn obfuscated_init_valid(init: [u8]) -> bool {
+    if init.len() != 64u64 { return false }
+    if init[0] == 239u8 { return false }
+    let first = rd32le(init, 0u64)
+    // 0xdddddddd, 0xeeeeeeee, HEAD, POST, "GET ", OPTI,
+    // 0x02010316 as little-endian ints (official pseudocode).
+    let banned: Vec<u32> = [
+        3722304989u32, 4008636142u32,
+        1145128264u32, 1414745936u32, 542393671u32, 1230262351u32,
+        33620758u32,
+    ]
+    for i in 0..banned.len() {
+        if first == banned[i] { return false }
+    }
+    if rd32le(init, 4u64) == 0u32 { return false }
+    true
+}
+
+pub struct ObfuscatedHeader {
+    valid: bool = false
+    // 64 bytes to send as the first bytes on the socket.
+    wire: Vec<u8> = []
+    enc_key: Vec<u8> = []
+    enc_iv: Vec<u8> = []
+    dec_key: Vec<u8> = []
+    dec_iv: Vec<u8> = []
+    protocol: u32 = 0u32
+    // Signed dc id written at offset 60 (media negative, test
+    // +10000); only meaningful for MTProxy, harmless otherwise.
+    dc_wire: i32 = 0i32
+}
+
+// Build the 64-byte init payload from injected randomness:
+// init[56..60] = protocol, init[60..62] = dc i16 LE; enc key/iv
+// from init[8..40]/[40..56], dec from reversed init; with an
+// MTProxy secret (16 bytes, or 17 with dd/ee prefix) both keys
+// become SHA256(key + secret). The header itself is CTR-encrypted
+// and bytes 56..64 of the ciphertext replace the plaintext tail.
+// Invalid randomness yields valid=false; regenerate and retry.
+pub fn obfuscated_build_header(random64: [u8], protocol: u32, dc_id: i32, is_media: bool, test_dc: bool, secret: [u8]) -> ObfuscatedHeader needs { Native } {
+    if random64.len() != 64u64 { return ObfuscatedHeader {} }
+    let init = slice_vec(random64, 0u64, 64u64)
+    init[56] = (protocol & 255u32).to_u8()
+    init[57] = ((protocol >> 8u32) & 255u32).to_u8()
+    init[58] = ((protocol >> 16u32) & 255u32).to_u8()
+    init[59] = ((protocol >> 24u32) & 255u32).to_u8()
+    let dc_wire: i32 = dc_id
+    if test_dc { dc_wire = dc_wire + 10000i32 }
+    if is_media { dc_wire = -dc_wire }
+    let dc_bits = dc_wire.to_u32()
+    init[60] = (dc_bits & 255u32).to_u8()
+    init[61] = ((dc_bits >> 8u32) & 255u32).to_u8()
+    if !obfuscated_init_valid(init) { return ObfuscatedHeader {} }
+    let rev: Vec<u8> = Vec.filled(64u64, 0u8)
+    for i in 0..64u64 { rev[i] = init[63u64 - i] }
+    let enc_key = slice_vec(init, 8u64, 32u64)
+    let enc_iv = slice_vec(init, 40u64, 16u64)
+    let dec_key = slice_vec(rev, 8u64, 32u64)
+    let dec_iv = slice_vec(rev, 40u64, 16u64)
+    if secret.len() == 16u64 || secret.len() == 17u64 {
+        let sec = secret
+        if secret.len() == 17u64 { sec = secret[1..17] }
+        enc_key = sha256_of(concat2(enc_key, sec))
+        dec_key = sha256_of(concat2(dec_key, sec))
+    } else if secret.len() != 0u64 {
+        return ObfuscatedHeader {}
+    }
+    let encrypted = aes_ctr_crypt_at(enc_key, enc_iv, 0u64, init)
+    if encrypted.len() != 64u64 { return ObfuscatedHeader {} }
+    let wire = slice_vec(init, 0u64, 64u64)
+    for i in 56u64..64u64 { wire[i] = encrypted[i] }
+    ObfuscatedHeader {
+        valid: true, wire: wire, enc_key: enc_key, enc_iv: enc_iv,
+        dec_key: dec_key, dec_iv: dec_iv, protocol: protocol,
+        dc_wire: dc_wire,
+    }
+}
+
+pub fn obfuscated_build_header_random(protocol: u32, dc_id: i32, is_media: bool, test_dc: bool, secret: [u8]) -> ObfuscatedHeader needs { Native } {
+    let attempt: u64 = 0u64
+    while attempt < 100u64 {
+        attempt = attempt + 1u64
+        let header = obfuscated_build_header(
+            rand_vec(64u64), protocol, dc_id, is_media, test_dc, secret)
+        if header.valid { return header }
+    }
+    ObfuscatedHeader {}
+}
+
+// Continuous CTR stream state: only byte positions are kept, the
+// shim seeks the counter. enc_pos starts at 64 because the init
+// payload itself was the first thing encrypted.
+pub struct ObfuscatedStream {
+    enc_key: Vec<u8> = []
+    enc_iv: Vec<u8> = []
+    dec_key: Vec<u8> = []
+    dec_iv: Vec<u8> = []
+    enc_pos: u64 = 64u64
+    dec_pos: u64 = 0u64
+}
+
+pub fn obfuscated_stream_new(header: ObfuscatedHeader) -> ObfuscatedStream {
+    ObfuscatedStream {
+        enc_key: header.enc_key.clone(), enc_iv: header.enc_iv.clone(),
+        dec_key: header.dec_key.clone(), dec_iv: header.dec_iv.clone(),
+        enc_pos: 64u64, dec_pos: 0u64,
+    }
+}
+
+pub fn obfuscated_encrypt(mut stream: ObfuscatedStream, data: [u8]) -> Vec<u8> needs { Native } {
+    let out = aes_ctr_crypt_at(stream.enc_key, stream.enc_iv, stream.enc_pos, data)
+    if out.len() == data.len() {
+        stream.enc_pos = stream.enc_pos + data.len()
+    }
+    out
+}
+
+pub fn obfuscated_decrypt(mut stream: ObfuscatedStream, data: [u8]) -> Vec<u8> needs { Native } {
+    let out = aes_ctr_crypt_at(stream.dec_key, stream.dec_iv, stream.dec_pos, data)
+    if out.len() == data.len() {
+        stream.dec_pos = stream.dec_pos + data.len()
+    }
+    out
+}
+
+// ---- padded intermediate framing ----
+
+// Frame: tlen u32 LE (payload+padding, MSB = quick-ack request)
+// | payload | padding[0..15]. Padding bytes injected.
+pub fn padded_frame(payload: [u8], padding: [u8], quick_ack: bool) -> Vec<u8> {
+    let pad_len = padding.len()
+    if pad_len > 15u64 { pad_len = 15u64 }
+    let total = payload.len() + pad_len
+    let frame = std.bytes.Bytes.new()
+    let len_word = total.to_u32()
+    if quick_ack { len_word = len_word | 2147483648u32 }
+    frame.push_u32_le(len_word)
+    frame.push_bytes(payload)
+    frame.push_bytes(padding[0..pad_len])
+    frame.into_vec()
+}
+
+pub struct PaddedFrameInfo {
+    // -1 need more bytes, -2 transport error (see error_code),
+    // -3 quick-ack packet, otherwise payload length. The payload
+    // itself is buffer[4..4+payload_len] once total_len bytes are
+    // present; padding follows it inside total_len.
+    kind: i64 = -1i64
+    total_len: u64 = 0u64
+    payload_len: u64 = 0u64
+    error_code: i64 = 0i64
+    ack_token: u32 = 0u32
+}
+
+// Parse a padded-intermediate frame header from a receive buffer.
+// A 4-byte payload that is a negative int is a transport error;
+// a <=16-byte payload starting 0xffffffff is a quick ack.
+pub fn padded_frame_parse(buffer: [u8], max_payload: u64) -> PaddedFrameInfo {
+    if buffer.len() < 4u64 { return PaddedFrameInfo {} }
+    let raw = rd32le(buffer, 0u64)
+    let total = (raw & 2147483647u32).to_u64()
+    if total > max_payload + 15u64 {
+        return PaddedFrameInfo { kind: -2i64, error_code: -997i64 }
+    }
+    if buffer.len() < 4u64 + total {
+        return PaddedFrameInfo { kind: -1i64, total_len: 4u64 + total }
+    }
+    if total == 4u64 {
+        let code = rd32le(buffer, 4u64).to_i32()
+        if code < 0i32 {
+            return PaddedFrameInfo {
+                kind: -2i64, total_len: 8u64, error_code: code.to_i64(),
+            }
+        }
+    }
+    if total <= 16u64 && total >= 8u64 && rd32le(buffer, 4u64) == 4294967295u32 {
+        return PaddedFrameInfo {
+            kind: -3i64, total_len: 4u64 + total,
+            ack_token: rd32le(buffer, 8u64),
+        }
+    }
+    // Payload length is not recoverable from tlen alone (padding
+    // 0..15 is indistinguishable); the MTProto envelope inside
+    // carries its own lengths, so payload_len reports total and
+    // the envelope parser trims. See transport.blood.
+    PaddedFrameInfo {
+        kind: total.to_i64(), total_len: 4u64 + total, payload_len: total,
+    }
+}
+
+// Endpoint as a connectable socket address (v4 and v6).
+pub fn dc_endpoint_socket_addr(ep: DcEndpoint) -> Option<std.sys.SocketAddr> {
+    if ep.port <= 0i32 || ep.port > 65535i32 {
+        return .None
+    }
+    if ep.ipv6 {
+        if ep.ip_bytes.len() != 16u64 {
+            return .None
+        }
+        let hi: u64 = 0u64
+        let lo: u64 = 0u64
+        for i in 0..8u64 {
+            hi = (hi << 8u64) | ep.ip_bytes[i].to_u64()
+            lo = (lo << 8u64) | ep.ip_bytes[8u64 + i].to_u64()
+        }
+        return .Some(std.sys.SocketAddr.v6(
+            std.sys.Ipv6Addr { hi: hi, lo: lo }, ep.port.to_u16()))
+    }
+    if ep.ip_bytes.len() != 4u64 {
+        return .None
+    }
+    .Some(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets(
+        [ep.ip_bytes[0], ep.ip_bytes[1], ep.ip_bytes[2], ep.ip_bytes[3]]),
+        ep.port.to_u16()))
+}

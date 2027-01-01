@@ -1,0 +1,2215 @@
+namespace panel
+
+// D3 TPM：14 端点（search/builtin/installed/install/enable/disable/
+// uninstall/update/update-stream/source GET+POST/source-file/
+// upload-inspect/upload-install），语义对照现行 Rust panel.rs TPM 段
+// 与 plugin.rs 三态规范化、builtin_hard.rs .tpm 高危名单。
+//
+// 插件为编译内置（catalog.blood 86 个，core catalog 副本同步见该文件头）：
+// install/enable/disable/uninstall 维护统一三态记录，与 .tpm 命令共用
+// assets/tpm/state.json（规范格式 {plugins:{name:{state,...}},sources,
+// installed,enabled}，未知顶层/记录字段保真），保存时按插件名合并进
+// 磁盘最新状态（不整文件覆盖、不回滚 sources），面板与 .tpm 不互覆盖。
+// 内置插件开关走 assets/builtin/config.json（core 不可关/卸载，
+// auto/selfUse 默认关、其余默认开，同现行）。
+// 全部安装（names=["all"]）跳过高危插件并在 skippedHighRisk 列出
+// （同 .tpm i all；现行 Rust panel 版未跳过，本批按任务语义对齐 .tpm）。
+// 上传/更新 .ts：Blood 版无动态 TS 加载，同 Rust 版待编译等价机制——
+// 同等校验（形态/版本/命令冲突/auto 分类/覆盖备份/SHA-256）后存入
+// plugins-pending/（auto 或已禁用落 plugins-pending-disabled/），
+// 记录进 state，文案如实说明下次构建转写编译后生效，不假装热装。
+// 清单拉取/插件下载走 curl 子进程（Blood http.Client 层未接 panel，
+// 见 README 偏差）；https 或 http://localhost|127.0.0.1 才放行下载地址，
+// legacy 扁平 map 清单与 {plugins:{...}|[...]} 信封都认，sha256 字段
+// 存在时强制校验。source/source-file 插件名白名单挡路径穿越。
+
+pub const PENDING_DIR: str = "plugins-pending"
+pub const PENDING_DISABLED_DIR: str = "plugins-pending-disabled"
+pub const PENDING_NOTE: str = "Rust 版插件为编译内置：源码已校验并存入待编译目录，下次构建/发版时转写编译后生效；当前运行版本不变，未热加载"
+priv const MAX_PLUGIN_BYTES: u64 = 2097152u64
+priv const UPLOAD_LIMIT: u64 = 125829120u64
+priv const OFFICIAL_INDEX_URL: str = "https://raw.githubusercontent.com/EAlyce/Musegram/main/plugins.json"
+
+// ---- 内置插件分类（对齐 plugin.rs BUILTINS：name,label,core,auto,selfUse；
+// catalog 副本中 sendlog 小写，Rust 注册名为 sendLog，此处按 catalog 名） ----
+
+pub struct BuiltinInfo {
+    name: str,
+    label: str,
+    core: bool,
+    auto: bool,
+    self_use: bool,
+}
+
+priv fn bi(name: str, label: str, core: bool, auto: bool, self_use: bool) -> BuiltinInfo {
+    BuiltinInfo { name: name.clone(), label: label.clone(), core, auto, self_use }
+}
+
+pub fn builtin_infos() -> Vec<BuiltinInfo> {
+    let v: Vec<BuiltinInfo> = Vec.new()
+    v.push(bi("help", "帮助", true, false, false))
+    v.push(bi("panel", "Bot 面板", true, false, false))
+    v.push(bi("tpm", "插件管理器", true, false, false))
+    v.push(bi("prefix", "命令前缀", true, false, false))
+    v.push(bi("alias", "命令别名", true, false, false))
+    v.push(bi("reload", "重启", true, false, false))
+    v.push(bi("update", "框架更新", true, false, false))
+    v.push(bi("bf", "备份恢复", false, false, false))
+    v.push(bi("debug", "调试", false, false, false))
+    v.push(bi("exec", "执行系统命令", false, false, false))
+    v.push(bi("kitt", "K.I.T.T 触发器", false, true, false))
+    v.push(bi("leech", "Leech 下载", false, false, false))
+    v.push(bi("loglevel", "日志级别", false, false, false))
+    v.push(bi("memory", "内存监控", false, true, false))
+    v.push(bi("ping", "Ping", false, false, false))
+    v.push(bi("re", "复读", false, false, false))
+    v.push(bi("sendlog", "发送日志", false, false, false))
+    v.push(bi("sudo", "Sudo 权限", false, true, false))
+    v.push(bi("sure", "Sure 代发权限", false, true, false))
+    v.push(bi("switch", "版本切换", false, false, false))
+    v.push(bi("theme", "主题转换", false, true, false))
+    v.push(bi("watchdog", "掉线看门狗", false, true, false))
+    v.push(bi("collectbot", "收藏接管", false, true, true))
+    v.push(bi("dig", "DNS 查询", false, false, true))
+    v.push(bi("keep_online", "保活心跳", false, true, true))
+    v
+}
+
+pub fn builtin_info_of(name: str) -> Option<BuiltinInfo> {
+    let infos = builtin_infos()
+    for i in 0..infos.len() {
+        if infos[i].name == name {
+            return .Some(BuiltinInfo {
+                name: infos[i].name.clone(), label: infos[i].label.clone(),
+                core: infos[i].core, auto: infos[i].auto,
+                self_use: infos[i].self_use,
+            })
+        }
+    }
+    .None
+}
+
+// 高危名单（原 pluginCatalog HIGH_RISK，同 .tpm）：全部安装自动跳过。
+pub fn high_risk_names() -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    for n in ["aban", "acron", "clean", "clean_member", "da", "dme", "exec",
+              "git", "keyword", "openlist", "pmcaptcha", "shift",
+              "speedtest", "ssh", "sub", "warp"] {
+        v.push(n.clone())
+    }
+    v
+}
+
+pub fn is_high_risk(name: str) -> bool {
+    for n in high_risk_names() { if n == name { return true } }
+    false
+}
+
+// ---- 通用小工具 ----
+
+pub fn contains_str(list: Vec<str>, name: str) -> bool {
+    for n in list { if n == name { return true } }
+    false
+}
+
+pub fn sort_strs(move list: Vec<str>) -> Vec<str> {
+    let i: u64 = 1u64
+    while i < list.len() {
+        let j = i
+        while j > 0u64 && list[j - 1u64] > list[j] {
+            let tmp = list[j - 1u64].clone()
+            list[j - 1u64] = list[j].clone()
+            list[j] = tmp
+            j = j - 1u64
+        }
+        i = i + 1u64
+    }
+    list
+}
+
+priv fn clone_strs(list: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for n in list { out.push(n.clone()) }
+    out
+}
+
+pub fn strs_json(list: Vec<str>) -> str {
+    let out = "["
+    for i in 0..list.len() {
+        if i > 0u64 { out.push(",") }
+        out.push("\"${json_escape(list[i])}\"")
+    }
+    out.push("]")
+    out
+}
+
+priv fn bool_s(b: bool) -> str { if b { "true" } else { "false" } }
+
+priv fn str_replace_all(s: str, needle: str, repl: str) -> str {
+    if needle.is_empty() { return s.clone() }
+    let buf = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < s.len() {
+        let matched = i + needle.len() <= s.len()
+        if matched {
+            for n in 0..needle.len() {
+                if s.byte(i + n) != needle.byte(n) { matched = false }
+            }
+        }
+        if matched {
+            buf.push_str(repl)
+            i = i + needle.len()
+        } else {
+            buf.push_byte(s.byte(i))
+            i = i + 1u64
+        }
+    }
+    let r: Option<str> = try buf.to_str()
+    r ?? s.clone()
+}
+
+priv fn ltrim_ws(s: str) -> str {
+    let i: u64 = 0u64
+    while i < s.len() && (s.byte(i) == 32u8 || s.byte(i) == 9u8) {
+        i = i + 1u64
+    }
+    s[i..s.len()].clone()
+}
+
+// ---- std.json.Value 小封装（字段 raw 保真：encode 回写） ----
+
+priv fn jparse(text: str) -> std.json.Value {
+    let r: Option<std.json.Value> = try std.json.Value.parse(text)
+    r ?? std.json.Value.Null
+}
+
+priv fn jget(v: std.json.Value, key: str) -> std.json.Value {
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == key { return values[i].clone() }
+        }
+    }
+    std.json.Value.Null
+}
+
+priv fn jstr(v: std.json.Value, key: str) -> str {
+    let s = jget(v, key).as_str()
+    if s is .Some(t) { return t.clone() }
+    ""
+}
+
+priv fn jarr_strs(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for i in 0..v.len() {
+        let item: Option<std.json.Value> = try v.at(i)
+        if item is .Some(x) {
+            let s = x.as_str()
+            if s is .Some(t) { out.push(t.clone()) }
+        }
+    }
+    out
+}
+
+// 对象 -> 有序字段表（raw 为 encode 文本）；非对象返回空表。
+priv fn jfields(v: std.json.Value) -> Vec<CfgField> {
+    let out: Vec<CfgField> = Vec.new()
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            out.push(CfgField { key: keys[i].clone(), raw: values[i].encode() })
+        }
+    }
+    out
+}
+
+priv fn field_get_raw(fields: Vec<CfgField>, key: str) -> Option<str> {
+    for f in fields { if f.key == key { return .Some(f.raw.clone()) } }
+    .None
+}
+
+priv fn field_get_str(fields: Vec<CfgField>, key: str) -> str {
+    let raw = field_get_raw(fields, key)
+    if raw is .Some(r) {
+        let s = jparse(r).as_str()
+        if s is .Some(t) { return t.clone() }
+    }
+    ""
+}
+
+priv fn field_set_raw(mut fields: Vec<CfgField>, key: str, raw: str) {
+    for i in 0..fields.len() {
+        if fields[i].key == key {
+            fields[i] = CfgField { key: key.clone(), raw: raw.clone() }
+            return
+        }
+    }
+    fields.push(CfgField { key: key.clone(), raw: raw.clone() })
+}
+
+priv fn field_set_str(mut fields: Vec<CfgField>, key: str, value: str) {
+    field_set_raw(mut fields, key, "\"${json_escape(value)}\"")
+}
+
+priv fn fields_json(fields: Vec<CfgField>) -> str {
+    let out = "{"
+    for i in 0..fields.len() {
+        if i > 0u64 { out.push(",") }
+        out.push("\"${json_escape(fields[i].key)}\":")
+        out.push(fields[i].raw)
+    }
+    out.push("}")
+    out
+}
+
+// ---- TPM 三态状态（assets/tpm/state.json 规范格式） ----
+
+pub struct TpmRecord {
+    name: str,
+    fields: Vec<CfgField>,
+}
+
+pub struct TpmState {
+    records: Vec<TpmRecord>,
+    sources: Vec<str>,
+    extra: Vec<CfgField>,
+}
+
+priv fn record_index(state: TpmState, name: str) -> Option<u64> {
+    for i in 0..state.records.len() {
+        if state.records[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+pub fn recorded_state(state: TpmState, name: str) -> str {
+    let idx = record_index(state, name)
+    if idx is .Some(i) {
+        let st = field_get_str(state.records[i].fields, "state")
+        if st == "enabled" || st == "disabled" || st == "uninstalled" {
+            return st
+        }
+    }
+    ""
+}
+
+// 解析 + 规范化（同 plugin.rs normalize_tpm_state）：旧 installed/enabled
+// 数组并入 plugins 记录（plugins 记录优先于旧数组，enabled 优先于
+// installed），非法 state 收敛 disabled，未知顶层字段保真。
+pub fn parse_tpm_state(text: str) -> TpmState {
+    let state = TpmState { records: Vec.new(), sources: Vec.new(), extra: Vec.new() }
+    let v = jparse(text)
+    if !(v is .Object) { return state }
+    for f in jfields(v) {
+        if f.key != "plugins" && f.key != "sources"
+            && f.key != "installed" && f.key != "enabled" {
+            state.extra.push(CfgField { key: f.key.clone(), raw: f.raw.clone() })
+        }
+    }
+    let plugins = jget(v, "plugins")
+    if plugins is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let fields = jfields(values[i])
+            if fields.is_empty() && !(values[i] is .Object) {
+                let f: Vec<CfgField> = Vec.new()
+                field_set_str(mut f, "state", "disabled")
+                state.records.push(TpmRecord { name: keys[i].clone(), fields: f })
+            } else {
+                state.records.push(TpmRecord { name: keys[i].clone(), fields })
+            }
+        }
+    }
+    let pre_existing: Vec<str> = Vec.new()
+    for r in state.records { pre_existing.push(r.name.clone()) }
+    for name in jarr_strs(jget(v, "installed")) {
+        if record_index(state, name) is .None {
+            let f: Vec<CfgField> = Vec.new()
+            field_set_str(mut f, "state", "disabled")
+            state.records.push(TpmRecord { name: name.clone(), fields: f })
+        }
+    }
+    for name in jarr_strs(jget(v, "enabled")) {
+        let idx = record_index(state, name)
+        if idx is .None {
+            let f: Vec<CfgField> = Vec.new()
+            field_set_str(mut f, "state", "enabled")
+            state.records.push(TpmRecord { name: name.clone(), fields: f })
+        } else if !contains_str(pre_existing, name)
+            || field_get_str(state.records[idx ?? 0u64].fields, "state").is_empty() {
+            let i = idx ?? 0u64
+            field_set_str(mut state.records[i].fields, "state", "enabled")
+        }
+    }
+    for i in 0..state.records.len() {
+        let st = field_get_str(state.records[i].fields, "state")
+        if st != "enabled" && st != "disabled" && st != "uninstalled" {
+            field_set_str(mut state.records[i].fields, "state", "disabled")
+        }
+    }
+    let sources = jget(v, "sources")
+    for i in 0..sources.len() {
+        let item: Option<std.json.Value> = try sources.at(i)
+        if item is .Some(x) { state.sources.push(x.encode()) }
+    }
+    state
+}
+
+pub fn serialize_tpm_state(state: TpmState) -> str {
+    let installed: Vec<str> = Vec.new()
+    let enabled: Vec<str> = Vec.new()
+    for r in state.records {
+        let st = field_get_str(r.fields, "state")
+        if st != "uninstalled" { installed.push(r.name.clone()) }
+        if st == "enabled" { enabled.push(r.name.clone()) }
+    }
+    let out = "{"
+    let first = true
+    for f in state.extra {
+        if !first { out.push(",") }
+        first = false
+        out.push("\"${json_escape(f.key)}\":")
+        out.push(f.raw)
+    }
+    if !first { out.push(",") }
+    out.push("\"plugins\":{")
+    for i in 0..state.records.len() {
+        if i > 0u64 { out.push(",") }
+        out.push("\"${json_escape(state.records[i].name)}\":")
+        out.push(fields_json(state.records[i].fields))
+    }
+    out.push("},\"sources\":[")
+    for i in 0..state.sources.len() {
+        if i > 0u64 { out.push(",") }
+        out.push(state.sources[i])
+    }
+    out.push("],\"installed\":")
+    out.push(strs_json(sort_strs(move installed)))
+    out.push(",\"enabled\":")
+    out.push(strs_json(sort_strs(move enabled)))
+    out.push("}\n")
+    out
+}
+
+// 设置三态（保留记录附加字段），同 plugin.rs tpm_set_state。
+pub fn set_record_state(mut state: TpmState, name: str, st: str, now_ms: i64) {
+    let idx = record_index(state, name)
+    if idx is .None {
+        let f: Vec<CfgField> = Vec.new()
+        state.records.push(TpmRecord { name: name.clone(), fields: f })
+        idx = .Some(state.records.len() - 1u64)
+    }
+    let i = idx ?? 0u64
+    field_set_str(mut state.records[i].fields, "state", st)
+    field_set_raw(mut state.records[i].fields, "updatedAt", std.text.show(now_ms))
+}
+
+// 合并记录附加字段（version/sha256/pendingState 等），同 panel tpm_record。
+pub fn merge_record_fields(mut state: TpmState, name: str, fields: Vec<CfgField>) {
+    let idx = record_index(state, name)
+    if idx is .None {
+        let f: Vec<CfgField> = Vec.new()
+        state.records.push(TpmRecord { name: name.clone(), fields: f })
+        idx = .Some(state.records.len() - 1u64)
+    }
+    let i = idx ?? 0u64
+    for f in fields {
+        field_set_raw(mut state.records[i].fields, f.key, f.raw)
+    }
+}
+
+priv fn clone_record(r: TpmRecord) -> TpmRecord {
+    let fields: Vec<CfgField> = Vec.new()
+    for f in r.fields {
+        fields.push(CfgField { key: f.key.clone(), raw: f.raw.clone() })
+    }
+    TpmRecord { name: r.name.clone(), fields }
+}
+
+priv fn changed_record(state: TpmState, name: str) -> Option<TpmRecord> {
+    let idx = record_index(state, name)
+    if idx is .Some(i) { return .Some(clone_record(state.records[i])) }
+    .None
+}
+
+// ---- 内置开关（assets/builtin/config.json） ----
+
+pub struct BuiltinCfg {
+    enabled: Vec<str>,
+    disabled: Vec<str>,
+    extra: Vec<CfgField>,
+}
+
+pub fn parse_builtin_cfg(text: str) -> BuiltinCfg {
+    let cfg = BuiltinCfg { enabled: Vec.new(), disabled: Vec.new(), extra: Vec.new() }
+    let v = jparse(text)
+    if !(v is .Object) { return cfg }
+    cfg.enabled = jarr_strs(jget(v, "enabled"))
+    cfg.disabled = jarr_strs(jget(v, "disabled"))
+    for f in jfields(v) {
+        if f.key != "enabled" && f.key != "disabled" {
+            cfg.extra.push(CfgField { key: f.key.clone(), raw: f.raw.clone() })
+        }
+    }
+    cfg
+}
+
+pub fn serialize_builtin_cfg(cfg: BuiltinCfg) -> str {
+    let fields: Vec<CfgField> = Vec.new()
+    for f in cfg.extra {
+        fields.push(CfgField { key: f.key.clone(), raw: f.raw.clone() })
+    }
+    let enabled = clone_strs(cfg.enabled)
+    let disabled = clone_strs(cfg.disabled)
+    field_set_raw(mut fields, "enabled", strs_json(sort_strs(move enabled)))
+    field_set_raw(mut fields, "disabled", strs_json(sort_strs(move disabled)))
+    "${fields_json(fields)}\n"
+}
+
+pub fn builtin_enabled_cfg(cfg: BuiltinCfg, name: str) -> bool {
+    let info = builtin_info_of(name)
+    if info is .None { return false }
+    let i = info ?? BuiltinInfo { name: "", label: "", core: false, auto: false, self_use: false }
+    if i.core { return true }
+    if contains_str(cfg.disabled, name) { return false }
+    if i.auto || i.self_use { return contains_str(cfg.enabled, name) }
+    true
+}
+
+// 应用一次内置开关（同 plugin.rs set_builtin_enabled 的名单维护）；
+// core 返回 false 表示拒绝。
+pub fn apply_builtin_toggle(mut cfg: BuiltinCfg, name: str, enable: bool) -> bool {
+    let info = builtin_info_of(name)
+    if info is .None { return false }
+    let i = info ?? BuiltinInfo { name: "", label: "", core: false, auto: false, self_use: false }
+    if i.core { return false }
+    let kept_e: Vec<str> = Vec.new()
+    for n in cfg.enabled { if n != name { kept_e.push(n.clone()) } }
+    let kept_d: Vec<str> = Vec.new()
+    for n in cfg.disabled { if n != name { kept_d.push(n.clone()) } }
+    cfg.enabled = kept_e
+    cfg.disabled = kept_d
+    if enable {
+        if i.auto || i.self_use { cfg.enabled.push(name.clone()) }
+    } else if !(i.auto || i.self_use) {
+        cfg.disabled.push(name.clone())
+    }
+    true
+}
+
+// 三态：installed(已启用) / disabled(已安装未启用) / remote(未安装)。
+// 内置读 builtin 开关；远程未记录默认 installed（与主分发一致）。
+pub fn plugin_status(state: TpmState, cfg: BuiltinCfg, name: str) -> str {
+    if builtin_info_of(name) is .Some {
+        if builtin_enabled_cfg(cfg, name) { return "installed" }
+        return "disabled"
+    }
+    let st = recorded_state(state, name)
+    if st == "disabled" { return "disabled" }
+    if st == "uninstalled" { return "remote" }
+    "installed"
+}
+
+// ---- 插件源码校验（同 panel.rs 待编译机制纯逻辑） ----
+
+pub fn valid_plugin_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let alnum = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8)
+            || (c >= 48u8 && c <= 57u8)
+        if i == 0u64 && !alnum { return false }
+        if !alnum && c != 95u8 && c != 45u8 { return false }
+    }
+    true
+}
+
+// source-file 路径穿越防护：仅字母/数字/_/-（含 . / \ 的一律拒绝）。
+pub fn valid_source_file_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let ok = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8)
+            || (c >= 48u8 && c <= 57u8) || c == 95u8 || c == 45u8
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn https_ok(url: str) -> bool {
+    if url.starts_with("https://") {
+        let rest = url[8u64..url.len()]
+        return !rest.is_empty() && !rest.contains("@")
+    }
+    if url.starts_with("http://") {
+        let rest = url[7u64..url.len()]
+        return rest.starts_with("localhost") || rest.starts_with("127.0.0.1")
+    }
+    false
+}
+
+// github.com/owner/repo[/branch] -> raw plugins.json；blob 链接 -> raw 文件。
+pub fn github_index_url(url: str) -> str {
+    if !url.starts_with("https://github.com/") { return url.clone() }
+    let rest = url[19u64..url.len()]
+    let end = rest.len()
+    while end > 0u64 && rest.byte(end - 1u64) == 47u8 { end = end - 1u64 }
+    let parts: Vec<str> = Vec.new()
+    let trimmed = rest[0u64..end].clone()
+    for p in trimmed.split("/") {
+        if !p.is_empty() { parts.push(p.clone()) }
+    }
+    if parts.len() >= 5u64 && parts[2] == "blob" {
+        let tail = parts[4]
+        for i in 5u64..parts.len() {
+            tail.push("/")
+            tail.push(parts[i])
+        }
+        return "https://raw.githubusercontent.com/${parts[0]}/${parts[1]}/${parts[3]}/${tail}"
+    }
+    if parts.len() >= 2u64 {
+        let branch = "main"
+        if parts.len() >= 3u64 && parts[2] != "blob" && parts[2] != "tree" {
+            branch = parts[2].clone()
+        }
+        if parts.len() > 2u64 && parts[parts.len() - 1u64].contains(".") {
+            return url.clone()
+        }
+        return "https://raw.githubusercontent.com/${parts[0]}/${parts[1]}/${branch}/plugins.json"
+    }
+    url.clone()
+}
+
+priv fn valid_version(v: str) -> bool {
+    let parts = v.split(".")
+    if parts.len() != 3u64 { return false }
+    for p in parts {
+        if p.is_empty() { return false }
+        for i in 0..p.len() {
+            if p.byte(i) < 48u8 || p.byte(i) > 57u8 { return false }
+        }
+    }
+    true
+}
+
+pub fn parse_version_header(content: str) -> str {
+    for line in content.split("\n") {
+        let t = line.trim()
+        if t.starts_with("// @musegram-plugin-version:") {
+            let v = t[29u64..t.len()].trim()
+            if valid_version(v) { return v.clone() }
+        }
+    }
+    ""
+}
+
+pub fn cmp_version(a: str, b: str) -> i64 {
+    let pa = a.split(".")
+    let pb = b.split(".")
+    for i in 0..3u64 {
+        let na: Option<i64> = try std.num.parse_i64(if i < pa.len() { pa[i] } else { "0" })
+        let nb: Option<i64> = try std.num.parse_i64(if i < pb.len() { pb[i] } else { "0" })
+        let d = (na ?? 0i64) - (nb ?? 0i64)
+        if d != 0i64 {
+            if d > 0i64 { return 1i64 }
+            return -1i64
+        }
+    }
+    0i64
+}
+
+pub fn is_plugin_source(content: str) -> bool {
+    content.contains("cmdHandlers")
+        && (content.contains("extends Plugin") || content.contains("export default"))
+}
+
+// auto 副作用分类：监听/定时/启动自动执行（同 classify_auto）。
+pub fn classify_auto(content: str) -> Vec<str> {
+    let kinds: Vec<str> = Vec.new()
+    let stripped = str_replace_all(content, "listenMessageHandlerIgnoreEdited", "")
+    if stripped.contains("listenMessageHandler") { kinds.push("监听") }
+    let cron = false
+    for line in content.split("\n") {
+        let t = ltrim_ws(line)
+        if t.starts_with("cronTasks") {
+            let rest = ltrim_ws(t[9u64..t.len()])
+            if rest.starts_with("?") || rest.starts_with(":") || rest.starts_with("=") {
+                cron = true
+            }
+        }
+    }
+    for k in ["cronManager", "node-cron", "scheduleJob", "setInterval("] {
+        if content.contains(k) { cron = true }
+    }
+    if cron { kinds.push("定时") }
+    let setup = false
+    for line in content.split("\n") {
+        let t = ltrim_ws(line)
+        if t.starts_with("setup(") || t.starts_with("async setup(") { setup = true }
+    }
+    if setup { kinds.push("启动自动执行") }
+    kinds
+}
+
+priv fn push_command(mut out: Vec<str>, raw_name: str) {
+    let name = raw_name.trim()
+    let start: u64 = 0u64
+    let end = name.len()
+    while start < end && (name.byte(start) == 34u8 || name.byte(start) == 39u8
+        || name.byte(start) == 96u8) {
+        start = start + 1u64
+    }
+    while end > start && (name.byte(end - 1u64) == 34u8 || name.byte(end - 1u64) == 39u8
+        || name.byte(end - 1u64) == 96u8) {
+        end = end - 1u64
+    }
+    let clean = name[start..end]
+    if clean.is_empty() || out.len() >= 100u64 { return }
+    for i in 0..clean.len() {
+        let c = clean.byte(i)
+        let ok = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8)
+            || (c >= 48u8 && c <= 57u8) || c == 95u8 || c == 45u8
+        if !ok { return }
+    }
+    if !contains_str(out, clean) { out.push(clean.clone()) }
+}
+
+// 从源码提取命令名（cmdHandlers["x"]= 注册 + cmdHandlers 对象顶层键），
+// 仅供冲突检测/展示（同 extract_commands）。
+pub fn extract_commands(content: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let rest = content.clone()
+    while true {
+        let at: Option<u64> = try rest.find("cmdHandlers[")
+        if at is .None { break }
+        let pos = (at ?? 0u64) + 12u64
+        rest = rest[pos..rest.len()].clone()
+        let t = ltrim_ws(rest)
+        if t.len() > 1u64 {
+            let q = t.byte(0u64)
+            if q == 34u8 || q == 39u8 || q == 96u8 {
+                let inner = t[1u64..t.len()]
+                let close: Option<u64> = try inner.find(t[0u64..1u64])
+                if close is .Some(c) {
+                    push_command(mut out, inner[0u64..c])
+                }
+            }
+        }
+    }
+    let first: Option<u64> = try content.find("cmdHandlers")
+    if first is .Some(f) {
+        let tail = content[f..content.len()]
+        let open_rel: Option<u64> = try tail.find("{")
+        if open_rel is .Some(o) {
+            let body_start = f + o + 1u64
+            let depth: i64 = 1i64
+            let quote: u8 = 0u8
+            let esc = false
+            let end = content.len()
+            let j = body_start
+            while j < content.len() {
+                let c = content.byte(j)
+                if quote != 0u8 {
+                    if esc { esc = false }
+                    else if c == 92u8 { esc = true }
+                    else if c == quote { quote = 0u8 }
+                    j = j + 1u64
+                    continue
+                }
+                if c == 34u8 || c == 39u8 || c == 96u8 { quote = c }
+                else if c == 123u8 || c == 91u8 || c == 40u8 { depth = depth + 1i64 }
+                else if c == 125u8 || c == 93u8 || c == 41u8 {
+                    depth = depth - 1i64
+                    if depth == 0i64 { end = j; break }
+                }
+                j = j + 1u64
+            }
+            let body = content[body_start..end]
+            // 顶层逗号切分
+            let segments: Vec<str> = Vec.new()
+            let d: i64 = 0i64
+            let q: u8 = 0u8
+            let e2 = false
+            let seg_start: u64 = 0u64
+            let k: u64 = 0u64
+            while k < body.len() {
+                let c = body.byte(k)
+                if q != 0u8 {
+                    if e2 { e2 = false }
+                    else if c == 92u8 { e2 = true }
+                    else if c == q { q = 0u8 }
+                    k = k + 1u64
+                    continue
+                }
+                if c == 34u8 || c == 39u8 || c == 96u8 { q = c }
+                else if c == 123u8 || c == 91u8 || c == 40u8 { d = d + 1i64 }
+                else if c == 125u8 || c == 93u8 || c == 41u8 { d = d - 1i64 }
+                else if c == 44u8 && d == 0i64 {
+                    segments.push(body[seg_start..k].clone())
+                    seg_start = k + 1u64
+                }
+                k = k + 1u64
+            }
+            segments.push(body[seg_start..body.len()].clone())
+            for seg in segments {
+                if !seg.contains(":") && !seg.contains("(") { continue }
+                let cut = seg.len()
+                let colon: Option<u64> = try seg.find(":")
+                if colon is .Some(c) && c < cut { cut = c }
+                let paren: Option<u64> = try seg.find("(")
+                if paren is .Some(c) && c < cut { cut = c }
+                let key_part = seg[0u64..cut].trim()
+                // 方法简写 async qux() 取末词
+                let last_space: i64 = -1i64
+                for i in 0..key_part.len() {
+                    let c = key_part.byte(i)
+                    if c == 32u8 || c == 9u8 || c == 10u8 { last_space = i.to_i64() }
+                }
+                let key = if last_space >= 0i64 {
+                    key_part[(last_space + 1i64).to_u64()..key_part.len()].clone()
+                } else { key_part.clone() }
+                push_command(mut out, key)
+            }
+        }
+    }
+    out
+}
+
+pub fn desc_from_source(content: str) -> str {
+    for marker in ["description:", "description =", "description="] {
+        let at: Option<u64> = try content.find(marker)
+        if at is .Some(pos) {
+            let rest = ltrim_ws(content[(pos + marker.len())..content.len()])
+            if rest.len() > 1u64 {
+                let q = rest.byte(0u64)
+                if q == 96u8 || q == 34u8 || q == 39u8 {
+                    let inner = rest[1u64..rest.len()]
+                    let close: Option<u64> = try inner.find(rest[0u64..1u64])
+                    if close is .Some(c) {
+                        let raw = str_replace_all(inner[0u64..c].clone(), "\\n", "\n")
+                        for line in raw.split("\n") {
+                            let t = line.trim()
+                            if !t.is_empty() {
+                                if t.len() > 360u64 {
+                                    // 按字节截断可能切 UTF-8，回退到字符边界
+                                    let cut = 360u64
+                                    while cut > 0u64 && t.byte(cut) & 192u8 == 128u8 {
+                                        cut = cut - 1u64
+                                    }
+                                    return t[0u64..cut].clone()
+                                }
+                                return t.clone()
+                            }
+                        }
+                        return ""
+                    }
+                }
+            }
+        }
+    }
+    ""
+}
+
+// ---- 插件源清单（官方/第三方，legacy 扁平 map 与信封都认） ----
+
+pub struct ManifestEntry {
+    name: str,
+    url: str,
+    version: str,
+    sha256: str,
+    desc: str,
+    risk: str,
+    author: str,
+    permissions: Vec<str>,
+    source_id: str,
+    source_name: str,
+    third_party: bool,
+}
+
+priv fn manifest_entry_index(list: Vec<ManifestEntry>, name: str) -> Option<u64> {
+    for i in 0..list.len() {
+        if list[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn valid_sha256_hex(s: str) -> bool {
+    if s.len() != 64u64 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let ok = (c >= 48u8 && c <= 57u8) || (c >= 97u8 && c <= 102u8)
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn manifest_add(mut out: Vec<ManifestEntry>, name: str, e: std.json.Value,
+                      source_id: str, source_name: str, third_party: bool) {
+    if !valid_plugin_name(name) { return }
+    if out.len() >= 500u64 && manifest_entry_index(out, name) is .None { return }
+    let url = jstr(e, "url")
+    if !https_ok(url) { return }
+    let version_raw = jstr(e, "version")
+    let version = if valid_version(version_raw) { version_raw } else { "" }
+    let sha_raw = lower_ascii(jstr(e, "sha256"))
+    let sha = if valid_sha256_hex(sha_raw) { sha_raw } else { "" }
+    let entry = ManifestEntry {
+        name: name.clone(), url, version, sha256: sha,
+        desc: jstr(e, "desc"), risk: jstr(e, "risk"), author: jstr(e, "author"),
+        permissions: jarr_strs(jget(e, "permissions")),
+        source_id: source_id.clone(), source_name: source_name.clone(),
+        third_party,
+    }
+    let idx = manifest_entry_index(out, name)
+    if idx is .Some(i) {
+        out[i] = entry
+    } else {
+        out.push(entry)
+    }
+}
+
+// 解析清单文本并并入 out（后源覆盖同名）；返回是否解析成功。
+pub fn parse_manifest_into(mut out: Vec<ManifestEntry>, text: str,
+                           source_id: str, source_name: str,
+                           third_party: bool) -> bool {
+    let v = jparse(text)
+    if v is .Null { return false }
+    let node = jget(v, "plugins")
+    let use_node = (node is .Object) || node.len() > 0u64
+    let target = if use_node { node } else { v }
+    if target is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if values[i] is .Object {
+                manifest_add(mut out, keys[i], values[i], source_id, source_name, third_party)
+            }
+        }
+        return true
+    }
+    for i in 0..target.len() {
+        let item: Option<std.json.Value> = try target.at(i)
+        if item is .Some(e) {
+            manifest_add(mut out, jstr(e, "name"), e, source_id, source_name, third_party)
+        }
+    }
+    true
+}
+
+// 清单插件计数（source POST 展示）：信封/数组/legacy 扁平 map 都数。
+pub fn manifest_plugin_count(text: str) -> u64 {
+    let v = jparse(text)
+    let node = jget(v, "plugins")
+    if node is .Object { keys, values: _values } { return keys.len() }
+    if node.len() > 0u64 { return node.len() }
+    if v is .Object { keys, values } {
+        let n: u64 = 0u64
+        for i in 0..keys.len() {
+            if values[i] is .Object && !jstr(values[i], "url").is_empty() {
+                n = n + 1u64
+            }
+        }
+        return n
+    }
+    v.len()
+}
+
+// ---- IO：状态文件/待编译目录/清单拉取（curl 子进程） ----
+
+priv fn tpm_json_resp(status: u16, move body: str) -> http.Response {
+    http.Response.text(status, move body)
+        .with_content_type("application/json; charset=utf-8")
+        .with_header("Cache-Control", "no-store")
+}
+
+priv fn tpm_err_resp(status: u16, msg: str) -> http.Response {
+    tpm_json_resp(status, "{\"error\":\"${json_escape(msg)}\"}")
+}
+
+priv fn read_or_empty(path: str) -> str needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    text ?? ""
+}
+
+priv fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    let st: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    st is .Some
+}
+
+priv fn run_quiet(program: str, args: Vec<str>) -> Option<str>
+    needs { std.sys.Process }
+{
+    let cmd = std.sys.command(program)
+    for a in args { cmd.args.push(a.clone()) }
+    let out: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    match out {
+        .Some(o) => .Some(o.stdout.clone()),
+        .None => .None,
+    }
+}
+
+priv fn ensure_dir(dir: str) needs { std.sys.Process } {
+    let args: Vec<str> = Vec.new()
+    args.push("-p")
+    args.push(dir.clone())
+    let _ = run_quiet("mkdir", args)
+}
+
+priv fn parent_dir(path: str) -> str {
+    let last: i64 = -1i64
+    for i in 0..path.len() {
+        if path.byte(i) == 47u8 { last = i.to_i64() }
+    }
+    if last <= 0i64 { return "." }
+    path[0u64..last.to_u64()].clone()
+}
+
+// 原子写（同 main save_text_atomic：tmp 先 chmod 600 再写 + rename +
+// per-path 锁），另确保父目录存在（状态/待编译目录首次写入）。
+priv fn save_text_atomic_tpm(path: str, text: str) -> bool
+    needs { std.sys.Fs, std.sys.Process }
+{
+    ensure_dir(parent_dir(path))
+    let lock_path = "${path}.lock"
+    let lock_r: Option<std.sys.Fs.Lock> = try std.sys.Fs.lock_path(lock_path)
+    let lock = match lock_r {
+        .Some(l) => l,
+        .None => return false,
+    }
+    let ok = save_text_locked_tpm(path, text)
+    std.sys.Fs.Lock.release(move lock)
+    ok
+}
+
+priv fn save_text_locked_tpm(path: str, text: str) -> bool
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let tmp = "${path}.tmp"
+    let fd_r: Option<std.os.Fd> = try std.sys.Fs.open(tmp, std.sys.OpenHow.Truncate)
+    let fd = match fd_r {
+        .Some(f) => f,
+        .None => return false,
+    }
+    let args: Vec<str> = Vec.new()
+    args.push("600")
+    args.push(tmp.clone())
+    let _ = run_quiet("chmod", args)
+    let w: Option<()> = try std.sys.Fs.write_all(fd, std.bytes.of_str(text))
+    std.sys.Fs.close_quiet(move fd)
+    if w is .None { return false }
+    let r: Option<()> = try std.sys.Fs.rename(tmp, path)
+    r is .Some
+}
+
+priv fn state_path(root: str) -> str { "${root}/assets/tpm/state.json" }
+priv fn builtin_cfg_path(root: str) -> str { "${root}/assets/builtin/config.json" }
+
+priv fn load_state(root: str) -> TpmState needs { std.sys.Fs } {
+    // Store 路径优先 .jsonl（生产），回退 .json（D3 既有写面镜像）
+    let jsonl = read_or_empty("${root}/assets/tpm/state.jsonl")
+    if !jsonl.trim().is_empty() {
+        let fields: Vec<CfgField> = Vec.new()
+        for line in jsonl.split("\n") {
+            if line.trim().is_empty() { continue }
+            let v = jparse(line)
+            if v is .Object {
+                for f in jfields(v) {
+                    field_set_raw(mut fields, f.key, f.raw)
+                }
+            }
+        }
+        return parse_tpm_state(fields_json(fields))
+    }
+    parse_tpm_state(read_or_empty(state_path(root)))
+}
+
+// 保存插件记录：重读磁盘最新状态、按名合并本次变更记录、规范化落盘
+// （sources 不在此合并，同 Rust tpm_save）。
+priv fn save_state_merge(root: str, changed: Vec<TpmRecord>) -> bool
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let fresh = load_state(root)
+    for rec in changed {
+        let idx = record_index(fresh, rec.name)
+        if idx is .Some(i) {
+            fresh.records[i] = clone_record(rec)
+        } else {
+            fresh.records.push(clone_record(rec))
+        }
+    }
+    save_text_atomic_tpm(state_path(root), serialize_tpm_state(fresh))
+}
+
+priv fn save_sources(root: str, sources: Vec<str>) -> bool
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let fresh = load_state(root)
+    fresh.sources = clone_strs(sources)
+    save_text_atomic_tpm(state_path(root), serialize_tpm_state(fresh))
+}
+
+// 内置开关读取 + 一次性迁移（同 plugin.rs builtin_cfg）：已有安装且
+// 未迁移时导入旧 tpm 记录的启停、auto 非自用内置保持开启。
+priv fn load_builtin_cfg(root: str, state: TpmState) -> BuiltinCfg
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let builtin_jsonl = read_or_empty("${root}/assets/builtin/config.jsonl")
+    let cfg = parse_builtin_cfg(
+        if builtin_jsonl.trim().is_empty() {
+            read_or_empty(builtin_cfg_path(root))
+        } else {
+            builtin_jsonl
+        })
+    let migrated = field_get_raw(cfg.extra, "autoDefaultsMigrated") == .Some("true")
+    if migrated { return cfg }
+    let existing = file_exists("${root}/config.json")
+    if !existing {
+        let entries: Option<Vec<std.sys.DirEntry>> =
+            try std.sys.Fs.list("${root}/assets")
+        for e in entries ?? Vec.new() {
+            if e.name != "builtin" { existing = true }
+        }
+    }
+    if !existing { return cfg }
+    for info in builtin_infos() {
+        if info.core { continue }
+        let st = recorded_state(state, info.name)
+        if st == "enabled" {
+            let kept: Vec<str> = Vec.new()
+            for n in cfg.disabled { if n != info.name { kept.push(n.clone()) } }
+            cfg.disabled = kept
+            if (info.auto || info.self_use) && !contains_str(cfg.enabled, info.name) {
+                cfg.enabled.push(info.name.clone())
+            }
+        } else if st == "disabled" || st == "uninstalled" {
+            let kept: Vec<str> = Vec.new()
+            for n in cfg.enabled { if n != info.name { kept.push(n.clone()) } }
+            cfg.enabled = kept
+            if !(info.auto || info.self_use) && !contains_str(cfg.disabled, info.name) {
+                cfg.disabled.push(info.name.clone())
+            }
+        }
+    }
+    for info in builtin_infos() {
+        if info.auto && !info.core && !info.self_use
+            && !contains_str(cfg.disabled, info.name)
+            && recorded_state(state, info.name).is_empty()
+            && !contains_str(cfg.enabled, info.name) {
+            cfg.enabled.push(info.name.clone())
+        }
+    }
+    field_set_raw(mut cfg.extra, "autoDefaultsMigrated", "true")
+    let _ = save_text_atomic_tpm(builtin_cfg_path(root), serialize_builtin_cfg(cfg))
+    cfg
+}
+
+priv fn save_builtin_toggle(root: str, name: str, enable: bool) -> bool
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let builtin_jsonl = read_or_empty("${root}/assets/builtin/config.jsonl")
+    let cfg = parse_builtin_cfg(
+        if builtin_jsonl.trim().is_empty() {
+            read_or_empty(builtin_cfg_path(root))
+        } else {
+            builtin_jsonl
+        })
+    if !apply_builtin_toggle(mut cfg, name, enable) { return false }
+    save_text_atomic_tpm(builtin_cfg_path(root), serialize_builtin_cfg(cfg))
+}
+
+priv fn pending_path(root: str, name: str, disabled: bool) -> str {
+    let dir = if disabled { PENDING_DISABLED_DIR } else { PENDING_DIR }
+    "${root}/${dir}/${name}.ts"
+}
+
+// 覆盖前备份到 backups/third-party/<name>.<ts>.ts，返回相对路径或 ""。
+priv fn backup_pending(root: str, name: str, src: str, now_ms: i64) -> str
+    needs { std.sys.Fs, std.sys.Process }
+{
+    if !file_exists(src) { return "" }
+    let dir = "${root}/backups/third-party"
+    ensure_dir(dir)
+    let file_name = "${name}.${now_ms}.ts"
+    let n: u64 = 1u64
+    while file_exists("${dir}/${file_name}") {
+        file_name = "${name}.${now_ms}.${n}.ts"
+        n = n + 1u64
+    }
+    let args: Vec<str> = Vec.new()
+    args.push(src.clone())
+    args.push("${dir}/${file_name}")
+    let _ = run_quiet("cp", args)
+    if file_exists("${dir}/${file_name}") {
+        return "backups/third-party/${file_name}"
+    }
+    ""
+}
+
+priv fn remove_file_quiet(path: str) needs { std.sys.Process } {
+    let args: Vec<str> = Vec.new()
+    args.push("-f")
+    args.push(path.clone())
+    let _ = run_quiet("rm", args)
+}
+
+// curl 拉取：返回 (HTTP 状态, body, 错误)。仅 http/https，-- 挡参数注入。
+priv fn fetch_url(url: str, timeout_sec: u64, max_bytes: u64, version: str)
+    -> (u64, str, str) needs { std.sys.Process }
+{
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return (0u64, "", "地址不是 http/https，已拒绝")
+    }
+    for i in 0..url.len() {
+        let c = url.byte(i)
+        if c <= 32u8 || c == 127u8 {
+            return (0u64, "", "地址含空白或控制字符，已拒绝")
+        }
+    }
+    let args: Vec<str> = Vec.new()
+    args.push("-sS")
+    args.push("--max-time")
+    args.push(std.text.show(timeout_sec))
+    args.push("--max-filesize")
+    args.push(std.text.show(max_bytes))
+    args.push("-A")
+    args.push("Musegram/${version} TPM")
+    args.push("-w")
+    args.push("\n%{http_code}")
+    args.push("--")
+    args.push(url.clone())
+    let out = run_quiet("curl", args)
+    if out is .None { return (0u64, "", "curl 执行失败") }
+    let text = out ?? ""
+    let last_nl: i64 = -1i64
+    for i in 0..text.len() {
+        if text.byte(i) == 10u8 { last_nl = i.to_i64() }
+    }
+    if last_nl < 0i64 { return (0u64, "", "拉取失败（无响应）") }
+    let code_text = text[(last_nl + 1i64).to_u64()..text.len()].trim()
+    let code: Option<u64> = try std.num.parse_u64(code_text)
+    let status = code ?? 0u64
+    let body = text[0u64..last_nl.to_u64()].clone()
+    if status == 0u64 { return (0u64, "", "拉取失败（网络错误）") }
+    if body.len() > max_bytes { return (status, "", "响应超过大小上限，已拒绝") }
+    (status, body, "")
+}
+
+priv fn fetch_manifest_text(url: str, timeout_sec: u64, version: str) -> Option<str>
+    needs { std.sys.Process, std.sys.Clock }
+{
+    let index = github_index_url(url)
+    let bust = if index.contains("?") { "&t=${now_ms_pub()}" } else { "?t=${now_ms_pub()}" }
+    let fetched = fetch_url("${index}${bust}", timeout_sec, 16777216u64, version)
+    if fetched.0 >= 200u64 && fetched.0 < 300u64 && fetched.2.is_empty() {
+        return .Some(fetched.1)
+    }
+    .None
+}
+
+priv fn now_ms_pub() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1000000i64
+}
+
+// 官方清单（拉取失败回退本地 plugins.json）+ 已注册第三方源，后者覆盖同名。
+priv fn fetch_catalog(root: str, state: TpmState, timeout_sec: u64, version: str)
+    -> Vec<ManifestEntry> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+{
+    let catalog: Vec<ManifestEntry> = Vec.new()
+    let official_url = std.sys.Env.var("MUSEGRAM_PLUGINS_INDEX_URL") ?? OFFICIAL_INDEX_URL
+    let official = fetch_manifest_text(official_url, timeout_sec, version)
+    if official is .Some(text) {
+        let _ = parse_manifest_into(mut catalog, text, "official", "官方源", false)
+    } else {
+        let local = read_or_empty("${root}/plugins.json")
+        if !local.is_empty() {
+            let _ = parse_manifest_into(mut catalog, local, "official", "官方源", false)
+        }
+    }
+    for raw in state.sources {
+        let src = jparse(raw)
+        let url = jstr(src, "url")
+        if url.is_empty() { continue }
+        let text_opt = fetch_manifest_text(url, timeout_sec, version)
+        if text_opt is .Some(text) {
+            let v = jparse(text)
+            let meta = jget(v, "source")
+            let id = jstr(meta, "id")
+            if id.is_empty() { id = jstr(src, "id") }
+            let name = jstr(meta, "name")
+            if name.is_empty() { name = jstr(src, "name") }
+            let _ = parse_manifest_into(mut catalog, text,
+                if id.is_empty() { "custom" } else { id },
+                if name.is_empty() { "第三方源" } else { name }, true)
+        }
+    }
+    catalog
+}
+
+// 下载插件源码并校验（https/大小/sha256/形态），返回 (成功, 内容或错误)。
+priv fn download_plugin(entry: ManifestEntry, version: str) -> (bool, str)
+    needs { std.sys.Process }
+{
+    if !https_ok(entry.url) {
+        return (false, "插件下载地址不是 HTTPS，已拒绝")
+    }
+    let fetched = fetch_url(entry.url, 30u64, MAX_PLUGIN_BYTES, version)
+    if !fetched.2.is_empty() {
+        if fetched.2.contains("大小上限") {
+            return (false, "插件文件超过 2MB 上限，已拒绝")
+        }
+        return (false, "下载失败: ${fetched.2}")
+    }
+    if fetched.0 < 200u64 || fetched.0 >= 300u64 {
+        return (false, "下载失败: HTTP ${fetched.0}")
+    }
+    let content = fetched.1
+    if content.len() > MAX_PLUGIN_BYTES {
+        return (false, "插件文件超过 2MB 上限，已拒绝")
+    }
+    if !entry.sha256.is_empty() {
+        let actual = hex_encode(sha256_of(std.bytes.of_str(content)))
+        if actual != entry.sha256 {
+            return (false, "SHA-256 校验不通过，已拒绝写入")
+        }
+    }
+    if !is_plugin_source(content) {
+        return (false, "下载内容非插件形态（无 Plugin 子类/cmdHandlers），已拒绝")
+    }
+    (true, content)
+}
+
+// ---- 端点 handler（鉴权门禁在 main dispatch，本层只做语义） ----
+
+priv fn body_obj_ok(body: [u8]) -> bool {
+    if body.len() == 0u64 { return true }
+    let cur = std.json.Cursor.new(body)
+    let k: Option<std.json.Kind> = try cur.kind()
+    match k {
+        .Some(kind) => kind == std.json.Kind.Object,
+        .None => false,
+    }
+}
+
+priv fn body_value(body: [u8]) -> std.json.Value {
+    let text: Option<str> = try std.text.from_utf8_slice(body)
+    jparse(text ?? "")
+}
+
+priv fn names_from_body(body: [u8]) -> Vec<str> {
+    let v = body_value(body)
+    let names = jarr_strs(jget(v, "names"))
+    if !names.is_empty() { return names }
+    let single = jstr(v, "name")
+    if !single.is_empty() {
+        let out: Vec<str> = Vec.new()
+        out.push(single)
+        return out
+    }
+    // names 为空数组与缺失同等对待（Rust names_from 返回 Some([]) 后
+    // 由调用方判空报缺少 names，形状一致）
+    names
+}
+
+priv fn catalog_plugin(name: str) -> Option<CatalogPlugin> {
+    let plugins = catalog()
+    for i in 0..plugins.len() {
+        if plugins[i].name == name {
+            let cmds: Vec<CatalogCommand> = Vec.new()
+            for c in plugins[i].commands {
+                cmds.push(CatalogCommand {
+                    name: c.name.clone(), alias: c.alias.clone(),
+                    desc: c.desc.clone(),
+                })
+            }
+            return .Some(CatalogPlugin {
+                name: plugins[i].name.clone(), desc: plugins[i].desc.clone(),
+                help: plugins[i].help.clone(), builtin: plugins[i].builtin,
+                core: plugins[i].core,
+                auto_side_effect: plugins[i].auto_side_effect, commands: cmds,
+            })
+        }
+    }
+    .None
+}
+
+priv fn commands_json(p: CatalogPlugin) -> str {
+    let out = "["
+    for i in 0..p.commands.len() {
+        if i > 0u64 { out.push(",") }
+        out.push("\"${json_escape(p.commands[i].name)}\"")
+    }
+    out.push("]")
+    out
+}
+
+priv fn tpm_item_json(p: CatalogPlugin, status: str, version: str) -> str {
+    let loaded = bool_s(status == "installed")
+    // 未安装不显示配置入口：hasSettings 仅 panelAdapter 且非 remote 时真
+    // （Blood 新增字段供前端/D6 settings 门禁，Rust 版靠前端按 status 判）
+    let has_settings = bool_s(status != "remote"
+        && contains_str(panel_adapters(), p.name))
+    "{\"name\":\"${json_escape(p.name)}\",\"url\":\"\",\"desc\":\"${json_escape(p.desc)}\",\"status\":\"${status}\",\"auto\":false,\"autoKinds\":[],\"lazy\":false,\"loaded\":${loaded},\"source\":\"builtin\",\"sourceId\":\"official\",\"sourceName\":\"官方\",\"author\":\"\",\"permissions\":[],\"conflictWithOfficial\":false,\"minMusegramVersion\":\"\",\"localVersion\":\"${json_escape(version)}\",\"remoteVersion\":\"\",\"thirdParty\":false,\"hasUpdate\":false,\"builtin\":${bool_s(p.builtin)},\"commands\":${commands_json(p)},\"hasSettings\":${has_settings}}"
+}
+
+priv fn official_source_json(plugin_count: u64, full: bool) -> str {
+    if full {
+        return "{\"id\":\"official\",\"name\":\"官方\",\"author\":\"\",\"homepage\":\"\",\"description\":\"编译内置插件\",\"url\":\"\",\"official\":true,\"legacy\":false,\"formatVersion\":1,\"pluginCount\":${plugin_count},\"error\":null,\"warnings\":[]}"
+    }
+    "{\"id\":\"official\",\"name\":\"官方\",\"official\":true,\"pluginCount\":${plugin_count}}"
+}
+
+priv fn tpm_search(root: str, query: Vec<QueryPair>, version: str) -> http.Response
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let q = lower_ascii(query_get(query, "q") ?? "")
+    let state = load_state(root)
+    let bcfg = load_builtin_cfg(root, state)
+    let plugins = catalog()
+    let items = "["
+    let total: u64 = 0u64
+    let installed: u64 = 0u64
+    for p in plugins {
+        if !q.is_empty()
+            && !lower_ascii(p.name).contains(q)
+            && !lower_ascii(p.desc).contains(q) {
+            continue
+        }
+        let status = plugin_status(state, bcfg, p.name)
+        if total > 0u64 { items.push(",") }
+        total = total + 1u64
+        if status != "remote" { installed = installed + 1u64 }
+        items.push(tpm_item_json(p, status, version))
+    }
+    items.push("]")
+    let sources = "[${official_source_json(plugins.len(), false)}"
+    for raw in state.sources {
+        sources.push(",")
+        sources.push(raw)
+    }
+    sources.push("]")
+    tpm_json_resp(200u16,
+        "{\"total\":${total},\"installed\":${installed},\"localOnly\":${installed},\"remoteOnly\":${total - installed},\"thirdParty\":0,\"items\":${items},\"customSource\":null,\"origin\":\"builtin\",\"sources\":${sources}}")
+}
+
+priv fn tpm_builtin(root: str) -> http.Response
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let state = load_state(root)
+    let bcfg = load_builtin_cfg(root, state)
+    let items = "["
+    let count: u64 = 0u64
+    for p in catalog() {
+        if !p.builtin { continue }
+        let info = builtin_info_of(p.name)
+            ?? BuiltinInfo { name: p.name.clone(), label: p.name.clone(), core: false, auto: false, self_use: false }
+        if count > 0u64 { items.push(",") }
+        count = count + 1u64
+        items.push("{\"name\":\"${json_escape(p.name)}\",\"label\":\"${json_escape(info.label)}\",\"desc\":\"${json_escape(p.desc)}\",\"commands\":${commands_json(p)},\"core\":${bool_s(info.core)},\"auto\":${bool_s(info.auto)},\"selfUse\":${bool_s(info.self_use)},\"enabled\":${bool_s(builtin_enabled_cfg(bcfg, p.name))}}")
+    }
+    items.push("]")
+    tpm_json_resp(200u16, "{\"count\":${count},\"items\":${items}}")
+}
+
+priv fn tpm_installed(root: str, query: Vec<QueryPair>, version: str) -> http.Response
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let verbose = query_get(query, "verbose") == .Some("1")
+    let state = load_state(root)
+    let bcfg = load_builtin_cfg(root, state)
+    let items = "["
+    let count: u64 = 0u64
+    for p in catalog() {
+        let status = plugin_status(state, bcfg, p.name)
+        if status == "remote" { continue }
+        if count > 0u64 { items.push(",") }
+        count = count + 1u64
+        let item = tpm_item_json(p, status, version)
+        if verbose {
+            // 插入 fileSize（编译内置无独立文件，同 Rust verbose 口径 0）
+            items.push(item[0u64..(item.len() - 1u64)])
+            items.push(",\"fileSize\":0}")
+        } else {
+            items.push(item)
+        }
+    }
+    items.push("]")
+    tpm_json_resp(200u16, "{\"count\":${count},\"items\":${items}}")
+}
+
+// install/enable/disable/uninstall 共用状态机迁移。
+priv fn tpm_transition(root: str, body: [u8], action: str, now_ms: i64) -> http.Response
+    needs { std.sys.Fs, std.sys.Process }
+{
+    if !body_obj_ok(body) { return tpm_err_resp(400u16, "JSON 解析失败") }
+    let names = names_from_body(body)
+    if names.is_empty() { return tpm_err_resp(400u16, "缺少 names") }
+    let state = load_state(root)
+    let bcfg = load_builtin_cfg(root, state)
+    let plugins = catalog()
+    let targets: Vec<str> = Vec.new()
+    let skipped: Vec<str> = Vec.new()
+    if names.len() == 1u64 && names[0] == "all" && action == "install" {
+        for p in plugins {
+            if !is_high_risk(p.name) {
+                targets.push(p.name.clone())
+            }
+        }
+        for n in high_risk_names() {
+            if catalog_plugin(n) is .Some { skipped.push(n.clone()) }
+        }
+    } else if names.len() == 1u64 && names[0] == "all" && action == "uninstall" {
+        for p in plugins {
+            if plugin_status(state, bcfg, p.name) == "installed" {
+                targets.push(p.name.clone())
+            }
+        }
+    } else {
+        for n in names { targets.push(n.clone()) }
+    }
+    let ok_list: Vec<str> = Vec.new()
+    let failed = "["
+    let failed_count: u64 = 0u64
+    let details = "["
+    let details_count: u64 = 0u64
+    let changed: Vec<TpmRecord> = Vec.new()
+    for name in targets {
+        let plugin = catalog_plugin(name)
+        if plugin is .None {
+            if failed_count > 0u64 { failed.push(",") }
+            failed_count = failed_count + 1u64
+            failed.push("{\"name\":\"${json_escape(name)}\",\"error\":\"插件不存在于编译内置清单（远程插件安装未转写）\"}")
+            continue
+        }
+        let p = plugin ?? CatalogPlugin {
+            name: "", desc: "", help: "", builtin: false, core: false,
+            auto_side_effect: false, commands: Vec.new(),
+        }
+        if p.builtin || builtin_info_of(name) is .Some {
+            let info = builtin_info_of(name)
+            let is_core = if info is .Some(i) { i.core } else { false }
+            if is_core && action != "install" && action != "enable" {
+                if failed_count > 0u64 { failed.push(",") }
+                failed_count = failed_count + 1u64
+                failed.push("{\"name\":\"${json_escape(name)}\",\"error\":\"核心内置插件始终启用，不可停用/卸载\"}")
+                continue
+            }
+            if action == "uninstall" {
+                if failed_count > 0u64 { failed.push(",") }
+                failed_count = failed_count + 1u64
+                failed.push("{\"name\":\"${json_escape(name)}\",\"error\":\"内置插件不可卸载，可停用\"}")
+                continue
+            }
+            let enable = action != "disable"
+            if is_core || save_builtin_toggle(root, name, enable) {
+                ok_list.push(name.clone())
+                if details_count > 0u64 { details.push(",") }
+                details_count = details_count + 1u64
+                let st = if enable { "enabled" } else { "disabled" }
+                details.push("{\"name\":\"${json_escape(name)}\",\"state\":\"${st}\",\"movedTo\":null}")
+            } else {
+                if failed_count > 0u64 { failed.push(",") }
+                failed_count = failed_count + 1u64
+                failed.push("{\"name\":\"${json_escape(name)}\",\"error\":\"保存内置插件开关失败\"}")
+            }
+            continue
+        }
+        let next = "disabled"
+        if action == "install" || action == "enable" { next = "enabled" }
+        if action == "uninstall" { next = "uninstalled" }
+        set_record_state(mut state, name, next, now_ms)
+        let rec = changed_record(state, name)
+        if rec is .Some(r) { changed.push(r) }
+        ok_list.push(name.clone())
+        if details_count > 0u64 { details.push(",") }
+        details_count = details_count + 1u64
+        let moved = if action == "uninstall" {
+            "\"assets/tpm/state.jsonl\""
+        } else { "null" }
+        details.push("{\"name\":\"${json_escape(name)}\",\"state\":\"${next}\",\"movedTo\":${moved}}")
+    }
+    failed.push("]")
+    details.push("]")
+    if !save_state_merge(root, changed) {
+        return tpm_err_resp(500u16, "保存 TPM 状态失败")
+    }
+    let out = "{\"ok\":${strs_json(ok_list)},\"failed\":${failed},\"details\":${details}"
+    if action == "install" {
+        out.push(",\"skippedHighRisk\":${strs_json(skipped)}")
+    }
+    out.push("}")
+    tpm_json_resp(200u16, out)
+}
+
+priv fn source_get_json(root: str) -> str needs { std.sys.Fs } {
+    let state = load_state(root)
+    let official = official_source_json(catalog().len(), true)
+    let custom = if state.sources.is_empty() { "null" } else { state.sources[0].clone() }
+    let sources = "[${official}"
+    for raw in state.sources {
+        sources.push(",")
+        sources.push(raw)
+    }
+    sources.push("]")
+    "{\"official\":${official},\"custom\":${custom},\"sources\":${sources}}"
+}
+
+priv fn source_pick(manifest: std.json.Value, meta: std.json.Value, key: str) -> str {
+    let top = jstr(manifest, key)
+    if !top.is_empty() { return top }
+    jstr(meta, key)
+}
+
+priv fn tpm_source_post(root: str, body: [u8], version: str) -> http.Response
+    needs { std.sys.Fs, std.sys.Process }
+{
+    if !body_obj_ok(body) { return tpm_err_resp(400u16, "JSON 解析失败") }
+    let v = body_value(body)
+    let state = load_state(root)
+    if jstr(v, "action") == "remove" {
+        let id = jstr(v, "id")
+        let url = jstr(v, "url")
+        let kept: Vec<str> = Vec.new()
+        for raw in state.sources {
+            let s = jparse(raw)
+            if jstr(s, "id") != id && jstr(s, "url") != url {
+                kept.push(raw.clone())
+            }
+        }
+        state.sources = kept
+    } else if jget(v, "url") is .Null || jstr(v, "url").is_empty() {
+        // url 显式 null/空串 = 清空自定义源（同 Rust）；字段缺失且无
+        // action 时 jstr 为空同样落到这里，与 Rust unwrap_or(false)
+        // 的细微差别：Rust 缺 url 字段报缺少 url，此处先判字段存在
+        let has_url = false
+        for f in jfields(v) { if f.key == "url" { has_url = true } }
+        if !has_url { return tpm_err_resp(400u16, "缺少 url") }
+        state.sources = Vec.new()
+    } else {
+        let url = jstr(v, "url")
+        // 添加前拉取并校验清单（直连 url，同 Rust source_post）
+        let fetched = fetch_url(url, 15u64, 16777216u64, version)
+        if !fetched.2.is_empty() {
+            return tpm_err_resp(400u16, "源拉取失败: ${fetched.2}")
+        }
+        if fetched.0 < 200u64 || fetched.0 >= 300u64 {
+            return tpm_err_resp(400u16, "源拉取失败: HTTP ${fetched.0}")
+        }
+        let manifest = jparse(fetched.1)
+        if manifest is .Null {
+            return tpm_err_resp(400u16, "源清单解析失败: 不是合法 JSON")
+        }
+        let meta = jget(manifest, "source")
+        let count = manifest_plugin_count(fetched.1)
+        let digest = hex_encode(sha256_of(std.bytes.of_str(url)))
+        let entry = "{\"id\":\"custom-${digest[0u64..8u64]}\",\"name\":\"${json_escape(source_pick(manifest, meta, "name"))}\",\"author\":\"${json_escape(source_pick(manifest, meta, "author"))}\",\"homepage\":\"${json_escape(source_pick(manifest, meta, "homepage"))}\",\"description\":\"${json_escape(source_pick(manifest, meta, "description"))}\",\"url\":\"${json_escape(url)}\",\"official\":false,\"legacy\":false,\"formatVersion\":1,\"pluginCount\":${count},\"error\":null,\"warnings\":[]}"
+        let kept: Vec<str> = Vec.new()
+        for raw in state.sources {
+            if jstr(jparse(raw), "url") != url { kept.push(raw.clone()) }
+        }
+        kept.push(entry)
+        state.sources = kept
+    }
+    if !save_sources(root, state.sources) {
+        return tpm_err_resp(500u16, "保存 TPM 状态失败")
+    }
+    tpm_json_resp(200u16, source_get_json(root))
+}
+
+priv fn tpm_source_file(root: str, name: str) -> http.Response
+    needs { std.sys.Fs }
+{
+    if !valid_source_file_name(name) {
+        return tpm_err_resp(400u16, "插件名不合法")
+    }
+    let candidates: Vec<str> = Vec.new()
+    candidates.push("${root}/plugins/${name}.ts")
+    candidates.push(pending_path(root, name, false))
+    candidates.push(pending_path(root, name, true))
+    for path in candidates {
+        let text: Option<str> = try std.sys.Fs.read_text(path)
+        if text is .Some(content) {
+            return tpm_json_resp(200u16,
+                "{\"name\":\"${json_escape(name)}\",\"size\":${content.len()},\"content\":\"${json_escape(content)}\"}")
+        }
+    }
+    tpm_err_resp(404u16, "插件源码不存在（Rust 版为编译内置，待编译目录中也无此源码）")
+}
+
+// ---- 上传检测/安装（待编译等价机制） ----
+
+pub struct UploadCand {
+    file_name: str,
+    name: str,
+    size: u64,
+    is_plugin: bool,
+    installable: bool,
+    reasons: Vec<str>,
+    version: str,
+    desc: str,
+    commands: Vec<str>,
+    auto_kinds: Vec<str>,
+    conflicts: Vec<str>,
+    existing: str,
+    catalog_version: str,
+    lands_disabled: i64,
+}
+
+priv fn cand_json(c: UploadCand, duplicate: bool) -> str {
+    let version = if c.version.is_empty() { "null" } else { "\"${json_escape(c.version)}\"" }
+    let catalog_version = if c.catalog_version.is_empty() {
+        "null"
+    } else { "\"${json_escape(c.catalog_version)}\"" }
+    let lands = "null"
+    if c.lands_disabled == 1i64 { lands = "\"disabled\"" }
+    if c.lands_disabled == 0i64 { lands = "\"enabled\"" }
+    let error = if c.reasons.is_empty() {
+        "null"
+    } else {
+        let joined = ""
+        for i in 0..c.reasons.len() {
+            if i > 0u64 { joined.push("；") }
+            joined.push(c.reasons[i])
+        }
+        "\"${json_escape(joined)}\""
+    }
+    let conflict_official = bool_s(c.existing == "available" || !c.catalog_version.is_empty())
+    "{\"fileName\":\"${json_escape(c.file_name)}\",\"name\":\"${json_escape(c.name)}\",\"size\":${c.size},\"sizeBytes\":${c.size},\"isPlugin\":${bool_s(c.is_plugin)},\"installable\":${bool_s(c.installable)},\"reasons\":${strs_json(c.reasons)},\"version\":${version},\"desc\":\"${json_escape(c.desc)}\",\"commands\":${strs_json(c.commands)},\"auto\":${bool_s(!c.auto_kinds.is_empty())},\"autoKinds\":${strs_json(c.auto_kinds)},\"conflicts\":${strs_json(c.conflicts)},\"existing\":\"${c.existing}\",\"catalogVersion\":${catalog_version},\"landsAs\":${lands},\"conflictWithOfficial\":${conflict_official},\"error\":${error},\"duplicate\":${bool_s(duplicate)}}"
+}
+
+priv fn base_name(file_name: str) -> str {
+    let last: i64 = -1i64
+    for i in 0..file_name.len() {
+        let c = file_name.byte(i)
+        if c == 47u8 || c == 92u8 { last = i.to_i64() }
+    }
+    if last < 0i64 { return file_name.trim().clone() }
+    file_name[(last + 1i64).to_u64()..file_name.len()].trim().clone()
+}
+
+priv fn inspect_upload(root: str, state: TpmState, bcfg: BuiltinCfg,
+                        entries: Vec<ManifestEntry>, file_name: str,
+                        content: str) -> UploadCand
+    needs { std.sys.Fs }
+{
+    let base = base_name(file_name)
+    let size = content.len()
+    let reasons: Vec<str> = Vec.new()
+    let conflicts: Vec<str> = Vec.new()
+    let name = ""
+    let lower = lower_ascii(base)
+    if !lower.ends_with(".ts") || lower.ends_with(".d.ts") {
+        reasons.push("不是 .ts 插件文件")
+    } else {
+        name = base[0u64..(base.len() - 3u64)].clone()
+        if !valid_plugin_name(name) {
+            let shown = if name.is_empty() { "(空)" } else { name.clone() }
+            reasons.push("插件名不合规：${shown}（仅字母/数字/_/-，且以字母或数字开头）")
+            name = ""
+        }
+    }
+    if size > MAX_PLUGIN_BYTES {
+        let hundredths = size * 100u64 / 1048576u64
+        reasons.push("文件 ${hundredths / 100u64}.${(hundredths % 100u64) / 10u64}${hundredths % 10u64} MB 超过单文件 2 MB 上限")
+    }
+    if content.trim().is_empty() { reasons.push("文件内容为空") }
+    let is_plugin = is_plugin_source(content)
+    if !content.trim().is_empty() && !is_plugin {
+        reasons.push("非插件文件：未检测到 Plugin 子类与 cmdHandlers")
+    }
+    let auto_kinds = classify_auto(content)
+    let commands = extract_commands(content)
+    let entry_idx: Option<u64> = if name.is_empty() {
+        .None
+    } else {
+        manifest_entry_index(entries, name)
+    }
+    let existing = "none"
+    let catalog_version = ""
+    if entry_idx is .Some(i) { catalog_version = entries[i].version.clone() }
+    if !name.is_empty() {
+        let plugin = catalog_plugin(name)
+        let is_builtin = if plugin is .Some(p) { p.builtin } else { false }
+        if is_builtin {
+            existing = "builtin"
+            reasons.push("与内置插件 ${name} 同名，内置插件在设置页「内置插件」开关，不能上传覆盖")
+        } else {
+            let enabled_copy = pending_path(root, name, false)
+            let disabled_copy = pending_path(root, name, true)
+            let compiled_enabled = plugin is .Some
+                && plugin_status(state, bcfg, name) == "installed"
+            if compiled_enabled || file_exists(enabled_copy) {
+                existing = "enabled"
+                let same = false
+                if file_exists(enabled_copy) {
+                    let old = read_or_empty(enabled_copy)
+                    same = hex_encode(sha256_of(std.bytes.of_str(old)))
+                        == hex_encode(sha256_of(std.bytes.of_str(content)))
+                }
+                if same {
+                    conflicts.push("与待编译版本内容相同，安装将原样覆盖")
+                } else {
+                    conflicts.push("将覆盖待编译副本（覆盖前自动备份到 backups/third-party/）；当前编译内置版本运行不变，下次构建后生效")
+                }
+            } else if file_exists(disabled_copy)
+                || plugin_status(state, bcfg, name) == "disabled" {
+                existing = "disabled"
+                conflicts.push("已安装但未启用，上传将覆盖待编译禁用副本（覆盖前自动备份），编译后仍需手动启用")
+            } else if entry_idx is .Some {
+                existing = "available"
+                conflicts.push("官方源已有同名插件（未安装），上传版将作为本地第三方插件存入待编译目录")
+            }
+            if entry_idx is .Some(i) {
+                let e = entries[i]
+                let src = if e.third_party {
+                    "第三方源「${e.source_name}」"
+                } else { "官方源" }
+                let ver = if e.version.is_empty() { "" } else { " v${e.version}" }
+                conflicts.push("${src}清单中有同名插件${ver}，上传版不写入清单，后续全量更新可能覆盖上传版（覆盖前自动备份）")
+            }
+            for cmd in commands {
+                for p in catalog() {
+                    if p.name == name { continue }
+                    let owns = false
+                    for c in p.commands { if c.name == cmd { owns = true } }
+                    if owns {
+                        conflicts.push("命令 .${cmd} 与已安装插件 ${p.name} 冲突")
+                        break
+                    }
+                }
+            }
+        }
+    }
+    if !auto_kinds.is_empty() {
+        let kinds = ""
+        for i in 0..auto_kinds.len() {
+            if i > 0u64 { kinds.push("/") }
+            kinds.push(auto_kinds[i])
+        }
+        let shown = if name.is_empty() { "<name>" } else { name.clone() }
+        conflicts.push("自动类插件（${kinds}）：存入待编译禁用目录，编译后默认不启用，须在商城点「启用」或发 .tpm enable ${shown} 手动启用")
+    }
+    let installable = reasons.is_empty() && !name.is_empty() && is_plugin
+    let lands_disabled: i64 = -1i64
+    if installable {
+        if existing == "enabled" { lands_disabled = 0i64 }
+        else if !auto_kinds.is_empty() || existing == "disabled" { lands_disabled = 1i64 }
+        else { lands_disabled = 0i64 }
+    }
+    UploadCand {
+        file_name: base, name, size, is_plugin, installable, reasons,
+        version: parse_version_header(content), desc: desc_from_source(content),
+        commands, auto_kinds, conflicts, existing, catalog_version,
+        lands_disabled,
+    }
+}
+
+priv struct UploadFile {
+    file_name: str,
+    content: str,
+}
+
+// 返回 (文件列表, 错误信息)；错误非空时 400。
+priv fn normalize_upload_files(body: [u8]) -> (Vec<UploadFile>, str) {
+    let out: Vec<UploadFile> = Vec.new()
+    let v = body_value(body)
+    let files = jget(v, "files")
+    if files.len() == 0u64 {
+        return (out, "缺少 files（请选择要上传的 .ts 文件）")
+    }
+    if files.len() > 50u64 {
+        return (out, "单批最多 50 个文件，本次 ${files.len()} 个，请分批上传")
+    }
+    for i in 0..files.len() {
+        let item: Option<std.json.Value> = try files.at(i)
+        if item is .Some(x) {
+            out.push(UploadFile { file_name: jstr(x, "fileName"), content: jstr(x, "content") })
+        }
+    }
+    (out, "")
+}
+
+priv fn tpm_upload_inspect(root: str, body: [u8], version: str) -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+{
+    if body.len() > UPLOAD_LIMIT { return tpm_err_resp(413u16, "请求体过大") }
+    if !body_obj_ok(body) { return tpm_err_resp(400u16, "JSON 解析失败") }
+    let normalized = normalize_upload_files(body)
+    if !normalized.1.is_empty() { return tpm_err_resp(400u16, normalized.1) }
+    let state = load_state(root)
+    let bcfg = load_builtin_cfg(root, state)
+    let entries = fetch_catalog(root, state, 10u64, version)
+    let seen_names: Vec<str> = Vec.new()
+    let seen_files: Vec<str> = Vec.new()
+    let seen_cmds: Vec<str> = Vec.new()
+    let seen_owners: Vec<str> = Vec.new()
+    let items = "["
+    let installable_count: u64 = 0u64
+    for i in 0..normalized.0.len() {
+        let f = normalized.0[i]
+        let cand = inspect_upload(root, state, bcfg, entries, f.file_name, f.content)
+        let duplicate = false
+        if !cand.name.is_empty() {
+            let first_file = ""
+            for n in 0..seen_names.len() {
+                if seen_names[n] == cand.name { first_file = seen_files[n].clone() }
+            }
+            if !first_file.is_empty() || contains_str(seen_names, cand.name) {
+                duplicate = true
+                cand.installable = false
+                cand.lands_disabled = -1i64
+                cand.reasons.push("本批内与 ${first_file} 重名（同为插件 ${cand.name}），仅保留第一个可装")
+            } else {
+                seen_names.push(cand.name.clone())
+                seen_files.push(cand.file_name.clone())
+            }
+        }
+        for cmd in cand.commands {
+            let owner = ""
+            for n in 0..seen_cmds.len() {
+                if seen_cmds[n] == cmd { owner = seen_owners[n].clone() }
+            }
+            if contains_str(seen_cmds, cmd) {
+                if owner != cand.name {
+                    cand.conflicts.push("命令 .${cmd} 与本批插件 ${owner} 冲突")
+                }
+            } else {
+                seen_cmds.push(cmd.clone())
+                seen_owners.push(cand.name.clone())
+            }
+        }
+        if i > 0u64 { items.push(",") }
+        if cand.installable { installable_count = installable_count + 1u64 }
+        items.push(cand_json(cand, duplicate))
+    }
+    items.push("]")
+    tpm_json_resp(200u16,
+        "{\"count\":${normalized.0.len()},\"installable\":${installable_count},\"items\":${items}}")
+}
+
+priv fn outcome_json(name: str, action: str, enabled: bool, auto_kinds: Vec<str>,
+                      version: str, remote_version: str, third_party: bool,
+                      backup_path: str, source_id: str, source_name: str,
+                      author: str, risk: str, permissions: Vec<str>,
+                      pending_rel: str) -> str {
+    let ver = if version.is_empty() { "null" } else { "\"${json_escape(version)}\"" }
+    let remote = if remote_version.is_empty() {
+        "null"
+    } else { "\"${json_escape(remote_version)}\"" }
+    let out = "{\"name\":\"${json_escape(name)}\",\"action\":\"${action}\",\"enabled\":${bool_s(enabled)},\"auto\":${bool_s(!auto_kinds.is_empty())},\"autoKinds\":${strs_json(auto_kinds)},\"version\":${ver},\"remoteVersion\":${remote},\"thirdParty\":${bool_s(third_party)},\"warning\":\"${json_escape(PENDING_NOTE)}\",\"sourceId\":\"${json_escape(source_id)}\",\"sourceName\":\"${json_escape(source_name)}\",\"permissions\":${strs_json(permissions)},\"pendingCompile\":true,\"pendingPath\":\"${json_escape(pending_rel)}\""
+    if !backup_path.is_empty() {
+        out.push(",\"backupPath\":\"${json_escape(backup_path)}\"")
+    }
+    if !author.is_empty() {
+        out.push(",\"author\":\"${json_escape(author)}\"")
+    }
+    if !risk.is_empty() {
+        out.push(",\"risk\":\"${json_escape(risk)}\"")
+    }
+    out.push("}")
+    out
+}
+
+priv fn tpm_upload_install(root: str, body: [u8], version: str, now_ms: i64) -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+{
+    if body.len() > UPLOAD_LIMIT { return tpm_err_resp(413u16, "请求体过大") }
+    if !body_obj_ok(body) { return tpm_err_resp(400u16, "JSON 解析失败") }
+    let normalized = normalize_upload_files(body)
+    if !normalized.1.is_empty() { return tpm_err_resp(400u16, normalized.1) }
+    let state = load_state(root)
+    let bcfg = load_builtin_cfg(root, state)
+    let entries = fetch_catalog(root, state, 15u64, version)
+    let ok_list: Vec<str> = Vec.new()
+    let failed = "["
+    let failed_count: u64 = 0u64
+    let details = "["
+    let details_count: u64 = 0u64
+    let seen: Vec<str> = Vec.new()
+    let changed: Vec<TpmRecord> = Vec.new()
+    for f in normalized.0 {
+        let label = if f.file_name.is_empty() { "(未命名文件)" } else { f.file_name.clone() }
+        let cand = inspect_upload(root, state, bcfg, entries, f.file_name, f.content)
+        if !cand.name.is_empty() && contains_str(seen, cand.name) {
+            if failed_count > 0u64 { failed.push(",") }
+            failed_count = failed_count + 1u64
+            failed.push("{\"name\":\"${json_escape(label)}\",\"error\":\"本批内重名插件 ${json_escape(cand.name)}，已跳过后一份\"}")
+            continue
+        }
+        if !cand.name.is_empty() { seen.push(cand.name.clone()) }
+        if !cand.installable {
+            let joined = "不可安装"
+            if !cand.reasons.is_empty() {
+                joined = ""
+                for i in 0..cand.reasons.len() {
+                    if i > 0u64 { joined.push("；") }
+                    joined.push(cand.reasons[i])
+                }
+            }
+            let shown = if cand.file_name.is_empty() { label.clone() } else { cand.file_name.clone() }
+            if failed_count > 0u64 { failed.push(",") }
+            failed_count = failed_count + 1u64
+            failed.push("{\"name\":\"${json_escape(label)}\",\"error\":\"${json_escape(shown)}：${json_escape(joined)}\"}")
+            continue
+        }
+        let land_disabled = cand.lands_disabled == 1i64
+        let dest = pending_path(root, cand.name, land_disabled)
+        let other = pending_path(root, cand.name, !land_disabled)
+        let backup = backup_pending(root, cand.name, dest, now_ms)
+        if file_exists(other) {
+            let other_backup = backup_pending(root, cand.name, other, now_ms)
+            if backup.is_empty() { backup = other_backup }
+        }
+        if !save_text_atomic_tpm(dest, f.content) {
+            if failed_count > 0u64 { failed.push(",") }
+            failed_count = failed_count + 1u64
+            failed.push("{\"name\":\"${json_escape(label)}\",\"error\":\"写入待编译目录失败\"}")
+            continue
+        }
+        if file_exists(other) { remove_file_quiet(other) }
+        let compiled = catalog_plugin(cand.name) is .Some
+        let dir = if land_disabled { PENDING_DISABLED_DIR } else { PENDING_DIR }
+        let rel = "${dir}/${cand.name}.ts"
+        let fields: Vec<CfgField> = Vec.new()
+        field_set_str(mut fields, "state", if land_disabled { "disabled" } else { "enabled" })
+        field_set_str(mut fields, "pendingState", if land_disabled { "disabled" } else { "enabled" })
+        if cand.version.is_empty() {
+            field_set_raw(mut fields, "version", "null")
+        } else {
+            field_set_str(mut fields, "version", cand.version)
+        }
+        field_set_str(mut fields, "desc", cand.desc)
+        field_set_str(mut fields, "sha256",
+            hex_encode(sha256_of(std.bytes.of_str(f.content))))
+        field_set_str(mut fields, "pendingPath", rel)
+        field_set_str(mut fields, "sourceId", "upload")
+        field_set_raw(mut fields, "_updatedAt", std.text.show(now_ms))
+        merge_record_fields(mut state, cand.name, fields)
+        let rec = changed_record(state, cand.name)
+        if rec is .Some(r) { changed.push(r) }
+        ok_list.push(cand.name.clone())
+        if details_count > 0u64 { details.push(",") }
+        details_count = details_count + 1u64
+        let action = "remote"
+        if land_disabled { action = "installed-disabled" }
+        else if cand.existing == "enabled" { action = "updated" }
+        let running = compiled && !land_disabled
+            && plugin_status(state, bcfg, cand.name) == "installed"
+        let empty_perms: Vec<str> = Vec.new()
+        details.push(outcome_json(cand.name, action, running, cand.auto_kinds,
+            cand.version, cand.catalog_version, true, backup,
+            "upload", "本地上传", "", "", empty_perms, rel))
+    }
+    failed.push("]")
+    details.push("]")
+    if !save_state_merge(root, changed) {
+        return tpm_err_resp(500u16, "保存 TPM 状态失败")
+    }
+    tpm_json_resp(200u16,
+        "{\"ok\":${strs_json(ok_list)},\"failed\":${failed},\"details\":${details},\"pendingCompile\":${strs_json(ok_list)},\"note\":\"${json_escape(PENDING_NOTE)}\"}")
+}
+
+// ---- 全量更新（POST 同步版与 SSE 共用核心） ----
+// 进度事件形状同旧版 {type:start/checking/updated/unchanged/failed,...}。
+// 返回 (成功, 结果 JSON)；events 收集 progress 事件 JSON 文本。
+priv fn tpm_update_all(root: str, version: str, now_ms: i64,
+                        mut events: Vec<str>) -> (bool, str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+{
+    let state = load_state(root)
+    let bcfg = load_builtin_cfg(root, state)
+    let targets: Vec<str> = Vec.new()
+    for p in catalog() {
+        if !p.builtin && plugin_status(state, bcfg, p.name) == "installed" {
+            targets.push(p.name.clone())
+        }
+    }
+    for rec in state.records {
+        let pending_enabled = field_get_str(rec.fields, "pendingState") == "enabled"
+            || (field_get_str(rec.fields, "state") == "enabled"
+                && file_exists(pending_path(root, rec.name, false)))
+        if pending_enabled && valid_plugin_name(rec.name)
+            && !contains_str(targets, rec.name) {
+            targets.push(rec.name.clone())
+        }
+    }
+    let sorted_targets = sort_strs(move targets)
+    events.push("{\"type\":\"start\",\"total\":${sorted_targets.len()}}")
+    let entries = fetch_catalog(root, state, 20u64, version)
+    let updated: Vec<str> = Vec.new()
+    let unchanged: Vec<str> = Vec.new()
+    let third_party: Vec<str> = Vec.new()
+    let failed = "["
+    let failed_count: u64 = 0u64
+    let details = "["
+    let details_count: u64 = 0u64
+    let changed: Vec<TpmRecord> = Vec.new()
+    for name in sorted_targets {
+        events.push("{\"type\":\"checking\",\"name\":\"${json_escape(name)}\",\"total\":${sorted_targets.len()}}")
+        let entry_idx = manifest_entry_index(entries, name)
+        if entry_idx is .None {
+            third_party.push(name.clone())
+            unchanged.push(name.clone())
+            events.push("{\"type\":\"unchanged\",\"name\":\"${json_escape(name)}\"}")
+            continue
+        }
+        let entry = entries[entry_idx ?? 0u64]
+        if entry.third_party { third_party.push(name.clone()) }
+        let dest = pending_path(root, name, false)
+        let existing = ""
+        let has_existing = file_exists(dest)
+        if has_existing { existing = read_or_empty(dest) }
+        let stored_version = ""
+        let rec_idx = record_index(state, name)
+        if rec_idx is .Some(i) {
+            stored_version = field_get_str(state.records[i].fields, "version")
+        }
+        if stored_version.is_empty() && has_existing {
+            stored_version = parse_version_header(existing)
+        }
+        if has_existing && !entry.version.is_empty() && !stored_version.is_empty()
+            && cmp_version(entry.version, stored_version) <= 0i64 {
+            unchanged.push(name.clone())
+            events.push("{\"type\":\"unchanged\",\"name\":\"${json_escape(name)}\"}")
+            continue
+        }
+        let downloaded = download_plugin(entry, version)
+        if !downloaded.0 {
+            if failed_count > 0u64 { failed.push(",") }
+            failed_count = failed_count + 1u64
+            failed.push("{\"name\":\"${json_escape(name)}\",\"error\":\"${json_escape(downloaded.1)}\"}")
+            events.push("{\"type\":\"failed\",\"name\":\"${json_escape(name)}\",\"error\":\"${json_escape(downloaded.1)}\"}")
+            continue
+        }
+        let content = downloaded.1
+        if has_existing
+            && hex_encode(sha256_of(std.bytes.of_str(existing)))
+                == hex_encode(sha256_of(std.bytes.of_str(content))) {
+            unchanged.push(name.clone())
+            events.push("{\"type\":\"unchanged\",\"name\":\"${json_escape(name)}\"}")
+            continue
+        }
+        let backup = backup_pending(root, name, dest, now_ms)
+        if !save_text_atomic_tpm(dest, content) {
+            let error = "写入待编译目录失败"
+            if failed_count > 0u64 { failed.push(",") }
+            failed_count = failed_count + 1u64
+            failed.push("{\"name\":\"${json_escape(name)}\",\"error\":\"${error}\"}")
+            events.push("{\"type\":\"failed\",\"name\":\"${json_escape(name)}\",\"error\":\"${error}\"}")
+            continue
+        }
+        let version_found = parse_version_header(content)
+        if version_found.is_empty() { version_found = entry.version.clone() }
+        let fields: Vec<CfgField> = Vec.new()
+        if version_found.is_empty() {
+            field_set_raw(mut fields, "version", "null")
+        } else {
+            field_set_str(mut fields, "version", version_found)
+        }
+        field_set_str(mut fields, "url", entry.url)
+        field_set_str(mut fields, "desc", entry.desc)
+        field_set_str(mut fields, "sha256",
+            hex_encode(sha256_of(std.bytes.of_str(content))))
+        field_set_str(mut fields, "pendingState", "enabled")
+        field_set_str(mut fields, "pendingPath", "${PENDING_DIR}/${name}.ts")
+        field_set_str(mut fields, "sourceId", entry.source_id)
+        field_set_raw(mut fields, "_updatedAt", std.text.show(now_ms))
+        merge_record_fields(mut state, name, fields)
+        let rec = changed_record(state, name)
+        if rec is .Some(r) { changed.push(r) }
+        updated.push(name.clone())
+        if details_count > 0u64 { details.push(",") }
+        details_count = details_count + 1u64
+        details.push(outcome_json(name, "updated", true, classify_auto(content),
+            version_found, entry.version, entry.third_party, backup,
+            entry.source_id, entry.source_name, entry.author, entry.risk,
+            entry.permissions, "${PENDING_DIR}/${name}.ts"))
+        let ver_json = if version_found.is_empty() {
+            "null"
+        } else { "\"${json_escape(version_found)}\"" }
+        let backup_json = if backup.is_empty() {
+            "null"
+        } else { "\"${json_escape(backup)}\"" }
+        events.push("{\"type\":\"updated\",\"name\":\"${json_escape(name)}\",\"version\":${ver_json},\"backupPath\":${backup_json}}")
+    }
+    failed.push("]")
+    details.push("]")
+    if !save_state_merge(root, changed) {
+        return (false, "保存 TPM 状态失败")
+    }
+    (true, "{\"updated\":${strs_json(updated)},\"unchanged\":${strs_json(unchanged)},\"failed\":${failed},\"details\":${details},\"thirdParty\":${strs_json(third_party)},\"pendingCompile\":${strs_json(updated)},\"note\":\"${json_escape(PENDING_NOTE)}\"}")
+}
+
+priv fn tpm_update_stream(root: str, version: str, now_ms: i64) -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+{
+    // Blood handler 为同步模型：更新全程跑完后一次性回 SSE 文本
+    // （事件顺序/形状同现行 connected -> progress* -> done|error，
+    // 增量推送待 http 流式响应面，见 README 偏差）。
+    let events: Vec<str> = Vec.new()
+    let result = tpm_update_all(root, version, now_ms, mut events)
+    let body = "event: connected\ndata: {}\n\n"
+    for e in events {
+        body.push("event: progress\ndata: ${e}\n\n")
+    }
+    if result.0 {
+        body.push("event: done\ndata: {}\n\n")
+    } else {
+        body.push("event: error\ndata: {\"error\":\"${json_escape(result.1)}\"}\n\n")
+    }
+    http.Response.text(200u16, body)
+        .with_content_type("text/event-stream; charset=utf-8")
+        .with_header("Cache-Control", "no-cache, no-transform")
+        .with_header("Connection", "keep-alive")
+        .with_header("x-accel-buffering", "no")
+}
+
+// D3 入口：main dispatch 过鉴权后按 pattern 分发到此。
+pub fn tpm_handle(ep: Endpoint, params: Vec<str>, body: [u8],
+                  query: Vec<QueryPair>, root: str, version: str,
+                  now_ms: i64) -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+{
+    if ep.pattern == "/api/tpm/search" {
+        return tpm_search(root, query, version)
+    }
+    if ep.pattern == "/api/tpm/builtin" {
+        return tpm_builtin(root)
+    }
+    if ep.pattern == "/api/tpm/installed" {
+        return tpm_installed(root, query, version)
+    }
+    if ep.pattern == "/api/tpm/install" {
+        return tpm_transition(root, body, "install", now_ms)
+    }
+    if ep.pattern == "/api/tpm/enable" {
+        return tpm_transition(root, body, "enable", now_ms)
+    }
+    if ep.pattern == "/api/tpm/disable" {
+        return tpm_transition(root, body, "disable", now_ms)
+    }
+    if ep.pattern == "/api/tpm/uninstall" {
+        return tpm_transition(root, body, "uninstall", now_ms)
+    }
+    if ep.pattern == "/api/tpm/update" {
+        if !body_obj_ok(body) { return tpm_err_resp(400u16, "JSON 解析失败") }
+        let events: Vec<str> = Vec.new()
+        let result = tpm_update_all(root, version, now_ms, mut events)
+        if result.0 { return tpm_json_resp(200u16, result.1) }
+        return tpm_err_resp(500u16, result.1)
+    }
+    if ep.pattern == "/api/tpm/update/stream" {
+        return tpm_update_stream(root, version, now_ms)
+    }
+    if ep.pattern == "/api/tpm/source" && ep.method == "GET" {
+        return tpm_json_resp(200u16, source_get_json(root))
+    }
+    if ep.pattern == "/api/tpm/source" && ep.method == "POST" {
+        return tpm_source_post(root, body, version)
+    }
+    if ep.pattern == "/api/tpm/source-file/{name}" {
+        let name = if params.is_empty() { "" } else { params[0].clone() }
+        return tpm_source_file(root, name)
+    }
+    if ep.pattern == "/api/tpm/upload/inspect" {
+        return tpm_upload_inspect(root, body, version)
+    }
+    if ep.pattern == "/api/tpm/upload/install" {
+        return tpm_upload_install(root, body, version, now_ms)
+    }
+    tpm_json_resp(501u16, "{\"error\":\"not_implemented\",\"endpoint\":\"${ep.method} ${ep.pattern}\",\"batch\":\"${ep.batch}\"}")
+}

@@ -1,0 +1,129 @@
+namespace musegram.main
+
+// 主进程配置：musegram.json（样例 config.example.json）+ env 覆盖。
+// api_hash 只判存在、永不打日志。面板配置仍是 panel 自己的
+// config.json（PANEL_CONFIG/PANEL_ROOT/PANEL_PORT env 同旧口径），
+// 主进程只决定端口与根目录并注入状态文件路径。
+
+pub struct AppConfig {
+    api_id: u32 = 0u32
+    api_hash_present: bool = false
+    session_path: str = "musegram.session"
+    owner_id: i64 = 0i64
+    prefix: str = "."
+    root: str = "."
+    panel_port: u64 = 18787u64
+    shadow_replay_path: str = ""
+    exit_after_ms: u64 = 0u64
+    tick_ms: u64 = 200u64
+    bot_poll_interval_ms: u64 = 1000u64
+    config_path: str = ""
+    config_error: str = ""
+}
+
+pub fn cfg_str(body: [u8], key: str) -> str {
+    let cur = std.json.Cursor.new(body)
+    let r: Option<Option<str>> = try cur.opt_str(key)
+    match r {
+        .Some(v) => v ?? "",
+        .None => "",
+    }
+}
+
+pub fn cfg_i64(body: [u8], key: str) -> i64 {
+    let cur = std.json.Cursor.new(body)
+    let r: Option<Option<i64>> = try cur.opt_i64(key)
+    match r {
+        .Some(v) => v ?? 0i64,
+        .None => 0i64,
+    }
+}
+
+pub fn parse_app_config(text: str) -> AppConfig {
+    let cfg = AppConfig {}
+    if text.trim().is_empty() { return cfg }
+    let body = std.bytes.of_str(text)
+    let api_id = cfg_i64(body, "apiId")
+    if api_id > 0i64 { cfg.api_id = api_id.to_u32() }
+    cfg.api_hash_present = !cfg_str(body, "apiHash").is_empty()
+    let session = cfg_str(body, "sessionPath")
+    if !session.is_empty() { cfg.session_path = session }
+    cfg.owner_id = cfg_i64(body, "ownerId")
+    let prefix = cfg_str(body, "prefix")
+    if !prefix.is_empty() { cfg.prefix = prefix }
+    let root = cfg_str(body, "root")
+    if !root.is_empty() { cfg.root = root }
+    let port = cfg_i64(body, "panelPort")
+    if port > 0i64 && port < 65536i64 { cfg.panel_port = port.to_u64() }
+    cfg.shadow_replay_path = cfg_str(body, "shadowReplayPath")
+    cfg
+}
+
+fn env_or(key: str, fallback: str) -> str needs { std.sys.Env } {
+    let v = std.sys.Env.var(key) ?? ""
+    if v.is_empty() { return fallback.clone() }
+    v
+}
+
+pub fn load_app_config() -> AppConfig needs { std.sys.Env, std.sys.Fs } {
+    let path = env_or("MUSEGRAM_CONFIG", "musegram.json")
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let cfg = parse_app_config(text ?? "")
+    cfg.config_path = path.clone()
+    if text is .None {
+        cfg.config_error = "配置文件不存在，使用默认+env: $path"
+    }
+    let api_id_raw = env_or("MUSEGRAM_API_ID", "")
+    if !api_id_raw.is_empty() {
+        let parsed: Option<u64> = try std.num.parse_u64(api_id_raw.trim())
+        if parsed is .Some(v) { cfg.api_id = v.to_u32() }
+    }
+    if !env_or("MUSEGRAM_API_HASH", "").is_empty() {
+        cfg.api_hash_present = true
+    }
+    cfg.session_path = env_or("MUSEGRAM_SESSION", cfg.session_path)
+    let owner_raw = env_or("MUSEGRAM_OWNER_ID", "")
+    if !owner_raw.is_empty() {
+        let parsed: Option<i64> = try std.num.parse_i64(owner_raw.trim())
+        if parsed is .Some(v) { cfg.owner_id = v }
+    }
+    cfg.prefix = env_or("MUSEGRAM_PREFIX", cfg.prefix)
+    cfg.root = env_or("MUSEGRAM_ROOT", cfg.root)
+    let port_raw = env_or("PANEL_PORT", "")
+    if !port_raw.is_empty() {
+        let parsed: Option<u64> = try std.num.parse_u64(port_raw.trim())
+        if parsed is .Some(v) && v > 0u64 && v < 65536u64 {
+            cfg.panel_port = v
+        }
+    }
+    cfg.shadow_replay_path = env_or("MUSEGRAM_SHADOW_REPLAY",
+        cfg.shadow_replay_path)
+    let exit_raw = env_or("MUSEGRAM_EXIT_AFTER_MS", "")
+    if !exit_raw.is_empty() {
+        let parsed: Option<u64> = try std.num.parse_u64(exit_raw.trim())
+        cfg.exit_after_ms = parsed ?? 0u64
+    }
+    let tick_raw = env_or("MUSEGRAM_TICK_MS", "")
+    if !tick_raw.is_empty() {
+        let parsed: Option<u64> = try std.num.parse_u64(tick_raw.trim())
+        if parsed is .Some(v) && v >= 20u64 && v <= 5000u64 {
+            cfg.tick_ms = v
+        }
+    }
+    cfg
+}
+
+pub fn json_escape_main(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 34u8 { out.push("\\\"") }
+        else if b == 92u8 { out.push("\\\\") }
+        else if b == 10u8 { out.push("\\n") }
+        else if b == 13u8 { out.push("\\r") }
+        else if b == 9u8 { out.push("\\t") }
+        else if b < 32u8 { out.push(" ") }
+        else { out.push(s[i..i + 1u64]) }
+    }
+    out
+}

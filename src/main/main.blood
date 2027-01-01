@@ -1,0 +1,794 @@
+namespace musegram.main
+
+// Musegram Blood 单二进制主进程（阶段2 整合）。
+//
+// 架构：单线程协作式。面板 HTTP serve 在主线程，serve tick
+// （默认 200ms）驱动其余子系统步进——Blood fork 对 http/tls
+// extern 面有 worker 限制（panel/bot 无法 fork），tick 闭包
+// 捕获可变状态是实测可行的单线程整合面：
+//   tick -> MTProto poll(0) -> updates engine 事件 -> core 分发
+//        -> effectful 执行器（SendOp->TL RPC / Store 落盘 /
+//           两遍回放 live HTTP+子进程）
+//        -> panel bot step（1s 节流，getUpdates timeout=0）
+//        -> 延迟 op / keepalive ping / 状态文件 / op 队列消费
+// 信号：serve_on_signals 收 SIGTERM/SIGINT 后 drain 退出 0；
+// .restart / bot 重启确认 -> tick 返回 Stop -> 退出 0，systemd
+// Restart=always 拉起。重启防重放三层：dispatch (chat,id) 去重
+// + seen 持久化（temp/seen.json）+ restart 标记
+// （temp/exit/restart.json，启动消费并种子 seen）；bot 侧
+// offset 处理前持久化 + lastRestartUpdateId。
+//
+// 未登录影子模式：无 session / session 无效 / getState 401 时
+// 只起面板+bot+插件注册表，health/status 如实显示
+// loggedIn=false shadow=true；执行器走记录型假传输
+// （temp/executor-log.jsonl），不伪装已发送。
+
+pub struct DelayedOp {
+    due_ms: u64 = 0u64
+    plan: musegram.core.OpPlan = musegram.core.OpPlan {}
+}
+
+pub struct Runtime {
+    cfg: AppConfig = AppConfig {}
+    dispatcher: musegram.core.Dispatcher
+    peers: musegram.core.PeerCache = musegram.core.PeerCache {}
+    bot: panel_bot.BotRunner
+    client: Option<mtproto.MtClient> = .None
+    started_ms: u64 = 0u64
+    shadow: bool = true
+    logged_in: bool = false
+    mtproto_connected: bool = false
+    restart_requested: bool = false
+    replay_done: bool = false
+    bot_next_ms: u64 = 0u64
+    ping_next_ms: u64 = 0u64
+    status_next_ms: u64 = 0u64
+    delayed: Vec<DelayedOp> = []
+    executed_ops: u64 = 0u64
+    placeholder_ops: u64 = 0u64
+    dispatched_msgs: u64 = 0u64
+}
+
+fn log_line(msg: str) needs { std.sys.Stdio } {
+    let r: Option<()> = try std.sys.Stdio.write_out("[MAIN] ${msg}\n")
+    let _ = r
+}
+
+fn now_ms() -> u64 needs { std.sys.Clock } {
+    (std.sys.Clock.wall().ns / 1000000i64).to_u64()
+}
+
+fn read_or_empty(path: str) -> str needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    text ?? ""
+}
+
+fn write_text(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let fd_r: Option<std.os.Fd> = try std.sys.Fs.open(
+        path, std.sys.OpenHow.Truncate)
+    let fd = match fd_r {
+        .Some(f) => f,
+        .None => return false,
+    }
+    let w: Option<()> = try std.sys.Fs.write_all(fd, std.bytes.of_str(text))
+    std.sys.Fs.close_quiet(move fd)
+    w is .Some
+}
+
+fn append_line(path: str, line: str) needs { std.sys.Fs } {
+    let fd_r: Option<std.os.Fd> = try std.sys.Fs.open(
+        path, std.sys.OpenHow.Append)
+    let fd = match fd_r {
+        .Some(f) => f,
+        .None => return,
+    }
+    let w: Option<()> = try std.sys.Fs.write_all(
+        fd, std.bytes.of_str("${line}\n"))
+    let _ = w
+    std.sys.Fs.close_quiet(move fd)
+}
+
+fn ensure_dirs(root: str) needs { std.sys.Fs } {
+    for dir in ["${root}/temp", "${root}/temp/exit", "${root}/assets"] {
+        let r: Option<()> = try std.sys.Fs.make_dir_all(dir)
+        let _ = r
+    }
+}
+
+fn executor_log_path(cfg: AppConfig) -> str {
+    "${cfg.root}/temp/executor-log.jsonl"
+}
+
+fn record_exec(cfg: AppConfig, kind: str, status: str, rpc_name: str,
+               chat_id: i64, note: str, bytes: u64)
+    needs { std.sys.Fs, std.sys.Clock }
+{
+    append_line(executor_log_path(cfg),
+        "{\"at\":${now_ms()},\"kind\":\"${json_escape_main(kind)}\",\"status\":\"${status}\",\"rpc\":\"${json_escape_main(rpc_name)}\",\"chatId\":${chat_id},\"bytes\":${bytes},\"note\":\"${json_escape_main(note)}\"}")
+}
+
+fn write_status_file(mut rt: Runtime)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env }
+{
+    let uptime = (now_ms() - rt.started_ms) / 1000u64
+    let text = "{\"mtprotoConnected\":${if rt.mtproto_connected { "true" } else { "false" }},\"botRunning\":${if rt.bot.enabled_now { "true" } else { "false" }},\"loggedIn\":${if rt.logged_in { "true" } else { "false" }},\"shadow\":${if rt.shadow { "true" } else { "false" }},\"uptimeSec\":${uptime},\"executedOps\":${rt.executed_ops},\"placeholderOps\":${rt.placeholder_ops},\"dispatchedMsgs\":${rt.dispatched_msgs}}"
+    let path = std.sys.Env.var("PANEL_RUNTIME_FILE") ?? ""
+    let file = if path.is_empty() {
+        "${rt.cfg.root}/temp/runtime-status.json"
+    } else { path }
+    let tmp = "${file}.tmp"
+    if write_text(tmp, text) {
+        let r: Option<()> = try std.sys.Fs.rename(tmp, file)
+        let _ = r
+    }
+}
+
+fn persist_seen(mut rt: Runtime) needs { std.sys.Fs } {
+    let items = ""
+    for i in 0..rt.dispatcher.seen.len() {
+        if i > 0u64 { items.push(",") }
+        items.push("\"${json_escape_main(rt.dispatcher.seen[i])}\"")
+    }
+    let _ = write_text("${rt.cfg.root}/temp/seen.json",
+        "{\"seen\":[${items}]}")
+}
+
+fn load_seen(mut rt: Runtime) needs { std.sys.Fs } {
+    let text = read_or_empty("${rt.cfg.root}/temp/seen.json")
+    if text.trim().is_empty() { return }
+    // 简单提取 "chat:id" 字符串（自家格式）
+    let i: u64 = 0u64
+    while i < text.len() {
+        if text.byte(i) == 34u8 {
+            let end: u64 = i + 1u64
+            while end < text.len() && text.byte(end) != 34u8 {
+                end = end + 1u64
+            }
+            let token = text[i + 1u64..end]
+            if token.contains(":") && token != "seen" {
+                rt.dispatcher.seen.push(token.clone())
+            }
+            i = end + 1u64
+        } else {
+            i = i + 1u64
+        }
+    }
+}
+
+fn persist_peers(mut rt: Runtime) needs { std.sys.Fs } {
+    let items = ""
+    for i in 0..rt.peers.peers.len() {
+        let e = rt.peers.peers[i]
+        if i > 0u64 { items.push(",") }
+        items.push("{\"chatId\":${e.chat_id},\"kind\":\"${e.kind}\",\"accessHash\":${e.access_hash},\"username\":\"${json_escape_main(e.username)}\",\"title\":\"${json_escape_main(e.title)}\"}")
+    }
+    let _ = write_text("${rt.cfg.root}/assets/peers.json",
+        "{\"peers\":[${items}]}")
+}
+
+fn load_peers(mut rt: Runtime) needs { std.sys.Fs } {
+    let text = read_or_empty("${rt.cfg.root}/assets/peers.json")
+    if text.trim().is_empty() { return }
+    for line in text.split("{") {
+        let body = std.bytes.of_str("{${line}")
+        let chat_id = cfg_i64(body, "chatId")
+        if chat_id == 0i64 { continue }
+        musegram.core.peer_cache_upsert(mut rt.peers,
+            musegram.core.PeerEntry {
+                chat_id: chat_id,
+                kind: cfg_str(body, "kind"),
+                access_hash: cfg_i64(body, "accessHash"),
+                username: cfg_str(body, "username"),
+                title: cfg_str(body, "title"),
+            })
+    }
+}
+
+// ---- 执行器：plan -> 真发送 / 假传输记录 / 占位记录 ----
+fn execute_plan(mut rt: Runtime,
+                plan: musegram.core.OpPlan)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net,
+            std.sys.Process, mtproto.Native }
+    fails { std.sys.IoError }
+{
+    if plan.status == "placeholder" {
+        rt.placeholder_ops = rt.placeholder_ops + 1u64
+        record_exec(rt.cfg, plan.kind, "placeholder", plan.rpc_name,
+            plan.chat_id, plan.note, 0u64)
+        log_line("op ${plan.kind} placeholder: ${plan.note}")
+        return
+    }
+    if plan.delay_s > 0u64 {
+        rt.delayed.push(DelayedOp {
+            due_ms: now_ms() + plan.delay_s * 1000u64,
+            plan: plan.clone(),
+        })
+        record_exec(rt.cfg, plan.kind, "delayed", plan.rpc_name,
+            plan.chat_id, "delay_s=${plan.delay_s}", plan.body.len())
+        return
+    }
+    if plan.status == "upload" {
+        execute_upload(mut rt, plan)?
+        return
+    }
+    // ready
+    let sent: bool = false
+    match move rt.client {
+        .Some(c) => {
+            if c.logged_in {
+                let id_r: Option<u64> = try mtproto.client_send_rpc(
+                    mut c, plan.rpc_name, plan.body)
+                if id_r is .Some(msg_id) {
+                    rt.executed_ops = rt.executed_ops + 1u64
+                    record_exec(rt.cfg, plan.kind, "sent", plan.rpc_name,
+                        plan.chat_id, plan.note, plan.body.len())
+                    log_line("op ${plan.kind} -> ${plan.rpc_name} msg_id=$msg_id")
+                    sent = true
+                }
+            }
+            rt.client = .Some(move c)
+        },
+        .None => { rt.client = .None },
+    }
+    if sent { return }
+    // 影子/未登录：假传输记录（body 已真实编码，字节数留痕）
+    rt.executed_ops = rt.executed_ops + 1u64
+    record_exec(rt.cfg, plan.kind, "shadow-recorded", plan.rpc_name,
+        plan.chat_id, plan.note, plan.body.len())
+    log_line("op ${plan.kind} -> ${plan.rpc_name} shadow-recorded bytes=${plan.body.len()}")
+}
+
+fn execute_upload(mut rt: Runtime,
+                    plan: musegram.core.OpPlan)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net,
+            mtproto.Native }
+    fails { std.sys.IoError }
+{
+    let path = if plan.file_path.starts_with("/") {
+        plan.file_path.clone()
+    } else { "${rt.cfg.root}/${plan.file_path}" }
+    let data_r: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let data = data_r ?? []
+    if data.is_empty() {
+        rt.placeholder_ops = rt.placeholder_ops + 1u64
+        record_exec(rt.cfg, plan.kind, "placeholder", plan.rpc_name,
+            plan.chat_id, "文件不存在或为空: $path", 0u64)
+        return
+    }
+    let file_id = now_ms().to_i64() ^ 24301i64
+    let bodies = musegram.core.upload_part_bodies(file_id, data)
+    let md5_out: Vec<u8> = Vec.filled(16u64, 0u8)
+    let _rc = mtproto.Native.md5(data, data.len(), mut md5_out)
+    let hex_digits = "0123456789abcdef"
+    let md5_hex = ""
+    for i in 0..16u64 {
+        let v = md5_out[i].to_u64()
+        md5_hex.push(hex_digits[v / 16u64..v / 16u64 + 1u64])
+        md5_hex.push(hex_digits[v % 16u64..v % 16u64 + 1u64])
+    }
+    let media_body = musegram.core.send_media_body(rt.peers, plan,
+        file_id, bodies.len().to_i32(), md5_hex, file_id ^ 40503i64)
+    let sent: bool = false
+    match move rt.client {
+        .Some(c) => {
+            if c.logged_in {
+                for body in bodies {
+                    let _id: Option<u64> = try mtproto.client_send_rpc(
+                        mut c, "upload.saveFilePart", body)
+                }
+                let _id: Option<u64> = try mtproto.client_send_rpc(
+                    mut c, "messages.sendMedia", media_body)
+                rt.executed_ops = rt.executed_ops + 1u64
+                record_exec(rt.cfg, plan.kind, "sent", plan.rpc_name,
+                    plan.chat_id, "parts=${bodies.len()} bytes=${data.len()}",
+                    media_body.len())
+                sent = true
+            }
+            rt.client = .Some(move c)
+        },
+        .None => { rt.client = .None },
+    }
+    if sent { return }
+    rt.executed_ops = rt.executed_ops + 1u64
+    record_exec(rt.cfg, plan.kind, "shadow-recorded", plan.rpc_name,
+        plan.chat_id,
+        "parts=${bodies.len()} bytes=${data.len()} md5=$md5_hex",
+        media_body.len())
+    log_line("op ${plan.kind} upload shadow-recorded parts=${bodies.len()} bytes=${data.len()}")
+}
+
+fn random_id(mut rt: Runtime) -> i64 needs { std.sys.Clock } {
+    ((now_ms() % 1000000007u64) * 2654435761u64 % 9007199254740991u64).to_i64() + 1i64
+}
+
+// Outcome -> Store 落盘 + reply edit + sends 执行 + restart 动作
+fn execute_outcome(mut rt: Runtime,
+                      msg: musegram.core.Message,
+                   outcome: musegram.core.Outcome)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net,
+            std.sys.Process, std.sys.Env, mtproto.Native }
+    fails { std.sys.IoError }
+{
+    for line in musegram.core.apply_store_actions(rt.cfg.root,
+            outcome.store_actions) {
+        log_line(line)
+    }
+    let has_edit: bool = false
+    for op in outcome.sends {
+        if op.kind == "edit" { has_edit = true }
+    }
+    let allowed = outcome.decision == musegram.core.Decision.AllowOwner ||
+        outcome.decision == musegram.core.Decision.AllowSudo
+    if allowed && !outcome.reply.is_empty() && !has_edit {
+        let plan = musegram.core.plan_send_op(rt.peers, msg,
+            musegram.core.SendOp {
+                kind: "edit", chat_id: msg.chat_id,
+                text: outcome.reply.clone(),
+                detail: "message_id=${msg.id}",
+            }, random_id(mut rt))
+        execute_plan(mut rt, plan)?
+    }
+    for op in outcome.sends {
+        let plan = musegram.core.plan_send_op(rt.peers, msg, op,
+            random_id(mut rt))
+        execute_plan(mut rt, plan)?
+    }
+    if outcome.action == "restart" {
+        // 防重放标记：启动时消费并种子 seen，同一 .restart
+        // 消息重放只会得到 Duplicate，不会二次重启。
+        let marker = "{\"chatId\":${msg.chat_id},\"messageId\":${msg.id},\"seenKey\":\"${msg.chat_id}:${msg.id}\",\"time\":${now_ms()}}"
+        let _ = write_text("${rt.cfg.root}/temp/exit/restart.json", marker)
+        persist_seen(mut rt)
+        write_status_file(mut rt)
+        log_line("收到 .restart，优雅退出等待 systemd 拉起")
+        rt.restart_requested = true
+    }
+}
+
+// 一条入站消息端到端：分发（两遍 live HTTP/tool）-> 执行
+fn handle_message(mut rt: Runtime,
+                    msg: musegram.core.Message)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net,
+            std.sys.Process, std.sys.Env, http.Client, mtproto.Native,
+            musegram.core.KittNative }
+    fails { std.sys.IoError }
+{
+    rt.dispatched_msgs = rt.dispatched_msgs + 1u64
+    let outcome = musegram.core.dispatch_effectful(mut rt.dispatcher, msg,
+        |method: str, url: str, body: str, headers: str|
+            -> musegram.core.HttpResp {
+            musegram.core.http_live_execute(musegram.core.HttpReq {
+                method: method.clone(), url: url.clone(),
+                body: body.clone(), headers: headers.clone(),
+            })
+        },
+        |name: str, args: str| -> (str, i64) {
+            musegram.core.run_tool_live(name, args)
+        })
+    log_line("msg chat=${msg.chat_id} id=${msg.id} sender=${msg.sender_id} decision=${outcome.decision} sends=${outcome.sends.len()} action=${outcome.action}")
+    execute_outcome(mut rt, msg, outcome)?
+    persist_seen(mut rt)
+    // on_message hooks：kitt 触发器（其余 hook 插件的入站逻辑
+    // 在 handler 内以命令面为主，collectbot/shift/pmcaptcha
+    // 入站编排见 README 差距清单）
+    let has_kitt: bool = false
+    for hook in outcome.hooks {
+        if hook == "kitt" { has_kitt = true }
+    }
+    if has_kitt {
+        provide { musegram.core.KittNative } {
+            let run = musegram.core.kitt_run_triggers(mut rt.dispatcher,
+                msg)
+            for op in run.sends {
+                let plan = musegram.core.plan_send_op(rt.peers, msg, op,
+                    random_id(mut rt))
+                execute_plan(mut rt, plan)?
+            }
+        }
+    }
+}
+
+fn event_to_message(rt: Runtime, ev: mtproto.UpdateEvent)
+    -> musegram.core.Message
+{
+    let chat_kind = if ev.chat_kind == "channel" { "supergroup" }
+        else if ev.chat_kind == "chat" { "group" }
+        else { "private" }
+    musegram.core.Message {
+        id: ev.message_id.to_u64(),
+        chat_id: ev.chat_id,
+        sender_id: if ev.out { rt.cfg.owner_id } else { ev.sender_id },
+        text: ev.text.clone(),
+        chat_kind: chat_kind,
+        media: if ev.has_media { "media" } else { "" },
+    }
+}
+
+// 影子回放：JSONL 假 update 序列端到端验证
+fn shadow_replay(mut rt: Runtime)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net,
+            std.sys.Process, std.sys.Env, http.Client, mtproto.Native,
+            musegram.core.KittNative }
+    fails { std.sys.IoError }
+{
+    let path = rt.cfg.shadow_replay_path.clone()
+    if path.is_empty() { return }
+    let text = read_or_empty(path)
+    if text.trim().is_empty() {
+        log_line("影子回放文件为空/不存在: $path")
+        return
+    }
+    log_line("影子回放开始: $path")
+    for line in text.split("\n") {
+        if line.trim().is_empty() { continue }
+        let body = std.bytes.of_str(line)
+        let msg = musegram.core.Message {
+            id: cfg_i64(body, "id").to_u64(),
+            chat_id: cfg_i64(body, "chat_id"),
+            sender_id: cfg_i64(body, "sender_id"),
+            text: cfg_str(body, "text"),
+            chat_kind: {
+                let k = cfg_str(body, "chat_kind")
+                if k.is_empty() { "private" } else { k }
+            },
+        }
+        handle_message(mut rt, msg)?
+        if rt.restart_requested { break }
+    }
+    log_line("影子回放完成 executed=${rt.executed_ops} placeholder=${rt.placeholder_ops}")
+}
+
+// 面板 help/run 等排队的 op（temp/op-queue.jsonl）消费
+fn consume_op_queue(mut rt: Runtime)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net,
+            std.sys.Process, mtproto.Native }
+    fails { std.sys.IoError }
+{
+    let path = "${rt.cfg.root}/temp/op-queue.jsonl"
+    let text = read_or_empty(path)
+    if text.trim().is_empty() { return }
+    let _ = write_text(path, "")
+    for line in text.split("\n") {
+        if line.trim().is_empty() { continue }
+        let body = std.bytes.of_str(line)
+        let msg = musegram.core.Message {
+            id: cfg_i64(body, "msg_id").to_u64(),
+            chat_id: cfg_i64(body, "chat_id"),
+            sender_id: rt.cfg.owner_id,
+            text: "",
+            chat_kind: cfg_str(body, "chat_kind"),
+        }
+        let op = musegram.core.SendOp {
+            kind: cfg_str(body, "kind"),
+            chat_id: cfg_i64(body, "chat_id"),
+            text: cfg_str(body, "text"),
+            detail: cfg_str(body, "detail"),
+        }
+        let plan = musegram.core.plan_send_op(rt.peers, msg, op,
+            random_id(mut rt))
+        execute_plan(mut rt, plan)?
+    }
+}
+
+fn tick_step(mut rt: Runtime)
+    -> bool
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net,
+            std.sys.Poll, std.sys.Process, std.sys.Env, http.Client,
+            mtproto.Native, musegram.core.KittNative }
+    fails { std.sys.IoError }
+{
+    let now = now_ms()
+    if !rt.replay_done {
+        rt.replay_done = true
+        shadow_replay(mut rt)?
+    }
+    // MTProto poll -> 事件分发
+    let poll_events: Vec<mtproto.UpdateEvent> = []
+    match move rt.client {
+        .Some(c) => {
+            let poll_r: Option<mtproto.MtPoll> = try mtproto.client_poll(
+                mut c, 0u64)
+            if poll_r is .Some(poll) {
+                rt.mtproto_connected = poll.connected
+                for result in poll.results {
+                    if !result.error_kind.is_empty() {
+                        log_line("rpc ${result.name} error ${result.error_code} ${result.error_msg} kind=${result.error_kind}")
+                        record_exec(rt.cfg, "rpc", "error", result.name, 0i64,
+                            "${result.error_code} ${result.error_msg}", 0u64)
+                    }
+                }
+                for ev in poll.events { poll_events.push(ev.clone()) }
+            }
+            rt.logged_in = c.logged_in
+            rt.shadow = !c.logged_in
+            rt.client = .Some(move c)
+        },
+        .None => { rt.client = .None },
+    }
+    if true {
+        for ev in poll_events {
+            if ev.kind == "new_message" ||
+                ev.kind == "new_channel_message" {
+                musegram.core.peer_cache_upsert(mut rt.peers,
+                    musegram.core.PeerEntry {
+                        chat_id: ev.chat_id,
+                        kind: if ev.chat_kind.is_empty() {
+                            "user"
+                        } else { ev.chat_kind.clone() },
+                    })
+                handle_message(mut rt,
+                    event_to_message(rt, ev))?
+            }
+        }
+        if now >= rt.ping_next_ms && rt.mtproto_connected {
+            rt.ping_next_ms = now + 60000u64
+            match move rt.client {
+                .Some(c2) => {
+                    let _id: Option<u64> = try mtproto.client_ping(mut c2)
+                    rt.client = .Some(move c2)
+                },
+                .None => { rt.client = .None },
+            }
+        }
+    }
+    consume_op_queue(mut rt)?
+    // 延迟 op
+    let kept: Vec<DelayedOp> = []
+    for item in rt.delayed.clone() {
+        if now >= item.due_ms {
+            let plan = item.plan.clone()
+            plan.delay_s = 0u64
+            execute_plan(mut rt, plan)?
+        } else {
+            kept.push(item.clone())
+        }
+    }
+    rt.delayed = kept
+    // panel bot step（节流）
+    if now >= rt.bot_next_ms {
+        let code = panel_bot.bot_runner_step(mut rt.bot)
+        if code == 3i64 {
+            log_line("面板 bot 确认重启，优雅退出等待 systemd 拉起")
+            rt.restart_requested = true
+        } else if code == 1i64 {
+            rt.bot_next_ms = now + 5000u64
+        } else if code == 2i64 {
+            rt.bot_next_ms = now + rt.bot.next_delay_sec * 1000u64
+        } else {
+            rt.bot_next_ms = now + rt.cfg.bot_poll_interval_ms
+        }
+    }
+    if now >= rt.status_next_ms {
+        rt.status_next_ms = now + 1000u64
+        write_status_file(mut rt)
+    }
+    if rt.cfg.exit_after_ms > 0u64 &&
+        now - rt.started_ms >= rt.cfg.exit_after_ms {
+        log_line("exit_after_ms 到达，优雅退出")
+        return true
+    }
+    rt.restart_requested
+}
+
+// session 加载：MBSESS01 直读；grammers sqlite 经转换器转临时
+// MBSESS01（python3 + tools/session_convert.py，路径可 env 覆盖）
+fn load_session_record(cfg: AppConfig) -> Option<mtproto.SessionRecord>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio,
+            mtproto.Native }
+{
+    let data_r: Option<Vec<u8>> = try std.sys.Fs.read(cfg.session_path)
+    let data = data_r ?? []
+    if data.is_empty() {
+        log_line("session 不存在: ${cfg.session_path}（影子模式）")
+        return .None
+    }
+    provide { mtproto.Native } {
+        let rec = mtproto.session_record_decode(data)
+        if rec is .Some(r) { return .Some(r) }
+    }
+    // grammers SqliteSession？
+    let is_sqlite = data.len() > 16u64 &&
+        data[0..15] == b"SQLite format 3"
+    if is_sqlite {
+        let converter = std.sys.Env.var("MUSEGRAM_SESSION_CONVERTER") ??
+            "src/mtproto/tools/session_convert.py"
+        let out_path = "${cfg.root}/temp/session-converted.bin"
+        let cmd = std.sys.command("python3")
+        cmd.args.push(converter.clone())
+        cmd.args.push("to-blood")
+        cmd.args.push(cfg.session_path.clone())
+        cmd.args.push(out_path.clone())
+        cmd.args.push("--force")
+        let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+        if ran is .Some(_) {
+            let converted_r: Option<Vec<u8>> = try std.sys.Fs.read(out_path)
+            let converted = converted_r ?? []
+            provide { mtproto.Native } {
+                let rec2 = mtproto.session_record_decode(converted)
+                if rec2 is .Some(r) {
+                    log_line("grammers session 已转换（dc=${r.dc}）")
+                    return .Some(r)
+                }
+            }
+        }
+        log_line("grammers session 转换失败（影子模式）")
+        return .None
+    }
+    log_line("session 格式无法识别（影子模式）: ${cfg.session_path}")
+    .None
+}
+
+
+// 面板 serve + tick 驱动；move client 在此消费（tick 闭包捕获
+// mut client，serve 返回后关闭 MTProto）。
+fn serve_panel(mut rt: Runtime, rec: Option<mtproto.SessionRecord>,
+               cfg: AppConfig, bot_base: str)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net,
+            std.sys.Poll, std.sys.Process, std.sys.Env, std.sys.Signals,
+            http.Client, http.App, mtproto.Native, musegram.core.KittNative }
+{
+    write_status_file(mut rt)
+    // 面板 HTTP（主线程）+ tick 驱动其余子系统
+    let listener_r: Option<std.os.Fd> = try http.listen(
+        cfg.panel_port.to_u16())
+    let listener = match listener_r {
+        .Some(f) => f,
+        .None => {
+            log_line("panel listen 失败 port=${cfg.panel_port}")
+            return
+        },
+    }
+    let watcher_r: Option<std.sys.SignalWatcher> = try std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Int])
+    let watcher = match watcher_r {
+        .Some(w) => w,
+        .None => {
+            log_line("signals open 失败")
+            std.sys.Net.close_quiet(move listener)
+            return
+        },
+    }
+    log_line("panel listening ${cfg.panel_port}")
+    // MTProto 连接（有 session 才尝试；失败进影子模式）
+    if rec is .Some(r) {
+        if cfg.api_id == 0u32 {
+            log_line("api_id 未配置，跳过 MTProto 连接（影子模式）")
+        } else {
+            log_line("连接 MTProto dc=${r.dc} ...")
+            let connected_r: Option<Option<mtproto.MtClient>> =
+                try mtproto.client_connect(r, cfg.api_id)
+            let connected = connected_r ?? .None
+            match move connected {
+                .Some(c) => {
+                    rt.mtproto_connected = c.connected
+                    rt.logged_in = c.logged_in
+                    rt.shadow = !c.logged_in
+                    log_line("MTProto connected=${c.connected} logged_in=${c.logged_in} error=${c.last_error}")
+                    match move rt.client {
+                        .Some(old) => mtproto.client_close(move old),
+                        .None => {},
+                    }
+                    rt.client = .Some(move c)
+                },
+                .None => {
+                    log_line("MTProto 连接失败（影子模式）")
+                },
+            }
+        }
+    }
+    if rt.shadow {
+        log_line("未登录影子模式：面板+bot+注册表运行，执行器假传输记录")
+    }
+    if true {
+                let served: Option<()> = try http.serve_on_signals(
+                    listener, watcher,
+                    http.ServeOptions {
+                        drain_ms: 500,
+                        tick_ms: .Some(cfg.tick_ms),
+                        config: http.Config {
+                            max_body: 629145600u64 },
+                    },
+                    |_ms: u64| -> http.TickAction {
+                        let stop_r: Option<bool> = try tick_step(
+                            mut rt)
+                        if stop_r is .Some(true) {
+                            return http.TickAction.Stop
+                        }
+                        if stop_r is .None {
+                            log_line("tick 异常（IoError），继续运行")
+                        }
+                        http.TickAction.Continue
+                    })
+            if served is .None {
+                log_line("panel serve 异常退出")
+            }
+    }
+    std.sys.Net.close_quiet(move listener)
+    let _wc: Option<()> = try std.sys.Signals.close(move watcher)
+    // 优雅退出：状态落盘 + 关 MTProto
+    write_status_file(mut rt)
+    persist_seen(mut rt)
+    persist_peers(mut rt)
+    match move rt.client {
+        .Some(c) => {
+            mtproto.client_close(move c)
+            rt.client = .None
+        },
+        .None => { rt.client = .None },
+    }
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host } {
+        let cfg = load_app_config()
+        ensure_dirs(cfg.root)
+        if !cfg.config_error.is_empty() { log_line(cfg.config_error) }
+        log_line("Musegram Blood 主进程启动 root=${cfg.root} panel_port=${cfg.panel_port} prefix=${cfg.prefix} api_id=${cfg.api_id} api_hash=${if cfg.api_hash_present { "present" } else { "absent" }} owner=${cfg.owner_id}")
+        let built = musegram.core.build_registry()
+        let counts = musegram.core.registry_counts(built.0)
+        log_line("插件注册表 builtin=${counts.0} official=${counts.1} commands=${counts.2} error=${built.1}")
+        let dispatcher = musegram.core.dispatcher_new(
+            musegram.core.DispatchConfig {
+                me_id: cfg.owner_id, prefix: cfg.prefix.clone(),
+            }, built.0)
+        // tpm 三态状态与面板共用 assets/tpm/state.json
+        let tpm_text = read_or_empty("${cfg.root}/assets/tpm/state.json")
+        if !tpm_text.trim().is_empty() {
+            let obj = musegram.core.obj_parse(tpm_text)
+            if obj is .Some(o) {
+                musegram.core.registry_states_from_obj(
+                    mut dispatcher.registry, o)
+            }
+        }
+        let started = musegram.core.dispatcher_start(mut dispatcher)
+        log_line("插件 on_start started=$started")
+        let bot_base = panel_bot.normalize_api_base(
+            std.sys.Env.var("PANEL_BOT_API_BASE") ??
+                "https://api.telegram.org")
+        let rt = Runtime {
+            cfg: cfg.clone(),
+            dispatcher: dispatcher,
+            bot: panel_bot.bot_runner_new(bot_base, 0u64, true),
+            started_ms: now_ms(),
+        }
+        rt.peers.me_id = cfg.owner_id
+        load_seen(mut rt)
+        load_peers(mut rt)
+        // restart 标记消费（防重放层）：种子 seen 后删除
+        let marker_text = read_or_empty(
+            "${cfg.root}/temp/exit/restart.json")
+        if !marker_text.trim().is_empty() {
+            let seen_key = cfg_str(std.bytes.of_str(marker_text), "seenKey")
+            if !seen_key.is_empty() {
+                rt.dispatcher.seen.push(seen_key.clone())
+                log_line("消费 restart 标记 seenKey=$seen_key（重放将去重）")
+            }
+            let cmd = std.sys.command("rm")
+            cmd.args.push("-f")
+            cmd.args.push("${cfg.root}/temp/exit/restart.json")
+            let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+            let _ = ran
+            persist_seen(mut rt)
+        }
+        let rec = provide { mtproto.Native } { load_session_record(cfg) }
+        provide { tls.awslc.Sys, tls.awslc.Live } {
+            provide {
+                http.DnsLookup,
+                http.ClientFetch(http.ClientFetchConfig {
+                    allow_http: bot_base.starts_with("http://"),
+                    allow_private_ips: bot_base.starts_with("http://"),
+                }),
+                mtproto.Native,
+                musegram.core.KittNative,
+            } {
+                provide { panel.PanelApp } {
+                    serve_panel(mut rt, rec, cfg, bot_base)
+                }
+            }
+        }
+        log_line("主进程优雅退出 executed=${rt.executed_ops} placeholder=${rt.placeholder_ops} dispatched=${rt.dispatched_msgs}")
+        match move rt.client {
+            .Some(c) => mtproto.client_close(move c),
+            .None => {},
+        }
+    }
+}

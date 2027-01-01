@@ -1,0 +1,590 @@
+namespace mtproto
+
+// Login flow logic + SRP-6a 2FA (stage 2 login batch). Pure logic:
+// builders/parsers over the generated TL codecs, a login state
+// machine, rpc_error -> login error mapping, and the SRP computation
+// per core.telegram.org/api/srp. No account, no network here; the
+// caller owns the session/transport and supplies user input
+// (phone/code/password) plus, for tests, the SRP secret `a`.
+//
+// SRP summary (algo passwordKdfAlgoSHA256SHA256PBKDF2HMACSHA512
+// iter100000SHA256ModPow, H = SHA256, SH(data,salt) = H(salt|data|salt),
+// numbers in hashes are big-endian padded to 2048 bits):
+//   PH1 = SH(SH(password, salt1), salt2)
+//   x   = PH2 = SH(PBKDF2-HMAC-SHA512(PH1, salt1, 100000, 64), salt2)
+//   v = g^x mod p, k = H(p|g), A = g^a mod p, u = H(A|B)
+//   t = (B - k*v) mod p, s = t^(a+u*x) mod p, K = H(s)
+//   M1 = H(H(p) xor H(g) | H(salt1) | H(salt2) | A | B | K)
+// p must be a safe 2048-bit prime, g in 2..7 a quadratic residue
+// (checked by mt_dh_check, same mask as auth-key DH), and both A and
+// B must lie in (2^1984, p - 2^1984).
+
+// ---- byte helpers ----
+
+priv fn concat3(a: [u8], b: [u8], c: [u8]) -> Vec<u8> {
+    concat2(concat2(a, b), c)
+}
+
+priv fn srp_pad256(d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(256u64, 0u8)
+    if d.len() >= 256u64 {
+        for i in 0..256u64 { out[i] = d[d.len() - 256u64 + i] }
+        return out
+    }
+    let off = 256u64 - d.len()
+    for i in 0..d.len() { out[off + i] = d[i] }
+    out
+}
+
+// Big-endian compare of equal-length (256B) values: -1/0/1.
+priv fn be_cmp256(a: [u8], b: [u8]) -> i32 {
+    for i in 0..256u64 {
+        if a[i] < b[i] { return -1i32 }
+        if a[i] > b[i] { return 1i32 }
+    }
+    0i32
+}
+
+// 2^1984 as 256-byte big-endian (bit 1984 = low bit of byte 7).
+priv fn srp_bound() -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(256u64, 0u8)
+    out[7] = 1u8
+    out
+}
+
+// value in (2^1984, p - 2^1984); value/p are 256-byte big-endian.
+pub fn srp_value_in_range(value: [u8], p: [u8]) -> bool needs { Native } {
+    if value.len() != 256u64 || p.len() != 256u64 { return false }
+    let bound = srp_bound()
+    if be_cmp256(value, bound) <= 0i32 { return false }
+    let hi: Vec<u8> = Vec.filled(256u64, 0u8)
+    let rc = Native.bn_modsub(p, 256u64, bound, 256u64, p, 256u64, mut hi, 256u64)
+    if rc != 0i32 { return false }
+    be_cmp256(value, hi) < 0i32
+}
+
+priv fn srp_sh(data: [u8], salt: [u8]) -> Vec<u8> needs { Native } {
+    sha256_of(concat3(salt, data, salt))
+}
+
+pub fn srp_ph1(password: [u8], salt1: [u8], salt2: [u8]) -> Vec<u8> needs { Native } {
+    srp_sh(srp_sh(password, salt1), salt2)
+}
+
+// x = PH2(password, salt1, salt2), 32 bytes.
+pub fn srp_x(password: [u8], salt1: [u8], salt2: [u8]) -> Vec<u8> needs { Native } {
+    let ph1 = srp_ph1(password, salt1, salt2)
+    let derived: Vec<u8> = Vec.filled(64u64, 0u8)
+    let rc = Native.pbkdf2_hmac_sha512(ph1, ph1.len(), salt1, salt1.len(), 100000i64, mut derived, 64u64)
+    if rc != 0i32 { return [] }
+    srp_sh(derived, salt2)
+}
+
+// v = g^x mod p (256-byte big-endian); empty on bad params.
+pub fn srp_verifier(password: [u8], salt1: [u8], salt2: [u8], g: i32, p: [u8]) -> Vec<u8> needs { Native } {
+    if p.len() != 256u64 || g < 2i32 || g > 7i32 { return [] }
+    let x = srp_x(password, salt1, salt2)
+    if x.len() != 32u64 { return [] }
+    let g_bytes: Vec<u8> = [g.to_u8()]
+    let out: Vec<u8> = Vec.filled(256u64, 0u8)
+    let rc = Native.modpow(g_bytes, 1u64, x, x.len(), p, 256u64, mut out, 256u64)
+    if rc != 0i32 { return [] }
+    out
+}
+
+pub struct SrpParams {
+    salt1: Vec<u8> = []
+    salt2: Vec<u8> = []
+    g: i32 = 0i32
+    p: Vec<u8> = []
+    srp_b: Vec<u8> = []
+    srp_id: i64 = 0i64
+    hint: str = ""
+    has_password: bool = false
+}
+
+// Extract SRP params from account.getPassword result. .None when the
+// account has no 2FA password, the KDF algo is unknown, or fields
+// are missing.
+pub fn srp_params_from_password(pw: TlAccountPasswordEnum) -> Option<SrpParams> {
+    match pw {
+        .Password(x) => {
+            if !x.has_password { return .None }
+            let algo = x.current_algo ?? TlPasswordKdfAlgoEnum.PasswordKdfAlgoUnknown(TlPasswordKdfAlgoUnknown {})
+            match algo {
+                .PasswordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow(a) => {
+                    let b = x.srp_B ?? []
+                    let id = x.srp_id ?? 0i64
+                    if b.len() == 0u64 { return .None }
+                    return .Some(SrpParams {
+                        salt1: a.salt1.clone(), salt2: a.salt2.clone(),
+                        g: a.g, p: a.p.clone(), srp_b: b.clone(),
+                        srp_id: id, hint: (x.hint ?? "").clone(),
+                        has_password: true,
+                    })
+                },
+                .PasswordKdfAlgoUnknown(_) => .None,
+            }
+        },
+    }
+}
+
+@derive(std.Eq) pub enum SrpError {
+    None,
+    BadParams,
+    BadServerB,
+    BadClientA,
+    CryptoFail,
+}
+
+pub struct SrpAnswer {
+    ok: bool = false
+    error: SrpError = .CryptoFail
+    a_pub: Vec<u8> = []
+    m1: Vec<u8> = []
+    srp_id: i64 = 0i64
+}
+
+priv fn srp_fail(kind: SrpError, srp_id: i64) -> SrpAnswer {
+    SrpAnswer { ok: false, error: kind.clone(), srp_id: srp_id }
+}
+
+// Full SRP client computation with caller-supplied secret `a`
+// (256 bytes; injected for deterministic tests). Validates p/g/B
+// with the DH safety mask (safe prime, g residue, B range, 2048-bit)
+// and the generated A range before producing M1.
+pub fn srp_compute(params: SrpParams, password: [u8], a_secret: [u8]) -> SrpAnswer needs { Native } {
+    if params.p.len() != 256u64 || params.g < 2i32 || params.g > 7i32 ||
+        params.salt1.len() == 0u64 || params.salt2.len() == 0u64 ||
+        a_secret.len() != 256u64 {
+        return srp_fail(.BadParams, params.srp_id)
+    }
+    let b_pub = srp_pad256(params.srp_b)
+    let mask = Native.dh_check(params.p, 256u64, params.g.to_i64(), b_pub, 256u64)
+    if mask != 31i32 { return srp_fail(.BadServerB, params.srp_id) }
+    let x = srp_x(password, params.salt1, params.salt2)
+    if x.len() != 32u64 { return srp_fail(.CryptoFail, params.srp_id) }
+    let g_bytes: Vec<u8> = [params.g.to_u8()]
+    let g_pad = srp_pad256(g_bytes)
+    // v = g^x mod p; k = H(p|g); k_v = k*v mod p; t = (B - k_v) mod p
+    let v: Vec<u8> = Vec.filled(256u64, 0u8)
+    if Native.modpow(g_bytes, 1u64, x, x.len(), params.p, 256u64, mut v, 256u64) != 0i32 {
+        return srp_fail(.CryptoFail, params.srp_id)
+    }
+    let k = sha256_of(concat2(params.p, g_pad))
+    let k_v: Vec<u8> = Vec.filled(256u64, 0u8)
+    if Native.bn_modmul(k, k.len(), v, 256u64, params.p, 256u64, mut k_v, 256u64) != 0i32 {
+        return srp_fail(.CryptoFail, params.srp_id)
+    }
+    let t: Vec<u8> = Vec.filled(256u64, 0u8)
+    if Native.bn_modsub(b_pub, 256u64, k_v, 256u64, params.p, 256u64, mut t, 256u64) != 0i32 {
+        return srp_fail(.CryptoFail, params.srp_id)
+    }
+    if be_cmp256(t, srp_pad256(b"")) == 0i32 {
+        return srp_fail(.BadServerB, params.srp_id)
+    }
+    // A = g^a mod p, range-checked.
+    let a_pub: Vec<u8> = Vec.filled(256u64, 0u8)
+    if Native.modpow(g_bytes, 1u64, a_secret, 256u64, params.p, 256u64, mut a_pub, 256u64) != 0i32 {
+        return srp_fail(.CryptoFail, params.srp_id)
+    }
+    if !srp_value_in_range(a_pub, params.p) {
+        return srp_fail(.BadClientA, params.srp_id)
+    }
+    // u = H(A|B); exponent = a + u*x (up to ~2304 bits, 288B buffer);
+    // s = t^exponent mod p; K = H(s)
+    let u = sha256_of(concat2(a_pub, b_pub))
+    if bytes_eq(u, Vec.filled(32u64, 0u8)) {
+        return srp_fail(.BadServerB, params.srp_id)
+    }
+    let exponent: Vec<u8> = Vec.filled(288u64, 0u8)
+    if Native.bn_mul_add(u, u.len(), x, x.len(), a_secret, 256u64, mut exponent, 288u64) != 0i32 {
+        return srp_fail(.CryptoFail, params.srp_id)
+    }
+    let s: Vec<u8> = Vec.filled(256u64, 0u8)
+    if Native.modpow(t, 256u64, exponent, 288u64, params.p, 256u64, mut s, 256u64) != 0i32 {
+        return srp_fail(.CryptoFail, params.srp_id)
+    }
+    let k_a = sha256_of(s)
+    // M1 = H(H(p) xor H(g) | H(salt1) | H(salt2) | A | B | K)
+    let hp = sha256_of(params.p)
+    let hg = sha256_of(g_pad)
+    let xor_hp_hg: Vec<u8> = Vec.filled(32u64, 0u8)
+    for i in 0..32u64 { xor_hp_hg[i] = hp[i] ^ hg[i] }
+    let m1_input = concat3(
+        concat3(xor_hp_hg, sha256_of(params.salt1), sha256_of(params.salt2)),
+        concat2(a_pub, b_pub), k_a)
+    SrpAnswer {
+        ok: true, error: .None, a_pub: a_pub.clone(),
+        m1: sha256_of(m1_input), srp_id: params.srp_id,
+    }
+}
+
+// Production entry: fresh 256-byte secret from the CSPRNG, retrying
+// while A falls outside the accepted range (astronomically rare).
+pub fn srp_compute_random(params: SrpParams, password: [u8]) -> SrpAnswer needs { Native } {
+    for _attempt in 0..8u64 {
+        let answer = srp_compute(params, password, rand_vec(256u64))
+        if answer.error != .BadClientA { return answer }
+    }
+    srp_fail(.BadClientA, params.srp_id)
+}
+
+// ---- login error mapping ----
+
+@derive(std.Eq) pub enum LoginErrKind {
+    None,
+    PhoneMigrate,
+    PhoneNumberInvalid,
+    PhoneNumberBanned,
+    PhoneNumberFlood,
+    PhoneCodeInvalid,
+    PhoneCodeExpired,
+    PhoneCodeEmpty,
+    SessionPasswordNeeded,
+    PasswordHashInvalid,
+    SrpIdInvalid,
+    PhoneNumberUnoccupied,
+    PhoneNumberOccupied,
+    ApiIdInvalid,
+    FloodWait,
+    FirstnameInvalid,
+    LastnameInvalid,
+    AuthRestart,
+    Unauthorized,
+    Other,
+}
+
+pub struct LoginError {
+    kind: LoginErrKind = .None
+    code: i32 = 0i32
+    message: str = ""
+    migrate_dc: i32 = 0i32
+    flood_wait_secs: u64 = 0u64
+}
+
+pub fn login_classify_error(info: RpcErrorInfo) -> LoginError {
+    let out = LoginError {
+        code: info.code, message: info.message.clone(),
+        migrate_dc: info.migrate_dc, flood_wait_secs: info.flood_wait_secs,
+    }
+    let m = info.message
+    if m.starts_with("PHONE_MIGRATE_") {
+        out.kind = .PhoneMigrate
+    } else if m == "PHONE_NUMBER_INVALID" {
+        out.kind = .PhoneNumberInvalid
+    } else if m == "PHONE_NUMBER_BANNED" {
+        out.kind = .PhoneNumberBanned
+    } else if m == "PHONE_NUMBER_FLOOD" {
+        out.kind = .PhoneNumberFlood
+    } else if m == "PHONE_CODE_INVALID" {
+        out.kind = .PhoneCodeInvalid
+    } else if m == "PHONE_CODE_EXPIRED" {
+        out.kind = .PhoneCodeExpired
+    } else if m == "PHONE_CODE_EMPTY" {
+        out.kind = .PhoneCodeEmpty
+    } else if m == "SESSION_PASSWORD_NEEDED" {
+        out.kind = .SessionPasswordNeeded
+    } else if m == "PASSWORD_HASH_INVALID" {
+        out.kind = .PasswordHashInvalid
+    } else if m == "SRP_ID_INVALID" {
+        out.kind = .SrpIdInvalid
+    } else if m == "PHONE_NUMBER_UNOCCUPIED" {
+        out.kind = .PhoneNumberUnoccupied
+    } else if m == "PHONE_NUMBER_OCCUPIED" {
+        out.kind = .PhoneNumberOccupied
+    } else if m == "API_ID_INVALID" || m == "API_ID_PUBLISHED_FLOOD" {
+        out.kind = .ApiIdInvalid
+    } else if m == "FIRSTNAME_INVALID" {
+        out.kind = .FirstnameInvalid
+    } else if m == "LASTNAME_INVALID" {
+        out.kind = .LastnameInvalid
+    } else if m == "AUTH_RESTART" {
+        out.kind = .AuthRestart
+    } else if info.kind == .FloodWait {
+        out.kind = .FloodWait
+    } else if info.kind == .Unauthorized {
+        out.kind = .Unauthorized
+    } else {
+        out.kind = .Other
+    }
+    out
+}
+
+pub fn login_err_kind_name(kind: LoginErrKind) -> str {
+    match kind {
+        .None => "none",
+        .PhoneMigrate => "phone_migrate",
+        .PhoneNumberInvalid => "phone_number_invalid",
+        .PhoneNumberBanned => "phone_number_banned",
+        .PhoneNumberFlood => "phone_number_flood",
+        .PhoneCodeInvalid => "phone_code_invalid",
+        .PhoneCodeExpired => "phone_code_expired",
+        .PhoneCodeEmpty => "phone_code_empty",
+        .SessionPasswordNeeded => "session_password_needed",
+        .PasswordHashInvalid => "password_hash_invalid",
+        .SrpIdInvalid => "srp_id_invalid",
+        .PhoneNumberUnoccupied => "phone_number_unoccupied",
+        .PhoneNumberOccupied => "phone_number_occupied",
+        .ApiIdInvalid => "api_id_invalid",
+        .FloodWait => "flood_wait",
+        .FirstnameInvalid => "firstname_invalid",
+        .LastnameInvalid => "lastname_invalid",
+        .AuthRestart => "auth_restart",
+        .Unauthorized => "unauthorized",
+        .Other => "other",
+    }
+}
+
+// ---- phone normalization ----
+
+// Keep digits and a leading '+', drop spaces/dashes/parens. Returns
+// "" when the result cannot be an international number (7..15 digits
+// after '+', first digit non-zero). Telegram wants the full
+// international format; a missing '+' is added.
+pub fn login_normalize_phone(raw: str) -> str {
+    let digits = ""
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        if c >= 48u8 && c <= 57u8 {
+            digits.push(raw[i..i + 1u64])
+        } else if c == 43u8 && digits.len() == 0u64 {
+            // leading '+', dropped; re-added below
+        } else if c == 32u8 || c == 45u8 || c == 40u8 || c == 41u8 {
+            // separators
+        } else {
+            return ""
+        }
+    }
+    if digits.len() < 7u64 || digits.len() > 15u64 { return "" }
+    if digits.byte(0u64) == 48u8 { return "" }
+    let out = "+"
+    out.push(digits)
+    out
+}
+
+// ---- request builders ----
+
+pub fn login_build_send_code(phone: str, api_id: i32, api_hash: str) -> Vec<u8> {
+    let w = std.bytes.Bytes.new()
+    tl_enc_auth_send_code(TlFnAuthSendCode {
+        phone_number: phone.clone(), api_id: api_id, api_hash: api_hash.clone(),
+        settings: TlCodeSettingsEnum.CodeSettings(TlCodeSettings {}),
+    }, mut w)
+    w.into_vec()
+}
+
+pub fn login_build_resend_code(phone: str, phone_code_hash: str) -> Vec<u8> {
+    let w = std.bytes.Bytes.new()
+    tl_enc_auth_resend_code(TlFnAuthResendCode {
+        phone_number: phone.clone(), phone_code_hash: phone_code_hash.clone(),
+    }, mut w)
+    w.into_vec()
+}
+
+pub fn login_build_cancel_code(phone: str, phone_code_hash: str) -> Vec<u8> {
+    let w = std.bytes.Bytes.new()
+    tl_enc_auth_cancel_code(TlFnAuthCancelCode {
+        phone_number: phone.clone(), phone_code_hash: phone_code_hash.clone(),
+    }, mut w)
+    w.into_vec()
+}
+
+pub fn login_build_sign_in(phone: str, phone_code_hash: str, code: str) -> Vec<u8> {
+    let w = std.bytes.Bytes.new()
+    tl_enc_auth_sign_in(TlFnAuthSignIn {
+        phone_number: phone.clone(), phone_code_hash: phone_code_hash.clone(),
+        phone_code: .Some(code.clone()),
+    }, mut w)
+    w.into_vec()
+}
+
+pub fn login_build_sign_up(phone: str, phone_code_hash: str, first_name: str, last_name: str) -> Vec<u8> {
+    let w = std.bytes.Bytes.new()
+    tl_enc_auth_sign_up(TlFnAuthSignUp {
+        phone_number: phone.clone(), phone_code_hash: phone_code_hash.clone(),
+        first_name: first_name.clone(), last_name: last_name.clone(),
+    }, mut w)
+    w.into_vec()
+}
+
+pub fn login_build_get_password() -> Vec<u8> {
+    let w = std.bytes.Bytes.new()
+    tl_enc_account_get_password(TlFnAccountGetPassword {}, mut w)
+    w.into_vec()
+}
+
+pub fn login_build_check_password(answer: SrpAnswer) -> Vec<u8> {
+    let w = std.bytes.Bytes.new()
+    tl_enc_auth_check_password(TlFnAuthCheckPassword {
+        password: TlInputCheckPasswordSRPEnum.InputCheckPasswordSRP(TlInputCheckPasswordSRP {
+            srp_id: answer.srp_id, A: answer.a_pub.clone(), M1: answer.m1.clone(),
+        }),
+    }, mut w)
+    w.into_vec()
+}
+
+// ---- result parsers (rpc_result body, ctor included) ----
+
+pub fn login_parse_sent_code(body: [u8]) -> Option<TlAuthSentCodeEnum> {
+    let r = tl_reader_new(body)
+    let decoded: Option<TlAuthSentCodeEnum> = try tl_dec_auth_send_code_result(mut r)
+    decoded
+}
+
+pub fn login_parse_authorization(body: [u8]) -> Option<TlAuthAuthorizationEnum> {
+    let r = tl_reader_new(body)
+    let decoded: Option<TlAuthAuthorizationEnum> = try tl_dec_auth_sign_in_result(mut r)
+    decoded
+}
+
+pub fn login_parse_account_password(body: [u8]) -> Option<TlAccountPasswordEnum> {
+    let r = tl_reader_new(body)
+    let decoded: Option<TlAccountPasswordEnum> = try tl_dec_account_get_password_result(mut r)
+    decoded
+}
+
+// (kind, code length) for a sent-code type; length 0 when the type
+// carries none (flash call pattern, email setup, word/phrase).
+pub fn login_sent_code_type_info(t: TlAuthSentCodeTypeEnum) -> (str, i32) {
+    match t {
+        .SentCodeTypeApp(x) => ("app", x.length),
+        .SentCodeTypeSms(x) => ("sms", x.length),
+        .SentCodeTypeCall(x) => ("call", x.length),
+        .SentCodeTypeFlashCall(_) => ("flash_call", 0i32),
+        .SentCodeTypeMissedCall(x) => ("missed_call", x.length),
+        .SentCodeTypeEmailCode(x) => ("email", x.length),
+        .SentCodeTypeSetUpEmailRequired(_) => ("setup_email_required", 0i32),
+        .SentCodeTypeFragmentSms(x) => ("fragment_sms", x.length),
+        .SentCodeTypeFirebaseSms(x) => ("firebase_sms", x.length),
+        .SentCodeTypeSmsWord(_) => ("sms_word", 0i32),
+        .SentCodeTypeSmsPhrase(_) => ("sms_phrase", 0i32),
+    }
+}
+
+pub fn login_authorization_user_id(auth: TlAuthAuthorizationEnum) -> i64 {
+    match auth {
+        .Authorization(x) => match x.user {
+            .User(u) => u.id,
+            .UserEmpty(u) => u.id,
+        },
+        .AuthorizationSignUpRequired(_) => 0i64,
+    }
+}
+
+// ---- login state machine ----
+
+@derive(std.Eq) pub enum LoginStage {
+    Idle,
+    CodeSent,
+    SignUpRequired,
+    PasswordRequired,
+    Authorized,
+    Failed,
+}
+
+@derive(std.Eq) pub enum LoginAction {
+    SendCode,
+    EnterCode,
+    ResendCode,
+    EnterName,
+    EnterPassword,
+    MigrateDc,
+    RetryLater,
+    Done,
+    Fail,
+}
+
+pub struct LoginFlow {
+    stage: LoginStage = .Idle
+    phone: str = ""
+    phone_code_hash: str = ""
+    dc: i32 = 2i32
+    user_id: i64 = 0i64
+    code_type: str = ""
+    code_length: i32 = 0i32
+    code_timeout: i32 = 0i32
+    last_error: LoginError = LoginError {}
+}
+
+pub fn login_flow_new(phone: str, dc: i32) -> LoginFlow {
+    LoginFlow { phone: phone.clone(), dc: dc }
+}
+
+pub fn login_on_sent_code(mut flow: LoginFlow, sent: TlAuthSentCodeEnum) -> LoginAction {
+    match sent {
+        .SentCode(x) => {
+            let info = login_sent_code_type_info(x.type_)
+            flow.stage = .CodeSent
+            flow.phone_code_hash = x.phone_code_hash.clone()
+            flow.code_type = info.0.clone()
+            flow.code_length = info.1
+            flow.code_timeout = x.timeout ?? 0i32
+            .EnterCode
+        },
+        .SentCodeSuccess(x) => login_on_authorization(mut flow, x.authorization),
+        .SentCodePaymentRequired(x) => {
+            flow.stage = .Failed
+            flow.phone_code_hash = x.phone_code_hash.clone()
+            flow.last_error = LoginError {
+                kind: .Other, message: "SENT_CODE_PAYMENT_REQUIRED",
+            }
+            .Fail
+        },
+    }
+}
+
+pub fn login_on_authorization(mut flow: LoginFlow, auth: TlAuthAuthorizationEnum) -> LoginAction {
+    match auth {
+        .Authorization(_) => {
+            flow.stage = .Authorized
+            flow.user_id = login_authorization_user_id(auth)
+            .Done
+        },
+        .AuthorizationSignUpRequired(_) => {
+            flow.stage = .SignUpRequired
+            .EnterName
+        },
+    }
+}
+
+// Fold an rpc_error into the flow. PHONE_MIGRATE moves the flow to
+// the target DC and asks the caller to reconnect (fresh auth key or
+// exported authorization there) and resend auth.sendCode; the code
+// hash from the old DC is invalid and dropped.
+pub fn login_on_error(mut flow: LoginFlow, info: RpcErrorInfo) -> LoginAction {
+    let err = login_classify_error(info)
+    flow.last_error = err.clone()
+    match err.kind {
+        .PhoneMigrate => {
+            flow.dc = err.migrate_dc
+            flow.stage = .Idle
+            flow.phone_code_hash = ""
+            .MigrateDc
+        },
+        .SessionPasswordNeeded => {
+            flow.stage = .PasswordRequired
+            .EnterPassword
+        },
+        .PhoneNumberUnoccupied => {
+            flow.stage = .SignUpRequired
+            .EnterName
+        },
+        .PhoneCodeInvalid | .PhoneCodeEmpty => .EnterCode,
+        .PhoneCodeExpired => .ResendCode,
+        .PasswordHashInvalid | .SrpIdInvalid => {
+            flow.stage = .PasswordRequired
+            .EnterPassword
+        },
+        .FloodWait | .PhoneNumberFlood => .RetryLater,
+        .AuthRestart => {
+            flow.stage = .Idle
+            flow.phone_code_hash = ""
+            .SendCode
+        },
+        _ => {
+            flow.stage = .Failed
+            .Fail
+        },
+    }
+}

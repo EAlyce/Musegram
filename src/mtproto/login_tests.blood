@@ -1,0 +1,250 @@
+namespace mtproto
+
+// Stage-2 login batch tests: SRP known vector (computed with an
+// independent Python implementation of core.telegram.org/api/srp,
+// server side verified s_a == s_b), login builders/state machine/
+// error mapping, MBSESS01 cross-check against the Python converter's
+// synthetic record, and updates-engine fake-transport replay.
+// No network, no account.
+
+priv fn srp_test_params() -> SrpParams {
+    SrpParams {
+        salt1: hex_decode("101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"),
+        salt2: hex_decode("404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f"),
+        g: 3i32,
+        p: hex_decode("c71caeb9c6b1c9048e6c522f70f13f73980d40238e3e21c14934d037563d930f48198a0aa7c14058229493d22530f4dbfa336f6e0ac925139543aed44cce7c3720fd51f69458705ac68cd4fe6b6b13abdc9746512969328454f18faf8c595f642477fe96bb2a941d5bcd1d4ac8cc49880708fa9b378e3c4f3a9060bee67cf9a4a4a695811051907e162753b56b0f6b410dba74d8a84b2a14b3144e0ef1284754fd17ed950d5965b4b9dd46582db1178d169c6bc465b0d6ff9ca3928fef5b9ae4e418fc15e83ebea0f87fa9ff5eed70050ded2849f47bf959d956850ce929851f0d8115f635b105ee2e4e15d04b2454bf6f4fadf034b10403119cd8e3b92fcc5b"),
+        srp_b: hex_decode("c3ffe91594146ced45c8e278e8293175774e83ed2c54ca829f84f104a848679a6c65eff1ac8f6708bdf3f5c8d0aaecacc375f48ddd7c48236d2b96c681464e6dda18322b8c784090e3798e213b59e22995fa7bff4a8a4e7851b4fc599664cacbe85be23d07f3634cdf6eca3a1a45bf2a423d320691a9be459ba4fae4212e7d9462dfb79d42c8db78bf048c9c2dd67b7d23749154991547b50f2ec129a18d9fe1fbf5ab2a6032f1def6f6475e6c87a9e6ba0c37f5ba3a4dcb8b699a43fff8f214dddd6cde366ffb708694c6facd1ca0c06f84e9eca82f8d1fc7ec422ad26b76b1a0a949bfa9997ff9c3600568e3df82c362b63b16067a599229f18f84cdd661f5"),
+        srp_id: 4242424242i64,
+        hint: "horse",
+        has_password: true,
+    }
+}
+
+test "sha512 and pbkdf2 known vectors" {
+    provide { Native } {
+        let out: Vec<u8> = Vec.filled(64u64, 0u8)
+        assert Native.sha512(b"abc", 3u64, mut out) == 0i32
+        assert hex_encode(out) == "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+        let dk: Vec<u8> = Vec.filled(64u64, 0u8)
+        assert Native.pbkdf2_hmac_sha512(b"password", 8u64, b"salt", 4u64, 1i64, mut dk, 64u64) == 0i32
+        assert hex_encode(dk) == "867f70cf1ade02cff3752599a3a53dc4af34c7a669815ae5d513554e1c8cf252c02d470a285a0501bad999bfe943c08f050235d7d68b1da55e63f73b60a57fce"
+    }
+}
+
+test "srp known vector A and M1" {
+    provide { Native } {
+        let params = srp_test_params()
+        let x = srp_x(b"correct horse battery staple", params.salt1, params.salt2)
+        assert hex_encode(x) == "14da56afd589654c315b9039b1c2d901d1b50edc4cb50ba3a734808f781894ec"
+        let answer = srp_compute(params, b"correct horse battery staple", hex_decode("a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5dfdedddcdbdad9d8d7d6d5d4d3d2d1d0cfcecdcccbcac9c8c7c6c5c4c3c2c1c0bfbebdbcbbbab9b8b7b6b5b4b3b2b1b0afaeadacabaaa9a8a7a6a5a4a3a2a1a09f9e9d9c9b9a999897969594939291908f8e8d8c8b8a898887868584838281807f7e7d7c7b7a797877767574737271706f6e6d6c6b6a696867666564636261605f5e5d5c5b5a595857565554535251504f4e4d4c4b4a494847464544434241403f3e3d3c3b3a393837363534333231302f2e2d2c2b2a292827262524232221201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100"))
+        assert answer.ok
+        assert answer.error == .None
+        assert hex_encode(answer.a_pub) == "3fa9a525dc267368c9a39fde1a8049961fe6d43b9852dea1c33fcc24ac91e89d95448534d6673ff3b8e537f9f2a2c75d5399d9f2a1d36efc38ca80463d065d5d8229728fc367e2cae6d6ad3c562d5c240d21b6bf6927aa1eced56902e371c8de9a66dd80ff0301b7a1dde601f89b1fff76bf180b46cb4e9aeac3a6a0fdfcafcfbf1c711fbde0c296074d10028fcee35d5e38c262cf331670c074d4ff29d55cca583e9c3d07413ca99df969e84b7266d012e05f860a7fad9160c05f1965258e14e8365b7639d58fc2f5004b701ae24417e29d4b9e017a84c98fcd1c2c6a705f04251983d0af4c7cdf46a40e434876ad004bca31f6f259df7a08830f271f6718a6"
+        assert hex_encode(answer.m1) == "ec684ac2a96593f383201f6b2c4b987e341a2d054046fee0e3d400ef48884de9"
+        assert answer.srp_id == 4242424242i64
+        // Wrong password must produce a different M1 (server would
+        // answer PASSWORD_HASH_INVALID), same A.
+        let wrong = srp_compute(params, b"wrong password", hex_decode("a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5dfdedddcdbdad9d8d7d6d5d4d3d2d1d0cfcecdcccbcac9c8c7c6c5c4c3c2c1c0bfbebdbcbbbab9b8b7b6b5b4b3b2b1b0afaeadacabaaa9a8a7a6a5a4a3a2a1a09f9e9d9c9b9a999897969594939291908f8e8d8c8b8a898887868584838281807f7e7d7c7b7a797877767574737271706f6e6d6c6b6a696867666564636261605f5e5d5c5b5a595857565554535251504f4e4d4c4b4a494847464544434241403f3e3d3c3b3a393837363534333231302f2e2d2c2b2a292827262524232221201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100"))
+        assert wrong.ok
+        assert bytes_eq(wrong.a_pub, answer.a_pub)
+        assert !bytes_eq(wrong.m1, answer.m1)
+        // checkPassword builder roundtrips through the generated codec.
+        let body = login_build_check_password(answer)
+        let r = tl_reader_new(body)
+        let back: Option<TlFnAuthCheckPassword> = try tl_dec_auth_check_password_fields(mut r)
+        assert back is .None
+        let r2 = tl_reader_new(body[4..body.len()])
+        let back2: Option<TlFnAuthCheckPassword> = try tl_dec_auth_check_password_fields(mut r2)
+        assert back2 is .Some(_)
+    }
+}
+
+test "srp rejects bad params and bad B" {
+    provide { Native } {
+        let params = srp_test_params()
+        // B = 1 is outside (2^1984, p - 2^1984).
+        let small_b = srp_test_params()
+        small_b.srp_b = hex_decode("01")
+        assert srp_compute(small_b, b"pw", rand_vec(256u64)).error == .BadServerB
+        // Composite p (official prime with last byte flipped to even).
+        let bad_p = srp_test_params()
+        bad_p.p[255] = 0x5cu8
+        assert srp_compute(bad_p, b"pw", rand_vec(256u64)).error == .BadServerB
+        // g out of range / short p / short secret.
+        let bad_g = srp_test_params()
+        bad_g.g = 9i32
+        assert srp_compute(bad_g, b"pw", rand_vec(256u64)).error == .BadParams
+        assert srp_compute(params, b"pw", b"short").error == .BadParams
+        // Range helper boundaries.
+        assert !srp_value_in_range(hex_decode("01"), params.p)
+        assert srp_value_in_range(params.srp_b, params.p)
+    }
+}
+
+test "login builders roundtrip and phone normalize" {
+    assert login_normalize_phone("+86 138-0000-0000") == "+8613800000000"
+    assert login_normalize_phone("8613800000000") == "+8613800000000"
+    assert login_normalize_phone("+1 (202) 555-0100") == "+12025550100"
+    assert login_normalize_phone("0123456") == ""
+    assert login_normalize_phone("+123") == ""
+    assert login_normalize_phone("call-me") == ""
+    let send = login_build_send_code("+8613800000000", 12345i32, "hash")
+    assert rd32le(send, 0u64) == tl_auth_send_code_ctor_id()
+    let r = tl_reader_new(send[4..send.len()])
+    let decoded: Option<TlFnAuthSendCode> = try tl_dec_auth_send_code_fields(mut r)
+    let req = decoded ?? TlFnAuthSendCode { settings: TlCodeSettingsEnum.CodeSettings(TlCodeSettings {}) }
+    assert req.phone_number == "+8613800000000" && req.api_id == 12345i32
+    let sign_in = login_build_sign_in("+8613800000000", "codehash", "12345")
+    assert rd32le(sign_in, 0u64) == tl_auth_sign_in_ctor_id()
+    let sign_up = login_build_sign_up("+8613800000000", "codehash", "A", "B")
+    assert rd32le(sign_up, 0u64) == tl_auth_sign_up_ctor_id()
+    assert rd32le(login_build_get_password(), 0u64) == tl_account_get_password_ctor_id()
+}
+
+test "login error mapping and state machine" {
+    let flow = login_flow_new("+8613800000000", 2i32)
+    // PHONE_MIGRATE_4: move DC, drop hash, caller reconnects+resends.
+    flow.phone_code_hash = "oldhash"
+    let act = login_on_error(mut flow, rpc_classify_error(303i32, "PHONE_MIGRATE_4"))
+    assert act == .MigrateDc && flow.dc == 4i32 && flow.phone_code_hash == ""
+    assert flow.last_error.kind == .PhoneMigrate
+    // Sent code -> enter code.
+    let sent = TlAuthSentCodeEnum.SentCode(TlAuthSentCode {
+        type_: TlAuthSentCodeTypeEnum.SentCodeTypeSms(TlAuthSentCodeTypeSms { length: 5i32 }),
+        phone_code_hash: "newhash", timeout: .Some(60i32),
+    })
+    assert login_on_sent_code(mut flow, sent) == .EnterCode
+    assert flow.stage == .CodeSent && flow.code_type == "sms" && flow.code_length == 5i32
+    // Wrong code stays, expired asks resend.
+    assert login_on_error(mut flow, rpc_classify_error(400i32, "PHONE_CODE_INVALID")) == .EnterCode
+    assert login_on_error(mut flow, rpc_classify_error(400i32, "PHONE_CODE_EXPIRED")) == .ResendCode
+    // 2FA needed, wrong password stays in password stage.
+    assert login_on_error(mut flow, rpc_classify_error(401i32, "SESSION_PASSWORD_NEEDED")) == .EnterPassword
+    assert flow.stage == .PasswordRequired
+    assert login_on_error(mut flow, rpc_classify_error(400i32, "PASSWORD_HASH_INVALID")) == .EnterPassword
+    // Unoccupied -> sign up; flood -> retry later with seconds kept.
+    let flow2 = login_flow_new("+8613800000000", 2i32)
+    assert login_on_error(mut flow2, rpc_classify_error(400i32, "PHONE_NUMBER_UNOCCUPIED")) == .EnterName
+    assert login_on_error(mut flow2, rpc_classify_error(420i32, "FLOOD_WAIT_37")) == .RetryLater
+    assert flow2.last_error.flood_wait_secs == 37u64
+    assert login_classify_error(rpc_classify_error(400i32, "PHONE_NUMBER_INVALID")).kind == .PhoneNumberInvalid
+    assert login_classify_error(rpc_classify_error(400i32, "API_ID_INVALID")).kind == .ApiIdInvalid
+    assert login_classify_error(rpc_classify_error(400i32, "SRP_ID_INVALID")).kind == .SrpIdInvalid
+    // Authorization sign-up-required and success.
+    let need_name = TlAuthAuthorizationEnum.AuthorizationSignUpRequired(TlAuthAuthorizationSignUpRequired {})
+    assert login_on_authorization(mut flow2, need_name) == .EnterName
+}
+
+test "session record cross-check with python converter" {
+    provide { Native } {
+        // Synthetic record from tools/session_convert.py selftest
+        // (dc=4, fake key (i*7+3)%251, created=1700000000).
+        let data = hex_decode("4d425345535330310100000004000000959aa75cbb01000000000000000000000000000000000000db296c38763f259700f1536500000000030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f9050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf400070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef501080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7030a11181f40e9bd16c409714eaa4c0fc52174608f94ec4b999ccdb34dcf2275d2b5c5b78b")
+        let rec = session_record_decode(data)
+        assert rec is .Some(_)
+        let r = rec ?? SessionRecord {}
+        assert r.dc == 4i32 && r.port == 443u32 && r.created_unix == 1700000000u64
+        assert bytes_eq(r.ip, b"\x95\x9a\xa7\x5c")
+        assert r.auth_key.len() == 256u64 && r.auth_key[0] == 3u8 && r.auth_key[1] == 10u8
+        assert r.auth_key_id == session_auth_key_id(r.auth_key)
+        // Re-encode is byte-identical to the Python converter output.
+        assert bytes_eq(session_record_encode(r), data)
+        // Corruption rejected.
+        let bad = concat3(data[0..100], b"\xff", data[101..data.len()])
+        assert session_record_decode(bad) is .None
+        assert dc_default_ipv4(4i32) == "149.154.167.92"
+        assert dc_default_ipv6(4i32) == "2001:67c:4e8:f004::a"
+    }
+}
+
+priv fn fake_message(id: i32, text: str, date: i32) -> TlMessageEnum {
+    TlMessageEnum.Message(TlMessage {
+        id: id,
+        peer_id: TlPeerEnum.PeerUser(TlPeerUser { user_id: 777i64 }),
+        date: date,
+        message: text.clone(),
+    })
+}
+
+priv fn fake_container(pts: i32, id: i32, text: str, seq: i32) -> TlUpdatesEnum {
+    TlUpdatesEnum.Updates(TlUpdates {
+        updates: [TlUpdateEnum.UpdateNewMessage(TlUpdateNewMessage {
+            message: fake_message(id, text, 1700000100i32),
+            pts: pts, pts_count: 1i32,
+        })],
+        users: [], chats: [], date: 1700000100i32, seq: seq,
+    })
+}
+
+test "updates engine fake transport replay" {
+    // Plugin sink placeholder: collects dispatched events in order.
+    let sink: Vec<UpdateEvent> = []
+    let engine = updates_engine_new()
+    let reg = rpc_registry_new()
+    // 1. Uninitialized -> getState request, registered, fake reply.
+    let req = updates_engine_next_request(engine)
+    assert req is .Some(_)
+    let req1 = req ?? UpdatesRequest {}
+    assert req1.name == "updates.getState"
+    let tag1 = rpc_register(mut reg, 1001u64, req1.name, 0u64, 10000u64)
+    assert tag1 != 0u64
+    let state_w = std.bytes.Bytes.new()
+    tl_enc_updates_state_enum(TlUpdatesStateEnum.State(TlUpdatesState {
+        pts: 100i32, qts: 7i32, date: 1700000000i32, seq: 3i32, unread_count: 0i32,
+    }), mut state_w)
+    assert rpc_complete(mut reg, 1001u64) is .Some(_)
+    assert updates_engine_on_state(mut engine, state_w.view_of())
+    assert updates_engine_next_request(engine) is .None
+    // 2. Server push pts=101 applies and dispatches to the sink.
+    let ev1 = updates_engine_on_container(mut engine, fake_container(101i32, 1i32, "hello", 4i32))
+    for i in 0..ev1.len() { sink.push(ev1[i].clone()) }
+    assert sink.len() == 1u64 && sink[0].kind == "new_message" && sink[0].text == "hello"
+    assert sink[0].chat_id == 777i64 && sink[0].message_id == 1i32
+    // 3. Duplicate pts=101 dropped; gap pts=103 buffered, no dispatch.
+    let dup = updates_engine_on_container(mut engine, fake_container(101i32, 1i32, "hello", 5i32))
+    assert dup.len() == 0u64
+    let gap = updates_engine_on_container(mut engine, fake_container(103i32, 3i32, "third", 6i32))
+    assert gap.len() == 0u64 && engine.need_difference
+    // 4. Engine asks getDifference; fake reply fills pts=102..103.
+    let req2 = updates_engine_next_request(engine) ?? UpdatesRequest {}
+    assert req2.name == "updates.getDifference"
+    let _ = rpc_register(mut reg, 1002u64, req2.name, 0u64, 10000u64)
+    let diff_w = std.bytes.Bytes.new()
+    tl_enc_updates_difference_enum(TlUpdatesDifferenceEnum.Difference(TlUpdatesDifference {
+        new_messages: [fake_message(2i32, "second", 1700000101i32), fake_message(3i32, "third", 1700000102i32)],
+        new_encrypted_messages: [], other_updates: [], chats: [], users: [],
+        state: TlUpdatesStateEnum.State(TlUpdatesState {
+            pts: 103i32, qts: 7i32, date: 1700000102i32, seq: 6i32, unread_count: 0i32,
+        }),
+    }), mut diff_w)
+    assert rpc_complete(mut reg, 1002u64) is .Some(_)
+    let folded = updates_engine_on_difference(mut engine, diff_w.view_of())
+    assert folded.0 == .Applied
+    for i in 0..folded.1.len() { sink.push(folded.1[i].clone()) }
+    assert sink.len() == 3u64 && sink[1].text == "second" && sink[2].text == "third"
+    assert !engine.need_difference
+    assert updates_engine_next_request(engine) is .None
+    // 5. Next in-order push applies; channel pts tracked separately.
+    let ev4 = updates_engine_on_container(mut engine, fake_container(104i32, 4i32, "fourth", 7i32))
+    assert ev4.len() == 1u64 && engine.buffer.state.pts == 104i32
+    let chan = TlUpdatesEnum.Updates(TlUpdates {
+        updates: [TlUpdateEnum.UpdateNewChannelMessage(TlUpdateNewChannelMessage {
+            message: TlMessageEnum.Message(TlMessage {
+                id: 9i32,
+                peer_id: TlPeerEnum.PeerChannel(TlPeerChannel { channel_id: 555i64 }),
+                date: 1700000103i32, message: "chan".clone(),
+            }),
+            pts: 50i32, pts_count: 1i32,
+        })],
+        users: [], chats: [], date: 1700000103i32, seq: 8i32,
+    })
+    let ev5 = updates_engine_on_container(mut engine, chan)
+    assert ev5.len() == 1u64 && ev5[0].kind == "new_channel_message"
+    assert engine.buffer.state.pts == 104i32
+    assert engine.channel_pts.len() == 1u64 && engine.channel_pts[0].pts == 50i32
+    // 6. updatesTooLong -> getState reset requested.
+    let _ = updates_engine_on_container(mut engine, TlUpdatesEnum.UpdatesTooLong(TlUpdatesTooLong {}))
+    let req3 = updates_engine_next_request(engine) ?? UpdatesRequest {}
+    assert req3.name == "updates.getState" && engine.too_long_seen == 1u64
+    assert rpc_pending_count(reg) == 0u64
+}

@@ -1,0 +1,710 @@
+namespace musegram.core
+
+// XL logic layer: shift. Rules live in assets/shift/shift_v2.json
+// under "rules" keyed by source chat id; backup tasks live under
+// "backups" in the same file but are a separate queue: pausing a
+// backup never pauses a rule and vice versa, and deleting a rule
+// never touches backup tasks. paused rules are preserved and
+// honored (on_message, chain forwarding, import). Cycle creation
+// (including self-forward and walking into an existing cycle) is
+// rejected at set/import time. Fine filters are ANDed. customExt
+// re-uploads under a new name and falls back to native forwarding
+// on any failure.
+
+pub fn shift_db_path() -> str { "assets/shift/shift_v2.json" }
+
+pub fn shift_load(d: Dispatcher) -> Obj {
+    let db = cfg_obj(d, shift_db_path())
+    if !obj_has(db, "version") { obj_set(mut db, "version", v_str("2.0.0")) }
+    if !obj_has(db, "rules") { obj_set_child(mut db, "rules", obj_empty()) }
+    if !obj_has(db, "stats") { obj_set_child(mut db, "stats", obj_empty()) }
+    if !obj_has(db, "backups") { obj_set_child(mut db, "backups", obj_empty()) }
+    if !obj_has(db, "config") {
+        let config = obj_empty()
+        obj_set(mut config, "autoCleanOldStats", v_bool(true))
+        obj_set(mut config, "statsRetentionDays", v_i64(30i64))
+        obj_set(mut config, "enableChainForwarding", v_bool(true))
+        obj_set(mut config, "useLowdb", v_bool(true))
+        obj_set_child(mut db, "config", config)
+    }
+    db
+}
+
+fn shift_save(mut d: Dispatcher, db: Obj, mut actions: Vec<str>) {
+    cfg_save(mut d, shift_db_path(), db, mut actions)
+}
+
+// Rule keys in stored order.
+pub fn shift_rule_keys(db: Obj) -> Vec<str> {
+    obj_child(db, "rules").order.clone()
+}
+
+pub fn shift_rule(db: Obj, source_key: str) -> Obj {
+    obj_child(obj_child(db, "rules"), source_key)
+}
+
+// Adding/replacing source->target creates a cycle when following
+// existing edges from target reaches source, revisits a node
+// (existing cycle), or source == target. The edge being replaced
+// (same source) is ignored.
+pub fn shift_creates_cycle(db: Obj, source: i64, target: i64) -> bool {
+    if source == target { return true }
+    let rules = obj_child(db, "rules")
+    let cur = target
+    let seen: Vec<i64> = []
+    while true {
+        if cur == source { return true }
+        if contains_i64(seen, cur) { return true }
+        seen.push(cur)
+        let rule = obj_child(rules, "$cur")
+        if obj_len(rule) == 0u64 { return false }
+        let next = obj_get_i64(rule, "target_id", 0i64)
+        if next == 0i64 { return false }
+        if cur == source { return false }
+        cur = next
+    }
+    false
+}
+
+pub fn shift_option_token(tok: str) -> bool {
+    if contains_str(["handle_edited", "silent", "text", "all", "photo",
+        "document", "video", "sticker", "animation", "voice", "audio"], tok) {
+        return true
+    }
+    if tok.starts_with("replyTo:") { return true }
+    let prefixes: Vec<str> = ["link:", "ext:", "noext:", "customext:", "customext+:",
+        "sender:", "from:", "nofrom:", "minmb:", "maxmb:", "origin:"]
+    for i in 0..prefixes.len() {
+        if tok.starts_with(prefixes[i]) { return true }
+    }
+    false
+}
+
+// Parse option tokens into a rule object (options + fine fields).
+pub fn shift_parse_options(toks: Vec<str>, mut rule: Obj) {
+    let options = obj_arr_str(rule, "options")
+    let from_list: Vec<str> = []
+    let nofrom_list: Vec<str> = []
+    for i in 0..toks.len() {
+        let t = toks[i]
+        if contains_str(["handle_edited", "silent", "text", "all", "photo",
+            "document", "video", "sticker", "animation", "voice", "audio"], t)
+            || t.starts_with("replyTo:") {
+            if !contains_str(options, t) { options.push(t.clone()) }
+        } else if t.starts_with("link:") {
+            obj_set(mut rule, "linkMode", v_str(t[5u64..t.len()].clone()))
+        } else if t.starts_with("ext:") {
+            obj_set(mut rule, "onlyExts", v_arr_str(shift_ext_list(t[4u64..t.len()])))
+        } else if t.starts_with("noext:") {
+            obj_set(mut rule, "excludeExts", v_arr_str(shift_ext_list(t[6u64..t.len()])))
+        } else if t.starts_with("customext+:") {
+            obj_set(mut rule, "customExt", v_str(shift_clean_ext(t[11u64..t.len()])))
+            obj_set(mut rule, "customExtMode", v_str("append"))
+        } else if t.starts_with("customext:") {
+            obj_set(mut rule, "customExt", v_str(shift_clean_ext(t[10u64..t.len()])))
+            obj_set(mut rule, "customExtMode", v_str("replace"))
+        } else if t.starts_with("sender:") {
+            obj_set(mut rule, "senderKind", v_str(t[7u64..t.len()].clone()))
+        } else if t.starts_with("from:") {
+            from_list.push(t[5u64..t.len()].clone())
+        } else if t.starts_with("nofrom:") {
+            nofrom_list.push(t[7u64..t.len()].clone())
+        } else if t.starts_with("minmb:") {
+            let n = parse_f64(t[6u64..t.len()])
+            if n is .Some(v) { obj_set(mut rule, "minSizeMB", jparse("$v")) }
+        } else if t.starts_with("maxmb:") {
+            let n = parse_f64(t[6u64..t.len()])
+            if n is .Some(v) { obj_set(mut rule, "maxSizeMB", jparse("$v")) }
+        } else if t.starts_with("origin:") {
+            obj_set(mut rule, "originMode", v_str(t[7u64..t.len()].clone()))
+        }
+    }
+    if !from_list.is_empty() {
+        obj_set(mut rule, "senderMode", v_str("include"))
+        obj_set(mut rule, "senderList", v_arr_str(from_list))
+    } else if !nofrom_list.is_empty() {
+        obj_set(mut rule, "senderMode", v_str("exclude"))
+        obj_set(mut rule, "senderList", v_arr_str(nofrom_list))
+    }
+    // No media-type option means "all".
+    let has_type = false
+    let types: Vec<str> = ["text", "all", "photo", "document", "video", "sticker",
+        "animation", "voice", "audio"]
+    for i in 0..options.len() {
+        if contains_str(types, options[i]) { has_type = true }
+    }
+    if !has_type { options.push("all") }
+    obj_set(mut rule, "options", v_arr_str(options))
+}
+
+fn shift_ext_list(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = s.split(",")
+    for i in 0..parts.len() {
+        let p = lower_ascii(parts[i].trim())
+        if !p.is_empty() { out.push(p) }
+    }
+    out
+}
+
+fn shift_clean_ext(s: str) -> str {
+    let t = lower_ascii(s.trim())
+    if t.starts_with(".") { return t[1u64..t.len()].clone() }
+    t
+}
+
+// customExt naming: append keeps the full original name + ".ext",
+// replace swaps the extension. Failure at download/upload falls
+// back to native forwarding (effectful layer); this is the name
+// the re-upload must use.
+pub fn shift_custom_ext_name(original: str, ext: str, append: bool) -> str {
+    if append { return "$original.$ext" }
+    let dot = -1i64
+    for i in 0..original.len() {
+        if original.byte(i) == 46u8 { dot = i.to_i64() }
+    }
+    if dot <= 0i64 { return "$original.$ext" }
+    "${original[0..dot.to_u64()]}.$ext"
+}
+
+pub struct ShiftIncoming {
+    text: str = ""
+    media_kind: str = "text"
+    file_name: str = ""
+    size_mb: f64 = 0.0
+    sender_kind: str = "human"
+    sender_id: i64 = 0i64
+    sender_username: str = ""
+    forwarded: bool = false
+    edited: bool = false
+    has_link: bool = false
+    noforwards: bool = false
+}
+
+// Full AND decision for one incoming message against one rule.
+// Returns "forward" / "skip:<reason>" / "delete_rule:noforwards".
+pub fn shift_decide(rule: Obj, inc: ShiftIncoming) -> str {
+    if obj_get_bool(rule, "paused", false) { return "skip:paused" }
+    if inc.noforwards { return "delete_rule:noforwards" }
+    if !shift_text_pass(rule, inc.text) { return "skip:text_filter" }
+    if !shift_fine_pass(rule, inc) { return "skip:fine_filter" }
+    if inc.edited && !contains_str(obj_arr_str(rule, "options"), "handle_edited") {
+        return "skip:edited"
+    }
+    if !shift_type_pass(rule, inc.media_kind) { return "skip:type" }
+    "forward"
+}
+
+pub fn shift_text_pass(rule: Obj, text: str) -> bool {
+    let lower = lower_ascii(text)
+    let filters = obj_arr_str(rule, "filters")
+    for i in 0..filters.len() {
+        if !filters[i].is_empty() && lower.contains(lower_ascii(filters[i])) {
+            return false
+        }
+    }
+    if obj_get_bool(rule, "whitelistMode", false) {
+        let pats = obj_arr_str(rule, "whitelistPatterns")
+        if pats.is_empty() || text.is_empty() { return false }
+        // Regex patterns are compiled by the effectful layer; the
+        // logic layer treats a pattern as a case-insensitive
+        // substring, and an uncompilable pattern never matches.
+        let hit = false
+        for i in 0..pats.len() {
+            if !pats[i].is_empty() && lower.contains(lower_ascii(pats[i])) {
+                hit = true
+            }
+        }
+        if !hit { return false }
+    }
+    true
+}
+
+pub fn shift_fine_pass(rule: Obj, inc: ShiftIncoming) -> bool {
+    let link_mode = obj_get_str(rule, "linkMode", "any")
+    if link_mode != "any" {
+        let has_link = inc.has_link || inc.text.contains("http://")
+            || inc.text.contains("https://") || inc.text.contains("t.me/")
+        if (link_mode == "only") != has_link { return false }
+    }
+    let origin = obj_get_str(rule, "originMode", "any")
+    if origin != "any" {
+        if (origin == "forwarded") != inc.forwarded { return false }
+    }
+    let only_exts = obj_arr_str(rule, "onlyExts")
+    let exclude_exts = obj_arr_str(rule, "excludeExts")
+    let has_min = obj_has(rule, "minSizeMB")
+    let has_max = obj_has(rule, "maxSizeMB")
+    if !only_exts.is_empty() || !exclude_exts.is_empty() || has_min || has_max {
+        if inc.file_name.is_empty() {
+            // Non-file: only passes when nothing requires a file.
+            return only_exts.is_empty() && !has_min && !has_max
+        }
+        let ext = shift_file_ext(inc.file_name)
+        if !only_exts.is_empty() && !contains_str(only_exts, ext) { return false }
+        if contains_str(exclude_exts, ext) { return false }
+        if has_min && inc.size_mb < jf64(obj_to_value(rule), "minSizeMB") { return false }
+        if has_max && inc.size_mb > jf64(obj_to_value(rule), "maxSizeMB") { return false }
+    }
+    let kind = obj_get_str(rule, "senderKind", "any")
+    if kind != "any" && kind != inc.sender_kind { return false }
+    let mode = obj_get_str(rule, "senderMode", "any")
+    if mode != "any" {
+        let list = obj_arr_str(rule, "senderList")
+        let hit = false
+        for i in 0..list.len() {
+            let entry = list[i]
+            let bare = if entry.starts_with("@") { entry[1u64..entry.len()].clone() } else { entry.clone() }
+            if entry == "${inc.sender_id}" || lower_ascii(bare) == lower_ascii(inc.sender_username) {
+                hit = true
+            }
+        }
+        if (mode == "include") != hit { return false }
+    }
+    true
+}
+
+fn shift_file_ext(name: str) -> str {
+    let dot = -1i64
+    for i in 0..name.len() {
+        if name.byte(i) == 46u8 { dot = i.to_i64() }
+    }
+    if dot < 0i64 { return "" }
+    lower_ascii(name[dot.to_u64() + 1u64..name.len()].clone())
+}
+
+pub fn shift_type_pass(rule: Obj, media_kind: str) -> bool {
+    let options = obj_arr_str(rule, "options")
+    if contains_str(options, "all") { return true }
+    contains_str(options, media_kind)
+}
+
+// Chain plan: follow rules from a source, honoring paused and the
+// depth cap of 5. Returns the target ids in forwarding order.
+pub fn shift_chain_plan(db: Obj, source: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let config = obj_child(db, "config")
+    if !obj_get_bool(config, "enableChainForwarding", true) {
+        let rule = shift_rule(db, "$source")
+        if obj_len(rule) > 0u64 && !obj_get_bool(rule, "paused", false) {
+            out.push(obj_get_i64(rule, "target_id", 0i64))
+        }
+        return out
+    }
+    let cur = source
+    let depth: u64 = 0u64
+    while depth <= 5u64 {
+        let rule = shift_rule(db, "$cur")
+        if obj_len(rule) == 0u64 { break }
+        if obj_get_bool(rule, "paused", false) { break }
+        let target = obj_get_i64(rule, "target_id", 0i64)
+        if target == 0i64 { break }
+        out.push(target)
+        cur = target
+        depth = depth + 1u64
+    }
+    out
+}
+
+// --- base64 (export/import) ---
+
+pub fn b64_encode_text(text: str) -> str {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let bytes = std.bytes.of_str(text)
+    let out = ""
+    let i: u64 = 0u64
+    while i < bytes.len() {
+        let b0 = bytes[i].to_u64()
+        let b1 = if i + 1u64 < bytes.len() { bytes[i + 1u64].to_u64() } else { 0u64 }
+        let b2 = if i + 2u64 < bytes.len() { bytes[i + 2u64].to_u64() } else { 0u64 }
+        let n = b0 * 65536u64 + b1 * 256u64 + b2
+        out.push(alphabet[(n / 262144u64) % 64u64..(n / 262144u64) % 64u64 + 1u64])
+        out.push(alphabet[(n / 4096u64) % 64u64..(n / 4096u64) % 64u64 + 1u64])
+        if i + 1u64 < bytes.len() {
+            out.push(alphabet[(n / 64u64) % 64u64..(n / 64u64) % 64u64 + 1u64])
+        } else {
+            out.push("=")
+        }
+        if i + 2u64 < bytes.len() {
+            out.push(alphabet[n % 64u64..n % 64u64 + 1u64])
+        } else {
+            out.push("=")
+        }
+        i = i + 3u64
+    }
+    out
+}
+
+// --- command handler ---
+
+fn shift_indices(text: str, total: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let normalized = ""
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == 44u8 { normalized.push(" ") }
+        else { normalized.push(text[i..i + 1u64]) }
+    }
+    let parts = normalized.split(" ")
+    for i in 0..parts.len() {
+        let n = parse_u64(parts[i].trim())
+        if n is .Some(v) {
+            if v >= 1u64 && v <= total { out.push(v - 1u64) }
+        }
+    }
+    out
+}
+
+fn shift_resolve_id(d: Dispatcher, token: str) -> i64 {
+    let n = parse_i64(token)
+    if n is .Some(v) { return v }
+    let name = if token.starts_with("@") { token[1u64..token.len()].clone() } else { token.clone() }
+    for i in 0..d.env.members.len() {
+        if d.env.members[i].username == name { return d.env.members[i].id }
+    }
+    for i in 0..d.env.admined.len() {
+        if d.env.admined[i].username == name { return d.env.admined[i].id }
+    }
+    if name == "me" { return d.cfg.me_id }
+    0i64
+}
+
+fn h_shift(mut d: Dispatcher, command: str, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let actions: Vec<str> = []
+    let sends: Vec<SendOp> = []
+    if command == "shiftbackup" {
+        return h_shift_backup(mut d, parsed, msg, decision, move hooks)
+    }
+    let sub = sub_of(parsed)
+    let db = shift_load(d)
+    if sub.is_empty() || sub == "help" || sub == "h" {
+        return l1_out(decision, help_of(d, "shift"), move hooks)
+    }
+    if sub == "backup" {
+        let rest = Parsed { command: "shiftbackup", args: args_from(parsed, 1u64), arg_text: join_from(parsed, 1u64) }
+        return h_shift_backup(mut d, rest, msg, decision, move hooks)
+    }
+    if sub == "set" || sub == "s" {
+        let toks = args_from(parsed, 1u64)
+        if toks.is_empty() {
+            return l1_out(decision, "❌ 用法：<code>.shift set [源] &lt;目标&gt; [选项]</code>\n\n${help_of(d, "shift")}", move hooks)
+        }
+        let single = toks.len() == 1u64 || shift_all_options(toks, 1u64)
+        let source_token = if single { "" } else { toks[0].clone() }
+        let target_token = if single { toks[0].clone() } else { toks[1].clone() }
+        let opt_toks = args_from(parsed, if single { 2u64 } else { 3u64 })
+        for i in 0..opt_toks.len() {
+            if !shift_option_token(opt_toks[i]) {
+                return l1_out(decision, "❌ 未知选项：${esc_html(opt_toks[i])}", move hooks)
+            }
+        }
+        let target_part = target_token.clone()
+        let topic = -1i64
+        let pipe = find_sub(target_token, "|")
+        if pipe >= 0i64 {
+            target_part = target_token[0..pipe.to_u64()].clone()
+            topic = parse_i64(target_token[pipe.to_u64() + 1u64..target_token.len()]) ?? -1i64
+        }
+        let source = if single { msg.chat_id } else { shift_resolve_id(d, source_token) }
+        if source == 0i64 {
+            return l1_out(decision, "❌ 源解析失败: ${esc_html(source_token)}", move hooks)
+        }
+        let target = shift_resolve_id(d, target_part)
+        if target == 0i64 {
+            return l1_out(decision, "❌ 目标解析失败: ${esc_html(target_part)}", move hooks)
+        }
+        if shift_creates_cycle(db, source, target) {
+            return l1_out(decision, "❌ 该转发会形成循环（或源与目标相同），已拒绝", move hooks)
+        }
+        let rule = obj_empty()
+        obj_set(mut rule, "target_id", v_i64(target))
+        obj_set(mut rule, "target_type", v_str(
+            if target > 0i64 { "user" } else if target < -1000000000000i64 { "channel" } else { "chat" }))
+        obj_set(mut rule, "paused", v_bool(false))
+        obj_set(mut rule, "filters", v_arr_str([]))
+        obj_set(mut rule, "source_display", v_str(if single { d.env.chat_title.clone() } else { source_token.clone() }))
+        obj_set(mut rule, "target_display", v_str(target_part.clone()))
+        shift_parse_options(opt_toks, mut rule)
+        if topic >= 0i64 {
+            let options = obj_arr_str(rule, "options")
+            let kept: Vec<str> = []
+            for i in 0..options.len() {
+                if !options[i].starts_with("replyTo:") { kept.push(options[i].clone()) }
+            }
+            kept.push("replyTo:$topic")
+            obj_set(mut rule, "options", v_arr_str(kept))
+        }
+        let rules = obj_child(db, "rules")
+        obj_set_child(mut rules, "$source", rule)
+        obj_set_child(mut db, "rules", rules)
+        shift_save(mut d, db, mut actions)
+        let topic_text = if topic >= 0i64 { "\n话题：$topic" } else { "" }
+        return l1_full(decision, "✅ 转发规则已设置\n源：<code>$source</code>\n目标：<code>$target</code>$topic_text", sends, actions, "", move hooks)
+    }
+    if sub == "list" || sub == "ls" {
+        let keys = shift_rule_keys(db)
+        if keys.is_empty() {
+            return l1_out(decision, "📭 暂无转发规则", move hooks)
+        }
+        let lines: Vec<str> = ["🔀 <b>转发规则（${keys.len()}）</b>"]
+        for i in 0..keys.len() {
+            let rule = shift_rule(db, keys[i])
+            let paused = obj_get_bool(rule, "paused", false)
+            let opts = obj_arr_str(rule, "options")
+            let filters = obj_arr_str(rule, "filters").len()
+            let wl = obj_get_bool(rule, "whitelistMode", false)
+            lines.push("${i + 1u64}. ${if paused { "⏸️ 已暂停" } else { "▶️ 运行中" }} ${esc_html(obj_get_str(rule, "source_display", ""))}（<code>${keys[i]}</code>）→ ${esc_html(obj_get_str(rule, "target_display", ""))}（<code>${obj_get_i64(rule, "target_id", 0i64)}</code>）\n　选项：${esc_html(std.text.join(opts, " "))} · 过滤词 $filters 个${if wl { " · 白名单模式" } else { "" }}")
+        }
+        return l1_out(decision, std.text.join(lines, "\n"), move hooks)
+    }
+    if sub == "del" || sub == "delete" || sub == "d" || sub == "pause" || sub == "resume" {
+        let keys = shift_rule_keys(db)
+        let idxs = shift_indices(join_from(parsed, 1u64), keys.len())
+        if idxs.is_empty() {
+            return l1_out(decision, "❌ 请提供有效序号（见 .shift list）", move hooks)
+        }
+        let rules = obj_child(db, "rules")
+        for i in 0..idxs.len() {
+            let key = keys[idxs[i]]
+            if sub == "pause" || sub == "resume" {
+                let rule = obj_child(rules, key)
+                obj_set(mut rule, "paused", v_bool(sub == "pause"))
+                obj_set_child(mut rules, key, rule)
+            } else {
+                let _ = obj_remove(mut rules, key)
+            }
+        }
+        obj_set_child(mut db, "rules", rules)
+        shift_save(mut d, db, mut actions)
+        let label = if sub == "pause" { "暂停" } else if sub == "resume" { "恢复" } else { "删除" }
+        return l1_full(decision, "✅ 已$label ${idxs.len()} 条规则", sends, actions, "", move hooks)
+    }
+    if sub == "stats" {
+        let keys = shift_rule_keys(db)
+        let stats = obj_child(db, "stats")
+        let lines: Vec<str> = ["📊 <b>转发统计</b>"]
+        for i in 0..keys.len() {
+            let rule = shift_rule(db, keys[i])
+            let total: i64 = 0i64
+            for day_i in 0..stats.order.len() {
+                let per = obj_child(stats, stats.order[day_i])
+                let entry = obj_child(per, keys[i])
+                total = total + obj_get_i64(entry, "total", 0i64)
+            }
+            lines.push("${esc_html(obj_get_str(rule, "source_display", ""))}（<code>${keys[i]}</code>）→ <code>${obj_get_i64(rule, "target_id", 0i64)}</code>：累计 $total 条")
+        }
+        if keys.is_empty() { lines.push("暂无规则") }
+        return l1_out(decision, std.text.join(lines, "\n"), move hooks)
+    }
+    if sub == "filter" || sub == "f" || sub == "whitelist" || sub == "wl" {
+        let is_wl = sub == "whitelist" || sub == "wl"
+        if parsed.args.len() < 3u64 {
+            return l1_out(decision, "❌ 用法：<code>.shift filter &lt;序号&gt; add|del|list [关键词]</code>", move hooks)
+        }
+        let keys = shift_rule_keys(db)
+        let idxs = shift_indices(arg_at(parsed, 1u64), keys.len())
+        if idxs.is_empty() {
+            return l1_out(decision, "❌ 序号无效", move hooks)
+        }
+        let key = keys[idxs[0]]
+        let action = lower_ascii(arg_at(parsed, 2u64))
+        let words = args_from(parsed, 3u64)
+        let field = if is_wl { "whitelistPatterns" } else { "filters" }
+        let rules = obj_child(db, "rules")
+        let rule = obj_child(rules, key)
+        let list = obj_arr_str(rule, field)
+        if action == "list" {
+            return l1_out(decision, "${if is_wl { "白名单正则" } else { "过滤关键词" }}（规则 ${idxs[0] + 1u64}，${list.len()} 个）：\n${if list.is_empty() { "（空）".clone() } else { esc_html(std.text.join(list, "\n")) }}", move hooks)
+        }
+        if action == "add" {
+            for i in 0..words.len() {
+                if !contains_str(list, words[i]) { list.push(words[i].clone()) }
+            }
+        } else if action == "del" || action == "delete" || action == "rm" {
+            let kept: Vec<str> = []
+            for i in 0..list.len() {
+                if !contains_str(words, list[i]) { kept.push(list[i].clone()) }
+            }
+            list = kept
+        } else if action == "enable" && is_wl {
+            obj_set(mut rule, "whitelistMode", v_bool(true))
+        } else if action == "disable" && is_wl {
+            obj_set(mut rule, "whitelistMode", v_bool(false))
+        } else {
+            return l1_out(decision, "❌ 未知操作（add|del|list，whitelist 另有 enable|disable）", move hooks)
+        }
+        obj_set(mut rule, field, v_arr_str(list))
+        obj_set_child(mut rules, key, rule)
+        obj_set_child(mut db, "rules", rules)
+        shift_save(mut d, db, mut actions)
+        return l1_full(decision, "✅ 规则 ${idxs[0] + 1u64} 的${if is_wl { "白名单" } else { "过滤词" }}已更新（${list.len()} 个）", sends, actions, "", move hooks)
+    }
+    if sub == "export" {
+        let rules = obj_child(db, "rules")
+        let encoded = b64_encode_text(obj_encode(rules))
+        return l1_out(decision, "📤 <b>转发规则导出</b>（${rules.order.len()} 条）\n\n<code>$encoded</code>", move hooks)
+    }
+    if sub == "import" {
+        let data = join_from(parsed, 1u64)
+        if data.is_empty() {
+            return l1_out(decision, "❌ 用法：<code>.shift import</code> 换行后贴 Base64 数据", move hooks)
+        }
+        if data.len() > 1048576u64 {
+            return l1_out(decision, "❌ 数据过大（上限 1MB）", move hooks)
+        }
+        let decoded = b64_decode_text(data) ?? data.clone()
+        let parsed_rules = obj_parse(decoded)
+        if parsed_rules is .None {
+            return l1_out(decision, "❌ 数据解析失败（需 Base64 或 JSON）", move hooks)
+        }
+        let imported = parsed_rules ?? obj_empty()
+        if imported.order.len() > 500u64 {
+            return l1_out(decision, "❌ 规则超过 500 条上限", move hooks)
+        }
+        // Normalize + whole-graph cycle check: any cycle rejects the
+        // whole batch and leaves existing rules untouched. paused
+        // state from the import is preserved.
+        let candidate = obj_empty()
+        obj_set_child(mut candidate, "rules", obj_empty())
+        let cand_rules = obj_child(candidate, "rules")
+        let count: u64 = 0u64
+        for i in 0..imported.order.len() {
+            let key = imported.order[i]
+            let rule = obj_child(imported, key)
+            let target = obj_get_i64(rule, "target_id", 0i64)
+            if target == 0i64 { continue }
+            if !obj_has(rule, "options") { obj_set(mut rule, "options", v_arr_str(["all"])) }
+            if !obj_has(rule, "paused") { obj_set(mut rule, "paused", v_bool(false)) }
+            if !obj_has(rule, "filters") { obj_set(mut rule, "filters", v_arr_str([])) }
+            if !obj_has(rule, "target_type") {
+                obj_set(mut rule, "target_type", v_str(if target > 0i64 { "user" } else { "channel" }))
+            }
+            obj_set_child(mut cand_rules, key, rule)
+            count = count + 1u64
+        }
+        obj_set_child(mut candidate, "rules", cand_rules)
+        for i in 0..cand_rules.order.len() {
+            let src = parse_i64(cand_rules.order[i]) ?? 0i64
+            let target = obj_get_i64(obj_child(cand_rules, cand_rules.order[i]), "target_id", 0i64)
+            if src != 0i64 && shift_creates_cycle(candidate, src, target) {
+                return l1_out(decision, "❌ 导入数据存在转发循环，整批拒绝（现有规则未改动）", move hooks)
+            }
+        }
+        obj_set_child(mut db, "rules", cand_rules)
+        shift_save(mut d, db, mut actions)
+        return l1_full(decision, "✅ 已导入 $count 条转发规则（覆盖模式）", sends, actions, "", move hooks)
+    }
+    if sub == "clean" {
+        let rules = obj_child(db, "rules")
+        let before = rules.order.len()
+        let kept = obj_empty()
+        for i in 0..rules.order.len() {
+            let rule = obj_child(rules, rules.order[i])
+            if obj_get_i64(rule, "target_id", 0i64) != 0i64 {
+                obj_set_child(mut kept, rules.order[i], rule)
+            }
+        }
+        obj_set_child(mut db, "rules", kept)
+        shift_save(mut d, db, mut actions)
+        return l1_full(decision, "🧹 已清理 ${before - kept.order.len()} 条损坏规则", sends, actions, "", move hooks)
+    }
+    if sub == "migrate" {
+        return l1_out(decision, "❌ 迁移失败或无需迁移（已是 lowdb）", move hooks)
+    }
+    l1_out(decision, "❌ 未知子命令：${esc_html(sub)}\n\n${help_of(d, "shift")}", move hooks)
+}
+
+fn shift_all_options(toks: Vec<str>, start: u64) -> bool {
+    for i in start..toks.len() {
+        if !shift_option_token(toks[i]) { return false }
+    }
+    true
+}
+
+// --- shiftbackup: separate queue from rules ---
+
+fn h_shift_backup(mut d: Dispatcher, parsed: Parsed, msg: Message, decision: Decision, move hooks: Vec<str>) -> Outcome {
+    let actions: Vec<str> = []
+    let sends: Vec<SendOp> = []
+    let sub = sub_of(parsed)
+    let db = shift_load(d)
+    let backups = obj_child(db, "backups")
+    if sub.is_empty() || sub == "help" || sub == "h" {
+        return l1_out(decision, help_of(d, "shift"), move hooks)
+    }
+    if sub == "list" || sub == "ls" {
+        if backups.order.is_empty() {
+            return l1_out(decision, "📭 暂无定向备份任务", move hooks)
+        }
+        let lines: Vec<str> = ["💾 <b>定向备份任务（${backups.order.len()}）</b>"]
+        for i in 0..backups.order.len() {
+            let task = obj_child(backups, backups.order[i])
+            lines.push("<code>${backups.order[i]}</code> [${obj_get_str(task, "status", "queued")}] ${obj_get_i64(task, "source_id", 0i64)} → ${obj_get_i64(task, "target_id", 0i64)}（${obj_get_i64(task, "done", 0i64)}/${obj_get_i64(task, "total", 0i64)}）")
+        }
+        return l1_out(decision, std.text.join(lines, "\n"), move hooks)
+    }
+    let controls: Vec<str> = ["status", "pause", "resume", "cancel", "retry", "del"]
+    if contains_str(controls, sub) {
+        let id = arg_at(parsed, 1u64)
+        if id.is_empty() || !obj_has(backups, id) {
+            return l1_out(decision, "❌ 备份任务不存在：${esc_html(id)}", move hooks)
+        }
+        let task = obj_child(backups, id)
+        if sub == "status" {
+            return l1_out(decision, "💾 备份 <code>$id</code>：${obj_get_str(task, "status", "queued")}，${obj_get_i64(task, "done", 0i64)}/${obj_get_i64(task, "total", 0i64)}", move hooks)
+        }
+        if sub == "del" {
+            let _ = obj_remove(mut backups, id)
+            obj_set_child(mut db, "backups", backups)
+            shift_save(mut d, db, mut actions)
+            return l1_full(decision, "✅ 备份任务已删除：<code>$id</code>（转发规则不受影响）", sends, actions, "", move hooks)
+        }
+        let status = if sub == "pause" { "paused" }
+            else if sub == "resume" || sub == "retry" { "queued" }
+            else { "cancelled" }
+        obj_set(mut task, "status", v_str(status))
+        obj_set_child(mut backups, id, task)
+        obj_set_child(mut db, "backups", backups)
+        shift_save(mut d, db, mut actions)
+        sends.push(op("shift_backup", msg.chat_id, id, "status=$status queue=backups"))
+        return l1_full(decision, "✅ 备份任务 <code>$id</code> 已$status（转发规则不受影响）", sends, actions, "", move hooks)
+    }
+    // Create: <source> <target> [types...] [count|all]
+    if parsed.args.len() < 2u64 {
+        return l1_out(decision, "❌ 用法：<code>.shiftbackup &lt;源&gt; &lt;目标&gt; [类型…] [数量|all]</code>", move hooks)
+    }
+    let source = shift_resolve_id(d, arg_at(parsed, 0u64))
+    let target = shift_resolve_id(d, arg_at(parsed, 1u64))
+    if source == 0i64 || target == 0i64 {
+        return l1_out(decision, "❌ 源/目标解析失败", move hooks)
+    }
+    if source == target {
+        return l1_out(decision, "❌ 源与目标相同，已拒绝", move hooks)
+    }
+    let types: Vec<str> = []
+    let total: i64 = 0i64
+    let valid_types: Vec<str> = ["all", "text", "photo", "video", "document", "audio", "voice", "sticker", "animation"]
+    for i in 2u64..parsed.args.len() {
+        let a = lower_ascii(parsed.args[i])
+        if contains_str(valid_types, a) {
+            types.push(a)
+        } else if a != "all" {
+            let n = parse_i64(a)
+            if n is .Some(v) { total = v }
+        }
+    }
+    if types.is_empty() { types.push("all") }
+    let id = "bk${d.env.now_ms}"
+    let task = obj_empty()
+    obj_set(mut task, "source_id", v_i64(source))
+    obj_set(mut task, "target_id", v_i64(target))
+    obj_set(mut task, "types", v_arr_str(types))
+    obj_set(mut task, "total", v_i64(total))
+    obj_set(mut task, "done", v_i64(0i64))
+    obj_set(mut task, "status", v_str("queued"))
+    obj_set_child(mut backups, id, task)
+    obj_set_child(mut db, "backups", backups)
+    shift_save(mut d, db, mut actions)
+    sends.push(op("shift_backup", msg.chat_id, id, "source=$source target=$target queue=backups"))
+    l1_full(decision, "✅ 定向备份已排队：<code>$id</code> $source → $target", sends, actions, "", move hooks)
+}

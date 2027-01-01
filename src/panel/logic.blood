@@ -1,0 +1,305 @@
+namespace panel
+
+// D1+D2 纯逻辑：fallback 守卫、config 脱敏视图、admins 视图、query 解析、
+// 危险命令判定、日志分级/脱敏、auth/app 限流判定、前缀解析、help/plugins
+// JSON 形状。IO（落盘/读日志/读 /proc）在 main.blood。
+
+pub const FALLBACK_MSG: str = "备选隧道期间禁止此敏感操作，请先执行 .panel tunnel fallback off 关闭备选隧道"
+
+// 隧道子系统未转写：以配置 tunnelKind == "fallback" 为准（同现行）。
+pub fn fallback_active(cfg: PanelConfig) -> bool {
+    cfg.has_tunnel_kind && cfg.tunnel_kind == "fallback"
+}
+
+pub fn mask_token(token: str) -> str {
+    if token.is_empty() { return "(未设置)" }
+    // 现行按字符数 <12 返回 ***；此处按字节数（bot token 为 ASCII，等价）
+    if token.len() < 12u64 { return "***" }
+    let id = token.split(":")[0]
+    "${id}:••••••••"
+}
+
+priv fn bool_json(b: bool) -> str { if b { "true" } else { "false" } }
+
+// GET /api/config 形状（full 带 adminCount/updatedAt）；botToken 脱敏，
+// sessionSecret/appTokenSecret 永不出现在视图里。
+pub fn config_view_json(cfg: PanelConfig, full: bool) -> str {
+    let tunnel_kind = if cfg.has_tunnel_kind {
+        "\"${json_escape(cfg.tunnel_kind)}\""
+    } else { "null" }
+    let out = "{\"enabled\":${bool_json(cfg.enabled)}"
+    out.push(",\"botToken\":\"${json_escape(mask_token(cfg.bot_token))}\"")
+    out.push(",\"publicBaseUrl\":\"${json_escape(cfg.public_base_url)}\"")
+    out.push(",\"bindHost\":\"${json_escape(cfg.bind_host)}\"")
+    out.push(",\"bindPort\":${cfg.bind_port}")
+    out.push(",\"displayName\":\"${json_escape(cfg.display_name)}\"")
+    out.push(",\"tunnelMode\":\"${json_escape(cfg.tunnel_mode)}\"")
+    out.push(",\"tunnelUrl\":\"${json_escape(cfg.tunnel_url)}\"")
+    out.push(",\"tunnelRunning\":false")
+    out.push(",\"tunnelCurrentUrl\":\"${json_escape(cfg.tunnel_url)}\"")
+    out.push(",\"tunnelKind\":${tunnel_kind}")
+    out.push(",\"fallbackTunnelEnabled\":${bool_json(cfg.fallback_tunnel_enabled)}")
+    if full {
+        out.push(",\"adminCount\":${cfg.admin_entries.len() + 1u64}")
+        out.push(",\"updatedAt\":${cfg.updated_at}")
+    }
+    out.push("}")
+    out
+}
+
+pub fn admins_json(cfg: PanelConfig) -> str {
+    "{\"admins\":${admins_raw(cfg)}}"
+}
+
+// ---- query string（保留重复键，+ 转空格后百分号解码，同现行） ----
+
+pub struct QueryPair {
+    key: str,
+    value: str,
+}
+
+priv fn replace_plus(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 43u8 { out.push_byte(32u8) } else { out.push_byte(c) }
+    }
+    let r: Option<str> = try out.to_str()
+    r ?? s.clone()
+}
+
+pub fn query_pairs(query: str) -> Vec<QueryPair> {
+    let v: Vec<QueryPair> = Vec.new()
+    if query.is_empty() { return v }
+    for part in query.split("&") {
+        if part.is_empty() { continue }
+        let eq: Option<u64> = try part.find("=")
+        match eq {
+            .Some(at) => v.push(QueryPair {
+                key: url_decode(part[0u64..at].clone()),
+                value: url_decode(replace_plus(part[(at + 1u64)..part.len()].clone())),
+            }),
+            .None => v.push(QueryPair { key: url_decode(part.clone()), value: "" }),
+        }
+    }
+    v
+}
+
+pub fn query_get(pairs: Vec<QueryPair>, key: str) -> Option<str> {
+    for p in pairs { if p.key == key { return .Some(p.value.clone()) } }
+    .None
+}
+
+// ---- 前缀（env MUSEGRAM_PREFIX / root/.env，逗号与空白分隔，同现行） ----
+
+pub fn parse_prefixes(v: str) -> Vec<str> {
+    let t = v.trim()
+    let start: u64 = 0u64
+    let end = t.len()
+    while start < end && (t.byte(start) == 34u8 || t.byte(start) == 39u8) { start = start + 1u64 }
+    while end > start && (t.byte(end - 1u64) == 34u8 || t.byte(end - 1u64) == 39u8) { end = end - 1u64 }
+    let body = t[start..end]
+    let out: Vec<str> = Vec.new()
+    let cur = ""
+    for i in 0..body.len() {
+        let c = body.byte(i)
+        if c == 44u8 || c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 {
+            if !cur.trim().is_empty() { out.push(cur.trim().clone()) }
+            cur = ""
+        } else {
+            cur.push(body[i..(i + 1u64)])
+        }
+    }
+    if !cur.trim().is_empty() { out.push(cur.trim().clone()) }
+    out
+}
+
+// ---- 危险命令（help/all dangerous、help/run 二次确认，同现行名单） ----
+
+pub fn is_dangerous(cmd: str, usage: str) -> bool {
+    for d in ["exec", "restart", "update", "switch", "tpm", "ban", "sb",
+              "kick", "mute", "clean", "clean_member", "sunremove",
+              "autodel", "sudo", "sure", "panel", "prefix", "alias",
+              "sendlog", "bf", "debug", "loglevel", "watchdog"] {
+        if cmd == d { return true }
+    }
+    let u = lower_ascii(usage)
+    for w in ["删除", "卸载", "封禁", "delete", "remove", "ban", "kick",
+              "mute", "clean", "purge"] {
+        if u.contains(w) { return true }
+    }
+    false
+}
+
+pub fn valid_command_name(cmd: str) -> bool {
+    if cmd.is_empty() { return false }
+    for i in 0..cmd.len() {
+        let c = cmd.byte(i)
+        let ok = (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) || c == 95u8
+        if !ok { return false }
+    }
+    true
+}
+
+// ---- auth/app IP 限流：10 分钟内失败 5 次后 429（同现行阈值） ----
+// 状态落盘（main 负责读写），条目为 "ip\tts_ms" 行；纯判定在此。
+
+pub const RATE_WINDOW_MS: i64 = 600000i64
+pub const RATE_MAX_FAILS: u64 = 5u64
+
+pub fn rate_prune(entries: Vec<str>, now_ms: i64) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for e in entries {
+        let parts = e.split("\t")
+        if parts.len() != 2u64 { continue }
+        let ts: Option<i64> = try std.num.parse_i64(parts[1].trim())
+        if ts is .Some(t) && t > now_ms - RATE_WINDOW_MS { out.push(e.clone()) }
+    }
+    out
+}
+
+pub fn rate_fail_count(entries: Vec<str>, ip: str) -> u64 {
+    let n: u64 = 0u64
+    for e in entries {
+        let parts = e.split("\t")
+        if parts.len() == 2u64 && parts[0] == ip { n = n + 1u64 }
+    }
+    n
+}
+
+pub fn rate_clear_ip(entries: Vec<str>, ip: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for e in entries {
+        let parts = e.split("\t")
+        if parts.len() == 2u64 && parts[0] == ip { continue }
+        out.push(e.clone())
+    }
+    out
+}
+
+// X-Forwarded-For 首项（隧道后取真实 IP，同现行）；无头时用固定键
+// （pkg/http Request 无 peer IP 面，见 README 偏差说明）。
+pub fn client_ip_key(xff: Option<str>) -> str {
+    let v = (xff ?? "").trim()
+    if v.is_empty() { return "direct" }
+    let first = v.split(",")[0].trim()
+    if first.is_empty() { return "direct" }
+    first.clone()
+}
+
+// ---- 日志分级与脱敏 ----
+
+pub fn log_level_of(line: str) -> str {
+    let u = upper_ascii(line)
+    if u.contains("ERROR") || u.contains("ERR]") { return "ERROR" }
+    if u.contains("WARN") { return "WARN" }
+    if u.contains("DEBUG") { return "DEBUG" }
+    "INFO"
+}
+
+pub fn upper_ascii(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 97u8 && c <= 122u8 { out.push_byte(c - 32u8) } else { out.push_byte(c) }
+    }
+    let r: Option<str> = try out.to_str()
+    r ?? s.clone()
+}
+
+priv fn is_token_char(c: u8) -> bool {
+    (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8)
+        || (c >= 48u8 && c <= 57u8) || c == 95u8 || c == 45u8
+}
+
+// 日志脱敏：配置 secret 精确替换 + mg1 配对串 + Bearer + bot token 形状
+// （数字:长串）。字节级处理，UTF-8 原样保留。
+pub fn redact_log_line(line: str, secrets: Vec<str>) -> str {
+    let out = line.clone()
+    for secret in secrets {
+        if secret.len() >= 8u64 { out = replace_all_bytes(out, secret, "***") }
+    }
+    out = redact_prefixed(out, "mg1.", "mg1.***")
+    out = redact_prefixed(out, "Bearer ", "Bearer ***")
+    out = redact_prefixed(out, "bearer ", "bearer ***")
+    redact_bot_tokens(out)
+}
+
+priv fn bytes_match_at(s: str, at: u64, needle: str) -> bool {
+    if at + needle.len() > s.len() { return false }
+    for n in 0..needle.len() {
+        if s.byte(at + n) != needle.byte(n) { return false }
+    }
+    true
+}
+
+priv fn replace_all_bytes(s: str, needle: str, repl: str) -> str {
+    let buf = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < s.len() {
+        if bytes_match_at(s, i, needle) {
+            buf.push_str(repl)
+            i = i + needle.len()
+        } else {
+            buf.push_byte(s.byte(i))
+            i = i + 1u64
+        }
+    }
+    let r: Option<str> = try buf.to_str()
+    r ?? s.clone()
+}
+
+priv fn redact_prefixed(s: str, prefix: str, repl: str) -> str {
+    let buf = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < s.len() {
+        if bytes_match_at(s, i, prefix) {
+            buf.push_str(repl)
+            i = i + prefix.len()
+            while i < s.len() && (is_token_char(s.byte(i)) || s.byte(i) == 46u8) {
+                i = i + 1u64
+            }
+        } else {
+            buf.push_byte(s.byte(i))
+            i = i + 1u64
+        }
+    }
+    let r: Option<str> = try buf.to_str()
+    r ?? s.clone()
+}
+
+priv fn redact_bot_tokens(s: str) -> str {
+    let buf = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < s.len() {
+        let c = s.byte(i)
+        if c >= 48u8 && c <= 57u8 {
+            // 数字串 + ':' + >=20 token 字符 => bot token 形状
+            let j = i
+            while j < s.len() && s.byte(j) >= 48u8 && s.byte(j) <= 57u8 { j = j + 1u64 }
+            if j < s.len() && s.byte(j) == 58u8 {
+                let k = j + 1u64
+                while k < s.len() && is_token_char(s.byte(k)) { k = k + 1u64 }
+                if k - (j + 1u64) >= 20u64 {
+                    for n in i..j { buf.push_byte(s.byte(n)) }
+                    buf.push_str(":***")
+                    i = k
+                    continue
+                }
+            }
+        }
+        buf.push_byte(c)
+        i = i + 1u64
+    }
+    let r: Option<str> = try buf.to_str()
+    r ?? s.clone()
+}
+
+// Unicode 字符数（非续接字节计数），help/run args 上限口径同现行。
+pub fn char_count(s: str) -> u64 {
+    let n: u64 = 0u64
+    for i in 0..s.len() {
+        if s.byte(i) & 192u8 != 128u8 { n = n + 1u64 }
+    }
+    n
+}

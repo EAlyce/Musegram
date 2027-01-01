@@ -1,0 +1,815 @@
+namespace mtproto
+
+// Media upload/download + CDN + download-to-file interface
+// (stage 2 media batch). Pure logic + builders/parsers over the
+// generated TL codecs; the caller owns the session/transport and
+// feeds rpc_result bodies in. Protocol rules per
+// core.telegram.org/api/files and core.telegram.org/cdn:
+//
+// Upload: split into equal parts (last may be short); part_size
+// % 1024 == 0 and 524288 % part_size == 0, 512KB recommended;
+// files > 10MB use upload.saveBigFilePart (file_total_parts set,
+// inputFileBig, no MD5), smaller use upload.saveFilePart
+// (inputFile with hex MD5 of the whole file). file_id is a random
+// client-chosen long, file_part is 0-based. Part count is capped
+// by config upload_max_fileparts_default/premium (4000/8000 at
+// 512KB = 2GB/4GB); the planner takes the cap as a parameter.
+//
+// Download: upload.getFile offset/limit must be divisible by 4096,
+// 1048576 must be divisible by limit, and [offset, offset+limit)
+// must stay inside one 1MB fragment (the precise flag lifts the
+// alignment rules). A short reply (< limit) or an empty reply
+// marks EOF for unknown-size files. With cdn_supported the reply
+// may be upload.fileCdnRedirect: connect to the CDN DC (cdn
+// dcOption, auth key with CDN RSA keys from help.getCdnConfig, no
+// login), upload.getCdnFile per offset, AES-256-CTR decrypt with
+// encryption_iv last 4 bytes replaced by offset/16 big-endian,
+// verify SHA-256 FileHash ranges before saving; missing hashes
+// come from upload.getCdnFileHashes, cdnFileReuploadNeeded is
+// answered with upload.reuploadCdnFile on the master DC, and
+// FILE_TOKEN_INVALID falls back to upload.getFile on the master.
+//
+// Download-to-file (collectbot/shift interface): DownloadJob is
+// the request record the plugin batch fills in (tag dispatch, no
+// captured closures); the driver loop is
+//   decide resume -> sink_prepare (truncate .part) -> repeat
+//   { build getFile/getCdnFile, send on the file DC, feed reply
+//     to download_on_file / cdn_on_result, sink_append chunk,
+//     emit DownloadProgress } -> sink_finish (fsync + rename).
+// Resume判定 is media_resume_decide below; progress is a plain
+// record the caller routes by tag.
+
+// ---- constants ----
+
+pub fn media_part_size() -> u64 { 524288u64 }
+pub fn media_small_max() -> u64 { 10485760u64 }
+pub fn media_download_align() -> u64 { 4096u64 }
+pub fn media_download_limit_max() -> u64 { 1048576u64 }
+
+// config upload_max_fileparts_default / _premium (512KB parts).
+pub fn media_max_parts(premium: bool) -> u64 {
+    if premium { return 8000u64 }
+    4000u64
+}
+
+pub fn media_new_file_id() -> i64 needs { Native } {
+    let id: i64 = 0i64
+    while id == 0i64 {
+        id = rand_u64().to_i64()
+    }
+    id
+}
+
+// ---- MD5 / SHA-256 helpers ----
+
+pub fn media_md5_hex(data: [u8]) -> str needs { Native } {
+    let out: Vec<u8> = Vec.filled(16u64, 0u8)
+    if Native.md5(data, data.len(), mut out) != 0i32 { return "" }
+    hex_encode(out)
+}
+
+// Incremental MD5 for streaming a small file while uploading parts
+// out of order: feed file bytes sequentially, finish to hex.
+pub struct Md5Stream {
+    state: Vec<u8> = []
+    total: u64 = 0u64
+    ok: bool = false
+}
+
+pub fn md5_stream_new() -> Md5Stream needs { Native } {
+    let st: Vec<u8> = Vec.filled(128u64, 0u8)
+    let rc = Native.md5_init(mut st, 128u64)
+    Md5Stream { state: st, total: 0u64, ok: rc == 0i32 }
+}
+
+pub fn md5_stream_update(mut s: Md5Stream, data: [u8]) needs { Native } {
+    if !s.ok { return }
+    if Native.md5_update(mut s.state, 128u64, data, data.len()) != 0i32 {
+        s.ok = false
+        return
+    }
+    s.total = s.total + data.len()
+}
+
+pub fn md5_stream_finish_hex(mut s: Md5Stream) -> str needs { Native } {
+    if !s.ok { return "" }
+    let out: Vec<u8> = Vec.filled(16u64, 0u8)
+    if Native.md5_final(mut s.state, 128u64, mut out) != 0i32 { return "" }
+    s.ok = false
+    hex_encode(out)
+}
+
+// Incremental SHA-256 (CDN FileHash range arriving in pieces).
+pub struct Sha256Stream {
+    state: Vec<u8> = []
+    total: u64 = 0u64
+    ok: bool = false
+}
+
+pub fn sha256_stream_new() -> Sha256Stream needs { Native } {
+    let st: Vec<u8> = Vec.filled(128u64, 0u8)
+    let rc = Native.sha256_init(mut st, 128u64)
+    Sha256Stream { state: st, total: 0u64, ok: rc == 0i32 }
+}
+
+pub fn sha256_stream_update(mut s: Sha256Stream, data: [u8]) needs { Native } {
+    if !s.ok { return }
+    if Native.sha256_update(mut s.state, 128u64, data, data.len()) != 0i32 {
+        s.ok = false
+        return
+    }
+    s.total = s.total + data.len()
+}
+
+pub fn sha256_stream_finish(mut s: Sha256Stream) -> Vec<u8> needs { Native } {
+    if !s.ok { return [] }
+    let out: Vec<u8> = Vec.filled(32u64, 0u8)
+    if Native.sha256_final(mut s.state, 128u64, mut out) != 0i32 { return [] }
+    s.ok = false
+    out
+}
+
+// AES-256-CTR (shim, OpenSSL AES_ctr128_encrypt; counter is the
+// full 128-bit big-endian block). byte_offset continues a stream
+// without keeping cipher state: only the position is state.
+pub fn aes_ctr_crypt_at(key: [u8], iv: [u8], byte_offset: u64, data: [u8]) -> Vec<u8> needs { Native } {
+    if key.len() != 32u64 || iv.len() != 16u64 { return [] }
+    let out: Vec<u8> = Vec.filled(data.len(), 0u8)
+    if data.len() == 0u64 { return out }
+    if Native.aes_ctr_crypt_at(data, mut out, data.len(), key, iv, byte_offset) != 0i32 {
+        return []
+    }
+    out
+}
+
+// ---- upload planner / state ----
+
+pub struct UploadPlan {
+    file_id: i64 = 0i64
+    name: str = ""
+    total_size: u64 = 0u64
+    part_size: u64 = 524288u64
+    parts: u64 = 0u64
+    big: bool = false
+    valid: bool = false
+    reason: str = ""
+}
+
+pub fn media_upload_plan_sized(total_size: u64, name: str, file_id: i64, part_size: u64, max_parts: u64) -> UploadPlan {
+    let plan = UploadPlan {
+        file_id: file_id, name: name.clone(), total_size: total_size,
+        part_size: part_size, big: total_size > media_small_max(),
+    }
+    if part_size == 0u64 || part_size % 1024u64 != 0u64 || 524288u64 % part_size != 0u64 {
+        plan.reason = "part_size_invalid"
+        return plan
+    }
+    if file_id == 0i64 {
+        plan.reason = "file_id_zero"
+        return plan
+    }
+    plan.parts = (total_size + part_size - 1u64) / part_size
+    if plan.parts == 0u64 { plan.parts = 1u64 }
+    if plan.parts > max_parts {
+        plan.reason = "too_many_parts"
+        return plan
+    }
+    plan.valid = true
+    plan
+}
+
+pub fn media_upload_plan(total_size: u64, name: str, file_id: i64, premium: bool) -> UploadPlan {
+    media_upload_plan_sized(total_size, name, file_id, media_part_size(), media_max_parts(premium))
+}
+
+// (offset, length) of a 0-based part; length 0 when out of range.
+pub fn media_upload_part_range(plan: UploadPlan, part: u64) -> (u64, u64) {
+    if part >= plan.parts { return (0u64, 0u64) }
+    let offset = part * plan.part_size
+    if offset >= plan.total_size { return (offset, 0u64) }
+    let rest = plan.total_size - offset
+    if rest < plan.part_size { return (offset, rest) }
+    (offset, plan.part_size)
+}
+
+pub struct UploadState {
+    plan: UploadPlan = UploadPlan {}
+    // 0 = pending, 1 = in flight, 2 = acked (Bool true from server)
+    part_state: Vec<u8> = []
+    acked_parts: u64 = 0u64
+    acked_bytes: u64 = 0u64
+    failed_attempts: u64 = 0u64
+    md5_hex: str = ""
+}
+
+pub fn upload_state_new(plan: UploadPlan) -> UploadState {
+    UploadState {
+        plan: plan.clone(),
+        part_state: Vec.filled(plan.parts, 0u8),
+    }
+}
+
+// Claim the lowest pending part for a worker; .None when every part
+// is in flight or acked. Parallel workers each claim one.
+pub fn upload_claim_part(mut st: UploadState) -> Option<u64> {
+    for i in 0..st.part_state.len() {
+        if st.part_state[i] == 0u8 {
+            st.part_state[i] = 1u8
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn upload_on_part_result(mut st: UploadState, part: u64, ok: bool) {
+    if part >= st.part_state.len() { return }
+    if ok {
+        if st.part_state[part] != 2u8 {
+            st.part_state[part] = 2u8
+            st.acked_parts = st.acked_parts + 1u64
+            st.acked_bytes = st.acked_bytes + media_upload_part_range(st.plan, part).1
+        }
+    } else {
+        st.part_state[part] = 0u8
+        st.failed_attempts = st.failed_attempts + 1u64
+    }
+}
+
+pub fn upload_is_complete(st: UploadState) -> bool {
+    st.plan.valid && st.acked_parts == st.plan.parts
+}
+
+// Final InputFile for the send-media method; .None until complete
+// (small files also need md5_hex set, 32 lowercase hex chars).
+pub fn upload_input_file(st: UploadState) -> Option<TlInputFileEnum> {
+    if !upload_is_complete(st) { return .None }
+    if st.plan.big {
+        return .Some(TlInputFileEnum.InputFileBig(TlInputFileBig {
+            id: st.plan.file_id, parts: st.plan.parts.to_i32(),
+            name: st.plan.name.clone(),
+        }))
+    }
+    if st.md5_hex.len() != 32u64 { return .None }
+    .Some(TlInputFileEnum.InputFile(TlInputFile {
+        id: st.plan.file_id, parts: st.plan.parts.to_i32(),
+        name: st.plan.name.clone(), md5_checksum: st.md5_hex.clone(),
+    }))
+}
+
+// ---- upload builders / parsers ----
+
+pub fn media_build_save_file_part(file_id: i64, part: u64, data: [u8]) -> Vec<u8> {
+    let w = std.bytes.Bytes.new()
+    tl_enc_upload_save_file_part(TlFnUploadSaveFilePart {
+        file_id: file_id, file_part: part.to_i32(), bytes: slice_vec(data, 0u64, data.len()),
+    }, mut w)
+    w.into_vec()
+}
+
+pub fn media_build_save_big_file_part(file_id: i64, part: u64, total_parts: u64, data: [u8]) -> Vec<u8> {
+    let w = std.bytes.Bytes.new()
+    tl_enc_upload_save_big_file_part(TlFnUploadSaveBigFilePart {
+        file_id: file_id, file_part: part.to_i32(),
+        file_total_parts: total_parts.to_i32(), bytes: slice_vec(data, 0u64, data.len()),
+    }, mut w)
+    w.into_vec()
+}
+
+// Build the part request for a claimed part; empty when the data
+// length does not match the plan (last part may be short, every
+// other part must be exactly part_size: FILE_PART_SIZE_CHANGED).
+pub fn upload_build_part_request(st: UploadState, part: u64, data: [u8]) -> Vec<u8> {
+    let range = media_upload_part_range(st.plan, part)
+    if part >= st.plan.parts || data.len() != range.1 { return [] }
+    if st.plan.big {
+        return media_build_save_big_file_part(st.plan.file_id, part, st.plan.parts, data)
+    }
+    media_build_save_file_part(st.plan.file_id, part, data)
+}
+
+pub fn media_parse_bool_result(body: [u8]) -> Option<bool> {
+    let r = tl_reader_new(body)
+    let decoded: Option<bool> = try tl_dec_upload_save_file_part_result(mut r)
+    decoded
+}
+
+// ---- download planner / state ----
+
+// Official getFile/getCdnFile parameter restrictions; precise
+// lifts alignment (still bounded by the 1MB fragment rule in
+// practice, so the planner never crosses it either way).
+pub fn media_download_chunk_valid(offset: u64, limit: u64, precise: bool) -> bool {
+    if limit == 0u64 || limit > media_download_limit_max() { return false }
+    if offset / 1048576u64 != (offset + limit - 1u64) / 1048576u64 { return false }
+    if precise { return true }
+    if offset % media_download_align() != 0u64 { return false }
+    if limit % media_download_align() != 0u64 { return false }
+    if 1048576u64 % limit != 0u64 { return false }
+    true
+}
+
+// Largest legal limit at offset for a wanted size: power-of-two
+// divisor of 1MB, 4096..1048576, not crossing the 1MB fragment.
+pub fn media_download_limit_for(offset: u64, want: u64) -> u64 {
+    let boundary = 1048576u64 - (offset % 1048576u64)
+    let cap: u64 = want
+    if cap > boundary { cap = boundary }
+    if cap > 1048576u64 { cap = 1048576u64 }
+    let limit: u64 = 1048576u64
+    while limit > 4096u64 && limit > cap {
+        limit = limit / 2u64
+    }
+    limit
+}
+
+@derive(std.Eq) pub enum DownloadVerdict {
+    Chunk,
+    Done,
+    CdnRedirect,
+    ReuploadNeeded,
+    HashMissing,
+    HashMismatch,
+    Error,
+}
+
+pub struct DownloadChunk {
+    verdict: DownloadVerdict = .Error
+    offset: u64 = 0u64
+    bytes: Vec<u8> = []
+    // cdn redirect payload (verdict == .CdnRedirect)
+    cdn_dc_id: i32 = 0i32
+    // reupload payload (verdict == .ReuploadNeeded)
+    request_token: Vec<u8> = []
+    // hash payload: first offset lacking a usable FileHash
+    hash_offset: u64 = 0u64
+    reason: str = ""
+}
+
+pub struct DownloadState {
+    dc_id: i32 = 0i32
+    total_size: i64 = -1i64
+    offset: u64 = 0u64
+    want_limit: u64 = 524288u64
+    cdn_supported: bool = true
+    precise: bool = false
+    done: bool = false
+    chunks: u64 = 0u64
+    redirects: u64 = 0u64
+}
+
+pub fn download_state_new(dc_id: i32, total_size: i64, start_offset: u64, want_limit: u64) -> DownloadState {
+    DownloadState {
+        dc_id: dc_id, total_size: total_size, offset: start_offset,
+        want_limit: want_limit,
+        done: total_size >= 0i64 && start_offset >= total_size.to_u64(),
+    }
+}
+
+// Next (offset, limit) to request; limit 0 when done.
+pub fn download_next_request(st: DownloadState) -> (u64, u64) {
+    if st.done { return (st.offset, 0u64) }
+    if st.total_size >= 0i64 && st.offset >= st.total_size.to_u64() {
+        return (st.offset, 0u64)
+    }
+    (st.offset, media_download_limit_for(st.offset, st.want_limit))
+}
+
+pub fn media_build_get_file(location: TlInputFileLocationEnum, offset: u64, limit: u64, cdn_supported: bool, precise: bool) -> Vec<u8> {
+    let w = std.bytes.Bytes.new()
+    tl_enc_upload_get_file(TlFnUploadGetFile {
+        precise: precise, cdn_supported: cdn_supported,
+        location: location.clone(), offset: offset.to_i64(), limit: limit.to_i32(),
+    }, mut w)
+    w.into_vec()
+}
+
+pub fn media_parse_get_file_result(body: [u8]) -> Option<TlUploadFileEnum> {
+    let r = tl_reader_new(body)
+    let decoded: Option<TlUploadFileEnum> = try tl_dec_upload_get_file_result(mut r)
+    decoded
+}
+
+// Fold one upload.getFile reply. Chunk bytes are returned for the
+// sink; offset advances by the actual byte count, a short reply
+// (or reaching total_size) finishes the download.
+pub fn download_on_file(mut st: DownloadState, result: TlUploadFileEnum, requested_limit: u64) -> DownloadChunk {
+    match result {
+        .File(f) => {
+            let at = st.offset
+            st.offset = st.offset + f.bytes.len()
+            st.chunks = st.chunks + 1u64
+            if f.bytes.len() < requested_limit { st.done = true }
+            if st.total_size >= 0i64 && st.offset >= st.total_size.to_u64() {
+                st.done = true
+            }
+            if f.bytes.len() == 0u64 {
+                return DownloadChunk { verdict: .Done, offset: at }
+            }
+            DownloadChunk { verdict: .Chunk, offset: at, bytes: f.bytes.clone() }
+        },
+        .FileCdnRedirect(redir) => {
+            st.redirects = st.redirects + 1u64
+            DownloadChunk {
+                verdict: .CdnRedirect, offset: st.offset,
+                cdn_dc_id: redir.dc_id,
+            }
+        },
+    }
+}
+
+// ---- CDN ----
+
+pub struct CdnState {
+    dc_id: i32 = 0i32
+    file_token: Vec<u8> = []
+    encryption_key: Vec<u8> = []
+    encryption_iv: Vec<u8> = []
+    hashes: Vec<TlFileHash> = []
+    reuploads: u64 = 0u64
+}
+
+pub fn media_cdn_from_redirect(redir: TlUploadFileCdnRedirect) -> CdnState {
+    let st = CdnState {
+        dc_id: redir.dc_id,
+        file_token: redir.file_token.clone(),
+        encryption_key: redir.encryption_key.clone(),
+        encryption_iv: redir.encryption_iv.clone(),
+    }
+    media_cdn_add_hashes(mut st, redir.file_hashes)
+    st
+}
+
+pub fn media_cdn_add_hashes(mut st: CdnState, hashes: Vec<TlFileHashEnum>) {
+    for i in 0..hashes.len() {
+        match hashes[i] {
+            .FileHash(h) => {
+                let replaced: bool = false
+                for j in 0..st.hashes.len() {
+                    if st.hashes[j].offset == h.offset && st.hashes[j].limit == h.limit {
+                        st.hashes[j] = h.clone()
+                        replaced = true
+                    }
+                }
+                if !replaced { st.hashes.push(h.clone()) }
+            },
+        }
+    }
+}
+
+pub fn media_build_get_cdn_file(file_token: [u8], offset: u64, limit: u64) -> Vec<u8> {
+    let w = std.bytes.Bytes.new()
+    tl_enc_upload_get_cdn_file(TlFnUploadGetCdnFile {
+        file_token: slice_vec(file_token, 0u64, file_token.len()),
+        offset: offset.to_i64(), limit: limit.to_i32(),
+    }, mut w)
+    w.into_vec()
+}
+
+pub fn media_build_reupload_cdn_file(file_token: [u8], request_token: [u8]) -> Vec<u8> {
+    let w = std.bytes.Bytes.new()
+    tl_enc_upload_reupload_cdn_file(TlFnUploadReuploadCdnFile {
+        file_token: slice_vec(file_token, 0u64, file_token.len()),
+        request_token: slice_vec(request_token, 0u64, request_token.len()),
+    }, mut w)
+    w.into_vec()
+}
+
+pub fn media_build_get_cdn_file_hashes(file_token: [u8], offset: u64) -> Vec<u8> {
+    let w = std.bytes.Bytes.new()
+    tl_enc_upload_get_cdn_file_hashes(TlFnUploadGetCdnFileHashes {
+        file_token: slice_vec(file_token, 0u64, file_token.len()),
+        offset: offset.to_i64(),
+    }, mut w)
+    w.into_vec()
+}
+
+pub fn media_build_get_file_hashes(location: TlInputFileLocationEnum, offset: u64) -> Vec<u8> {
+    let w = std.bytes.Bytes.new()
+    tl_enc_upload_get_file_hashes(TlFnUploadGetFileHashes {
+        location: location.clone(), offset: offset.to_i64(),
+    }, mut w)
+    w.into_vec()
+}
+
+pub fn media_parse_get_cdn_file_result(body: [u8]) -> Option<TlUploadCdnFileEnum> {
+    let r = tl_reader_new(body)
+    let decoded: Option<TlUploadCdnFileEnum> = try tl_dec_upload_get_cdn_file_result(mut r)
+    decoded
+}
+
+pub fn media_parse_file_hashes_result(body: [u8]) -> Option<Vec<TlFileHashEnum>> {
+    let r = tl_reader_new(body)
+    let decoded: Option<Vec<TlFileHashEnum>> = try tl_dec_upload_get_cdn_file_hashes_result(mut r)
+    decoded
+}
+
+// CDN decrypt: AES-256-CTR, IV = encryption_iv with the last 4
+// bytes replaced by offset/16 in big-endian. offset must be
+// 16-byte aligned (4096 alignment of getCdnFile guarantees it).
+pub fn media_cdn_decrypt(key: [u8], iv: [u8], offset: u64, data: [u8]) -> Vec<u8> needs { Native } {
+    if key.len() != 32u64 || iv.len() != 16u64 || offset % 16u64 != 0u64 {
+        return []
+    }
+    let ctr_iv = slice_vec(iv, 0u64, 16u64)
+    let blocks = offset / 16u64
+    ctr_iv[12] = ((blocks >> 24u64) & 255u64).to_u8()
+    ctr_iv[13] = ((blocks >> 16u64) & 255u64).to_u8()
+    ctr_iv[14] = ((blocks >> 8u64) & 255u64).to_u8()
+    ctr_iv[15] = (blocks & 255u64).to_u8()
+    aes_ctr_crypt_at(key, ctr_iv, 0u64, data)
+}
+
+// Verify decrypted bytes [offset, offset+len) against FileHash
+// ranges. Every hash fully inside the range must match; coverage
+// must be complete (each byte inside some fully-contained hash,
+// except a short final range whose hash limit may exceed the
+// remaining file bytes: then the hash is checked over the bytes
+// present only when the caller marks this as the file tail via
+// total_size). Returns (verdict, first_uncovered_offset).
+pub fn media_verify_hashes(hashes: Vec<TlFileHash>, offset: u64, plain: [u8], total_size: i64) -> (DownloadVerdict, u64) needs { Native } {
+    if plain.len() == 0u64 { return (.Chunk, offset) }
+    let end = offset + plain.len()
+    let covered_to: u64 = offset
+    let guard: u64 = 0u64
+    while covered_to < end {
+        guard = guard + 1u64
+        if guard > 100000u64 { return (.HashMissing, covered_to) }
+        let found: bool = false
+        for i in 0..hashes.len() {
+            let h = hashes[i]
+            if h.offset < 0i64 || h.limit <= 0i32 { continue }
+            let h_off = h.offset.to_u64()
+            let h_end = h_off + h.limit.to_u64()
+            if h_off > covered_to || h_end <= covered_to { continue }
+            // Hash range starts at or before the uncovered point.
+            if h_off < offset {
+                // Range begins before this chunk: cannot verify the
+                // part we hold against it alone.
+                return (.HashMissing, h_off)
+            }
+            let check_end = h_end
+            if check_end > end {
+                // Hash extends past the chunk: only acceptable at
+                // the true end of file, verified over present bytes
+                // is impossible (hash covers missing tail), so the
+                // caller must fetch hashes for a smaller range or
+                // download the rest first.
+                if total_size >= 0i64 && end >= total_size.to_u64() {
+                    return (.HashMissing, covered_to)
+                }
+                return (.HashMissing, covered_to)
+            }
+            let slice = plain[h_off - offset..check_end - offset]
+            if !bytes_eq(sha256_of(slice), h.hash) {
+                return (.HashMismatch, h_off)
+            }
+            covered_to = check_end
+            found = true
+            break
+        }
+        if !found { return (.HashMissing, covered_to) }
+    }
+    (.Chunk, end)
+}
+
+// Fold one upload.getCdnFile reply at offset: decrypt + verify
+// before the bytes may reach the sink.
+pub fn media_cdn_on_result(mut st: CdnState, result: TlUploadCdnFileEnum, offset: u64, total_size: i64) -> DownloadChunk needs { Native } {
+    match result {
+        .CdnFile(f) => {
+            if f.bytes.len() == 0u64 {
+                return DownloadChunk { verdict: .Done, offset: offset }
+            }
+            let plain = media_cdn_decrypt(st.encryption_key, st.encryption_iv, offset, f.bytes)
+            if plain.len() != f.bytes.len() {
+                return DownloadChunk { verdict: .Error, offset: offset, reason: "cdn_decrypt_failed" }
+            }
+            let verdict = media_verify_hashes(st.hashes, offset, plain, total_size)
+            if verdict.0 == .HashMismatch {
+                return DownloadChunk {
+                    verdict: .HashMismatch, offset: offset,
+                    hash_offset: verdict.1, reason: "file_hash_mismatch",
+                }
+            }
+            if verdict.0 == .HashMissing {
+                return DownloadChunk {
+                    verdict: .HashMissing, offset: offset,
+                    hash_offset: verdict.1, reason: "file_hash_missing",
+                }
+            }
+            DownloadChunk { verdict: .Chunk, offset: offset, bytes: plain }
+        },
+        .CdnFileReuploadNeeded(r) => {
+            st.reuploads = st.reuploads + 1u64
+            DownloadChunk {
+                verdict: .ReuploadNeeded, offset: offset,
+                request_token: r.request_token.clone(),
+            }
+        },
+    }
+}
+
+// ---- media rpc_error classification ----
+
+@derive(std.Eq) pub enum MediaErrKind {
+    FileReferenceExpired,
+    FileReferenceInvalid,
+    FileTokenInvalid,
+    RequestTokenInvalid,
+    FileMigrate,
+    FloodWait,
+    PartInvalid,
+    LocationInvalid,
+    Other,
+}
+
+pub fn media_classify_error(info: RpcErrorInfo) -> MediaErrKind {
+    let m = info.message
+    if m == "FILE_REFERENCE_EXPIRED" { return .FileReferenceExpired }
+    if m.starts_with("FILE_REFERENCE_") { return .FileReferenceInvalid }
+    if m == "FILE_TOKEN_INVALID" { return .FileTokenInvalid }
+    if m == "REQUEST_TOKEN_INVALID" { return .RequestTokenInvalid }
+    if info.kind == .MigrateDc { return .FileMigrate }
+    if info.kind == .FloodWait { return .FloodWait }
+    if m.starts_with("FILE_PART_") || m == "FILE_PARTS_INVALID" { return .PartInvalid }
+    if m.starts_with("LOCATION_") || m == "FILE_ID_INVALID" { return .LocationInvalid }
+    .Other
+}
+
+pub fn media_err_kind_name(kind: MediaErrKind) -> str {
+    match kind {
+        .FileReferenceExpired => "file_reference_expired",
+        .FileReferenceInvalid => "file_reference_invalid",
+        .FileTokenInvalid => "file_token_invalid",
+        .RequestTokenInvalid => "request_token_invalid",
+        .FileMigrate => "file_migrate",
+        .FloodWait => "flood_wait",
+        .PartInvalid => "part_invalid",
+        .LocationInvalid => "location_invalid",
+        .Other => "other",
+    }
+}
+
+// ---- download-to-file interface (collectbot / shift) ----
+//
+// The plugin batch owns: resolving the media to (dc_id,
+// InputFileLocation, total_size) from the message, refreshing an
+// expired file_reference by refetching the message, and routing
+// DownloadProgress by tag to its UI/log. This layer owns chunking,
+// CDN, resume判定 and the .part sink. A 4GB file is 8192 chunks
+// at 512KB (premium download limit 1MB halves that); chunks are
+// appended sequentially, never held whole in memory.
+
+pub struct DownloadJob {
+    tag: u64 = 0u64
+    dc_id: i32 = 0i32
+    // Encoded InputFileLocation (boxed), decoded per request so
+    // the job record stays plain data across plugin boundaries.
+    location_bytes: Vec<u8> = []
+    total_size: i64 = -1i64
+    dest_path: str = ""
+    part_path: str = ""
+    chunk_limit: u64 = 524288u64
+    cdn_supported: bool = true
+    // Caller identity for logs/UI (collectbot media id, shift
+    // scheme name, ...); opaque to this layer.
+    label: str = ""
+}
+
+pub fn download_job_new(tag: u64, dc_id: i32, location: TlInputFileLocationEnum, total_size: i64, dest_path: str) -> DownloadJob {
+    let w = std.bytes.Bytes.new()
+    tl_enc_input_file_location_enum(location, mut w)
+    let part = dest_path.clone()
+    part.push(".part")
+    DownloadJob {
+        tag: tag, dc_id: dc_id, location_bytes: w.into_vec(),
+        total_size: total_size, dest_path: dest_path.clone(),
+        part_path: part,
+    }
+}
+
+pub fn download_job_location(job: DownloadJob) -> Option<TlInputFileLocationEnum> {
+    let r = tl_reader_new(job.location_bytes)
+    let decoded: Option<TlInputFileLocationEnum> = try tl_dec_input_file_location_enum(mut r)
+    decoded
+}
+
+pub struct DownloadProgress {
+    tag: u64 = 0u64
+    done_bytes: u64 = 0u64
+    total_size: i64 = -1i64
+    chunk_offset: u64 = 0u64
+    chunk_len: u64 = 0u64
+    // done*10000/total; -1 when total unknown.
+    percent_x100: i64 = -1i64
+    state: str = ""
+}
+
+pub fn download_progress(job: DownloadJob, done_bytes: u64, chunk_offset: u64, chunk_len: u64, state: str) -> DownloadProgress {
+    let pct: i64 = -1i64
+    if job.total_size > 0i64 {
+        pct = (done_bytes * 10000u64 / job.total_size.to_u64()).to_i64()
+        if pct > 10000i64 { pct = 10000i64 }
+    }
+    DownloadProgress {
+        tag: job.tag, done_bytes: done_bytes, total_size: job.total_size,
+        chunk_offset: chunk_offset, chunk_len: chunk_len,
+        percent_x100: pct, state: state.clone(),
+    }
+}
+
+@derive(std.Eq) pub enum ResumeAction {
+    Fresh,
+    Resume,
+    RestartTruncate,
+    VerifyAndFinish,
+    AlreadyComplete,
+}
+
+pub struct ResumeDecision {
+    action: ResumeAction = .Fresh
+    resume_offset: u64 = 0u64
+    // Truncate .part to this size before appending (drops a torn
+    // or unverified tail chunk).
+    truncate_to: u64 = 0u64
+}
+
+// Resume判定 from on-disk sizes only (no network): a complete
+// dest wins; an oversized .part cannot be trusted; a .part at
+// exactly total_size only needs final verification + rename; a
+// partial .part resumes at the last chunk boundary, truncating
+// the torn tail. Unknown total resumes the same way and relies
+// on the short-read EOF.
+pub fn media_resume_decide(part_size_on_disk: u64, dest_size_on_disk: i64, total_size: i64, chunk_limit: u64) -> ResumeDecision {
+    if total_size >= 0i64 && dest_size_on_disk >= 0i64 &&
+        dest_size_on_disk == total_size {
+        return ResumeDecision {
+            action: .AlreadyComplete,
+            resume_offset: total_size.to_u64(),
+            truncate_to: part_size_on_disk,
+        }
+    }
+    if part_size_on_disk == 0u64 {
+        return ResumeDecision { action: .Fresh, resume_offset: 0u64, truncate_to: 0u64 }
+    }
+    if total_size >= 0i64 && part_size_on_disk > total_size.to_u64() {
+        return ResumeDecision {
+            action: .RestartTruncate, resume_offset: 0u64, truncate_to: 0u64,
+        }
+    }
+    if total_size >= 0i64 && part_size_on_disk == total_size.to_u64() {
+        return ResumeDecision {
+            action: .VerifyAndFinish,
+            resume_offset: part_size_on_disk,
+            truncate_to: part_size_on_disk,
+        }
+    }
+    let chunk: u64 = chunk_limit
+    if chunk == 0u64 { chunk = 524288u64 }
+    let aligned = (part_size_on_disk / chunk) * chunk
+    ResumeDecision {
+        action: .Resume, resume_offset: aligned, truncate_to: aligned,
+    }
+}
+
+// ---- .part sink (Fs + shim truncate/fsync) ----
+
+pub fn media_sink_part_size(job: DownloadJob) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(job.part_path)? { return 0u64 }
+    let st = std.sys.Fs.stat(job.part_path)?
+    st.len
+}
+
+pub fn media_sink_dest_size(job: DownloadJob) -> i64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(job.dest_path)? { return -1i64 }
+    let st = std.sys.Fs.stat(job.dest_path)?
+    st.len.to_i64()
+}
+
+// Apply a ResumeDecision: create parent dirs, truncate .part to
+// the decision size. AlreadyComplete/VerifyAndFinish leave the
+// files untouched (finish is media_sink_finish).
+pub fn media_sink_prepare(job: DownloadJob, decision: ResumeDecision) -> bool needs { Native, std.sys.Fs } fails { std.sys.IoError } {
+    if decision.action == .AlreadyComplete { return true }
+    let parent: Option<str> = try std.path.parent(job.part_path)
+    if parent is .Some(dir) {
+        if dir.len() > 0u64 { std.sys.Fs.make_dir_all(dir)? }
+    }
+    let path_bytes = std.bytes.of_str(job.part_path)
+    Native.truncate_file(path_bytes, path_bytes.len(), decision.truncate_to) == 0i32
+}
+
+pub fn media_sink_append(job: DownloadJob, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if data.len() == 0u64 { return }
+    let fd = std.sys.Fs.open(job.part_path, std.sys.OpenHow.Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, data)?
+}
+
+// fsync .part, then rename over dest (atomic on same filesystem).
+pub fn media_sink_finish(job: DownloadJob) -> bool needs { Native, std.sys.Fs } fails { std.sys.IoError } {
+    let path_bytes = std.bytes.of_str(job.part_path)
+    if Native.fsync_file(path_bytes, path_bytes.len()) != 0i32 { return false }
+    std.sys.Fs.rename(job.part_path, job.dest_path)?
+    true
+}
