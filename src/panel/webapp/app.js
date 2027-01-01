@@ -5096,7 +5096,7 @@
   }
 
   function renderAliasEditor(values) {
-    const entries = (() => { try { return JSON.parse(values.entries || "{}"); } catch { return {}; } })();
+    const entries = valueJsonObject(values.entries);
     const keys = Object.keys(entries);
     if (!keys.length) {
       return `<div class="alias-editor" id="alias-editor">
@@ -5181,7 +5181,8 @@
   }
 
   function renderPrefixEditor(values) {
-    const prefixes = (values.prefixes || ". ！").split(/\s+/).filter(Boolean);
+    const prefixList = valueStringList(values.prefixes);
+    const prefixes = prefixList.length ? prefixList : [".", "！"];
     let html = `<div class="prefix-editor" id="prefix-editor">`;
     html += `<div class="prefix-tags">`;
     prefixes.forEach((p) => {
@@ -5259,8 +5260,8 @@
   }
 
   function renderSudoEditor(values) {
-    const users = (() => { try { return JSON.parse(values.users || "[]"); } catch { return []; } })();
-    const chats = (() => { try { return JSON.parse(values.chats || "[]"); } catch { return []; } })();
+    const users = valueJsonArray(values.users);
+    const chats = valueJsonArray(values.chats);
     let html = `<div class="sudo-editor" id="sudo-editor">`;
 
     // Users
@@ -5448,6 +5449,33 @@
 
   // ============ Custom editor renderers for new field types ============
 
+  /* Settings values arrive in their stored JSON shape: tag-list is an
+     array of strings, prompt-map/alias/sudo payloads may already be
+     parsed objects/arrays. Normalize defensively so a shape mismatch
+     can never throw and blank the whole settings page. Legacy string
+     shapes (space-joined tags, JSON text) still parse. */
+  function valueStringList(raw) {
+    if (Array.isArray(raw)) return raw.map((x) => String(x ?? "")).filter((x) => x.trim());
+    if (typeof raw === "string") return raw.split(/\s+/).filter(Boolean);
+    if (raw == null) return [];
+    return [String(raw)];
+  }
+  function valueJson(raw, fallback) {
+    if (raw == null || raw === "") return fallback;
+    if (typeof raw === "string") {
+      try { return JSON.parse(raw); } catch { return fallback; }
+    }
+    return raw;
+  }
+  function valueJsonObject(raw) {
+    const v = valueJson(raw, {});
+    return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+  }
+  function valueJsonArray(raw) {
+    const v = valueJson(raw, []);
+    return Array.isArray(v) ? v : [];
+  }
+
   function providerKeyColumn(field) {
     const columns = (field.providerColumns || "name|url|key|model|type").split("|");
     return columns.findIndex((c) => /key|token|secret/i.test(c));
@@ -5468,7 +5496,7 @@
 
     let html = `<div class="provider-list-editor" data-field-key="${escape(field.key)}">`;
     html += `<div class="provider-list-header">${escape(headers)}</div>`;
-    html += `<textarea maxlength="20000" class="provider-list-textarea" placeholder="每行一个供应商，用 | 分隔${field.description ? ` — ${escape(field.description)}` : ''}">${escape(maskProviderList(values[field.key] || "", field))}</textarea>`;
+    html += `<textarea maxlength="20000" class="provider-list-textarea" placeholder="每行一个供应商，用 | 分隔${field.description ? ` — ${escape(field.description)}` : ''}">${escape(maskProviderList(Array.isArray(values[field.key]) ? values[field.key].join("\n") : values[field.key] || "", field))}</textarea>`;
     html += `<div class="provider-list-hint">列顺序: ${escape(field.providerColumns || "name|base_url|api_key|model|type")} | Key 默认遮罩，留空或保持遮罩即保持原值，填新 Key 才替换</div>`;
     html += `</div>`;
     return html;
@@ -5482,21 +5510,21 @@
 
   function renderPromptMapEditor(values, field) {
     try {
-      const obj = JSON.parse(values[field.key] || "{}");
+      const obj = valueJsonObject(values[field.key]);
       const entries = Object.entries(obj);
       let html = `<div class="prompt-map-editor" data-field-key="${escape(field.key)}">`;
       if (entries.length === 0) {
         html += `<div class="prompt-map-empty">暂无预设，添加一个</div>`;
       } else {
         entries.forEach(([k, v]) => {
-          html += `<div class="prompt-map-entry"><input maxlength="100" class="prompt-map-key" value="${escape(k)}" placeholder="${escape(field.promptKeyPlaceholder || "简写")}" /><span class="material-icons-round">arrow_forward</span><textarea maxlength="5000" class="prompt-map-value" placeholder="${escape(field.promptValuePlaceholder || "Prompt 文本")}">${escape(v)}</textarea><button class="btn sm text remove-prompt-map"><span class="material-icons-round">close</span></button></div>`;
+          html += `<div class="prompt-map-entry"><input maxlength="100" class="prompt-map-key" value="${escape(k)}" placeholder="${escape(field.promptKeyPlaceholder || "简写")}" /><span class="material-icons-round">arrow_forward</span><textarea maxlength="5000" class="prompt-map-value" placeholder="${escape(field.promptValuePlaceholder || "Prompt 文本")}">${escape(String(v ?? ""))}</textarea><button class="btn sm text remove-prompt-map"><span class="material-icons-round">close</span></button></div>`;
         });
       }
       html += `<div class="prompt-map-entry"><input maxlength="100" class="prompt-map-key" placeholder="${escape(field.promptKeyPlaceholder || "简写")}" /><span class="material-icons-round">arrow_forward</span><textarea maxlength="5000" class="prompt-map-value" placeholder="${escape(field.promptValuePlaceholder || "Prompt 文本")}"></textarea><button class="btn sm filled add-prompt-map">+</button></div>`;
       html += `</div>`;
       return html;
     } catch {
-      return `<div class="prompt-map-editor" data-field-key="${escape(field.key)}"><textarea maxlength="20000" class="prompt-map-textarea" placeholder="JSON 格式: {\"简写\": \"prompt文本\"}">${escape(values[field.key] || "")}</textarea></div>`;
+      return `<div class="prompt-map-editor" data-field-key="${escape(field.key)}"><textarea maxlength="20000" class="prompt-map-textarea" placeholder="JSON 格式: {\"简写\": \"prompt文本\"}">${escape(typeof values[field.key] === "string" ? values[field.key] : JSON.stringify(values[field.key] ?? ""))}</textarea></div>`;
     }
   }
 
@@ -5527,7 +5555,7 @@
   }
 
   function renderTagListEditor(values, field) {
-    const tags = (values[field.key] || "").split(/\s+/).filter(Boolean);
+    const tags = valueStringList(values[field.key]);
     let html = `<div class="tag-list-editor" data-field-key="${escape(field.key)}">`;
     html += `<div class="tag-list-tags">`;
     tags.forEach(t => {
@@ -5777,7 +5805,7 @@
     if (f.type === "tag-list") {
       const c = form.querySelector(`.tag-list-editor[data-field-key="${f.key}"]`);
       if (!c) return undefined;
-      return [...c.querySelectorAll(".tag-item span:first-child")].map((x) => x.textContent).join(" ");
+      return [...c.querySelectorAll(".tag-item span:first-child")].map((x) => x.textContent).filter(Boolean);
     }
     return undefined;
   }

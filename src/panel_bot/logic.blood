@@ -6,7 +6,7 @@ namespace panel_bot
 // 差异：只认主人 ID（admins 不放行，本批任务口径）、指纹与 offset
 // 持久化在 bot_state.json（重启不重跑 setup、不重放 update）。
 
-pub const VERSION: str = "2.0.1"
+pub const VERSION: str = "2.0.2"
 pub const REPLY_KEYBOARD_VERSION: i64 = 4i64
 pub const POLL_TIMEOUT_SEC: u64 = 25u64
 

@@ -173,7 +173,7 @@ test "keep_online age display" {
 test "update ver auto download mock urls" {
     let d = m1_fresh()
     let ver = run1(mut d, 1u64, ".update ver")
-    assert has(ver.reply, "2.0.1")
+    assert has(ver.reply, "2.0.2")
     let auto = run1(mut d, 2u64, ".update auto on")
     assert store_has(auto, ".musegram/auto_update.json")
     let big = ""

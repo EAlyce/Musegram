@@ -20,7 +20,7 @@ namespace panel
 
 priv const MAX_BODY: u64 = 629145600u64
 priv const JSON_LIMIT: u64 = 2097152u64
-priv const VERSION: str = "2.0.1"
+priv const VERSION: str = "2.0.2"
 
 priv fn now_ms() -> i64 needs { std.sys.Clock } {
     std.sys.Clock.wall().ns / 1000000i64
