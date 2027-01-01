@@ -34,8 +34,17 @@ pub fn cfg_i64(body: [u8], key: str) -> i64 {
     let cur = std.json.Cursor.new(body)
     let r: Option<Option<i64>> = try cur.opt_i64(key)
     match r {
-        .Some(v) => v ?? 0i64,
-        .None => 0i64,
+        .Some(.Some(v)) => v,
+        _ => {
+            let s: Option<Option<str>> = try cur.opt_str(key)
+            match s {
+                .Some(.Some(t)) => {
+                    let p: Option<i64> = try std.num.parse_i64(t.trim())
+                    p ?? 0i64
+                },
+                _ => 0i64,
+            }
+        },
     }
 }
 

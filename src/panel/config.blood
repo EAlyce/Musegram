@@ -79,8 +79,18 @@ priv fn cfg_str(cur: std.json.Cursor, key: str, fallback: str) -> str {
 priv fn cfg_i64(cur: std.json.Cursor, key: str, fallback: i64) -> i64 {
     let r: Option<Option<i64>> = try cur.opt_i64(key)
     match r {
-        .Some(v) => v ?? fallback,
-        .None => fallback,
+        .Some(.Some(v)) => v,
+        _ => {
+            // ID 类字段容忍字符串数字（"424242"），归一化为 i64。
+            let s: Option<Option<str>> = try cur.opt_str(key)
+            match s {
+                .Some(.Some(t)) => {
+                    let p: Option<i64> = try std.num.parse_i64(t.trim())
+                    p ?? fallback
+                },
+                _ => fallback,
+            }
+        },
     }
 }
 
@@ -97,9 +107,53 @@ priv fn bytes_to_str(d: [u8]) -> str {
     r ?? ""
 }
 
-pub fn parse_config(text: str) -> PanelConfig {
+// config.jsonl 口径（同 panel_bot / Rust store）：逐行 JSON 对象浅合并，
+// 后行覆盖前行同名字段；单行 config.json 自然兼容。生产配置中 ownerId
+// 可能单独追加为第二行，只解析首行会把 owner 读成 0 误拦主人。
+pub fn merge_config_lines(text: str) -> str {
+    let keys: Vec<str> = Vec.new()
+    let raws: Vec<str> = Vec.new()
+    for line in text.split("\n") {
+        let t = line.trim()
+        if t.is_empty() { continue }
+        let walk = std.json.Cursor.new(std.bytes.of_str(t))
+        let guard: u64 = 0u64
+        while guard < 10000u64 {
+            guard = guard + 1u64
+            let f: Option<Option<std.json.Field>> = try walk.next_field()
+            match f {
+                .Some(.Some(field)) => {
+                    let key = bytes_to_str(field.key_raw)
+                    let raw_bytes: Option<[u8]> = try field.value.raw()
+                    let raw = bytes_to_str(raw_bytes ?? b"null")
+                    let found: i64 = -1i64
+                    for i in 0..keys.len() {
+                        if keys[i] == key { found = i.to_i64() }
+                    }
+                    if found >= 0i64 {
+                        raws[found.to_u64()] = raw
+                    } else {
+                        keys.push(key)
+                        raws.push(raw)
+                    }
+                },
+                _ => break,
+            }
+        }
+    }
+    let out = "{"
+    for i in 0..keys.len() {
+        if i > 0u64 { out.push(",") }
+        out.push("\"${json_escape(keys[i])}\":${raws[i]}")
+    }
+    out.push("}")
+    out
+}
+
+pub fn parse_config(raw_text: str) -> PanelConfig {
     let cfg = default_config()
-    if text.trim().is_empty() { return cfg }
+    if raw_text.trim().is_empty() { return cfg }
+    let text = merge_config_lines(raw_text)
     let cur = std.json.Cursor.new(std.bytes.of_str(text))
     // 顶层字段有序 raw 保真（写回时未知字段不丢）
     let walk = std.json.Cursor.new(std.bytes.of_str(text))

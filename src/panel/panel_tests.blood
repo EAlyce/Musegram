@@ -87,6 +87,18 @@ test "config parse and admin gate" {
     assert !is_owner(cfg, 777i64)
     let empty = parse_config("")
     assert !empty.enabled && empty.bind_port == 8787u64
+    // 生产回归：config.jsonl 中 ownerId 单独追加为第二行时必须认主人；
+    // 字符串数字 ID 归一化；非主人仍拒绝。
+    let jsonl = parse_config("{\"enabled\":true,\"admins\":[],\"sessionSecret\":\"s\"}\n{\"ownerId\":424242}\n")
+    assert jsonl.owner_id == 424242i64
+    assert is_admin(jsonl, 424242i64)
+    assert is_owner(jsonl, 424242i64)
+    assert !is_admin(jsonl, 999i64)
+    let str_id = parse_config("{\"enabled\":true,\"ownerId\":\"424242\",\"admins\":[{\"userId\":\"777\"}]}")
+    assert str_id.owner_id == 424242i64
+    assert is_admin(str_id, 424242i64)
+    assert is_admin(str_id, 777i64)
+    assert !is_admin(str_id, 778i64)
 }
 
 test "endpoint table is 67 with providers and adapters" {
