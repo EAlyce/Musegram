@@ -240,10 +240,553 @@ priv fn workbench_overview(tasks_raw: str) -> str {
     out
 }
 
+
+// ---- pmcaptcha 名单（user-list）----
+// Blood 转写遗漏：schema 描述承诺的名单下发/刷新/移除此前无 provider
+// 实现，values 无三名单字段，面板恒显示空列表、点刷新无结果。名单源
+// assets/pmcaptcha/pmcaptcha_data.jsonl（core 数据）+ 主进程实时同步
+// 快照 panel_snapshot.json（contacts.getBlocked + users.getUsers，
+// 主进程 tick 异步写，见 main pmc_sync）。accessHash 不下发前端。
+
+priv fn pmc_has_id(ids: Vec<i64>, id: i64) -> bool {
+    for x in ids { if x == id { return true } }
+    false
+}
+
+priv fn pmc_arr(fields: Vec<CfgField>, key: str) -> std.json.Value {
+    jparse(field_get_raw(fields, key) ?? "[]")
+}
+
+priv fn pmc_ids_of(v: std.json.Value) -> Vec<i64> {
+    let out: Vec<i64> = Vec.new()
+    for i in 0..v.len() {
+        let item: Option<std.json.Value> = try v.at(i)
+        if item is .Some(x) {
+            let n = x.as_i64()
+            if n is .Some(id) && id > 0i64 && !pmc_has_id(out, id) {
+                out.push(id)
+            }
+        }
+    }
+    out
+}
+
+// 记录数组 -> id 索引表（raw 为记录 JSON 原文）
+priv fn pmc_record_map(v: std.json.Value) -> Vec<CfgField> {
+    let map: Vec<CfgField> = Vec.new()
+    for i in 0..v.len() {
+        let item: Option<std.json.Value> = try v.at(i)
+        if item is .Some(x) && x is .Object {
+            let n = jget(x, "id").as_i64()
+            if n is .Some(id) && id > 0i64 {
+                field_set_raw(mut map, std.text.show(id), x.encode())
+            }
+        }
+    }
+    map
+}
+
+priv fn pmc_rec(map: Vec<CfgField>, id: i64) -> std.json.Value {
+    jparse(field_get_raw(map, std.text.show(id)) ?? "{}")
+}
+
+priv fn pmc_time_raw(rec: std.json.Value) -> str {
+    let t = jget(rec, "time")
+    let s = t.as_str()
+    if s is .Some(x) && !x.is_empty() { return quoted(x) }
+    let n = t.as_i64()
+    if n is .Some(x) && x > 0i64 {
+        let ms = if x < 100000000000i64 { x * 1000i64 } else { x }
+        return std.text.show(ms)
+    }
+    ""
+}
+
+priv fn pmc_row(id: i64, name: str, username: str, time_raw: str,
+                result: str) -> str {
+    let out = "{\"id\":${id},\"name\":${quoted(name)}"
+    if !username.is_empty() {
+        out.push(",\"username\":${quoted(username)}")
+    }
+    if !time_raw.is_empty() { out.push(",\"time\":${time_raw}") }
+    if !result.is_empty() { out.push(",\"result\":${quoted(result)}") }
+    out.push("}")
+    out
+}
+
+priv fn pmc_join_rows(rows: Vec<str>) -> str {
+    let out = "["
+    for i in 0..rows.len() {
+        if i > 0u64 { out.push(",") }
+        out.push(rows[i])
+    }
+    out.push("]")
+    out
+}
+
+priv fn pmc_pick_name(id: i64, rec: std.json.Value,
+                      snap_rec: std.json.Value,
+                      cache_rec: std.json.Value) -> str {
+    let cands: Vec<str> = [jstr(rec, "name"), jstr(snap_rec, "name"),
+        jstr(cache_rec, "name")]
+    for cand in cands {
+        if !cand.is_empty() && cand != std.text.show(id) {
+            return cand.clone()
+        }
+    }
+    std.text.show(id)
+}
+
+priv fn pmc_pick_username(rec: std.json.Value, snap_rec: std.json.Value,
+                          cache_rec: std.json.Value) -> str {
+    let cands: Vec<str> = [jstr(rec, "username"),
+        jstr(snap_rec, "username"), jstr(cache_rec, "username")]
+    for cand in cands {
+        if !cand.is_empty() { return cand.clone() }
+    }
+    ""
+}
+
+// (known, value)：快照优先，其次资料缓存
+priv fn pmc_flag(snap_rec: std.json.Value, cache_rec: std.json.Value,
+                 key: str) -> (bool, bool) {
+    let s = jget(snap_rec, key).as_bool()
+    if s is .Some(v) { return (true, v) }
+    let c = jget(cache_rec, key).as_bool()
+    if c is .Some(v) { return (true, v) }
+    (false, false)
+}
+
+// 三名单 JSON 数组：(whitelist_users, pm_log_users, blacklist_users)。
+// 纯函数（data/snap 为字段表），供 panel_tests 直接测。
+pub fn pmc_lists_json(data: Vec<CfgField>, snap: Vec<CfgField>,
+                      now_ms: i64) -> (str, str, str) {
+    let cache_map = pmc_record_map(pmc_arr(data, "user_info_cache"))
+    let snap_map = pmc_record_map(pmc_arr(snap, "users"))
+    let blocked_ids = pmc_ids_of(pmc_arr(snap, "blocked_ids"))
+    let snap_at = fields_i64(snap, "at", 0i64)
+    let snap_fresh = snap_at > 0i64 && now_ms >= snap_at &&
+        now_ms - snap_at < 3600000i64
+
+    // 最近私聊日志：最后 50 条倒序
+    let pm_rows: Vec<str> = Vec.new()
+    let pm_v = pmc_arr(data, "pm_log")
+    let pm_total = pm_v.len()
+    let pm_start = if pm_total > 50u64 { pm_total - 50u64 } else { 0u64 }
+    let pm_i = pm_total
+    while pm_i > pm_start {
+        pm_i = pm_i - 1u64
+        let item: Option<std.json.Value> = try pm_v.at(pm_i)
+        if item is .Some(rec) && rec is .Object {
+            let n = jget(rec, "id").as_i64()
+            if n is .Some(id) && id > 0i64 {
+                pm_rows.push(pmc_row(id,
+                    pmc_pick_name(id, rec, pmc_rec(snap_map, id),
+                        pmc_rec(cache_map, id)),
+                    pmc_pick_username(rec, pmc_rec(snap_map, id),
+                        pmc_rec(cache_map, id)),
+                    pmc_time_raw(rec), jstr(rec, "result")))
+            }
+        }
+    }
+
+    // 白名单：whitelist_user_ids + verified_users 合并标注来源，
+    // 已确认 bot 不显示（验证只针对人类账号）
+    let wl_ids = pmc_ids_of(pmc_arr(data, "whitelist_user_ids"))
+    let verified_map = pmc_record_map(pmc_arr(data, "verified_users"))
+    let added_map = pmc_record_map(pmc_arr(data, "whitelist_added"))
+    let all_wl: Vec<i64> = Vec.new()
+    for id in wl_ids { all_wl.push(id) }
+    let verified_v = pmc_arr(data, "verified_users")
+    for i in 0..verified_v.len() {
+        let item: Option<std.json.Value> = try verified_v.at(i)
+        if item is .Some(rec) {
+            let n = jget(rec, "id").as_i64()
+            if n is .Some(id) && id > 0i64 && !pmc_has_id(all_wl, id) {
+                all_wl.push(id)
+            }
+        }
+    }
+    let wl_rows: Vec<str> = Vec.new()
+    for id in all_wl {
+        let snap_rec = pmc_rec(snap_map, id)
+        let cache_rec = pmc_rec(cache_map, id)
+        let bot = pmc_flag(snap_rec, cache_rec, "bot")
+        if bot.0 && bot.1 { continue }
+        let in_wl = pmc_has_id(wl_ids, id)
+        let vrec = pmc_rec(verified_map, id)
+        let in_verified = field_get_raw(verified_map,
+            std.text.show(id)) is .Some
+        let source = if in_wl && in_verified { "白名单+已验证" }
+            else if in_wl { "白名单" } else { "已验证" }
+        let added_rec = pmc_rec(added_map, id)
+        let time_raw = pmc_time_raw(added_rec)
+        wl_rows.push(pmc_row(id,
+            pmc_pick_name(id, vrec, snap_rec, cache_rec),
+            pmc_pick_username(vrec, snap_rec, cache_rec),
+            if time_raw.is_empty() { pmc_time_raw(vrec) } else { time_raw },
+            source))
+        if wl_rows.len() >= 500u64 { break }
+    }
+
+    // 黑名单：failed_users 最后 500 条倒序 + 快照外部已屏蔽合并；
+    // 快照新鲜时标注已屏蔽/实际未屏蔽，已注销/bot 一并标注
+    let bl_rows: Vec<str> = Vec.new()
+    let failed_v = pmc_arr(data, "failed_users")
+    let failed_ids: Vec<i64> = Vec.new()
+    for i in 0..failed_v.len() {
+        let item: Option<std.json.Value> = try failed_v.at(i)
+        if item is .Some(rec) {
+            let n = jget(rec, "id").as_i64()
+            if n is .Some(id) && id > 0i64 && !pmc_has_id(failed_ids, id) {
+                failed_ids.push(id)
+            }
+        }
+    }
+    let bl_total = failed_v.len()
+    let bl_start = if bl_total > 500u64 { bl_total - 500u64 } else { 0u64 }
+    let bl_i = bl_total
+    while bl_i > bl_start {
+        bl_i = bl_i - 1u64
+        let item: Option<std.json.Value> = try failed_v.at(bl_i)
+        if item is .Some(rec) && rec is .Object {
+            let n = jget(rec, "id").as_i64()
+            if n is .Some(id) && id > 0i64 {
+                let snap_rec = pmc_rec(snap_map, id)
+                let cache_rec = pmc_rec(cache_map, id)
+                let reason = jstr(rec, "reason")
+                let label = if reason == "auto_block" { "自动拦截拉黑" }
+                    else if reason == "max_tries" { "验证失败拉黑" }
+                    else if reason == "timeout" { "验证超时拉黑" }
+                    else if !reason.is_empty() { reason.clone() }
+                    else { "已拦截" }
+                let result = label
+                let bot = pmc_flag(snap_rec, cache_rec, "bot")
+                if bot.0 && bot.1 { result.push(" · bot") }
+                let deleted = pmc_flag(snap_rec, cache_rec, "deleted")
+                if deleted.0 && deleted.1 { result.push(" · 已注销") }
+                if snap_fresh {
+                    if pmc_has_id(blocked_ids, id) {
+                        result.push(" · 已屏蔽")
+                    } else {
+                        result.push(" · 实际未屏蔽")
+                    }
+                }
+                bl_rows.push(pmc_row(id,
+                    pmc_pick_name(id, rec, snap_rec, cache_rec),
+                    pmc_pick_username(rec, snap_rec, cache_rec),
+                    pmc_time_raw(rec), result))
+            }
+        }
+    }
+    if snap_fresh {
+        for id in blocked_ids {
+            if pmc_has_id(failed_ids, id) { continue }
+            let snap_rec = pmc_rec(snap_map, id)
+            let cache_rec = pmc_rec(cache_map, id)
+            let result = "Telegram 已屏蔽 · 外部记录"
+            let bot = pmc_flag(snap_rec, cache_rec, "bot")
+            if bot.0 && bot.1 { result.push(" · bot") }
+            let deleted = pmc_flag(snap_rec, cache_rec, "deleted")
+            if deleted.0 && deleted.1 { result.push(" · 已注销") }
+            bl_rows.push(pmc_row(id,
+                pmc_pick_name(id, snap_rec, snap_rec, cache_rec),
+                pmc_pick_username(snap_rec, snap_rec, cache_rec),
+                "", result))
+            if bl_rows.len() >= 1000u64 { break }
+        }
+    }
+
+    (pmc_join_rows(wl_rows), pmc_join_rows(pm_rows),
+        pmc_join_rows(bl_rows))
+}
+
+priv fn pmc_data_fields(root: str) -> Vec<CfgField> needs { std.sys.Fs } {
+    store_read_fields(root, "assets/pmcaptcha/pmcaptcha_data.json")
+}
+
+priv fn pmc_snapshot_fields(root: str) -> Vec<CfgField>
+    needs { std.sys.Fs }
+{
+    jfields(jparse(read_or_empty(
+        "${root}/assets/pmcaptcha/panel_snapshot.json")))
+}
+
+// 记录数组按 keep 集合过滤后回写 raw（keep_only=false 时保留不在
+// keep 内的，即删除 keep 列出的）
+priv fn pmc_filter_records(raw: str, keep: Vec<i64>,
+                           keep_only: bool) -> str {
+    let v = jparse(raw)
+    let rows: Vec<str> = Vec.new()
+    for i in 0..v.len() {
+        let item: Option<std.json.Value> = try v.at(i)
+        if item is .Some(rec) {
+            let n = if rec is .Object { jget(rec, "id").as_i64() }
+                else { rec.as_i64() }
+            if n is .Some(id) {
+                if pmc_has_id(keep, id) == keep_only {
+                    rows.push(rec.encode())
+                }
+            } else if keep_only == false {
+                rows.push(rec.encode())
+            }
+        }
+    }
+    pmc_join_rows(rows)
+}
+
+priv fn pmc_filter_ids(raw: str, keep: Vec<i64>, keep_only: bool) -> str {
+    let ids = pmc_ids_of(jparse(raw))
+    let rows: Vec<str> = Vec.new()
+    for id in ids {
+        if pmc_has_id(keep, id) == keep_only {
+            rows.push(std.text.show(id))
+        }
+    }
+    pmc_join_rows(rows)
+}
+
+// 已确认 bot 的 id 集合（快照优先、资料缓存兜底）
+priv fn pmc_known_bots(data: Vec<CfgField>, snap: Vec<CfgField>)
+    -> Vec<i64>
+{
+    let out: Vec<i64> = Vec.new()
+    let cache_v = pmc_arr(data, "user_info_cache")
+    for i in 0..cache_v.len() {
+        let item: Option<std.json.Value> = try cache_v.at(i)
+        if item is .Some(rec) {
+            let b = jget(rec, "bot").as_bool()
+            let n = jget(rec, "id").as_i64()
+            if b is .Some(true) && n is .Some(id) && id > 0i64 &&
+                !pmc_has_id(out, id) {
+                out.push(id)
+            }
+        }
+    }
+    let snap_v = pmc_arr(snap, "users")
+    for i in 0..snap_v.len() {
+        let item: Option<std.json.Value> = try snap_v.at(i)
+        if item is .Some(rec) {
+            let b = jget(rec, "bot").as_bool()
+            let n = jget(rec, "id").as_i64()
+            if b is .Some(true) && n is .Some(id) && id > 0i64 &&
+                !pmc_has_id(out, id) {
+                out.push(id)
+            }
+        }
+    }
+    out
+}
+
+// initiated_bot_ids 合并 24h 豁免记录（解除黑名单/外部解除的 bot）
+priv fn pmc_grant_initiated(mut data: Vec<CfgField>, ids: Vec<i64>,
+                             now_ms: i64) {
+    if ids.is_empty() { return }
+    let expires = now_ms / 1000i64 + 86400i64
+    let rows: Vec<str> = Vec.new()
+    let v = pmc_arr(data, "initiated_bot_ids")
+    for i in 0..v.len() {
+        let item: Option<std.json.Value> = try v.at(i)
+        if item is .Some(rec) {
+            let n = if rec is .Object { jget(rec, "id").as_i64() }
+                else { rec.as_i64() }
+            if n is .Some(id) && !pmc_has_id(ids, id) {
+                rows.push(rec.encode())
+            }
+        }
+    }
+    for id in ids {
+        rows.push("{\"id\":${id},\"expiresAt\":${expires}}")
+    }
+    field_set_raw(mut data, "initiated_bot_ids", pmc_join_rows(rows))
+}
+
+// 名单移除/清空：前端回传剩余 id。白名单删白名单+已验证+加白记录；
+// 黑名单删失败/举报记录并排队解除拉黑（bot 解除后 24h 豁免）。
+// 只保留仍在当前名单内的 id，不借此新增。
+priv fn pmc_apply_list_patch(root: str, key: str, keep_raw: str,
+                             now_ms: i64) -> bool
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let keep_in = pmc_ids_of(jparse(keep_raw))
+    let data = pmc_data_fields(root)
+    let snap = pmc_snapshot_fields(root)
+    if key == "whitelist_users" {
+        let current: Vec<i64> = Vec.new()
+        for id in pmc_ids_of(pmc_arr(data, "whitelist_user_ids")) {
+            current.push(id)
+        }
+        let verified_v = pmc_arr(data, "verified_users")
+        for i in 0..verified_v.len() {
+            let item: Option<std.json.Value> = try verified_v.at(i)
+            if item is .Some(rec) {
+                let n = jget(rec, "id").as_i64()
+                if n is .Some(id) && id > 0i64 &&
+                    !pmc_has_id(current, id) {
+                    current.push(id)
+                }
+            }
+        }
+        let keep: Vec<i64> = Vec.new()
+        for id in keep_in {
+            if pmc_has_id(current, id) { keep.push(id) }
+        }
+        field_set_raw(mut data, "whitelist_user_ids",
+            pmc_filter_ids(field_get_raw(data, "whitelist_user_ids") ??
+                "[]", keep, true))
+        field_set_raw(mut data, "verified_users",
+            pmc_filter_records(field_get_raw(data, "verified_users") ??
+                "[]", keep, true))
+        field_set_raw(mut data, "whitelist_added",
+            pmc_filter_records(field_get_raw(data, "whitelist_added") ??
+                "[]", keep, true))
+        return store_write_fields(root,
+            "assets/pmcaptcha/pmcaptcha_data.json", data, false)
+    }
+    if key == "blacklist_users" {
+        let current: Vec<i64> = Vec.new()
+        let failed_v = pmc_arr(data, "failed_users")
+        for i in 0..failed_v.len() {
+            let item: Option<std.json.Value> = try failed_v.at(i)
+            if item is .Some(rec) {
+                let n = jget(rec, "id").as_i64()
+                if n is .Some(id) && id > 0i64 &&
+                    !pmc_has_id(current, id) {
+                    current.push(id)
+                }
+            }
+        }
+        for id in pmc_ids_of(pmc_arr(snap, "blocked_ids")) {
+            if !pmc_has_id(current, id) { current.push(id) }
+        }
+        let keep: Vec<i64> = Vec.new()
+        for id in keep_in {
+            if pmc_has_id(current, id) { keep.push(id) }
+        }
+        let removed: Vec<i64> = Vec.new()
+        for id in current {
+            if !pmc_has_id(keep, id) { removed.push(id) }
+        }
+        if removed.is_empty() { return true }
+        field_set_raw(mut data, "failed_users",
+            pmc_filter_records(field_get_raw(data, "failed_users") ??
+                "[]", keep, true))
+        field_set_raw(mut data, "reported_users",
+            pmc_filter_ids(field_get_raw(data, "reported_users") ?? "[]",
+                removed, false))
+        let bots = pmc_known_bots(data, snap)
+        let exempt: Vec<i64> = Vec.new()
+        for id in removed {
+            if pmc_has_id(bots, id) { exempt.push(id) }
+        }
+        pmc_grant_initiated(mut data, exempt, now_ms)
+        if !store_write_fields(root,
+            "assets/pmcaptcha/pmcaptcha_data.json", data, false) {
+            return false
+        }
+        // 解除拉黑排队给主进程执行器（同 help/run op-queue）
+        let lines = read_or_empty("${root}/temp/op-queue.jsonl")
+        for id in removed {
+            lines.push("{\"kind\":\"unblock\",\"chat_id\":${id},\"msg_id\":0,\"chat_kind\":\"private\",\"text\":\"\",\"detail\":\"target=${id}\"}\n")
+        }
+        let mk: Option<()> = try std.sys.Fs.make_dir_all("${root}/temp")
+        let _ = mk
+        return save_text_atomic_tpm("${root}/temp/op-queue.jsonl", lines)
+    }
+    true
+}
+
+// 点刷新：写请求文件触发主进程实时同步（单线程架构面板不能同步等
+// RPC），本次先回当前名单 + 上轮同步统计；快照不够新时 pending=true
+// 如实回报，不假报检测完成。顺带按既定语义清理白名单 bot 记录、
+// 给外部已解除屏蔽的 bot 发 24h 豁免。
+priv fn pmc_refresh_extra(root: str, field: str, now_ms: i64)
+    -> Vec<CfgField>
+    needs { std.sys.Fs, std.sys.Process }
+{
+    let extra: Vec<CfgField> = Vec.new()
+    let mk: Option<()> = try std.sys.Fs.make_dir_all("${root}/temp")
+    let _ = mk
+    let _w = save_text_atomic_tpm("${root}/temp/pmc-refresh-request.json",
+        "{\"field\":${quoted(field)},\"at\":${now_ms}}")
+    let data = pmc_data_fields(root)
+    let snap = pmc_snapshot_fields(root)
+    let snap_at = fields_i64(snap, "at", 0i64)
+    // 白名单 bot 清理 + 外部解除 bot 豁免（幂等）
+    let bots = pmc_known_bots(data, snap)
+    let data_dirty = false
+    let wl_before = field_get_raw(data, "whitelist_user_ids") ?? "[]"
+    let wl_after = pmc_filter_ids(wl_before, bots, false)
+    if wl_after != wl_before {
+        field_set_raw(mut data, "whitelist_user_ids", wl_after)
+        data_dirty = true
+    }
+    let v_before = field_get_raw(data, "verified_users") ?? "[]"
+    let v_after = pmc_filter_records(v_before, bots, false)
+    if v_after != v_before {
+        field_set_raw(mut data, "verified_users", v_after)
+        data_dirty = true
+    }
+    let prev_blocked = pmc_ids_of(pmc_arr(snap, "prev_blocked_ids"))
+    let blocked_ids = pmc_ids_of(pmc_arr(snap, "blocked_ids"))
+    let exempt: Vec<i64> = Vec.new()
+    for id in prev_blocked {
+        if !pmc_has_id(blocked_ids, id) && pmc_has_id(bots, id) {
+            exempt.push(id)
+        }
+    }
+    if !exempt.is_empty() {
+        pmc_grant_initiated(mut data, exempt, now_ms)
+        data_dirty = true
+    }
+    if data_dirty {
+        let _s = store_write_fields(root,
+            "assets/pmcaptcha/pmcaptcha_data.json", data, false)
+    }
+    let pending = snap_at <= 0i64 || now_ms - snap_at > 120000i64
+    let stats = jfields(jparse(field_get_raw(snap, "stats") ?? "{}"))
+    let rt = "{\"field\":${quoted(field)},\"checked\":${fields_i64(stats, "checked", 0i64)},\"blocked\":${fields_i64(stats, "blocked", 0i64)},\"notBlocked\":${fields_i64(stats, "notBlocked", 0i64)},\"externalBlocked\":${fields_i64(stats, "externalBlocked", 0i64)},\"deleted\":${fields_i64(stats, "deleted", 0i64)},\"usernameChanged\":${fields_i64(stats, "usernameChanged", 0i64)},\"error\":${quoted(fields_str(stats, "error"))},\"floodWaitSec\":${fields_i64(stats, "floodWaitSec", 0i64)},\"pending\":${bool_s(pending)},\"at\":${snap_at}}"
+    field_set_raw(mut extra, "realtime_refresh_stats", rt)
+    // 头像检测统计：按资料缓存/快照 hasPhoto 实数（头像图片本身
+    // 未下载时前端显示默认图标，不假报命中图片）
+    let lists = pmc_lists_json(data, snap, now_ms)
+    let list_raw = if field == "whitelist_users" { lists.0 }
+        else if field == "pm_log_users" { lists.1 } else { lists.2 }
+    let cache_map = pmc_record_map(pmc_arr(data, "user_info_cache"))
+    let snap_map = pmc_record_map(pmc_arr(snap, "users"))
+    let checked: i64 = 0i64
+    let hit: i64 = 0i64
+    let missing: i64 = 0i64
+    let unknown: i64 = 0i64
+    let seen: Vec<i64> = Vec.new()
+    let rows_v = jparse(list_raw)
+    for i in 0..rows_v.len() {
+        let item: Option<std.json.Value> = try rows_v.at(i)
+        if item is .Some(rec) {
+            let n = jget(rec, "id").as_i64()
+            if n is .Some(id) && id > 0i64 && !pmc_has_id(seen, id) {
+                seen.push(id)
+                let photo = pmc_flag(pmc_rec(snap_map, id),
+                    pmc_rec(cache_map, id), "hasPhoto")
+                if photo.0 {
+                    checked = checked + 1i64
+                    if photo.1 { hit = hit + 1i64 }
+                    else { missing = missing + 1i64 }
+                } else {
+                    unknown = unknown + 1i64
+                }
+            }
+        }
+    }
+    let av = "{\"field\":${quoted(field)},\"checked\":${checked},\"hit\":${hit},\"missing\":${missing},\"pending\":${unknown},\"floodWaitSec\":${fields_i64(stats, "floodWaitSec", 0i64)}}"
+    field_set_raw(mut extra, "avatar_refresh_stats", av)
+    extra
+}
+
 // provider/插件的 schema 原文 + values 字段表（secret 在 handler 脱敏）。
 priv fn schema_values(root: str, id: str, cfg: PanelConfig, version: str)
     -> Option<(str, Vec<CfgField>)>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
 {
     let values: Vec<CfgField> = Vec.new()
     if id == "builtin-plugins" {
@@ -527,6 +1070,13 @@ priv fn schema_values(root: str, id: str, cfg: PanelConfig, version: str)
     for f in pc {
         field_set_raw(mut values, f.key, f.raw)
     }
+    if id == "pmcaptcha" {
+        let lists = pmc_lists_json(pmc_data_fields(root),
+            pmc_snapshot_fields(root), std.sys.Clock.wall().ns / 1000000i64)
+        field_set_raw(mut values, "whitelist_users", lists.0)
+        field_set_raw(mut values, "pm_log_users", lists.1)
+        field_set_raw(mut values, "blacklist_users", lists.2)
+    }
     .Some((schema_raw, values))
 }
 
@@ -559,11 +1109,44 @@ priv fn sync_store_mirror(root: str, rel: str) -> bool
     store_write_fields(root, rel, fields, true)
 }
 
-priv fn provider_apply(root: str, id: str, patch: Vec<CfgField>,
+priv fn provider_apply(root: str, id: str, mut patch: Vec<CfgField>,
                        mut cfg: PanelConfig, now_ms: i64) -> ApplyResult
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process }
 {
     let extra: Vec<CfgField> = Vec.new()
+    if id == "pmcaptcha" {
+        // 名单字段/__avatar_refresh 不进配置：刷新触发实时同步，
+        // 移除/清空作用于 core 名单数据，其余配置项照常走 adapter
+        let refresh_raw = field_get_raw(patch, "__avatar_refresh") ?? ""
+        let refresh_field = raw_str(refresh_raw)
+        let wl_patch = field_get_raw(patch, "whitelist_users")
+        let bl_patch = field_get_raw(patch, "blacklist_users")
+        let filtered: Vec<CfgField> = Vec.new()
+        for entry in patch {
+            if entry.key != "__avatar_refresh" &&
+                entry.key != "whitelist_users" &&
+                entry.key != "blacklist_users" &&
+                entry.key != "pm_log_users" {
+                filtered.push(entry.clone())
+            }
+        }
+        patch = filtered
+        if wl_patch is .Some(raw) {
+            let _ok = pmc_apply_list_patch(root, "whitelist_users", raw,
+                now_ms)
+        }
+        if bl_patch is .Some(raw) {
+            let _ok = pmc_apply_list_patch(root, "blacklist_users", raw,
+                now_ms)
+        }
+        if refresh_field == "blacklist_users" ||
+            refresh_field == "whitelist_users" ||
+            refresh_field == "pm_log_users" {
+            for entry in pmc_refresh_extra(root, refresh_field, now_ms) {
+                field_set_raw(mut extra, entry.key, entry.raw)
+            }
+        }
+    }
     if id == "builtin-plugins" {
         for entry in patch {
             let info = builtin_info_of(entry.key)
@@ -1130,7 +1713,7 @@ pub fn settings_handle(ep: Endpoint, params: Vec<str>, body: [u8],
             field_set_raw(mut patch, key, r)
         }
     }
-    let result = provider_apply(root, id, patch, mut cfg, now_ms)
+    let result = provider_apply(root, id, mut patch, mut cfg, now_ms)
     if !result.ok {
         return set_err_resp(result.status, result.msg)
     }

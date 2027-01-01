@@ -47,6 +47,28 @@ pub struct Runtime {
     executed_ops: u64 = 0u64
     placeholder_ops: u64 = 0u64
     dispatched_msgs: u64 = 0u64
+    // pmcaptcha 名单实时同步状态（pmc_sync）
+    pmc_stage: str = ""
+    pmc_req_id: u64 = 0u64
+    pmc_deadline_ms: u64 = 0u64
+    pmc_next_ms: u64 = 0u64
+    pmc_cooldown_until_ms: u64 = 0u64
+    pmc_req_check_ms: u64 = 0u64
+    pmc_last_request_ms: u64 = 0u64
+    pmc_offset: i32 = 0i32
+    pmc_blocked: Vec<i64> = []
+    pmc_prev_blocked: Vec<i64> = []
+    pmc_user_ids: Vec<i64> = []
+    pmc_user_rows: Vec<str> = []
+    pmc_user_unames: Vec<str> = []
+    pmc_user_deleted: Vec<bool> = []
+    pmc_hash_ids: Vec<i64> = []
+    pmc_hash_vals: Vec<i64> = []
+    pmc_probe_ids: Vec<i64> = []
+    pmc_probe_idx: u64 = 0u64
+    pmc_failed_ids: Vec<i64> = []
+    pmc_cache_uname_ids: Vec<i64> = []
+    pmc_cache_unames: Vec<str> = []
 }
 
 fn log_line(msg: str) needs { std.sys.Stdio } {
@@ -470,6 +492,530 @@ fn consume_op_queue(mut rt: Runtime)
     }
 }
 
+
+// ---- pmcaptcha 名单实时同步 ----
+// 面板点刷新写 temp/pmc-refresh-request.json 触发；启动后首同步 +
+// 每 5 分钟周期同步。contacts.getBlocked 全量分页（100/页）+
+// users.getUsers 批量探测（100/批，accessHash 缺失用 0），结果写
+// assets/pmcaptcha/panel_snapshot.json 供面板合并显示与统计回报。
+// 单线程：RPC 异步发、tick poll 收结果按 req_id 匹配，不阻塞面板。
+// FLOOD_WAIT 如实写快照 stats 并冷却，不假报成功。
+
+fn pmc_has(ids: Vec<i64>, id: i64) -> bool {
+    for x in ids { if x == id { return true } }
+    false
+}
+
+fn pmc_hash_of(rt: Runtime, id: i64) -> i64 {
+    for i in 0..rt.pmc_hash_ids.len() {
+        if rt.pmc_hash_ids[i] == id { return rt.pmc_hash_vals[i] }
+    }
+    0i64
+}
+
+fn pmc_send_blocked(mut rt: Runtime) -> bool
+    needs { std.sys.Net, std.sys.Stdio, std.sys.Clock, mtproto.Native }
+    fails { std.sys.IoError }
+{
+    let w = std.bytes.Bytes.new()
+    mtproto.tl_enc_contacts_get_blocked(
+        mtproto.TlFnContactsGetBlocked {
+            offset: rt.pmc_offset, limit: 100i32,
+        }, mut w)
+    let sent: u64 = 0u64
+    match move rt.client {
+        .Some(c) => {
+            let sent_r: Option<u64> = try mtproto.client_send_rpc(
+                mut c, "pmc_get_blocked", w.into_vec())
+            sent = sent_r ?? 0u64
+            rt.client = .Some(move c)
+        },
+        .None => { rt.client = .None },
+    }
+    if sent == 0u64 { return false }
+    rt.pmc_req_id = sent
+    rt.pmc_deadline_ms = now_ms() + 30000u64
+    true
+}
+
+fn pmc_send_users_batch(mut rt: Runtime) -> bool
+    needs { std.sys.Net, std.sys.Stdio, std.sys.Clock, mtproto.Native }
+    fails { std.sys.IoError }
+{
+    let inputs: Vec<mtproto.TlInputUserEnum> = []
+    let end = if rt.pmc_probe_idx + 100u64 < rt.pmc_probe_ids.len() {
+        rt.pmc_probe_idx + 100u64
+    } else { rt.pmc_probe_ids.len() }
+    for i in rt.pmc_probe_idx..end {
+        let id = rt.pmc_probe_ids[i]
+        inputs.push(.InputUser(mtproto.TlInputUser {
+            user_id: id, access_hash: pmc_hash_of(rt, id),
+        }))
+    }
+    let w = std.bytes.Bytes.new()
+    mtproto.tl_enc_users_get_users(
+        mtproto.TlFnUsersGetUsers { id: inputs }, mut w)
+    let sent: u64 = 0u64
+    match move rt.client {
+        .Some(c) => {
+            let sent_r: Option<u64> = try mtproto.client_send_rpc(
+                mut c, "pmc_get_users", w.into_vec())
+            sent = sent_r ?? 0u64
+            rt.client = .Some(move c)
+        },
+        .None => { rt.client = .None },
+    }
+    if sent == 0u64 { return false }
+    rt.pmc_req_id = sent
+    rt.pmc_deadline_ms = now_ms() + 30000u64
+    true
+}
+
+fn pmc_merge_user(mut rt: Runtime, id: i64, name: str, username: str,
+                  bot: bool, deleted: bool, has_photo: bool,
+                  access_hash: i64) {
+    if id <= 0i64 { return }
+    let row = "{\"id\":${id},\"name\":\"${json_escape_main(name)}\",\"username\":\"${json_escape_main(username)}\",\"bot\":${if bot { "true" } else { "false" }},\"deleted\":${if deleted { "true" } else { "false" }},\"hasPhoto\":${if has_photo { "true" } else { "false" }}}"
+    let found: i64 = -1i64
+    for i in 0..rt.pmc_user_ids.len() {
+        if rt.pmc_user_ids[i] == id { found = i.to_i64() }
+    }
+    if found >= 0i64 {
+        rt.pmc_user_rows[found.to_u64()] = row
+        rt.pmc_user_unames[found.to_u64()] = username.clone()
+        rt.pmc_user_deleted[found.to_u64()] = deleted
+    } else {
+        rt.pmc_user_ids.push(id)
+        rt.pmc_user_rows.push(row)
+        rt.pmc_user_unames.push(username.clone())
+        rt.pmc_user_deleted.push(deleted)
+    }
+    if access_hash != 0i64 {
+        let hfound: i64 = -1i64
+        for i in 0..rt.pmc_hash_ids.len() {
+            if rt.pmc_hash_ids[i] == id { hfound = i.to_i64() }
+        }
+        if hfound >= 0i64 {
+            rt.pmc_hash_vals[hfound.to_u64()] = access_hash
+        } else {
+            rt.pmc_hash_ids.push(id)
+            rt.pmc_hash_vals.push(access_hash)
+        }
+    }
+    // 种 peer cache：面板解除拉黑排队 op 需要 access_hash
+    musegram.core.peer_cache_upsert(mut rt.peers,
+        musegram.core.PeerEntry {
+            chat_id: id, kind: "user", access_hash: access_hash,
+            username: username.clone(), title: name.clone(),
+        })
+}
+
+fn pmc_merge_users(mut rt: Runtime, users: Vec<mtproto.TlUserEnum>) {
+    for entry in users {
+        match entry {
+            .User(u) => {
+                let name = u.first_name ?? ""
+                let last = u.last_name ?? ""
+                let full = if last.is_empty() { name.clone() }
+                    else if name.is_empty() { last.clone() }
+                    else { "${name} ${last}" }
+                let has_photo = match u.photo {
+                    .Some(.UserProfilePhoto(_p)) => true,
+                    _ => false,
+                }
+                pmc_merge_user(mut rt, u.id, full, u.username ?? "",
+                    u.bot, u.deleted, has_photo, u.access_hash ?? 0i64)
+            },
+            .UserEmpty(e) => {
+                pmc_merge_user(mut rt, e.id, "", "", false, true, false,
+                    0i64)
+            },
+        }
+    }
+}
+
+fn pmc_ids_json(ids: Vec<i64>) -> str {
+    let out = "["
+    for i in 0..ids.len() {
+        if i > 0u64 { out.push(",") }
+        out.push(std.text.show(ids[i]))
+    }
+    out.push("]")
+    out
+}
+
+fn pmc_write_snapshot(mut rt: Runtime, error: str, flood_sec: i64)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process }
+{
+    let checked: i64 = 0i64
+    let blocked_n: i64 = 0i64
+    let not_blocked: i64 = 0i64
+    let external: i64 = 0i64
+    let deleted_n: i64 = 0i64
+    let uname_changed: i64 = 0i64
+    if error.is_empty() {
+        checked = rt.pmc_probe_ids.len().to_i64()
+        for id in rt.pmc_failed_ids {
+            if pmc_has(rt.pmc_blocked, id) {
+                blocked_n = blocked_n + 1i64
+            } else {
+                not_blocked = not_blocked + 1i64
+            }
+        }
+        for id in rt.pmc_blocked {
+            if !pmc_has(rt.pmc_failed_ids, id) {
+                external = external + 1i64
+            }
+        }
+        for d in rt.pmc_user_deleted {
+            if d { deleted_n = deleted_n + 1i64 }
+        }
+        for i in 0..rt.pmc_cache_uname_ids.len() {
+            let id = rt.pmc_cache_uname_ids[i]
+            let old = rt.pmc_cache_unames[i]
+            if old.is_empty() { continue }
+            for j in 0..rt.pmc_user_ids.len() {
+                if rt.pmc_user_ids[j] == id {
+                    let cur = rt.pmc_user_unames[j]
+                    if !cur.is_empty() && cur != old {
+                        uname_changed = uname_changed + 1i64
+                    }
+                }
+            }
+        }
+    }
+    let users_json = "["
+    for i in 0..rt.pmc_user_rows.len() {
+        if i > 0u64 { users_json.push(",") }
+        users_json.push(rt.pmc_user_rows[i])
+    }
+    users_json.push("]")
+    let body = "{\"at\":${now_ms()},\"blocked_ids\":${pmc_ids_json(rt.pmc_blocked)},\"prev_blocked_ids\":${pmc_ids_json(rt.pmc_prev_blocked)},\"users\":${users_json},\"stats\":{\"checked\":${checked},\"blocked\":${blocked_n},\"notBlocked\":${not_blocked},\"externalBlocked\":${external},\"deleted\":${deleted_n},\"usernameChanged\":${uname_changed},\"error\":\"${json_escape_main(error)}\",\"floodWaitSec\":${flood_sec}}}"
+    let dir = "${rt.cfg.root}/assets/pmcaptcha"
+    let mk: Option<()> = try std.sys.Fs.make_dir_all(dir)
+    let _ = mk
+    let tmp = "${dir}/panel_snapshot.json.tmp"
+    if write_text(tmp, body) {
+        let cmd = std.sys.command("mv")
+        cmd.args.push(tmp.clone())
+        cmd.args.push("${dir}/panel_snapshot.json")
+        let ran: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+        let _ = ran
+    }
+    if error.is_empty() {
+        log_line("pmcaptcha 名单同步完成 blocked=${rt.pmc_blocked.len()} checked=$checked external=$external")
+    } else {
+        log_line("pmcaptcha 名单同步失败: $error")
+    }
+}
+
+fn pmc_finish(mut rt: Runtime, error: str, flood_sec: i64)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process }
+{
+    pmc_write_snapshot(mut rt, error, flood_sec)
+    rt.pmc_stage = ""
+    rt.pmc_req_id = 0u64
+    if flood_sec > 0i64 {
+        rt.pmc_cooldown_until_ms = now_ms() + flood_sec.to_u64() * 1000u64
+        rt.pmc_next_ms = rt.pmc_cooldown_until_ms
+    } else if error.is_empty() {
+        rt.pmc_next_ms = now_ms() + 300000u64
+    } else {
+        rt.pmc_next_ms = now_ms() + 60000u64
+    }
+}
+
+// 探测名单并集：failed + 白名单 + 已验证 + 最近私聊 50 + Telegram
+// 已屏蔽；accessHash/旧用户名取资料缓存
+fn pmc_build_probe(mut rt: Runtime) needs { std.sys.Fs } {
+    let text = read_or_empty(
+        "${rt.cfg.root}/assets/pmcaptcha/pmcaptcha_data.jsonl")
+    let parsed = musegram.core.obj_parse_jsonl(text)
+    let data = parsed.0
+    rt.pmc_probe_ids = []
+    rt.pmc_failed_ids = []
+    rt.pmc_cache_uname_ids = []
+    rt.pmc_cache_unames = []
+    for rec in musegram.core.obj_arr_obj(data, "failed_users") {
+        let id = musegram.core.obj_get_i64(rec, "id", 0i64)
+        if id > 0i64 && !pmc_has(rt.pmc_failed_ids, id) {
+            rt.pmc_failed_ids.push(id)
+        }
+        if id > 0i64 && !pmc_has(rt.pmc_probe_ids, id) {
+            rt.pmc_probe_ids.push(id)
+        }
+    }
+    for id in musegram.core.obj_arr_i64(data, "whitelist_user_ids") {
+        if id > 0i64 && !pmc_has(rt.pmc_probe_ids, id) {
+            rt.pmc_probe_ids.push(id)
+        }
+    }
+    for rec in musegram.core.obj_arr_obj(data, "verified_users") {
+        let id = musegram.core.obj_get_i64(rec, "id", 0i64)
+        if id > 0i64 && !pmc_has(rt.pmc_probe_ids, id) {
+            rt.pmc_probe_ids.push(id)
+        }
+    }
+    let pm = musegram.core.obj_arr_obj(data, "pm_log")
+    let pm_start = if pm.len() > 50u64 { pm.len() - 50u64 } else { 0u64 }
+    for i in pm_start..pm.len() {
+        let id = musegram.core.obj_get_i64(pm[i], "id", 0i64)
+        if id > 0i64 && !pmc_has(rt.pmc_probe_ids, id) {
+            rt.pmc_probe_ids.push(id)
+        }
+    }
+    for id in rt.pmc_blocked {
+        if !pmc_has(rt.pmc_probe_ids, id) { rt.pmc_probe_ids.push(id) }
+    }
+    for rec in musegram.core.obj_arr_obj(data, "user_info_cache") {
+        let id = musegram.core.obj_get_i64(rec, "id", 0i64)
+        if id <= 0i64 { continue }
+        let hash = musegram.core.obj_get_i64(rec, "accessHash", 0i64)
+        let hash2 = if hash != 0i64 { hash } else {
+            let s = musegram.core.obj_get_str(rec, "accessHash", "")
+            let p: Option<i64> = try std.num.parse_i64(s)
+            p ?? 0i64
+        }
+        if hash2 != 0i64 && pmc_hash_of(rt, id) == 0i64 {
+            rt.pmc_hash_ids.push(id)
+            rt.pmc_hash_vals.push(hash2)
+        }
+        let uname = musegram.core.obj_get_str(rec, "username", "")
+        if !uname.is_empty() {
+            rt.pmc_cache_uname_ids.push(id)
+            rt.pmc_cache_unames.push(uname)
+        }
+    }
+}
+
+fn pmc_start(mut rt: Runtime)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net,
+            std.sys.Process, mtproto.Native }
+    fails { std.sys.IoError }
+{
+    let prev_text = read_or_empty(
+        "${rt.cfg.root}/assets/pmcaptcha/panel_snapshot.json")
+    let prev = musegram.core.obj_parse(prev_text)
+    rt.pmc_prev_blocked = if prev is .Some(o) {
+        musegram.core.obj_arr_i64(o, "blocked_ids")
+    } else { [] }
+    rt.pmc_blocked = []
+    rt.pmc_user_ids = []
+    rt.pmc_user_rows = []
+    rt.pmc_user_unames = []
+    rt.pmc_user_deleted = []
+    rt.pmc_probe_ids = []
+    rt.pmc_probe_idx = 0u64
+    rt.pmc_offset = 0i32
+    rt.pmc_stage = "blocked"
+    if !pmc_send_blocked(mut rt)? {
+        pmc_finish(mut rt, "发送 contacts.getBlocked 失败（连接未就绪）",
+            0i64)
+    }
+}
+
+fn pmc_flood_sec(msg: str) -> i64 {
+    let at = musegram.core.find_sub(msg, "FLOOD_WAIT_")
+    if at < 0i64 { return 0i64 }
+    let rest = msg[(at + 11i64).to_u64()..msg.len()]
+    let digits = ""
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b >= 48u8 && b <= 57u8 { digits.push(rest[i..i + 1u64]) }
+        else { break }
+    }
+    let p: Option<i64> = try std.num.parse_i64(digits)
+    p ?? 0i64
+}
+
+// rpc_result body 可能整体 gzip_packed（getBlocked 实测），解开再 TL 解码
+fn pmc_unwrap(move body: Vec<u8>) -> Vec<u8> needs { mtproto.Native } {
+    if body.len() < 8u64 { return body }
+    let ctor = body[0].to_u32() | (body[1].to_u32() << 8u32) |
+        (body[2].to_u32() << 16u32) | (body[3].to_u32() << 24u32)
+    if ctor != 812830625u32 { return body }
+    let first = body[4].to_u64()
+    let packed_len: u64 = 0u64
+    let packed_at: u64 = 0u64
+    if first < 254u64 {
+        packed_len = first
+        packed_at = 5u64
+    } else if first == 254u64 && body.len() >= 8u64 {
+        packed_len = body[5].to_u64() | (body[6].to_u64() << 8u64) |
+            (body[7].to_u64() << 16u64)
+        packed_at = 8u64
+    } else {
+        return body
+    }
+    if packed_at + packed_len > body.len() { return body }
+    let cap = packed_len * 16u64 + 65536u64
+    let buf: Vec<u8> = Vec.filled(cap, 0u8)
+    let out_len: u64 = 0u64
+    let rc = mtproto.Native.gunzip(
+        body[packed_at..packed_at + packed_len], packed_len,
+        mut buf, cap, mut out_len)
+    if rc != 0i32 || out_len == 0u64 { return body }
+    buf[0..out_len].to_vec()
+}
+
+fn pmc_on_result(mut rt: Runtime, result: mtproto.MtRpcResult)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net,
+            std.sys.Process, mtproto.Native }
+    fails { std.sys.IoError }
+{
+    if rt.pmc_stage.is_empty() || result.req_id != rt.pmc_req_id {
+        return
+    }
+    if !result.error_kind.is_empty() || result.error_code != 0i32 {
+        let flood = pmc_flood_sec(result.error_msg)
+        if flood > 0i64 {
+            pmc_finish(mut rt,
+                "Telegram 限流 FLOOD_WAIT ${flood} 秒", flood)
+        } else {
+            pmc_finish(mut rt,
+                "${result.error_code} ${result.error_msg}", 0i64)
+        }
+        return
+    }
+    if rt.pmc_stage == "blocked" {
+        let body = pmc_unwrap(result.body.clone())
+        let r = mtproto.tl_reader_new(body)
+        let decoded: Option<mtproto.TlContactsBlockedEnum> =
+            try mtproto.tl_dec_contacts_get_blocked_result(mut r)
+        if decoded is .None && body.len() >= 4u64 {
+            // 服务端 contacts.blocked 新 ctor 9115de0a（生成代码为
+            // 0ade1591），字段布局相同，跳过 ctor 按 fields 解
+            let ctor = body[0].to_u32() |
+                (body[1].to_u32() << 8u32) |
+                (body[2].to_u32() << 16u32) |
+                (body[3].to_u32() << 24u32)
+            if ctor == 2434129418u32 {
+                let r2 = mtproto.tl_reader_new(body)
+                r2.pos = 4u64
+                let fields: Option<mtproto.TlContactsBlocked> =
+                    try mtproto.tl_dec_contacts_blocked_fields(mut r2)
+                if fields is .Some(b) { decoded = .Some(.Blocked(b)) }
+            }
+        }
+        if decoded is .None {
+            pmc_finish(mut rt, "contacts.getBlocked 结果解码失败", 0i64)
+            return
+        }
+        let decoded_v = match decoded {
+            .Some(d) => d,
+            .None => mtproto.TlContactsBlockedEnum.Blocked(mtproto.TlContactsBlocked {}),
+        }
+        let page_len: u64 = 0u64
+        let total: i64 = -1i64
+        match decoded_v {
+            .Blocked(b) => {
+                page_len = b.blocked.len()
+                for entry in b.blocked {
+                    match entry {
+                        .PeerBlocked(pb) => {
+                            match pb.peer_id {
+                                .PeerUser(pu) => {
+                                    if !pmc_has(rt.pmc_blocked,
+                                        pu.user_id) {
+                                        rt.pmc_blocked.push(pu.user_id)
+                                    }
+                                },
+                                _ => {},
+                            }
+                        },
+                    }
+                }
+                pmc_merge_users(mut rt, b.users)
+            },
+            .BlockedSlice(b) => {
+                page_len = b.blocked.len()
+                total = b.count.to_i64()
+                for entry in b.blocked {
+                    match entry {
+                        .PeerBlocked(pb) => {
+                            match pb.peer_id {
+                                .PeerUser(pu) => {
+                                    if !pmc_has(rt.pmc_blocked,
+                                        pu.user_id) {
+                                        rt.pmc_blocked.push(pu.user_id)
+                                    }
+                                },
+                                _ => {},
+                            }
+                        },
+                    }
+                }
+                pmc_merge_users(mut rt, b.users)
+            },
+        }
+        if total > rt.pmc_blocked.len().to_i64() && page_len >= 100u64 &&
+            rt.pmc_offset < 2000i32 {
+            rt.pmc_offset = rt.pmc_offset + 100i32
+            if !pmc_send_blocked(mut rt)? {
+                pmc_finish(mut rt, "发送 contacts.getBlocked 分页失败",
+                    0i64)
+            }
+            return
+        }
+        pmc_build_probe(mut rt)
+        rt.pmc_stage = "users"
+        rt.pmc_probe_idx = 0u64
+        if rt.pmc_probe_ids.is_empty() {
+            pmc_finish(mut rt, "", 0i64)
+            return
+        }
+        if !pmc_send_users_batch(mut rt)? {
+            pmc_finish(mut rt, "发送 users.getUsers 失败（连接未就绪）",
+                0i64)
+        }
+        return
+    }
+    if rt.pmc_stage == "users" {
+        let r = mtproto.tl_reader_new(pmc_unwrap(result.body.clone()))
+        let decoded: Option<Vec<mtproto.TlUserEnum>> =
+            try mtproto.tl_dec_users_get_users_result(mut r)
+        if decoded is .Some(users) {
+            pmc_merge_users(mut rt, users)
+        }
+        rt.pmc_probe_idx = rt.pmc_probe_idx + 100u64
+        if rt.pmc_probe_idx < rt.pmc_probe_ids.len() {
+            if !pmc_send_users_batch(mut rt)? {
+                pmc_finish(mut rt, "发送 users.getUsers 分批失败", 0i64)
+            }
+            return
+        }
+        pmc_finish(mut rt, "", 0i64)
+    }
+}
+
+fn pmc_tick(mut rt: Runtime, now: u64)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net,
+            std.sys.Process, mtproto.Native }
+    fails { std.sys.IoError }
+{
+    if !rt.pmc_stage.is_empty() {
+        if now > rt.pmc_deadline_ms {
+            pmc_finish(mut rt, "实时检测超时（30 秒无结果）", 0i64)
+        }
+        return
+    }
+    if !rt.logged_in || now < rt.pmc_cooldown_until_ms { return }
+    let due = rt.pmc_next_ms == 0u64 || now >= rt.pmc_next_ms
+    if now >= rt.pmc_req_check_ms {
+        rt.pmc_req_check_ms = now + 1000u64
+        let req = read_or_empty(
+            "${rt.cfg.root}/temp/pmc-refresh-request.json")
+        if !req.trim().is_empty() {
+            let at = cfg_i64(std.bytes.of_str(req), "at")
+            if at > 0i64 && at.to_u64() > rt.pmc_last_request_ms {
+                due = true
+                rt.pmc_last_request_ms = at.to_u64()
+            }
+        }
+    }
+    if due { pmc_start(mut rt)? }
+}
+
 fn tick_step(mut rt: Runtime)
     -> bool
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net,
@@ -484,6 +1030,7 @@ fn tick_step(mut rt: Runtime)
     }
     // MTProto poll -> 事件分发
     let poll_events: Vec<mtproto.UpdateEvent> = []
+    let poll_results: Vec<mtproto.MtRpcResult> = []
     match move rt.client {
         .Some(c) => {
             let poll_r: Option<mtproto.MtPoll> = try mtproto.client_poll(
@@ -491,6 +1038,7 @@ fn tick_step(mut rt: Runtime)
             if poll_r is .Some(poll) {
                 rt.mtproto_connected = poll.connected
                 for result in poll.results {
+                    poll_results.push(result.clone())
                     if !result.error_kind.is_empty() {
                         log_line("rpc ${result.name} error ${result.error_code} ${result.error_msg} kind=${result.error_kind}")
                         record_exec(rt.cfg, "rpc", "error", result.name, 0i64,
@@ -531,6 +1079,10 @@ fn tick_step(mut rt: Runtime)
             }
         }
     }
+    for result in poll_results {
+        pmc_on_result(mut rt, result)?
+    }
+    pmc_tick(mut rt, now)?
     consume_op_queue(mut rt)?
     // 延迟 op
     let kept: Vec<DelayedOp> = []

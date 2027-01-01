@@ -6,7 +6,7 @@ flat commands); data formats are compatible with the production
 files so migration is a file copy, not a conversion. Version single
 source: repo-root `VERSION` (checked by `tools/check_version.sh`).
 
-**Status: 2.0.2.** Single-binary process: core, MTProto, panel and
+**Status: 2.0.3.** Single-binary process: core, MTProto, panel and
 panel bot merged into one effectful process (dispatch executing
 SendOp lists over the MTProto layer, live HTTP/tool execution,
 session login). Cutover and rollback follow `docs/runbook.md`.

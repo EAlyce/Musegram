@@ -5686,7 +5686,10 @@
         applyUsers(users);
         const s = data.values?.avatar_refresh_stats;
         const rs = data.values?.realtime_refresh_stats;
-        if (field.userListAvatarCheck && (s || rs)) {
+        if (field.userListAvatarCheck && rs && rs.field === field.key && rs.pending) {
+          toast("✅ " + field.label + " 已刷新（" + users.length + " " + unit +
+            "）；实时检测已触发，稍后再点刷新查看检测结果", 4000);
+        } else if (field.userListAvatarCheck && (s || rs)) {
           let msg = "";
           if (rs && rs.field === field.key) {
             msg += "实时检测 " + rs.checked + " 人：已屏蔽 " + rs.blocked +

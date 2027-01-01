@@ -33,3 +33,6 @@ __pycache__/
 # Local tooling state
 .blood/
 blood-home/
+
+# pmcaptcha panel runtime snapshot (blocked/user lists)
+panel_snapshot.json*

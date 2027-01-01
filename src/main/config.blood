@@ -123,16 +123,25 @@ pub fn load_app_config() -> AppConfig needs { std.sys.Env, std.sys.Fs } {
 }
 
 pub fn json_escape_main(s: str) -> str {
+    // 边界安全：只在 ASCII 特殊字节处切段，UTF-8 多字节原样透传
+    // （逐字节 s[i..i+1] 切中文名会 utf8_boundary trap）
     let out = ""
+    let start: u64 = 0u64
     for i in 0..s.len() {
         let b = s.byte(i)
-        if b == 34u8 { out.push("\\\"") }
-        else if b == 92u8 { out.push("\\\\") }
-        else if b == 10u8 { out.push("\\n") }
-        else if b == 13u8 { out.push("\\r") }
-        else if b == 9u8 { out.push("\\t") }
-        else if b < 32u8 { out.push(" ") }
-        else { out.push(s[i..i + 1u64]) }
+        let esc = if b == 34u8 { "\\\"" }
+            else if b == 92u8 { "\\\\" }
+            else if b == 10u8 { "\\n" }
+            else if b == 13u8 { "\\r" }
+            else if b == 9u8 { "\\t" }
+            else if b < 32u8 { " " }
+            else { "" }
+        if !esc.is_empty() {
+            if i > start { out.push(s[start..i]) }
+            out.push(esc)
+            start = i + 1u64
+        }
     }
+    if s.len() > start { out.push(s[start..s.len()]) }
     out
 }

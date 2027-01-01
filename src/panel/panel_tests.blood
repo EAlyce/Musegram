@@ -647,3 +647,42 @@ test "frontend gzip and rendered index" {
     assert static_mime("app.js").contains("javascript")
     assert static_mime("logo-circle.png") == "image/png"
 }
+
+test "pmcaptcha lists merge snapshot and annotate" {
+    let data: Vec<CfgField> = Vec.new()
+    field_set_raw(mut data, "failed_users",
+        "[{\"id\":11,\"name\":\"甲\",\"reason\":\"auto_block\",\"time\":\"2027-01-01T10:00:00.000Z\"},{\"id\":22,\"name\":\"乙\",\"reason\":\"max_tries\",\"time\":1700000000}]")
+    field_set_raw(mut data, "whitelist_user_ids", "[33,44]")
+    field_set_raw(mut data, "verified_users",
+        "[{\"id\":44,\"name\":\"丁\",\"time\":1700000000000}]")
+    field_set_raw(mut data, "whitelist_added",
+        "[{\"id\":33,\"time\":1700000000000}]")
+    field_set_raw(mut data, "pm_log",
+        "[{\"id\":55,\"name\":\"戊\",\"result\":\"已放行\",\"time\":1700000000000}]")
+    field_set_raw(mut data, "user_info_cache",
+        "[{\"id\":22,\"name\":\"乙\",\"bot\":true,\"hasPhoto\":false,\"accessHash\":\"777\"},{\"id\":33,\"name\":\"丙\",\"bot\":true,\"hasPhoto\":true}]")
+    let snap: Vec<CfgField> = Vec.new()
+    field_set_raw(mut snap, "at", "1700003600000")
+    field_set_raw(mut snap, "blocked_ids", "[11,66]")
+    field_set_raw(mut snap, "users",
+        "[{\"id\":66,\"name\":\"己\",\"username\":\"ext\",\"bot\":false,\"deleted\":false,\"hasPhoto\":true},{\"id\":22,\"name\":\"乙\",\"username\":\"\",\"bot\":true,\"deleted\":true,\"hasPhoto\":false}]")
+    let lists = pmc_lists_json(data, snap, 1700003600000i64)
+    // 白名单：33 是 bot 过滤，44 合并标注
+    assert !lists.0.contains("\"id\":33")
+    assert lists.0.contains("\"id\":44")
+    assert lists.0.contains("白名单+已验证")
+    // 私聊日志
+    assert lists.1.contains("\"id\":55")
+    assert lists.1.contains("已放行")
+    // 黑名单：11 已屏蔽、22 实际未屏蔽+bot+已注销、66 外部合并
+    assert lists.2.contains("\"id\":11")
+    assert lists.2.contains("自动拦截拉黑 · 已屏蔽")
+    assert lists.2.contains("验证失败拉黑 · bot · 已注销 · 实际未屏蔽")
+    assert lists.2.contains("\"id\":66")
+    assert lists.2.contains("Telegram 已屏蔽 · 外部记录")
+    // accessHash 不下发
+    assert !lists.2.contains("777")
+    assert !lists.0.contains("accessHash")
+    // 秒级时间转毫秒
+    assert lists.2.contains("\"time\":1700000000000")
+}
